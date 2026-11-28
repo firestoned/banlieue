@@ -9,6 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Proposed:** 2026-11-26
 - **Notes:** Partially implemented (2026-11-27). Built: the `banlieue-aws` client (SigV4, STS, EC2 Query, `FakeEc2`, live test; phase A); the `EC2Machine` and `EC2MachineTemplate` CRDs in `banlieue-api` and the `ec2` connection on `Provider` (phase B, mostly); and the `banlieue-provider-ec2` provider with its reconcilers and `banlieue provider ec2` subcommand, unit tested and not yet run live (phase C). Not built: controller dispatch to an `ec2` Provider, so nothing schedules onto one yet (phase E), and the live lifecycle test.
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-28 (the shipped IAM of Decisions 3 and 6 is split into `deploy/provider-ec2/iam/setup/`, the account resources and trust a site's cloud team creates once, never held by banlieue, and `iam/runtime/`, each role's grant split by AWS resource (EC2, AMI, S3, IAM, KMS); runtime grants only what the code calls today, so `DescribeVolumes`, `DeleteVolume`, `GetServiceQuota` and `tag:GetResources` return with the code that calls them; the provider's launch-time `CreateTags` covers the network interface it tags, and KMS gains `DescribeKey` and re-encrypt per AWS's EBS encryption requirements)
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
   decision; that number went to
   [ADR-0166](0166-fleet-wide-unique-sandbox-addresses.md), so this ADR takes

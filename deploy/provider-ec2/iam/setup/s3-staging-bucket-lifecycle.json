@@ -1,0 +1,15 @@
+{
+  "Rules": [
+    {
+      "ID": "expire-staged-disks",
+      "Status": "Enabled",
+      "Filter": {},
+      "Expiration": {
+        "Days": 1
+      },
+      "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 1
+      }
+    }
+  ]
+}

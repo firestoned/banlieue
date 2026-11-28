@@ -1,0 +1,39 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TagSecurityGroupsAndHandPublishedImagesForTheProvider",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:security-group/*",
+        "arn:aws:ec2:REGION::image/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "banlieue-provider"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FindWhatToTagInRegion",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeImages"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        }
+      }
+    }
+  ]
+}

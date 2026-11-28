@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PassTheVmImportRoleToVmImportOnly",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::ACCOUNT_ID:role/VMIMPORT_ROLE_NAME",
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "vmie.amazonaws.com"
+        }
+      }
+    }
+  ]
+}

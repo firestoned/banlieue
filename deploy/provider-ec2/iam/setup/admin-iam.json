@@ -1,0 +1,34 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RegisterTheClusterIssuerOnly",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateOpenIDConnectProvider",
+        "iam:GetOpenIDConnectProvider",
+        "iam:TagOpenIDConnectProvider"
+      ],
+      "Resource": "arn:aws:iam::ACCOUNT_ID:oidc-provider/ISSUER_HOST_PATH"
+    },
+    {
+      "Sid": "CreateAndScopeTheThreeBanlieueRolesOnly",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:GetRole",
+        "iam:TagRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:PutRolePolicy",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:DeleteRolePolicy"
+      ],
+      "Resource": [
+        "arn:aws:iam::ACCOUNT_ID:role/PROVIDER_ROLE_NAME",
+        "arn:aws:iam::ACCOUNT_ID:role/PUBLISHER_ROLE_NAME",
+        "arn:aws:iam::ACCOUNT_ID:role/VMIMPORT_ROLE_NAME"
+      ]
+    }
+  ]
+}

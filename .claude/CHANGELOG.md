@@ -1,5 +1,43 @@
 # Changelog
 
+## [2026-11-28 10:00] - EC2 IAM split into setup and per-resource runtime policies
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-ec2/`: `runtime-policy.json` and `publisher-policy.json` replaced by `iam/runtime/`, one file per
+  AWS resource: `provider-ec2.json`, `provider-ami.json`, `publisher-s3.json`, `publisher-ami.json`,
+  `publisher-iam.json`, and `kms.json` (optional, either role). `source-binding.json` moved to `iam/runtime/`,
+  `trust-policy.json` to `iam/setup/iam-role-trust.json`, `revoke-sessions.json` to `iam/incident/`.
+- New `iam/setup/`: what a site's cloud team creates once and banlieue never holds: staging bucket policy (TLS only,
+  only the publisher writes, only VM Import reads) and lifecycle, VM Import role trust, S3 read and optional KMS, and
+  `admin-s3.json`, `admin-iam.json`, `admin-ec2.json` for a site where the banlieue administrator does the setup.
+- Provider runtime grant narrowed to the calls `banlieue-aws` makes: `ec2:DescribeVolumes`, `ec2:DeleteVolume`,
+  `servicequotas:GetServiceQuota` and `tag:GetResources` removed (no caller yet; the orphan sweep uses
+  `DescribeInstances`). They return with the code that calls them.
+- Fixed: launch-time `ec2:CreateTags` now covers `network-interface` (the provider tags the launch's interface; the
+  earlier grant named only instance and volume). KMS gains `DescribeKey`, `ReEncryptFrom` and `ReEncryptTo` (AWS's EBS
+  encryption requirements) and `kms:GrantIsForAWSResource` on `CreateGrant`.
+- `scripts/render-ec2-iam.sh`, `make ec2-iam-render` and `make ec2-iam-check` (CI, in the infra-identifiers job): fill
+  placeholders from the environment into a directory outside the repo, refusing any unfilled placeholder or invalid
+  JSON; the check proves every template parses and uses only known placeholders.
+- `deploy/provider-ec2/README.md` rewritten around setup and runtime; documents that `Provider` extra tag keys must be
+  appended to the `aws:TagKeys` lists.
+- `docs/adr/0174-*.md`: Amended bullet.
+
+### Why
+Regulated sites cannot let banlieue (or its administrator) create buckets or roles: setup must be a separate
+document a cloud team provisions, and runtime must grant only what the code calls.
+
+### Impact
+- [x] Breaking change (file paths under `deploy/provider-ec2/` moved)
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
+Threat model: no pass. `docs/src/security/threat-model.md` does not yet cover ADR-0174 (its stamp stops at ADR-0173
+plus 0176, 0177); this change narrows grants and adds no boundary, and the ADR-0174 pass remains open.
+
 ## [2026-11-27 20:30] - Azure provider: development-only ARM token file
 
 **Author:** Erick Bourgeois

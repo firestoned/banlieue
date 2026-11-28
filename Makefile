@@ -325,6 +325,13 @@ check-infra-identifiers: ## Fail if a tracked file names real infrastructure (ge
 check-infra-identifiers-test: ## Test scripts/check-infra-identifiers.sh against throwaway repositories
 	@scripts/check-infra-identifiers-test.sh
 
+ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
+	@scripts/render-ec2-iam.sh --check
+
+ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_ID, REGION, ... from the environment) into EC2_IAM_OUT outside the repo; EC2_IAM_FILES picks files
+	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
+	@scripts/render-ec2-iam.sh "$(EC2_IAM_OUT)" $(EC2_IAM_FILES)
+
 build-el8: ## Build the banlieue binary against glibc 2.28 for RHEL 8 hosts, in an el8 container -> target/el8/banlieue (the release job runs this; EL8_IMAGE / EL8_PROXY / EL8_CA_FILE / EL8_JOBS; container runtime needs >= 12 GiB)
 	@scripts/build-el8.sh
 

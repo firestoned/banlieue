@@ -2,44 +2,6 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "WriteOnlyToTheStagingBucket",
-      "Effect": "Allow",
-      "Action": [
-        "s3:PutObject",
-        "s3:AbortMultipartUpload",
-        "s3:ListMultipartUploadParts",
-        "s3:DeleteObject"
-      ],
-      "Resource": "arn:aws:s3:::STAGING_BUCKET/*",
-      "Condition": {
-        "StringEquals": {
-          "s3:ResourceAccount": "ACCOUNT_ID"
-        }
-      }
-    },
-    {
-      "Sid": "FindUploadsInFlightToAdopt",
-      "Effect": "Allow",
-      "Action": "s3:ListBucketMultipartUploads",
-      "Resource": "arn:aws:s3:::STAGING_BUCKET",
-      "Condition": {
-        "StringEquals": {
-          "s3:ResourceAccount": "ACCOUNT_ID"
-        }
-      }
-    },
-    {
-      "Sid": "PassTheVmImportRoleToVmImportOnly",
-      "Effect": "Allow",
-      "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::ACCOUNT_ID:role/VMIMPORT_ROLE_NAME",
-      "Condition": {
-        "StringEquals": {
-          "iam:PassedToService": "vmie.amazonaws.com"
-        }
-      }
-    },
-    {
       "Sid": "ImportSnapshotTaggedTask",
       "Effect": "Allow",
       "Action": "ec2:ImportSnapshot",
@@ -188,21 +150,6 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestedRegion": "REGION"
-        }
-      }
-    },
-    {
-      "Sid": "OptionalOnlyWithACustomerManagedKmsKeyUseItViaEc2",
-      "Effect": "Allow",
-      "Action": [
-        "kms:CreateGrant",
-        "kms:Decrypt",
-        "kms:GenerateDataKeyWithoutPlaintext"
-      ],
-      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID",
-      "Condition": {
-        "StringEquals": {
-          "kms:ViaService": "ec2.REGION.amazonaws.com"
         }
       }
     }
