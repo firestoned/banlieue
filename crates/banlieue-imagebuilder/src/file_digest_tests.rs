@@ -47,8 +47,8 @@ mod tests {
 
     #[test]
     fn run_writes_the_message_to_the_termination_log() {
-        let dir = std::env::temp_dir().join(format!("banlieue-digest-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let file = dir.join("disk.raw");
         let log = dir.join("termination-log");
         std::fs::write(&file, b"abc").unwrap();
@@ -67,6 +67,5 @@ mod tests {
             termination_log: log,
         });
         assert!(missing.is_err(), "an unreadable file fails the Job");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

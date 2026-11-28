@@ -746,8 +746,8 @@ mod tests {
     /// token and never reads the federated one.
     #[tokio::test]
     async fn a_developer_token_file_is_the_token_source() {
-        let path =
-            std::env::temp_dir().join(format!("banlieue-publish-dev-{}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dev-arm-token");
         std::fs::write(&path, "eyJ.dev-arm.sig\n").unwrap();
         let a = args(&[
             "--mode",

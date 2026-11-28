@@ -39,4 +39,6 @@ sha2.workspace = true
 clap.workspace = true
 
 [dev-dependencies]
+# Exclusive, randomly named test files (Semgrep rust.lang.security.temp-dir).
+tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
