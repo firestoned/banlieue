@@ -36,7 +36,7 @@ mod tests {
 
     fn request_for(uid: &str, zone: &str, instance_type: &str) -> RunInstancesRequest {
         let tags = OwnershipTags::new(uid, "EC2Machine", "ns", "p")
-            .resource_tags(Some("vm"), None, &BTreeMap::new())
+            .resource_tags(Some("vm"), &BTreeMap::new())
             .expect("valid tags");
         RunInstancesRequest {
             image_id: "ami-0123456789abcdef0".to_string(),
@@ -1040,5 +1040,37 @@ mod tests {
                 .is_throttled()
         );
         assert!(fake.describe_image("ami-0123abcd").await.unwrap().is_some());
+    }
+    #[tokio::test]
+    async fn a_named_image_is_found_by_its_exact_name_with_its_tags() {
+        let fake = FakeEc2::ca_central_1();
+        let mut info = image("ami-0123456789abcdef0");
+        info.state = "available".into();
+        fake.add_named_image(
+            "banlieue-img",
+            BTreeMap::from([(TAG_OWNER_UID.to_string(), UID.to_string())]),
+            info,
+        );
+        let found = fake
+            .find_image_by_name("banlieue-img")
+            .await
+            .unwrap()
+            .expect("found");
+        assert_eq!(found.image_id, "ami-0123456789abcdef0");
+        assert_eq!(found.name, "banlieue-img");
+        assert!(found.is_available());
+        assert_eq!(found.tags[TAG_OWNER_UID], UID);
+        assert!(
+            fake.find_image_by_name("banlieue").await.unwrap().is_none(),
+            "exact, not a prefix"
+        );
+        assert!(
+            fake.describe_image("ami-0123456789abcdef0")
+                .await
+                .unwrap()
+                .is_some(),
+            "also described by ID"
+        );
+        assert!(fake.find_image_by_name("has*wildcard").await.is_err());
     }
 }

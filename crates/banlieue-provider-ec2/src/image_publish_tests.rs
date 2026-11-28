@@ -1,0 +1,296 @@
+// Copyright (c) 2026 Erick Bourgeois, banlieue
+// SPDX-License-Identifier: Apache-2.0
+//! Unit tests for `image_publish.rs`: the flags, and how they become a
+//! publish plan. The workflow itself is tested in `publish_tests.rs`.
+
+#[cfg(test)]
+mod tests {
+    use banlieue_aws::publish::ImageArchitecture;
+    use banlieue_aws::tags::{TAG_OWNER_KIND, TAG_OWNER_UID, TAG_PROVIDER, TAG_SOURCE_SHA256};
+    use clap::Parser;
+
+    use super::super::*;
+    use crate::app::Cli;
+    use crate::publish::Resumed;
+
+    const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    #[derive(Parser)]
+    struct Wrapper {
+        #[command(flatten)]
+        cli: Cli,
+    }
+
+    fn parse(args: &[&str]) -> Result<PublishArgs, clap::Error> {
+        let mut argv = vec!["ec2", "image-publish"];
+        argv.extend_from_slice(args);
+        let cli = Wrapper::try_parse_from(argv)?.cli;
+        match cli.command {
+            Some(Ec2Command::ImagePublish(args)) => Ok(args),
+            None => panic!("the image-publish subcommand did not parse"),
+        }
+    }
+
+    const REQUIRED: [&str; 12] = [
+        "--disk",
+        "/tmp/disk.raw",
+        "--name",
+        "sandbox-dev-v0.4.0-rc.5-ec2",
+        "--owner-uid",
+        "uid-1",
+        "--provider-name",
+        "aws-ca-central-1",
+        "--bucket",
+        "staging-bucket",
+        "--role-name",
+        "vmimport",
+    ];
+
+    #[test]
+    fn the_required_flags_parse_and_the_rest_default() {
+        let args = parse(&REQUIRED).expect("parses");
+        assert_eq!(args.mode, Mode::Publish);
+        assert_eq!(args.provider_namespace, "banlieue-system");
+        assert_eq!(args.arch, Arch::X86_64);
+        assert_eq!(args.root_device, "/dev/xvda");
+        assert_eq!(args.part_mib, DEFAULT_PART_MIB);
+        assert!(!args.tpm);
+        assert_eq!(args.checksum, None);
+        assert_eq!(args.kms_key_id, None);
+    }
+
+    #[test]
+    fn delete_needs_no_disk() {
+        let args = parse(&[
+            "--mode",
+            "delete",
+            "--name",
+            "n",
+            "--owner-uid",
+            "uid-1",
+            "--provider-name",
+            "p",
+            "--bucket",
+            "staging-bucket",
+            "--role-name",
+            "vmimport",
+            "--checksum",
+            DIGEST,
+        ])
+        .expect("a delete names the owner and the digest, not a disk");
+        assert_eq!(args.mode, Mode::Delete);
+        assert_eq!(args.disk, None);
+    }
+
+    #[test]
+    fn a_missing_required_flag_is_refused() {
+        assert!(parse(&["--name", "n"]).is_err());
+    }
+
+    #[test]
+    fn a_checksum_may_carry_the_sha256_prefix_and_any_case() {
+        assert_eq!(
+            normalize_checksum(&format!("sha256:{}", DIGEST.to_uppercase())).unwrap(),
+            DIGEST
+        );
+        assert_eq!(normalize_checksum(DIGEST).unwrap(), DIGEST);
+        assert!(normalize_checksum("sha256:abc").is_err());
+        assert!(normalize_checksum(&"g".repeat(64)).is_err());
+        assert!(normalize_checksum("").is_err());
+    }
+
+    #[test]
+    fn the_plan_carries_the_owner_the_provider_the_name_and_the_digest_as_tags() {
+        let args = parse(&REQUIRED).unwrap();
+        let plan = plan_from_args(&args, DIGEST).expect("plan");
+        assert_eq!(plan.ami_name, "sandbox-dev-v0.4.0-rc.5-ec2");
+        assert_eq!(plan.checksum_hex, DIGEST);
+        assert_eq!(plan.bucket, "staging-bucket");
+        assert_eq!(plan.role_name, "vmimport");
+        assert_eq!(plan.tags[TAG_OWNER_UID], "uid-1");
+        assert_eq!(plan.tags[TAG_OWNER_KIND], "VMImage");
+        assert_eq!(plan.tags[TAG_PROVIDER], "banlieue-system.aws-ca-central-1");
+        assert_eq!(plan.tags["Name"], "sandbox-dev-v0.4.0-rc.5-ec2");
+        assert!(
+            !plan.tags.contains_key(TAG_SOURCE_SHA256),
+            "the digest is in the description, not a tag"
+        );
+        assert!(!plan.tpm_v2);
+        assert_eq!(plan.architecture, ImageArchitecture::X86_64);
+    }
+
+    #[test]
+    fn tpm_arch_root_size_and_kms_flow_into_the_plan() {
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.extend([
+            "--tpm",
+            "--arch",
+            "arm64",
+            "--root-gib",
+            "30",
+            "--kms-key-id",
+            "key-1",
+        ]);
+        let plan = plan_from_args(&parse(&flags).unwrap(), DIGEST).unwrap();
+        assert!(plan.tpm_v2);
+        assert_eq!(plan.architecture, ImageArchitecture::Arm64);
+        assert_eq!(plan.root_volume_gib, Some(30));
+        assert_eq!(plan.kms_key_id.as_deref(), Some("key-1"));
+    }
+
+    #[test]
+    fn a_name_that_is_not_an_ami_name_is_refused_before_anything_is_sent() {
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags[3] = "has space";
+        let args = parse(&flags).unwrap();
+        assert!(plan_from_args(&args, DIGEST).is_err());
+    }
+
+    #[test]
+    fn the_part_size_is_in_mib_within_s3s_limits() {
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.extend(["--part-mib", "16"]);
+        let options = options_from_args(&parse(&flags).unwrap()).unwrap();
+        assert_eq!(options.part_bytes, 16 * 1024 * 1024);
+
+        for bad in ["1", "0", "5121"] {
+            let mut flags: Vec<&str> = REQUIRED.to_vec();
+            flags.extend(["--part-mib", bad]);
+            assert!(options_from_args(&parse(&flags).unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_result_is_one_line_naming_the_image_and_the_snapshot() {
+        let line = result_line(&Published {
+            image_id: "ami-0123456789abcdef0".into(),
+            snapshot_id: "snap-0123456789abcdef0".into(),
+            resumed: Resumed::Snapshot,
+        });
+        assert!(!line.contains('\n'));
+        assert!(
+            line.contains("\"imageId\":\"ami-0123456789abcdef0\""),
+            "{line}"
+        );
+        assert!(
+            line.contains("\"snapshotId\":\"snap-0123456789abcdef0\""),
+            "{line}"
+        );
+        assert!(line.contains("\"resumed\":\"Snapshot\""), "{line}");
+    }
+    // ----- credentials and the failure line --------------------------------------------
+
+    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| (*v).to_string())
+        }
+    }
+
+    #[test]
+    fn with_no_role_the_session_in_the_environment_is_used() {
+        assert_eq!(credential_mode(None, env(&[])), CredentialMode::Session);
+    }
+
+    #[test]
+    fn a_role_and_a_projected_token_is_a_web_identity_exchange() {
+        let mode = credential_mode(
+            Some("arn:aws:iam::111122223333:role/publisher"),
+            env(&[("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/secrets/aws/token")]),
+        );
+        assert_eq!(
+            mode,
+            CredentialMode::WebIdentity {
+                role_arn: "arn:aws:iam::111122223333:role/publisher".into(),
+                token_file: "/var/run/secrets/aws/token".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_role_without_a_token_assumes_it_with_the_key_in_the_environment() {
+        let mode = credential_mode(
+            Some("arn:aws:iam::111122223333:role/publisher"),
+            env(&[("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")]),
+        );
+        assert_eq!(
+            mode,
+            CredentialMode::AssumeRole {
+                role_arn: "arn:aws:iam::111122223333:role/publisher".into()
+            }
+        );
+    }
+
+    #[test]
+    fn each_mode_builds_a_credential_source_and_a_missing_key_is_named() {
+        crate::client::install_default_crypto_provider();
+        let args = parse(&REQUIRED).unwrap();
+        let keys = env(&[
+            ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+            ("AWS_SECRET_ACCESS_KEY", "shh"),
+        ]);
+        credential_source(&args, &CredentialMode::Session, "ca-central-1", &keys).expect("session");
+        let assume = CredentialMode::AssumeRole {
+            role_arn: "arn:aws:iam::111122223333:role/publisher".into(),
+        };
+        credential_source(&args, &assume, "ca-central-1", &keys).expect("assume role");
+        let web = CredentialMode::WebIdentity {
+            role_arn: "arn:aws:iam::111122223333:role/publisher".into(),
+            token_file: "/var/run/secrets/aws/token".into(),
+        };
+        credential_source(&args, &web, "ca-central-1", &env(&[])).expect("web identity");
+
+        let err = credential_source(&args, &CredentialMode::Session, "ca-central-1", &env(&[]))
+            .err()
+            .expect("no key");
+        assert!(err.to_string().contains("AWS_ACCESS_KEY_ID"), "{err}");
+        assert!(!err.to_string().contains("shh"));
+    }
+
+    #[test]
+    fn a_failure_is_one_json_line_with_a_cut_message() {
+        let line = error_line(&anyhow::anyhow!(
+            "the snapshot import failed: {}",
+            "x".repeat(5000)
+        ));
+        assert!(!line.contains('\n'));
+        assert!(line.contains("\"error\":\"PublishFailed\""), "{line}");
+        assert!(
+            line.len() < 1500,
+            "cut to fit the termination log: {}",
+            line.len()
+        );
+        let multi = error_line(&anyhow::anyhow!("line one\nline two"));
+        assert!(!multi.contains('\n'));
+    }
+    #[test]
+    fn extra_tags_are_a_json_object_merged_under_banlieues_own() {
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.extend(["--tags", r#"{"cost-centre":"1234"}"#]);
+        let plan = plan_from_args(&parse(&flags).unwrap(), DIGEST).unwrap();
+        assert_eq!(plan.tags["cost-centre"], "1234");
+        assert_eq!(
+            plan.tags[TAG_OWNER_UID], "uid-1",
+            "banlieue's own tags always win"
+        );
+    }
+
+    #[test]
+    fn extra_tags_that_are_not_json_or_use_a_reserved_key_are_refused() {
+        for bad in [
+            "not json",
+            r#"["a"]"#,
+            r#"{"banlieue-owner-uid":"x"}"#,
+            r#"{"Name":"x"}"#,
+        ] {
+            let mut flags: Vec<&str> = REQUIRED.to_vec();
+            flags.extend(["--tags", bad]);
+            assert!(
+                plan_from_args(&parse(&flags).unwrap(), DIGEST).is_err(),
+                "{bad}"
+            );
+        }
+    }
+}

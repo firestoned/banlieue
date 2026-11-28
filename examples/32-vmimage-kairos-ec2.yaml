@@ -24,10 +24,16 @@
 #   2. Reads instance user data once over IMDSv2 into /oem, so Kairos applies
 #      it in the same boot (measured: fetched at 20 s, applied at 23 s of
 #      uptime). IMDSv1 is never used; run instances with HttpTokens=required.
-#   3. Writes `BANLIEUE-GUESTREADY` to /dev/kmsg once both the network and
-#      boot.after stages of an ACTIVE boot are done. The EC2 provider reads
-#      it from GetConsoleOutput (ADR-0163 transport; the console refreshes
-#      about every 30 s). Recovery boots never report.
+#   3. Writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to
+#      /dev/kmsg once both the network and boot.after stages of an ACTIVE
+#      boot are done (ADR-0175 Decision 5). The instance ID comes from IMDSv2
+#      and is part of the line on purpose: the EC2 provider accepts the line
+#      only with its own instance's ID, so a line naming another instance
+#      (a copied console, a cloned disk) is never taken as ready. The
+#      provider reads it from GetConsoleOutput (the console refreshes about
+#      every 30 s). Recovery boots never report. This layer is the interim
+#      form of ADR-0175's `banlieue-ec2-guest ready` helper and writes the
+#      same line.
 #
 # WHAT THE BASE IMAGE MUST CARRY (cloud-config cannot add these)
 #
@@ -123,18 +129,30 @@ stringData:
           commands:
             - |
               touch /run/banlieue-network-after.done
-              if [ -e /run/banlieue-boot-after.done ]; then
-                echo "<3>BANLIEUE-GUESTREADY by=network.after uptime=$(cut -d' ' -f1 /proc/uptime)" > /dev/kmsg
-              fi
+              report() {
+                imds=http://169.254.169.254/latest
+                tok=$(curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 \
+                      -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" "$imds/api/token" 2>/dev/null)
+                id=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $tok" "$imds/meta-data/instance-id" 2>/dev/null)
+                [ -n "$id" ] || { echo "<3>BANLIEUE-GUESTREADY-NOID" > /dev/kmsg; return; }
+                echo "<3>banlieue-ec2-guest: GuestReady instance=$id" > /dev/kmsg
+              }
+              if [ -e /run/banlieue-boot-after.done ]; then report; fi
       boot.after:
         - name: banlieue-ec2 GuestReady (boot.after side)
           if: grep -q "Amazon EC2" /sys/class/dmi/id/sys_vendor && [ -e /run/cos/active_mode ]
           commands:
             - |
               touch /run/banlieue-boot-after.done
-              if [ -e /run/banlieue-network-after.done ]; then
-                echo "<3>BANLIEUE-GUESTREADY by=boot.after uptime=$(cut -d' ' -f1 /proc/uptime)" > /dev/kmsg
-              fi
+              report() {
+                imds=http://169.254.169.254/latest
+                tok=$(curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 \
+                      -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" "$imds/api/token" 2>/dev/null)
+                id=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $tok" "$imds/meta-data/instance-id" 2>/dev/null)
+                [ -n "$id" ] || { echo "<3>BANLIEUE-GUESTREADY-NOID" > /dev/kmsg; return; }
+                echo "<3>banlieue-ec2-guest: GuestReady instance=$id" > /dev/kmsg
+              }
+              if [ -e /run/banlieue-network-after.done ]; then report; fi
 ---
 apiVersion: banlieue.io/v1alpha1
 kind: VMImage

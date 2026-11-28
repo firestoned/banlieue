@@ -29,6 +29,7 @@ use crate::instance::{
     describe_instances_by_tag, disable_instance_metadata, get_console_output,
     get_instance_tpm_ek_pub, start_instances, stop_instances, terminate_instances,
 };
+use crate::publish::ImageSummary;
 use crate::query::{FORM_CONTENT_TYPE, QueryParams};
 use crate::retry::{Draw, RetryPolicy, Throttling, system_draw};
 use crate::sigv4::{Payload, SigningOptions, SigningRequest, sign};
@@ -132,7 +133,7 @@ pub fn check_endpoint(url: &str) -> Result<reqwest::Url> {
 
 /// The `host` header SigV4 signs for `url`: the host, with `:port` when
 /// the URL names one other than the scheme's default (as reqwest sends it).
-fn host_header(url: &reqwest::Url) -> Result<String> {
+pub(crate) fn host_header(url: &reqwest::Url) -> Result<String> {
     let host = url
         .host_str()
         .ok_or_else(|| Error::Invalid(format!("endpoint {url} has no host")))?;
@@ -161,7 +162,7 @@ pub(crate) async fn read_capped(mut response: reqwest::Response, cap: usize) -> 
     Ok(body)
 }
 
-fn build_http(timeouts: bool) -> Result<reqwest::Client> {
+pub(crate) fn build_http(timeouts: bool) -> Result<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .user_agent(USER_AGENT)
         // Never follow a redirect: a signed request belongs to one host.
@@ -347,7 +348,7 @@ impl Ec2Client {
 
     /// Sends `request`, following `nextToken` (as `NextToken`) until a page
     /// has none, and returns every page's items.
-    async fn send_all_pages<T>(
+    pub(crate) async fn send_all_pages<T>(
         &self,
         request: &Ec2Request,
         parse: impl Fn(&str) -> Result<Vec<T>>,
@@ -471,6 +472,17 @@ impl Ec2Api for Ec2Client {
     async fn instance_types(&self, instance_types: &[String]) -> Result<Vec<InstanceTypeInfo>> {
         let body = self.send(&describe_instance_types(instance_types)?).await?;
         parse_instance_types(&body)
+    }
+
+    async fn find_image_by_name(&self, name: &str) -> Result<Option<ImageSummary>> {
+        Ok(self
+            .send_all_pages(
+                &crate::publish::describe_images_by_name(name)?,
+                crate::publish::parse_image_summaries,
+            )
+            .await?
+            .into_iter()
+            .find(|i| i.name == name))
     }
 
     async fn describe_image(&self, image_id: &str) -> Result<Option<ImageInfo>> {

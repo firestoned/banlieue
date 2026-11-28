@@ -4,12 +4,14 @@
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use banlieue_api::common::LocalObjectReference;
     use banlieue_aws::FakeEc2;
     use banlieue_aws::sts::SESSION_DURATION;
+    use k8s_openapi::ByteString;
 
     use super::super::*;
     use crate::reconciler::provider::{failure_reason, reasons};
@@ -125,5 +127,127 @@ mod tests {
         let mut bad = provider();
         bad.spec.connection.endpoint = ENDPOINT.replace("ca-central-1", "eu-west-1");
         assert!(factory.build(&bad).await.is_err());
+    }
+    // ----- access key and AssumeRole (EXPERIMENTAL: ADR pending) ---------------
+
+    fn with_key() -> Provider {
+        let mut p = provider();
+        p.spec.connection.credentials_ref = Some(LocalObjectReference {
+            name: "aws-keys".into(),
+        });
+        p
+    }
+
+    fn secret_data(pairs: &[(&str, &str)]) -> BTreeMap<String, ByteString> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), ByteString(v.as_bytes().to_vec())))
+            .collect()
+    }
+
+    /// A `credentialsRef` selects the access key mode: the connection check
+    /// allows it, and the token exchange (which has no use for one) refuses it.
+    #[test]
+    fn a_credentials_ref_selects_the_access_key_mode() {
+        let p = with_key();
+        checked_ec2_connection(&p.spec.connection).expect("key mode is allowed");
+        assert!(config(&p).is_err(), "the token exchange refuses a Secret");
+    }
+
+    #[test]
+    fn the_access_key_comes_from_the_secret_and_is_never_echoed() {
+        let data = secret_data(&[
+            (SECRET_ACCESS_KEY_ID, "AKIDEXAMPLE\n"),
+            (SECRET_SECRET_ACCESS_KEY, "shh-secret-EXAMPLE"),
+            (SECRET_EXTERNAL_ID, "ext-id-1"),
+        ]);
+        let (_, external_id) = access_key_from_secret(&data).expect("key");
+        assert_eq!(external_id.as_deref(), Some("ext-id-1"));
+
+        let no_secret = secret_data(&[(SECRET_ACCESS_KEY_ID, "AKIDEXAMPLE")]);
+        let err = access_key_from_secret(&no_secret).expect_err("missing");
+        assert!(err.to_string().contains(SECRET_SECRET_ACCESS_KEY));
+        assert!(!err.to_string().contains("AKIDEXAMPLE"));
+
+        let blank = secret_data(&[(SECRET_ACCESS_KEY_ID, " "), (SECRET_SECRET_ACCESS_KEY, "x")]);
+        assert!(access_key_from_secret(&blank).is_err());
+        let (_, none) = access_key_from_secret(&secret_data(&[
+            (SECRET_ACCESS_KEY_ID, "AKIDEXAMPLE"),
+            (SECRET_SECRET_ACCESS_KEY, "shh"),
+        ]))
+        .expect("key");
+        assert_eq!(none, None, "the external ID is optional");
+    }
+
+    #[test]
+    fn a_provider_maps_to_its_assume_role_exchange() {
+        let base: Arc<dyn banlieue_aws::CredentialSource> =
+            Arc::new(banlieue_aws::StaticSource::new(
+                banlieue_aws::sigv4::Credentials::new("AKIDEXAMPLE", "shh", None),
+            ));
+        let c = assume_role_config(&with_key(), base, Some("ext-id-1".into())).expect("config");
+        assert_eq!(c.region, REGION);
+        assert_eq!(c.role_arn, ROLE_ARN);
+        assert_eq!(c.role_session_name, format!("{HOME}.{PROVIDER}"));
+        assert_eq!(c.external_id.as_deref(), Some("ext-id-1"));
+        assert_eq!(c.session_duration, SESSION_DURATION);
+        assert_eq!(
+            c.sts_endpoint.as_deref(),
+            Some("https://sts.ca-central-1.amazonaws.com")
+        );
+    }
+
+    /// Key mode needs a Kubernetes client to read the Secret: a factory
+    /// without one says so instead of falling back to the token exchange.
+    #[tokio::test]
+    async fn key_mode_without_a_kube_client_is_refused() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE));
+        let Err(err) = factory.build(&with_key()).await else {
+            panic!("key mode with no kube client must be refused");
+        };
+        assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
+    }
+
+    // ----- the default access key Secret (dev flag; CRD support is future) ------
+
+    #[test]
+    fn a_secret_ref_is_namespace_slash_name() {
+        let r = SecretRef::parse("banlieue-system/aws-keys").expect("parsed");
+        assert_eq!(r.namespace, "banlieue-system");
+        assert_eq!(r.name, "aws-keys");
+        for bad in ["", "name", "/name", "ns/", "a/b/c", " / "] {
+            assert!(SecretRef::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_providers_credentials_ref_wins_over_the_default_in_its_namespace() {
+        let default = SecretRef::parse("other/default-keys").unwrap();
+        let r = key_secret_ref(&with_key(), Some(&default)).expect("a ref");
+        assert_eq!(r.name, "aws-keys");
+        assert_eq!(r.namespace, provider().namespace().unwrap());
+    }
+
+    #[test]
+    fn without_a_credentials_ref_the_default_selects_key_mode() {
+        let default = SecretRef::parse("other/default-keys").unwrap();
+        assert_eq!(key_secret_ref(&provider(), Some(&default)), Some(default));
+    }
+
+    #[test]
+    fn with_neither_there_is_no_key_mode() {
+        assert_eq!(key_secret_ref(&provider(), None), None);
+    }
+
+    #[tokio::test]
+    async fn the_default_secret_without_a_kube_client_is_refused() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE))
+            .with_default_key_secret(SecretRef::parse("ns/keys").unwrap());
+        let Err(err) = factory.build(&provider()).await else {
+            panic!("key mode with no kube client must be refused");
+        };
+        assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
     }
 }

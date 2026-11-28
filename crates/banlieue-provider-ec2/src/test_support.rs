@@ -166,7 +166,7 @@ pub async fn launch_owned(fake: &banlieue_aws::FakeEc2, uid: &str, namespace: &s
         PROVIDER,
     )
     .with_owner_namespace(namespace)
-    .resource_tags(Some("vm"), None, &BTreeMap::new())
+    .resource_tags(Some("vm"), &BTreeMap::new())
     .expect("valid tags");
     let request = RunInstancesRequest {
         image_id: IMAGE_ID.into(),

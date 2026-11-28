@@ -5,10 +5,11 @@
 #
 # Mirrors deploy/provider-azure/rbac/clusterrole.yaml with EC2Machine in place
 # of AzureVirtualMachine, and narrower: the EC2 provider serves only VMImage
-# Template sources (a hand-published AMI ID, written as a status row), so it
-# reads VMImages and patches their status but has no update on VMImages
-# themselves (no finalizer: nothing is published) and no image publish Jobs.
-# Publishing AMIs is roadmap 24 phase D; add its grants in that change.
+# Template sources (a hand-published AMI ID) and, when started with
+# --publish-image, Url sources it publishes as AMIs through a Job (roadmap 24).
+# It reads VMImages, patches their status, and holds the finalizer
+# banlieue.io/vmimage-ec2 on a Url source. The Job and pod grants are NOT here:
+# they live in a Role in the build namespace (see below).
 #
 # No Secrets anywhere, here or in the per-instance Role (ADR-0159 Decision 1):
 # the provider's only cloud credential is the projected ServiceAccount token
@@ -39,7 +40,8 @@ rules:
 
   # VMImage is cluster-scoped. Read every one, write only this provider's own
   # row of status.perProvider (server-side apply, merge-keyed, ADR-0015). No
-  # update or patch on the VMImage itself: the EC2 provider sets no finalizer.
+  # update or patch on the VMImage itself: the finalizer is added and removed
+  # through the `vmimages/finalizers` subresource grant below.
   - apiGroups: ["banlieue.io"]
     resources:
       - vmimages
@@ -48,6 +50,16 @@ rules:
     resources:
       - vmimages/status
     verbs: ["get", "update", "patch"]
+  # The finalizer banlieue.io/vmimage-ec2 on a Url source: held until the AMI
+  # and snapshot the image published are deleted.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmimages
+    verbs: ["patch"]
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmimages/finalizers
+    verbs: ["update"]
 
   # ---------------------------------------------------------------------------
   # infrastructure.banlieue.io group: EC2Machine lifecycle (ADR-0174)
@@ -71,6 +83,14 @@ rules:
     resources:
       - ec2machines/finalizers
     verbs: ["update"]
+
+  # ---------------------------------------------------------------------------
+  # Image publish and delete Jobs: NOT here
+  # ---------------------------------------------------------------------------
+  # `jobs` (create/get/list/watch/patch/delete) and `pods` (list) are granted by
+  # a Role in the build namespace (default `banlieue-imagebuild`) only. This
+  # ClusterRole is bound cluster-wide, so a `jobs` create here would be pod
+  # create in EVERY namespace. See deploy/provider-ec2/rbac/build-role.yaml.
 
   # ---------------------------------------------------------------------------
   # Core resources

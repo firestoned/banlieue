@@ -102,6 +102,7 @@ use crate::api::Ec2Api;
 use crate::console::READY_MARKER;
 use crate::error::{AwsFault, Error, Result, classify};
 use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest};
+use crate::publish::ImageSummary;
 use crate::tags::{TAG_OWNER_UID, TagResourceType};
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceTypeInfo, InstanceTypeOffering,
@@ -282,6 +283,8 @@ struct State {
     instances: BTreeMap<String, FakeInstance>,
     /// AMIs `DescribeImages` knows, by ID.
     images: BTreeMap<String, ImageInfo>,
+    /// AMI name -> (AMI ID, tags), for [`Ec2Api::find_image_by_name`].
+    image_names: BTreeMap<String, (String, BTreeMap<String, String>)>,
     tokens: BTreeMap<String, TokenUse>,
     next_instance: u64,
     next_host: u32,
@@ -707,6 +710,15 @@ impl FakeEc2 {
         self.lock().types.insert(info.instance_type.clone(), info);
     }
 
+    /// Registers an AMI under `name` with `tags`, as
+    /// [`Ec2Api::describe_image`] and [`Ec2Api::find_image_by_name`] read it.
+    pub fn add_named_image(&self, name: &str, tags: BTreeMap<String, String>, info: ImageInfo) {
+        let mut s = self.lock();
+        s.image_names
+            .insert(name.to_string(), (info.image_id.clone(), tags));
+        s.images.insert(info.image_id.clone(), info);
+    }
+
     /// Registers (or replaces) an AMI for [`Ec2Api::describe_image`].
     pub fn add_image(&self, info: ImageInfo) {
         self.lock().images.insert(info.image_id.clone(), info);
@@ -1053,6 +1065,27 @@ impl Ec2Api for FakeEc2 {
             .iter()
             .filter_map(|t| s.types.get(t).cloned())
             .collect())
+    }
+
+    async fn find_image_by_name(&self, name: &str) -> Result<Option<ImageSummary>> {
+        crate::publish::describe_images_by_name(name)?;
+        let s = self.call()?;
+        let Some((image_id, tags)) = s.image_names.get(name) else {
+            return Ok(None);
+        };
+        let state = s
+            .images
+            .get(image_id)
+            .map(|i| i.state.clone())
+            .unwrap_or_default();
+        Ok(Some(ImageSummary {
+            image_id: image_id.clone(),
+            name: name.to_string(),
+            state,
+            snapshot_id: None,
+            tags: tags.clone(),
+            description: String::new(),
+        }))
     }
 
     async fn describe_image(&self, image_id: &str) -> Result<Option<ImageInfo>> {

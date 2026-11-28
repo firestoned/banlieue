@@ -212,13 +212,13 @@ mod tests {
     fn resource_tags_carry_ownership_name_digest_and_extra() {
         let tags = ownership()
             .with_owner_namespace("tenant-a")
-            .resource_tags(Some("web-0"), Some(DIGEST), &extra(&[("CostCentre", "42")]))
+            .resource_tags(Some("web-0"), &extra(&[("CostCentre", "42")]))
             .unwrap();
         assert_eq!(tags.len(), BANLIEUE_TAG_COUNT + 1);
         assert_eq!(tags.get(TAG_NAME).map(String::as_str), Some("web-0"));
-        assert_eq!(
-            tags.get(TAG_SOURCE_SHA256).map(String::as_str),
-            Some(DIGEST)
+        assert!(
+            !tags.contains_key(TAG_SOURCE_SHA256),
+            "the digest travels in the description, not a tag (account policy)"
         );
         assert_eq!(tags.get("CostCentre").map(String::as_str), Some("42"));
         assert!(owned_by(&tags, UID));
@@ -231,27 +231,27 @@ mod tests {
             .collect();
         let tags = ownership()
             .with_owner_namespace("tenant-a")
-            .resource_tags(Some("web-0"), Some(DIGEST), &most)
+            .resource_tags(Some("web-0"), &most)
             .unwrap();
         assert_eq!(tags.len(), MAX_TAGS_PER_RESOURCE);
     }
 
     #[test]
     fn resource_tags_refuse_a_forged_ownership_tag() {
-        let result = ownership().resource_tags(None, None, &extra(&[(TAG_OWNER_UID, "x")]));
+        let result = ownership().resource_tags(None, &extra(&[(TAG_OWNER_UID, "x")]));
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
 
     #[test]
     fn resource_tags_refuse_an_invalid_name() {
-        let result = ownership().resource_tags(Some("web;0"), None, &BTreeMap::new());
+        let result = ownership().resource_tags(Some("web;0"), &BTreeMap::new());
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
 
     #[test]
     fn resource_tags_refuse_an_invalid_owner_value() {
         let bad = OwnershipTags::new(UID, "EC2Machine", "ns", "name,with,commas");
-        let result = bad.resource_tags(None, None, &BTreeMap::new());
+        let result = bad.resource_tags(None, &BTreeMap::new());
         assert!(matches!(result, Err(Error::Invalid(_))));
     }
 
@@ -312,6 +312,46 @@ mod tests {
                 "TagSpecification.1.ResourceType".to_string(),
                 "image".to_string()
             )]
+        );
+    }
+
+    // ----- the digest in a description ----------------------------------------------
+
+    #[test]
+    fn a_description_carries_the_digest_and_gives_it_back() {
+        let d = description_with_digest("banlieue image web", DIGEST);
+        assert!(d.starts_with("banlieue image web "), "{d}");
+        assert_eq!(digest_from_description(&d).as_deref(), Some(DIGEST));
+        assert!(d.chars().count() <= 255);
+        assert!(
+            d.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-'),
+            "only characters every EC2 description field accepts: {d}"
+        );
+    }
+
+    #[test]
+    fn a_description_without_a_digest_has_none() {
+        for d in [
+            "",
+            "banlieue image web",
+            "banlieue-source-sha256-nothex",
+            "banlieue-source-sha256-abc",
+        ] {
+            assert_eq!(digest_from_description(d), None, "{d:?}");
+        }
+    }
+
+    #[test]
+    fn the_digest_is_read_lowercase_and_exactly_64_characters() {
+        let upper = DIGEST.to_ascii_uppercase();
+        let d = format!("x banlieue-source-sha256-{upper}");
+        assert_eq!(digest_from_description(&d).as_deref(), Some(DIGEST));
+        let longer = format!("x banlieue-source-sha256-{DIGEST}ff");
+        assert_eq!(
+            digest_from_description(&longer),
+            None,
+            "65 characters is not a digest"
         );
     }
 }

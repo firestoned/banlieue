@@ -53,15 +53,15 @@ const STATE_TERMINATED: &str = "terminated";
 const STATE_STOPPING: &str = "stopping";
 const STATE_STOPPED: &str = "stopped";
 
-fn decode<T: DeserializeOwned>(what: &str, body: &str) -> Result<T> {
+pub(crate) fn decode<T: DeserializeOwned>(what: &str, body: &str) -> Result<T> {
     quick_xml::de::from_str(body).map_err(|e| Error::Decode(format!("{what}: {e}")))
 }
 
 /// EC2's list wrapper: `<listName><item>...</item>...</listName>`.
 #[derive(Deserialize)]
-struct Items<T> {
+pub(crate) struct Items<T> {
     #[serde(rename = "item", default = "Vec::new")]
-    item: Vec<T>,
+    pub(crate) item: Vec<T>,
 }
 
 impl<T> Default for Items<T> {
@@ -847,7 +847,7 @@ fn decode_base64(what: &str, encoded: &str) -> Result<Vec<u8>> {
         .map_err(|e| Error::Decode(format!("{what} is not base64: {e}")))
 }
 
-fn non_empty(value: Option<String>) -> Option<String> {
+pub(crate) fn non_empty(value: Option<String>) -> Option<String> {
     value
         .map(|v| v.trim().to_string())
         .filter(|v| !v.is_empty())

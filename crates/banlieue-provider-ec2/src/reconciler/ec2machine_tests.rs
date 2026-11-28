@@ -500,6 +500,12 @@ mod tests {
         ) -> banlieue_aws::Result<Option<banlieue_aws::types::ImageInfo>> {
             self.inner.describe_image(i).await
         }
+        async fn find_image_by_name(
+            &self,
+            n: &str,
+        ) -> banlieue_aws::Result<Option<banlieue_aws::publish::ImageSummary>> {
+            self.inner.find_image_by_name(n).await
+        }
     }
 
     #[tokio::test]

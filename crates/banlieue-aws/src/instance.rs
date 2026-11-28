@@ -108,14 +108,14 @@ pub struct Ec2Request {
 }
 
 impl Ec2Request {
-    fn new(action: &'static str) -> Self {
+    pub(crate) fn new(action: &'static str) -> Self {
         Self {
             action,
             params: Vec::new(),
         }
     }
 
-    fn with(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+    pub(crate) fn with(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
         push(&mut self.params, key, value);
         self
     }
@@ -623,7 +623,7 @@ fn validate_client_token(token: &str) -> Result<()> {
     Ok(())
 }
 
-fn require(field: &str, value: &str) -> Result<()> {
+pub(crate) fn require(field: &str, value: &str) -> Result<()> {
     if value.is_empty() {
         return Err(Error::Invalid(format!("{field} is required")));
     }
@@ -634,7 +634,11 @@ fn invalid(message: &str) -> Error {
     Error::Invalid(message.to_string())
 }
 
-fn push(params: &mut Vec<(String, String)>, key: impl Into<String>, value: impl Into<String>) {
+pub(crate) fn push(
+    params: &mut Vec<(String, String)>,
+    key: impl Into<String>,
+    value: impl Into<String>,
+) {
     params.push((key.into(), value.into()));
 }
 
