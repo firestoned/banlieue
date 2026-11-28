@@ -241,6 +241,22 @@ down, new ARM tokens stop once the cached one expires (about an hour); running
 VMs are unaffected and reconciliation pauses. The default (section 2) has no
 such dependency.
 
+## Running locally as yourself (development only)
+
+Before the managed identity can be used (no federated credential published, or
+no role assignment yet), the provider can run on a workstation with your own
+ARM token. This is a **development** path: it bypasses workload identity
+federation and acts with *your* rights, not the provider's least-privilege
+role, so a missing RBAC action will not show up. The operator never renders it.
+
+```sh
+az account get-access-token --resource https://management.azure.com \
+  --query accessToken -o tsv > "$TOKEN_FILE"     # about an hour; repeat to refresh
+BANLIEUE_DEV_ARM_TOKEN_FILE="$TOKEN_FILE" banlieue-provider-azure ...
+```
+
+The file is read again on every call, so refreshing it needs no restart.
+
 ## 3. An identity, and a federated credential that trusts the provider
 
 The provider acts as a **user-assigned managed identity** (or an app

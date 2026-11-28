@@ -223,7 +223,7 @@ impl OpenBaoAssertion {
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
+            .map_err(Error::transport)?;
         Ok(Self {
             http,
             base: config.addr.trim_end_matches('/').to_string(),
@@ -249,10 +249,7 @@ impl OpenBaoAssertion {
         step: &str,
         code: &str,
     ) -> Result<Vec<u8>> {
-        let response = builder
-            .send()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
+        let response = builder.send().await.map_err(Error::transport)?;
         let status = response.status();
         let body = crate::client::read_capped(response, MAX_RESPONSE_BYTES).await?;
         if !status.is_success() {

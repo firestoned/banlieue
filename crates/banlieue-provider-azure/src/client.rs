@@ -22,6 +22,7 @@ use banlieue_azure::encryption::check_disk_encryption_set_id;
 use banlieue_azure::tags::validate_extra_tags;
 use banlieue_azure::{
     ArmApi, ArmClient, ArmConfig, AssertionSource, FederatedConfig, FederatedToken,
+    FileAccessToken, TokenProvider,
 };
 
 use crate::cloud::resolve_cloud;
@@ -139,6 +140,9 @@ pub struct HttpClientFactory {
     token_file: PathBuf,
     /// Where the assertion comes from instead of `token_file` (ADR-0176).
     assertions: Option<Arc<dyn AssertionSource>>,
+    /// Development only: a developer's own ARM token, read from this file
+    /// instead of exchanging a federated assertion.
+    dev_token_file: Option<PathBuf>,
     clients: Mutex<BTreeMap<ClientKey, Arc<dyn ArmApi>>>,
 }
 
@@ -149,6 +153,7 @@ impl HttpClientFactory {
         Self {
             token_file,
             assertions: None,
+            dev_token_file: None,
             clients: Mutex::new(BTreeMap::new()),
         }
     }
@@ -159,6 +164,16 @@ impl HttpClientFactory {
     #[must_use]
     pub fn with_assertion_source(mut self, source: Arc<dyn AssertionSource>) -> Self {
         self.assertions = Some(source);
+        self
+    }
+
+    /// **Development only.** Uses the ARM token in `path` (a developer's own,
+    /// from `az account get-access-token`) instead of any federation, so the
+    /// provider can run on a workstation before its managed identity is usable.
+    /// It acts with the developer's rights, not the provider's role.
+    #[must_use]
+    pub fn with_dev_token_file(mut self, path: PathBuf) -> Self {
+        self.dev_token_file = Some(path);
         self
     }
 }
@@ -182,10 +197,13 @@ impl ArmClientFactory for HttpClientFactory {
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
-        let token = Arc::new(match &self.assertions {
-            Some(source) => FederatedToken::with_source(federated, source.clone())?,
-            None => FederatedToken::new(federated)?,
-        });
+        let token: Arc<dyn TokenProvider> = match (&self.dev_token_file, &self.assertions) {
+            (Some(path), _) => Arc::new(FileAccessToken::new(path.clone())),
+            (None, Some(source)) => {
+                Arc::new(FederatedToken::with_source(federated, source.clone())?)
+            }
+            (None, None) => Arc::new(FederatedToken::new(federated)?),
+        };
         let client: Arc<dyn ArmApi> = Arc::new(ArmClient::new(arm, token)?);
         clients.insert(key, client.clone());
         Ok(client)

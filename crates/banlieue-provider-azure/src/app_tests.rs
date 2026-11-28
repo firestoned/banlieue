@@ -108,6 +108,31 @@ mod tests {
     }
 
     #[test]
+    fn the_developer_token_file_is_off_by_default() {
+        let cli = parse(&[]);
+        assert!(cli.dev_arm_token_file.is_none());
+    }
+
+    #[test]
+    fn the_developer_token_file_builds_a_factory_without_openbao_settings() {
+        install_default_crypto_provider();
+        let cli = parse(&["--dev-arm-token-file", "/tmp/arm-token"]);
+        assert!(client_factory(&cli, |_| None).is_ok());
+    }
+
+    #[test]
+    fn the_developer_token_file_wins_over_the_openbao_source() {
+        install_default_crypto_provider();
+        let cli = parse(&[
+            "--assertion-source",
+            "openbao",
+            "--dev-arm-token-file",
+            "/tmp/arm-token",
+        ]);
+        assert!(client_factory(&cli, |_| None).is_ok());
+    }
+
+    #[test]
     fn the_openbao_source_refuses_a_cleartext_address() {
         install_default_crypto_provider();
         let cli = parse(&["--assertion-source", "openbao"]);

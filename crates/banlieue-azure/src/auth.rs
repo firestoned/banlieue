@@ -157,7 +157,7 @@ impl FederatedToken {
             .timeout(REQUEST_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(Error::transport)?;
         Ok(Self {
             http,
             endpoint,
@@ -183,7 +183,7 @@ impl FederatedToken {
             ))
             .send()
             .await
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(Error::transport)?;
         let success = response.status().is_success();
         let body = crate::client::read_capped(response, MAX_TOKEN_RESPONSE_BYTES).await?;
         if !success {

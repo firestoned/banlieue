@@ -235,7 +235,7 @@ impl SasPageWriter {
             // A redirect would carry the SAS to another host.
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(Error::transport)?;
         Ok(Self {
             http,
             url: format!("{}&{COMP_PAGE}", sas.expose()),
@@ -259,7 +259,7 @@ impl PageWriter for SasPageWriter {
             .send()
             .await
             // Never the URL: it holds the SAS.
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
+            .map_err(Error::transport)?;
         let status = response.status().as_u16();
         if status == HTTP_CREATED {
             return Ok(());

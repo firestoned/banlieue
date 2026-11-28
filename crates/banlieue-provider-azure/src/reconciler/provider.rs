@@ -281,7 +281,19 @@ pub fn compute_status(
         }
     }
 
-    let mut conditions = Vec::new();
+    // Start from the last published conditions of the two types set below, so
+    // an unchanged result keeps its `lastTransitionTime`: a status that
+    // differs on every reconcile wakes the controller's own watch and loops.
+    let mut conditions: Vec<_> = provider
+        .status
+        .as_ref()
+        .map(|status| status.conditions.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| {
+            c.type_ == condition_types::PROVIDER_REACHABLE || c.type_ == condition_types::READY
+        })
+        .collect();
     set_condition(
         &mut conditions,
         condition_types::PROVIDER_REACHABLE,

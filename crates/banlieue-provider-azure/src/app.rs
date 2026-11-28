@@ -180,6 +180,16 @@ pub struct Cli {
     )]
     pub assertion_source: AssertionSourceKind,
 
+    /// **Development only.** A file holding the developer's own ARM access
+    /// token (`az account get-access-token --resource
+    /// https://management.azure.com --query accessToken -o tsv`), used instead
+    /// of workload identity federation, so the provider can run on a
+    /// workstation before its managed identity is usable. It acts with the
+    /// developer's rights, not the provider's role, and the file is read again
+    /// on every call. The operator never sets it.
+    #[arg(long, env = "BANLIEUE_DEV_ARM_TOKEN_FILE")]
+    pub dev_arm_token_file: Option<std::path::PathBuf>,
+
     /// Optional subcommand. When absent, `run` starts the controllers; when
     /// `image-publish`, it runs one publish or delete and exits.
     #[command(subcommand)]
@@ -207,7 +217,15 @@ pub fn client_factory(
     cli: &Cli,
     lookup: impl Fn(&str) -> Option<String>,
 ) -> Result<HttpClientFactory> {
-    let factory = HttpClientFactory::new(cli.federated_token_file.clone());
+    let mut factory = HttpClientFactory::new(cli.federated_token_file.clone());
+    if let Some(path) = &cli.dev_arm_token_file {
+        factory = factory.with_dev_token_file(path.clone());
+        tracing::warn!(
+            file = %path.display(),
+            "DEVELOPMENT ONLY: calling ARM with a developer token file, not workload identity federation"
+        );
+        return Ok(factory);
+    }
     if cli.assertion_source == AssertionSourceKind::File {
         return Ok(factory);
     }

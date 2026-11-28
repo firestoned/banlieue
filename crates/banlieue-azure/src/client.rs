@@ -171,11 +171,7 @@ struct Page {
 /// [`Error::Decode`] past the cap; [`Error::Transport`] on a read failure.
 pub(crate) async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>> {
     let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|e| Error::Transport(e.to_string()))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(Error::transport)? {
         if body.len() + chunk.len() > cap {
             return Err(Error::Decode(format!("response larger than {cap} bytes")));
         }
@@ -221,7 +217,7 @@ impl ArmClient {
             // Never follow a redirect: the bearer token would go with it.
             .redirect(reqwest::redirect::Policy::none())
             .build()
-            .map_err(|e| Error::Transport(e.to_string()))?;
+            .map_err(Error::transport)?;
         Ok(Self {
             http,
             endpoint,
@@ -279,10 +275,7 @@ impl ArmClient {
                 .header(reqwest::header::CONTENT_LENGTH, "0")
                 .body(Vec::new());
         }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
+        let response = request.send().await.map_err(Error::transport)?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
         let body = read_capped(response, self.max_response_bytes).await?;
