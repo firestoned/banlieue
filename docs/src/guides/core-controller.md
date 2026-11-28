@@ -217,6 +217,7 @@ CEL, with **no webhook to run or certificates to rotate** (Kubernetes 1.30+):
 | `banlieue-virtualmachineclaim-subject-authorization` | A claim's `spec.subject.id` must equal the authenticated username unless the requester is a declared broker (ADR-0047). Edit its `issuers` list before applying. |
 | `banlieue-vmimage-first-boot-sealing` | `VMImage.spec.firstBootSealing` names only plain, sealable Kairos partitions and is not combined with `trustedBoot` (ADR-0088). |
 | `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields (ADR-0127). Required when VMs are moved. |
+| `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys (ADR-0167). Required with an `ec2` Provider. |
 | `banlieue-capi-machine-bootstrap-data-authorization` | Who may point a Cluster API `Machine` at a bootstrap Secret (ADR-0129). Matches nothing without Cluster API. |
 
 `deploy/admission/virtualmachine-created-by.yaml` is a

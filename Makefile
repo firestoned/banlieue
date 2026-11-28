@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test ec2-governance-policy-test provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -324,6 +324,13 @@ check-infra-identifiers: ## Fail if a tracked file names real infrastructure (ge
 
 check-infra-identifiers-test: ## Test scripts/check-infra-identifiers.sh against throwaway repositories
 	@scripts/check-infra-identifiers-test.sh
+
+ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
+	@scripts/render-ec2-iam.sh --check
+
+ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_ID, REGION, ... from the environment) into EC2_IAM_OUT outside the repo; EC2_IAM_FILES picks files
+	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
+	@scripts/render-ec2-iam.sh "$(EC2_IAM_OUT)" $(EC2_IAM_FILES)
 
 build-el8: ## Build the banlieue binary against glibc 2.28 for RHEL 8 hosts, in an el8 container -> target/el8/banlieue (the release job runs this; EL8_IMAGE / EL8_PROXY / EL8_CA_FILE / EL8_JOBS; container runtime needs >= 12 GiB)
 	@scripts/build-el8.sh
@@ -777,6 +784,9 @@ azure-governance-policy-test: ## Evaluate the azure Provider governance admissio
 
 ec2-governance-policy-test: ## Evaluate the ec2 Provider extra-tags admission policy (ADR-0174) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-ec2-governance-policy.py
+
+ec2-attestation-keys-policy-test: ## Evaluate the EC2Machine EK-public-key admission policy (ADR-0167) offline as CEL (needs: pip install cel-python pyyaml)
+	python3 scripts/test-ec2machine-attestation-keys-policy.py
 
 provider-connection-policy-test: ## Evaluate the Provider connection admission policy's ec2 and azure token-destination rules offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-connection-policy.py

@@ -160,6 +160,9 @@ jobs:
       - name: Check tracked files
         run: make check-infra-identifiers
 
+      - name: EC2 IAM templates carry only known placeholders
+        run: make ec2-iam-check
+
   # ─────────────────────────────────────────────────────────────────────────────
   # PR only: formatting + clippy.
   # ─────────────────────────────────────────────────────────────────────────────
