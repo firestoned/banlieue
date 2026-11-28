@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-11-28 16:45] - Tests: exclusive temp files instead of `std::env::temp_dir()` (Semgrep)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-azure/src/{dev_token,assertion,auth}_tests.rs`: `token_file` writes through
+  `tempfile::Builder::tempfile()` (exclusive create, random name), the helper `banlieue-aws` already uses. The
+  missing-file case in `auth_tests.rs` names a path inside a fresh `tempdir()`.
+- `crates/banlieue-provider-azure/src/publish_tests.rs`, `crates/banlieue-imagebuilder/src/file_digest_tests.rs`: a
+  `tempfile::tempdir()` replaces a predictable `temp_dir()/banlieue-*-<pid>` path, and is removed on drop.
+- `crates/banlieue-azure/Cargo.toml`, `crates/banlieue-imagebuilder/Cargo.toml`: `tempfile` dev-dependency
+  (workspace pin, already used by `banlieue-aws` and `banlieue-provider-azure`).
+
+### Why
+Semgrep OSS `rust.lang.security.temp-dir.temp-dir` flagged seven test helpers (two new in #276). A predictable name
+in a shared directory can be pre-created or symlinked by another local user; test-only, but the fix is one helper.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Tests only
+
 ## [2026-11-28 16:30] - Threat model pass for ADR-0174 (EC2); only the EC2 provider may write EK public keys
 
 **Author:** Erick Bourgeois

@@ -7,6 +7,7 @@
 mod tests {
     use std::collections::HashMap;
     use std::path::PathBuf;
+
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use super::super::*;
@@ -18,13 +19,16 @@ mod tests {
     const SA_TOKEN_A: &str = "eyJ.sa-token-a.sig";
     const SA_TOKEN_B: &str = "eyJ.sa-token-b.sig";
 
-    static NEXT_FILE: AtomicU32 = AtomicU32::new(0);
-
+    /// A fresh token file. `tempfile` creates it exclusively under a random
+    /// name, so no other process can pre-create or guess the path; `keep`
+    /// stops the delete-on-drop so the source can read it for the whole test.
     fn token_file(contents: &str) -> PathBuf {
-        let n = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("banlieue-azure-sa-{}-{n}", std::process::id()));
-        std::fs::write(&path, contents).unwrap();
+        let mut file = tempfile::Builder::new()
+            .prefix("banlieue-azure-sa-")
+            .tempfile()
+            .unwrap();
+        std::io::Write::write_all(&mut file, contents.as_bytes()).unwrap();
+        let (_, path) = file.keep().unwrap();
         path
     }
 
@@ -125,7 +129,8 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_or_empty_token_file_is_an_error_that_names_the_file_only() {
         install_provider();
-        let missing = std::env::temp_dir().join("banlieue-azure-no-such-sa-token");
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("no-such-sa-token");
         let src = source("https://login.microsoftonline.com", missing.clone());
         let err = src.token().await.unwrap_err();
         assert!(matches!(err, Error::TokenExchange { .. }), "{err}");

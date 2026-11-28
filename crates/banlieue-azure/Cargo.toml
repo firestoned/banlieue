@@ -32,6 +32,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync", "io-util", "time"] }
 
 [dev-dependencies]
+# Exclusive, randomly named test files (Semgrep rust.lang.security.temp-dir).
+tempfile.workspace = true
 # reqwest's `rustls-no-provider` panics at client build without a process
 # default provider; the binary installs it (aws-lc-rs, X25519MLKEM768 first,
 # ADR-0170), tests do it themselves.
