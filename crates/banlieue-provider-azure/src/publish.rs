@@ -50,9 +50,9 @@ use banlieue_azure::gallery::{
 use banlieue_azure::tags::{TAG_OWNER_UID, validate_extra_tags};
 use banlieue_azure::upload::{HttpPageWriterFactory, UploadOptions, upload_pages};
 use banlieue_azure::{
-    ArmClient, ArmConfig, DiskAccess, FederatedConfig, FederatedToken, OperationHandle,
-    OperationStatus, OwnershipTags, PageWriterFactory, PublishApi, SasUrl, TAG_SOURCE_SHA256,
-    gallery_version_name,
+    ArmClient, ArmConfig, DiskAccess, FederatedConfig, FederatedToken, FileAccessToken,
+    OperationHandle, OperationStatus, OwnershipTags, PageWriterFactory, PublishApi, SasUrl,
+    TAG_SOURCE_SHA256, TokenProvider, gallery_version_name,
 };
 use banlieue_diskformat::vhd::{FixedVhdLayout, fixed_footer, vhd_timestamp};
 use banlieue_provider_sdk::artifact::{digest_hex, hex_encode};
@@ -174,6 +174,12 @@ pub struct PublishArgs {
         default_value = DEFAULT_FEDERATED_TOKEN_FILE,
     )]
     pub federated_token_file: PathBuf,
+    /// **Development only.** A file holding the developer's own ARM token,
+    /// used instead of the federated exchange so a publish can be run by hand
+    /// before the publisher identity is usable. It acts with the developer's
+    /// rights, not the publisher role's. The operator never sets it.
+    #[arg(long, env = "BANLIEUE_DEV_ARM_TOKEN_FILE")]
+    pub dev_arm_token_file: Option<PathBuf>,
     /// Where the one-line JSON result goes.
     #[arg(long, default_value = DEFAULT_TERMINATION_LOG)]
     pub termination_log: PathBuf,
@@ -1102,6 +1108,22 @@ pub fn write_termination_log(path: &Path, line: &str) {
     }
 }
 
+/// The ARM token source: the developer's own token file when given
+/// (development only), else the federated exchange.
+fn token_provider(
+    args: &PublishArgs,
+    federated: FederatedConfig,
+) -> Result<Arc<dyn TokenProvider>, PublishError> {
+    if let Some(path) = &args.dev_arm_token_file {
+        warn!(
+            file = %path.display(),
+            "DEVELOPMENT ONLY: calling ARM with a developer token file, not workload identity federation"
+        );
+        return Ok(Arc::new(FileAccessToken::new(path.clone())));
+    }
+    Ok(Arc::new(FederatedToken::new(federated)?))
+}
+
 fn build_client(args: &PublishArgs) -> Result<(ArmClient, HttpPageWriterFactory), PublishError> {
     let cloud = resolve_cloud(&args.endpoint, args.authority_host.as_deref())
         .map_err(|e| PublishError::InvalidArgument(e.to_string()))?;
@@ -1114,7 +1136,7 @@ fn build_client(args: &PublishArgs) -> Result<(ArmClient, HttpPageWriterFactory)
     };
     let mut arm = ArmConfig::new(&args.subscription_id);
     arm.endpoint = cloud.arm_endpoint.to_string();
-    let token = Arc::new(FederatedToken::new(federated)?);
+    let token = token_provider(args, federated)?;
     let client = ArmClient::new(arm, token)?;
     Ok((
         client,

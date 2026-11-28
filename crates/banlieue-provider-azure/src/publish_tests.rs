@@ -742,6 +742,43 @@ mod tests {
         Wrapper::try_parse_from(argv).expect("flags parse").args
     }
 
+    /// Development only: with a developer token file the publisher uses that
+    /// token and never reads the federated one.
+    #[tokio::test]
+    async fn a_developer_token_file_is_the_token_source() {
+        let path =
+            std::env::temp_dir().join(format!("banlieue-publish-dev-{}", std::process::id()));
+        std::fs::write(&path, "eyJ.dev-arm.sig\n").unwrap();
+        let a = args(&[
+            "--mode",
+            "delete",
+            "--version",
+            "1.0.0",
+            "--federated-token-file",
+            "/nonexistent/federated",
+            "--dev-arm-token-file",
+            path.to_str().unwrap(),
+        ]);
+        let federated = FederatedConfig {
+            authority: "https://login.microsoftonline.com".into(),
+            tenant_id: "t".into(),
+            client_id: "c".into(),
+            token_file: a.federated_token_file.clone(),
+            scope: "https://management.azure.com/.default".into(),
+        };
+        let source = token_provider(&a, federated).expect("source");
+        assert_eq!(source.token().await.unwrap().secret(), "eyJ.dev-arm.sig");
+    }
+
+    #[test]
+    fn the_developer_token_file_is_off_by_default() {
+        assert!(
+            args(&["--mode", "delete", "--version", "1.0.0"])
+                .dev_arm_token_file
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn execute_publishes_from_flags() {
         let src = source();

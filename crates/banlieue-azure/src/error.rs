@@ -248,6 +248,22 @@ pub fn operation_failure(code: &str, message: &str) -> Error {
 }
 
 impl Error {
+    /// A [`Error::Transport`] carrying the whole cause chain, with the URL
+    /// removed (it can hold a SAS). reqwest's own text is just "error sending
+    /// request"; the reason (refused, DNS, proxy, TLS) is in its sources.
+    #[must_use]
+    pub fn transport(error: reqwest::Error) -> Self {
+        let error = error.without_url();
+        let mut message = error.to_string();
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            message.push_str(": ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        Self::Transport(message)
+    }
+
     /// Whether the same call may succeed if repeated later, unchanged.
     #[must_use]
     pub fn is_retryable(&self) -> bool {

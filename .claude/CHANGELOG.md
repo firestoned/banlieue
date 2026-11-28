@@ -1,5 +1,34 @@
 # Changelog
 
+## [2026-11-27 20:30] - Azure provider: development-only ARM token file
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-azure/src/dev_token.rs` (+ tests): `FileAccessToken`, a `TokenProvider` that reads a developer's own
+  ARM access token from a file on every call and never logs it.
+- `crates/banlieue-provider-azure/src/{app,client}.rs` (+ tests): `--dev-arm-token-file` /
+  `BANLIEUE_DEV_ARM_TOKEN_FILE` and `HttpClientFactory::with_dev_token_file`. When set it wins over every federation
+  setting and logs a warning at startup.
+
+- `crates/banlieue-azure/src/{error,auth,assertion,upload,client}.rs`: `Error::transport` keeps reqwest's whole cause chain
+  (refused, DNS, proxy, TLS) with the URL stripped; the log used to say only "error sending request".
+
+- `crates/banlieue-provider-azure/src/reconciler/provider.rs` (+ test): `compute_status` starts from the last published
+  `ProviderReachable` and `Ready` conditions, so an unchanged probe keeps its `lastTransitionTime`. Before, every
+  reconcile restamped it, the status write woke the controller's own watch, and the Provider reconciled every ~3 s,
+  reading SKUs and quota from ARM each time. (The unreachable and throttled paths still restamp: left as is, they
+  already requeue on a timer.)
+
+### Why
+To run the provider on a workstation as the signed-in developer while the managed identity has no role assignment yet.
+It acts with the developer's rights, not the provider's role, so a missing RBAC action will not show.
+
+### Impact
+- [ ] Requires cluster rollout (workstation only: the operator never renders the flag or the variable)
+- [x] Config change only
+- Threat model: no boundary change (a local developer flag, not reachable from a `Provider`); stamp not advanced here.
+
 ## [2026-11-27 13:00] - banlieue-aws live test tags instances banlieue-purpose=banlieue-aws-provider
 
 **Author:** Erick Bourgeois

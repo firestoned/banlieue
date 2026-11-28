@@ -166,6 +166,19 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b));
     }
 
+    /// Development only: a factory given a developer token file builds, and
+    /// reuses, its clients without reading the ServiceAccount token file.
+    #[tokio::test]
+    async fn a_factory_with_a_developer_token_builds_and_reuses_clients() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new("/nonexistent/token".into())
+            .with_dev_token_file("/nonexistent/arm-token".into());
+        let conn = test_support::connection(Some(test_support::azure()));
+        let a = factory.build(&conn).await.expect("client");
+        let b = factory.build(&conn).await.expect("client");
+        assert!(Arc::ptr_eq(&a, &b));
+    }
+
     /// A plain-HTTP endpoint would send the bearer token in clear.
     #[tokio::test]
     async fn the_http_factory_refuses_a_cleartext_endpoint() {

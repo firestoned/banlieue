@@ -36,6 +36,7 @@ pub mod api;
 pub mod assertion;
 pub mod auth;
 pub mod client;
+pub mod dev_token;
 pub mod encryption;
 pub mod error;
 pub mod fake;
@@ -56,6 +57,7 @@ pub use api::{ArmApi, DiskAccess, PowerAction, PublishApi};
 pub use assertion::{AssertionSource, FileAssertion, OpenBaoAssertion, OpenBaoConfig};
 pub use auth::{FederatedConfig, FederatedToken, TokenProvider};
 pub use client::{ArmClient, ArmConfig};
+pub use dev_token::FileAccessToken;
 pub use error::{Error, Result};
 pub use gallery::{
     GalleryImageDefinition, GalleryImageVersion, ManagedDisk, Snapshot, gallery_version_name,

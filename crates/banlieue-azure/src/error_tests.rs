@@ -179,4 +179,31 @@ mod tests {
         assert!(!e.is_zone_specific());
         assert!(!e.is_retryable());
     }
+
+    /// reqwest's own text is only "error sending request"; the reason (refused,
+    /// DNS, proxy, TLS) is in the source chain and must reach the log.
+    #[tokio::test]
+    async fn a_transport_failure_names_its_cause_and_not_the_url() {
+        let port = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let url = format!("http://127.0.0.1:{port}/secret-path?sig=sas-secret");
+        let reqwest_error = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(&url)
+            .send()
+            .await
+            .expect_err("nothing listens on the port");
+        let message = Error::transport(reqwest_error).to_string();
+        assert!(message.starts_with("transport: "), "{message}");
+        assert!(
+            message.matches(": ").count() >= 2,
+            "no cause in the message: {message}"
+        );
+        assert!(!message.contains("sas-secret"), "{message}");
+        assert!(!message.contains("secret-path"), "{message}");
+    }
 }

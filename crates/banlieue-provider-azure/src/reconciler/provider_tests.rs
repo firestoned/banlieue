@@ -192,6 +192,28 @@ mod tests {
         }
     }
 
+    /// A status write that differs from the last one wakes the controller's own
+    /// watch, so an unchanged probe must not restamp `lastTransitionTime`:
+    /// otherwise every reconcile writes, and every write reconciles again, each
+    /// time reading SKUs and quota from ARM.
+    #[tokio::test]
+    async fn an_unchanged_probe_keeps_the_conditions_transition_times() {
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+
+        let fake = fixtures();
+        let mut provider = test_support::provider(caps(vec![size("small", USABLE_SIZE)]));
+        let mut prior = probe(&fake, &provider, 1).await.expect("probe");
+        let long_ago = Time(k8s_openapi::jiff::Timestamp::from_second(0).expect("epoch"));
+        for condition in &mut prior.conditions {
+            condition.last_transition_time = long_ago.clone();
+        }
+        provider.status = Some(prior.clone());
+
+        let next = probe(&fake, &provider, 1).await.expect("probe");
+
+        assert_eq!(next.conditions, prior.conditions);
+    }
+
     /// ADR-0161 Decision 3: zero headroom is unschedulable, not unready.
     #[tokio::test]
     async fn zero_headroom_is_not_an_error_state() {
