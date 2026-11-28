@@ -1,5 +1,42 @@
 # Changelog
 
+## [2026-11-28 16:30] - Threat model pass for ADR-0174 (EC2); only the EC2 provider may write EK public keys
+
+**Author:** Erick Bourgeois
+
+### Added
+- `deploy/admission/ec2machine-attestation-keys.yaml`: a ValidatingAdmissionPolicy on `ec2machines/status` (UPDATE,
+  `failurePolicy: Fail`, binding `Deny`) that lets only an EC2 provider identity (`banlieue-provider-ec2` or
+  `banlieue-provider-ec2-*`) set, change or clear `status.tpmEndorsementPublicKeys`; every other status write must
+  leave them as they were.
+- `scripts/test-ec2machine-attestation-keys-policy.py` and `make ec2-attestation-keys-policy-test`: the policy's CEL
+  evaluated offline over 18 cases (18/18 with the policy; with `--no-policy` all 8 rejections fail).
+- `crates/banlieue-operator/tests/admission_policies.rs`: the policy binds and fails closed; it matches only the status
+  subresource on UPDATE, and `EC2Machine` serves that subresource; its exemption is exactly the EC2 provider identity
+  pattern, which every operator-generated name (including a hash-truncated one) and the static name satisfy.
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass against ADR-0174 (the parts in the tree), with ADR-0167 Decisions 1, 2
+  and 5 and ADR-0175 Decision 5's host side; stamp advanced to 2026-11-28. New: §1 paragraph, §2 row, A-34, three §4
+  actors, the §5 EC2 block, a TB-4 EC2 section, two TB-1 rows, one TB-2 row, one TB-15 row, §7.38, seven §8 rows, one
+  §9 bullet. Changed: A-2, A-6a, A-16, the §5 TB-4 row, four shared TB-4 rows, two §8 rows.
+- `docs/adr/0167-*.md`: notes corrected (Decisions 1, 2 and 5's refusals are in the tree, not "Not implemented"),
+  Amended bullet and a Decision 1 paragraph for the write rule.
+- `docs/architecture/calm/architecture.json`: the EC2 EK and launch-hardening controls marked implemented, citing the
+  new policy and the split IAM; the hardening control no longer claims the policy pins instance types.
+- `deploy/admission/README.md`, `docs/src/guides/core-controller.md`: the new policy listed.
+
+### Why
+The pass found that any writer of `EC2Machine` status (the controller, the operator, Cluster API's manager through
+the aggregate role) could set the EK public keys a verifier trusts as the machine's anchor. NitroTPM has no EK
+certificate, so unlike Cloud Hypervisor no CA bounds them. The residual (another EC2 provider's identity) is a §8 risk.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (apply the new admission policy on clusters with an `ec2` Provider)
+- [ ] Documentation only
+
 ## [2026-11-28 10:00] - EC2 IAM split into setup and per-resource runtime policies
 
 **Author:** Erick Bourgeois
@@ -35,8 +72,7 @@ document a cloud team provisions, and runtime must grant only what the code call
 - [x] Config change only
 - [ ] Documentation only
 
-Threat model: no pass. `docs/src/security/threat-model.md` does not yet cover ADR-0174 (its stamp stops at ADR-0173
-plus 0176, 0177); this change narrows grants and adds no boundary, and the ADR-0174 pass remains open.
+Threat model: covered by the ADR-0174 pass of the same day (entry above).
 
 ## [2026-11-27 20:30] - Azure provider: development-only ARM token file
 

@@ -3,10 +3,12 @@
 //! Structural checks on the ADR-0133 admission policies, and on the azure
 //! and ec2 rules (ADR-0159, ADR-0162, ADR-0167, ADR-0174) in
 //! `provider-connection.yaml`, `provider-ec2-governance.yaml`,
-//! `provider-attestation-ektrustbundle.yaml` and
+//! `provider-attestation-ektrustbundle.yaml`,
+//! `ec2machine-attestation-keys.yaml` and
 //! `vmimage-cloud-install-mode.yaml`, offline. What the ec2 rules decide is
 //! evaluated as CEL by `make provider-connection-policy-test` and
-//! `make ec2-governance-policy-test`.
+//! `make ec2-governance-policy-test` and
+//! `make ec2-attestation-keys-policy-test`.
 //!
 //! What a policy *decides* can only be checked against a real API server (CEL
 //! is evaluated there; no CEL evaluator is linked into this workspace); that
@@ -34,6 +36,10 @@ const PROVIDER_EC2_GOVERNANCE: &str =
     include_str!("../../../deploy/admission/provider-ec2-governance.yaml");
 const PROVIDER_EK_TRUST_BUNDLE: &str =
     include_str!("../../../deploy/admission/provider-attestation-ektrustbundle.yaml");
+const EC2_ATTESTATION_KEYS: &str =
+    include_str!("../../../deploy/admission/ec2machine-attestation-keys.yaml");
+const EC2MACHINE_CRD: &str =
+    include_str!("../../../deploy/crds/infrastructure.banlieue.io_ec2machines.yaml");
 /// The provider binary's cloud table, which the admission allowlist must
 /// match string for string.
 const AZURE_CLOUD_TABLE: &str = include_str!("../../banlieue-provider-azure/src/cloud.rs");
@@ -87,6 +93,7 @@ fn every_binding_names_a_policy_in_the_same_file_and_denies() {
         PROVIDER_JOBS,
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
+        EC2_ATTESTATION_KEYS,
     ] {
         let all = docs(yaml);
         let policies: Vec<&str> = of_kind(&all, "ValidatingAdmissionPolicy")
@@ -122,6 +129,7 @@ fn the_policies_fail_closed() {
         PROVIDER_JOBS,
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
+        EC2_ATTESTATION_KEYS,
     ] {
         for p in of_kind(&docs(yaml), "ValidatingAdmissionPolicy") {
             assert_eq!(p["spec"]["failurePolicy"], "Fail", "{}", name(p));
@@ -951,4 +959,72 @@ fn the_provider_jobs_policy_requires_a_restricted_pod() {
             .expect("expression")
             .contains("initContainers")
     );
+}
+
+/// The identities `ec2machine-attestation-keys.yaml` lets change an
+/// `EC2Machine`'s EK public keys (ADR-0167 Decision 1): an EC2 provider's
+/// ServiceAccount, in any namespace.
+const EC2_PROVIDER_IDENTITY_PATTERN: &str =
+    "^system:serviceaccount:[^:]+:banlieue-provider-ec2(-[^:]+)?$";
+
+/// The EK keys are written on the status subresource, so the policy must
+/// match it, and only it: a write to the main resource cannot change status
+/// on a CRD that serves the subresource.
+#[test]
+fn the_ec2_attestation_keys_policy_matches_the_status_subresource_on_update() {
+    let crd = serde_saphyr::from_str::<Value>(EC2MACHINE_CRD).expect("crd parses");
+    for version in crd["spec"]["versions"].as_array().expect("versions") {
+        assert!(
+            version["subresources"]["status"].is_object(),
+            "EC2Machine must serve the status subresource, or status writes bypass the policy"
+        );
+    }
+    let all = docs(EC2_ATTESTATION_KEYS);
+    let policies = of_kind(&all, "ValidatingAdmissionPolicy");
+    assert_eq!(policies.len(), 1);
+    let rules = policies[0]["spec"]["matchConstraints"]["resourceRules"]
+        .as_array()
+        .expect("rules");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(
+        rules[0]["resources"],
+        serde_json::json!(["ec2machines/status"])
+    );
+    assert_eq!(rules[0]["operations"], serde_json::json!(["UPDATE"]));
+}
+
+/// Only an EC2 provider is exempt, and every name the operator or a static
+/// install gives one has the shape the pattern matches: `banlieue-provider-ec2`
+/// alone, or followed by `-` and more, even when truncated with a hash.
+#[test]
+fn only_an_ec2_provider_identity_may_change_the_ek_keys() {
+    let all = docs(EC2_ATTESTATION_KEYS);
+    let policy = of_kind(&all, "ValidatingAdmissionPolicy")[0];
+    let conds = policy["spec"]["matchConditions"].as_array().expect("conds");
+    assert_eq!(conds.len(), 1, "one exemption");
+    let cond = squash(conds[0]["expression"].as_str().expect("expression"));
+    assert!(
+        cond.contains(&format!(
+            "!request.userInfo.username.matches('{EC2_PROVIDER_IDENTITY_PATTERN}')"
+        )),
+        "the exemption must be exactly the EC2 provider identity pattern: {cond}"
+    );
+
+    let static_install = "banlieue-provider-ec2";
+    let short = banlieue_provider_sdk::naming::workload_name("ec2", "ec2-cc");
+    let long = banlieue_provider_sdk::naming::workload_name("ec2", &"x".repeat(200));
+    assert!(
+        long.len() <= banlieue_provider_sdk::naming::MAX_NAME_LEN,
+        "{long}"
+    );
+    for generated in [&short, &long] {
+        assert!(
+            generated.starts_with("banlieue-provider-ec2-") && !generated.contains(':'),
+            "{generated} must match the policy's exemption"
+        );
+    }
+    assert!(!static_install.contains(':'));
+    // Another backend's provider shares the prefix only up to the class.
+    let azure = banlieue_provider_sdk::naming::workload_name("azure", "ec2");
+    assert!(!azure.starts_with("banlieue-provider-ec2"), "{azure}");
 }

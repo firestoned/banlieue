@@ -4537,7 +4537,7 @@
           ]
         },
         "ec2-launch-hardening-by-iam-condition": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3): every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The IAM policy to ship in deploy/provider-ec2/ requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tag on the request, the account's own tagged AMIs, tagged security groups, mapped instance types), so a provider bug cannot launch an instance without them. The spike's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
+          "description": "IMPLEMENTED, unit tested against FakeEc2 (ADR-0174 Decision 3, amended 2026-11-28): every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split per AWS resource in deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, optional kms.json, source-binding.json), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The spike's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4571,7 +4571,7 @@
           ]
         },
         "ec2-ek-public-key-host-side": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0167 Decisions 1-2): the EK public key is read from the EC2 API over SigV4-authenticated TLS for the provider's own tagged instance, never from the guest; banlieue publishes it and never vouches for it (no banlieue-issued certificate), and ekTrustBundle is refused for an ec2 Provider. The role grants ec2:GetInstanceTpmEkPub scoped to tagged instances.",
+          "description": "IMPLEMENTED, not run live end to end (ADR-0167 Decisions 1-2, Decision 1 amended 2026-11-28): both EK public keys are read from the EC2 API over SigV4-authenticated TLS for the provider's own tagged instance, never from the guest, into EC2Machine.status.tpmEndorsementPublicKeys and mirrored to the VirtualMachine and a bound claim; banlieue publishes them and never vouches for them (no banlieue-issued certificate), and ekTrustBundle is refused for an ec2 Provider. With no CA to chain to, the key is the anchor, so only an EC2 provider identity may set, change or clear it (deploy/admission/ec2machine-attestation-keys.yaml, on the status subresource). The role grants ec2:GetInstanceTpmEkPub scoped to tagged instances (deploy/provider-ec2/iam/runtime/provider-ec2.json).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",

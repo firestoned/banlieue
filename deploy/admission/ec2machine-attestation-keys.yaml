@@ -1,0 +1,74 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Only an EC2 provider sets, changes or clears an EC2Machine's
+# status.tpmEndorsementPublicKeys (ADR-0167 Decision 1).
+#
+# Those are the NitroTPM endorsement key public keys the provider reads
+# host-side with GetInstanceTpmEkPub; the controller mirrors them to the
+# VirtualMachine and a bound claim, and a verifier trusts them as the
+# machine's attestation anchor. NitroTPM has no EK certificate, so unlike
+# a vTPM EK certificate on Cloud Hypervisor (which must chain to the
+# Provider's ekTrustBundle) nothing bounds what is written there: whoever
+# writes the keys chooses which TPM a verifier accepts as this machine.
+# EC2Machine status is writable by more than the provider (banlieue-controller,
+# banlieue-operator and Cluster API's manager through
+# deploy/capi/clusterrole-aggregate.yaml), so this policy narrows the keys to
+# the one identity that reads them from EC2.
+#
+# An EC2 provider identity is a ServiceAccount named `banlieue-provider-ec2`
+# (a static install) or `banlieue-provider-ec2-<...>` (the operator's
+# per-Provider name, crates/banlieue-provider-sdk/src/naming.rs, truncated
+# with a hash past 63 characters, which CEL cannot recompute, so the match
+# is on the class, not on the one Provider). Another EC2 Provider's
+# identity, holding status write in the same namespace, is therefore still
+# admitted: the residual risk is recorded in docs/src/security/threat-model.md
+# (TB-4, EC2).
+#
+# Every other status write is admitted when it leaves the keys as they were
+# (absent and empty are the same). The controller and the other writers
+# patch conditions and fields of their own, never the keys, so they lose
+# nothing.
+#
+# Offline test: make ec2-attestation-keys-policy-test.
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-ec2machine-attestation-keys
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["infrastructure.banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["ec2machines/status"]
+  matchConditions:
+    # An EC2 provider writes the keys; everyone else is checked below.
+    - name: not-an-ec2-provider
+      expression: "!request.userInfo.username.matches('^system:serviceaccount:[^:]+:banlieue-provider-ec2(-[^:]+)?$')"
+  validations:
+    - expression: >-
+        (has(object.status) && has(object.status.tpmEndorsementPublicKeys)
+          ? object.status.tpmEndorsementPublicKeys : [])
+        == (has(oldObject.status) && has(oldObject.status.tpmEndorsementPublicKeys)
+          ? oldObject.status.tpmEndorsementPublicKeys : [])
+      message: >-
+        status.tpmEndorsementPublicKeys is set only by the EC2 provider, which
+        reads them from EC2 (ADR-0167 Decision 1)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-ec2machine-attestation-keys
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-ec2machine-attestation-keys
+  validationActions: ["Deny"]

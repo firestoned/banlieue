@@ -7,8 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-26
-- **Notes:** Not implemented.
+- **Notes:** Partially implemented (2026-11-28). Built: Decision 1 (the provider reads both EK public keys with `GetInstanceTpmEkPub`, not-found read as "not yet"; the controller mirrors them to the `VirtualMachine` and a bound claim; only an EC2 provider identity may write them, `deploy/admission/ec2machine-attestation-keys.yaml`), Decision 2 (`deploy/admission/provider-attestation-ektrustbundle.yaml`) and Decision 5's refusals (`trustedBoot` and `Deferred` at admission, `NitroTpmUnsupported` from the instance type, `AmiTpmUnsupported` for a `Template` AMI). Not built: the guide of Decision 3, and Decision 4's sealing isolation run on EC2.
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-28 (Decision 1: only an EC2 provider identity may set, change or clear `status.tpmEndorsementPublicKeys`; found by the ADR-0174 threat-model pass, where any writer of `EC2Machine` status, Cluster API's manager included, could choose the key a verifier trusts)
 - **Related:** Roadmap 24 (EC2), roadmap 17 (pools), roadmap 18 (sealing
   isolation). Amends, for EC2 only, [ADR-0045](0045-vtpm-endorsement-key-certificate.md)
   (what is published as the TPM's identity) and
@@ -72,6 +73,14 @@ recorded so a verifier knows what it is reading. The key is read
 `running` (seen live 2026-11-27; the next read, a fraction of a second
 later, succeeded), so the provider treats not-found as "not yet" and reads
 again on its next reconcile, never as an instance without a TPM.
+
+With no certificate to chain, the key itself is the anchor, so whoever writes it
+chooses which TPM a verifier accepts as this machine. `EC2Machine` status has
+more writers than the provider (the controller, the operator and Cluster API's
+manager through the aggregate role), so only an EC2 provider identity may set,
+change or clear the keys: `deploy/admission/ec2machine-attestation-keys.yaml`, on
+the status subresource (amended 2026-11-28). Every other status write must leave
+them as they were.
 
 ### 2. `ekTrustBundle` does not apply on EC2
 
