@@ -11,11 +11,16 @@
 //! - [`vhd`]: the fixed VHD footer and a streaming reader that yields
 //!   `raw disk + zero padding + footer` without loading the disk.
 //!
+//! - [`vmdk`]: a stream-optimized VMDK written as a stream from a raw disk
+//!   reader, which is what AWS VM Import reads (ADR-0162 Decision 9).
+//!
 //! Everything here is synchronous and side-effect free: callers own the I/O.
 
 pub mod vhd;
+pub mod vmdk;
 
 pub use vhd::{
     FixedVhdLayout, FixedVhdReader, Geometry, ParsedFooter, VhdError, chs_geometry, fixed_footer,
     is_all_zero, parse_footer, vhd_timestamp,
 };
+pub use vmdk::{VmdkError, VmdkStream};

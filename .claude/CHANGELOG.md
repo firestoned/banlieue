@@ -1,5 +1,231 @@
 # Changelog
 
+## [2026-11-28 01:15] - EC2 publish within the account's tag policy; first AMI published
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-aws/src/tags.rs`: the source digest is no longer a tag (the account's tag-key list has no room for it);
+  `description_with_digest` / `digest_from_description` carry it in the description. `resource_tags` lost its digest
+  parameter. `banlieue-owner-namespace` is unchanged for instances.
+- `crates/banlieue-provider-ec2/src/publish.rs`, `reconciler/ami.rs`: adopt, replace and delete find resources by owner tag
+  and match the digest in the description; a snapshot has no digest, so it is reached through its import task or image.
+- `crates/banlieue-aws/src/publish.rs`: an import task ID is `import-snap-` plus lowercase alphanumerics (real IDs are not
+  hex); `ImportSnapshotTask` and `ImageSummary` carry `description`.
+- Staging key is `banlieue/<sha256>.bin` (a `.vmdk` key is refused by the account); a 403 on the two read probes warns and
+  uploads fresh.
+
+### Why
+First live publish: the account policy allows only six tag keys and write-only S3. `ami-03792d4b234c274fa` was published
+and checked (UEFI, TPM 2.0, ENA, IMDSv2, encrypted snapshot, four tags).
+
+### Impact
+- [x] Config change only
+
+## [2026-11-28 00:15] - Publish tolerates a policy with no S3 read
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-ec2/src/publish.rs`: a 403 on the two read probes (`HEAD` of the staged object, list of
+  multipart uploads) logs a warning and is treated as "nothing found", so the publish uploads fresh; `delete` likewise.
+- `crates/banlieue-aws/src/fake_s3.rs`: `deny_probes()` models a write-only policy (empty-bodied 403).
+
+### Why
+The CCoE policy grants `PutObject` and the multipart write actions only; the probes added for resume and adopt need
+`s3:GetObject` and `s3:ListBucketMultipartUploads`. Without the read grants there is no resume of an interrupted upload.
+
+### Impact
+- [x] Config change only
+
+## [2026-11-27 23:55] - `--access-key-secret`: a default access key Secret for an ec2 Provider
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-ec2/src/client.rs`, `app.rs`: `--access-key-secret <namespace>/<name>` (`BANLIEUE_ACCESS_KEY_SECRET`)
+  supplies the access key for a `Provider` with no `credentialsRef`; a Provider's own `credentialsRef` still wins.
+
+### Why
+The admission policy forbids `credentialsRef` on an ec2 Provider (ADR-0159 Decision 1), which blocked access-key mode on a
+cluster that has the newer policy. Experimental and outside the CRD; supporting it in the CRD needs an ADR amendment first.
+
+### Impact
+- [x] Config change only
+
+## [2026-11-27 23:30] - EC2 provider publishes a Url VMImage as an AMI through a Job
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-ec2/src/reconciler/image.rs`: a `VMImage` with an `ec2` `Url` source is held by finalizer
+  `banlieue.io/vmimage-ec2`, gated on the OSArtifact being Ready, matched to an AMI of the same name (adopt by digest,
+  replace on a different one), published by an `image-publish` Job, and finalized by a delete Job. A source switched away from
+  `Url` releases the finalizer and leaves the AMI in EC2.
+- `crates/banlieue-provider-ec2/src/app.rs`: the VMImage controller watches the publish Jobs (label `banlieue.io/vmimage`).
+- `deploy/provider-ec2/rbac/clusterrole.yaml`, `build-role.yaml`: finalizer grants on VMImages; Job and pod grants only in the
+  build namespace.
+
+### Why
+Same flow as vSphere: imagebuilder builds the raw disk, the provider uploads it to S3 and registers the AMI.
+
+### Impact
+- [ ] Requires cluster rollout
+- [x] Config change only (start with `--publish-image`)
+
+## [2026-11-27 22:00] - EC2 guest layer emits the line the provider reads; a local publish runner for the e2e
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `examples/32-vmimage-kairos-ec2.yaml`: the layer's ready step wrote the spike's `BANLIEUE-GUESTREADY by=...` line, which the
+  provider's console parser (`banlieue-aws/src/console.rs`, ADR-0175 Decision 5) never accepts, so an image built from the
+  example could not turn `GuestReady` true. It now writes `banlieue-ec2-guest: GuestReady instance=<instance-id>`, the ID read
+  from IMDSv2, once both the network and boot.after sides are done; the header comment says it is the interim form of ADR-0175's
+  helper and writes the same line. Checked by running the step's function against a stubbed `curl` and by the examples test.
+
+### Added
+- (`local_publish`, a dev-only runner, was added here and then replaced by the `image-publish` subcommand below.)
+
+### Why
+The e2e builds an image from the sandbox's Artifactory image in the devfg cluster, copies the raw disk out, publishes it from
+here and launches instances on EC2. Both pieces are needed before that can run; neither touches the cluster or AWS by itself.
+
+### Impact
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-27 20:00] - EC2 publish workflow: a raw disk becomes an AMI, adopting what is already done (ADR-0162 Decision 9, roadmap 24 phase D, slice 3a)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/src/publish.rs`: `publish` and `delete`, the workflow the publish Job will run, as a library
+  over `Ec2ImageApi` and `S3Api` (tested against fakes). In order, each step adopted when a restarted run finds it done or in
+  flight, everything keyed by the source digest: an AMI already tagged with this digest and owner is adopted without reading the
+  disk; else a completed snapshot, or an import task in flight (a failed one makes the retry use a fresh client token); else the
+  disk's SHA-256 is checked against the declared digest **before any upload**, then streamed as a stream-optimized VMDK into a
+  multipart upload that resumes from the parts already there (a finished object is not sent again); the import is polled to a
+  deadline; the snapshot is tagged (the task's tags do not reach it); the AMI is registered (a name taken by an image that is not
+  this one is `NameConflict`) and waited on until `available`; the staging object is removed, and kept after a failure.
+  `delete` deregisters, deletes the snapshot, aborts the in-flight upload and removes the staging object, only for resources
+  tagged as this owner's; what is gone is success. The disk is read on blocking threads; parts flow through a one-slot channel
+  so building the next part overlaps the upload of this one.
+- `crates/banlieue-aws/src/fake_s3.rs`: `FakeS3`, refusing what S3 refuses (an object only once an upload completes,
+  `EntityTooSmall`, `InvalidPart`, `NoSuchUpload`, throttling); `FakeEc2Images` gains images found by tag, a `pending` window
+  before an AMI is `available`, and imports that finish or fail by themselves after some polls.
+- `crates/banlieue-aws/src/publish.rs`: `ImageSummary` and `find_images_by_tag` (`DescribeImages` among the account's own, by tag).
+- 24 tests for the workflow; 382, 29 and 125 pass in `banlieue-aws`, `banlieue-diskformat` and `banlieue-provider-ec2`.
+
+- **The AMI's name is the `VMImage`'s name exactly** (maintainer decision, 2026-11-27), so the workflow adopts or replaces
+  what already holds that name instead of refusing it: an AMI of that name with the same digest is adopted (any publisher); one
+  that banlieue did not publish (a hand-registered AMI) is used as it is, never tagged or claimed, so a delete never touches it
+  (`Resumed::ExistingName`); one this owner published for another digest is **replaced**, as the last step before registering
+  (deregister it and delete its snapshot, then register), so the old image still launches while the new disk uploads and
+  imports and survives a failed import. `delete_owned` removes everything an owner published across digests, for a deleted
+  `VMImage`. `find_images_by_name` (exact; a wildcard in the name is refused, since EC2's name filter would match others) is added
+  to `Ec2ImageApi`, its client and `FakeEc2Images`.
+
+- **Progress in 10% steps** (maintainer request): the upload to S3 and the VM Import wait each report every 10% through
+  `PublishOptions::progress` (default: an `info!` log line; the local runner prints). The upload is measured in raw disk bytes
+  against the disk's length, since the compressed VMDK's size is unknown until the end; a step is reported after that part is
+  on S3 (parts already there count too), each step once however far a part jumps, and 100% at the end. The import reports EC2's
+  own percentage, and 100% when it completes. `ProgressTicker` is the pure step logic. `FakeEc2Images::set_import_progress_steps`
+  scripts the percentages an import reports for the tests.
+
+- **`banlieue provider ec2 image-publish`** (`src/image_publish.rs`, wired into `Cli` as an optional subcommand the way Azure's
+  is): the publish Job's command, in the production binary. `--mode publish|delete`, the raw disk, the digest (computed when
+  unset), the AMI name (the `VMImage`'s name), the owner UID, the `Provider`, the staging bucket and VM Import role, TPM, root
+  size, part size. The progress steps go to the log (so they show in the Job's log and a terminal alike) and the result is one
+  JSON line on stdout. Credentials are an operator session from the environment for now; the Job's own identity is next. This
+  replaces the dev-only `local_publish` example, which is removed. 9 tests (flags, defaults, plan mapping, checksum forms, part
+  size limits, the result line); `banlieue_aws::publish::check_ami_name` is now public.
+
+- **`image-publish` credential modes** (the Job runs as its own role): `--role-arn` (env `BANLIEUE_ROLE_ARN`) with a projected
+  token (`AWS_WEB_IDENTITY_TOKEN_FILE`) assumes it by web identity (ADR-0159); with an access key in the environment, by
+  `sts:AssumeRole` (the experimental key mode); with no role, the environment's session is used as it is. A key never appears
+  in a flag. On failure the run prints one JSON line `{"error":"PublishFailed","message":...}` (the message cut to 1000
+  characters, on one line) before exiting non-zero, so it is the Job's termination message. 5 more tests.
+
+### Changed
+- `crates/banlieue-provider-ec2/Cargo.toml`: depends on `banlieue-diskformat`, `sha2` (already a workspace dependency, for the
+  digest check) and tokio's `sync` feature (the part channel).
+
+### Why
+The publish Job and the provider's `VMImage` reconciler both build on this. Not yet built: the Job's manifest and its
+`banlieue provider ec2 image-publish` entry point (flags, credentials, the termination message), the reconciler's decisions and
+finalizer, parallel part upload (parts go one at a time), operator rendering and RBAC, admission, the example, docs, CALM, a live
+test tier, and the threat-model pass.
+
+### Impact
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-27 18:00] - banlieue-aws: the publisher's EC2 and S3 calls (ADR-0162 Decision 9, roadmap 24 phase D, slice 2)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-aws/src/publish.rs`: `Ec2ImageApi`, the calls that turn a staged VMDK into an AMI, in their own trait
+  so the runtime provider's `Ec2Api` stays the small surface its IAM policy grants and the publish Job holds the rest under
+  its own role (ADR-0159 Decision 3). Validated request builders and pure parsers for `ImportSnapshot` (encrypted, VM
+  Import role, idempotent by client token, task tagged), `DescribeImportSnapshotTasks`, `RegisterImage` (UEFI, ENA,
+  IMDSv2 only, one gp3 root volume deleted with the instance, `TpmSupport=v2.0` when asked), `CreateTags`,
+  `DescribeSnapshots` by tag, `DeregisterImage` and `DeleteSnapshot`. Deregistering and deleting what is gone succeed;
+  an unknown import task is `None`. Implemented by `Ec2Client`.
+- `crates/banlieue-aws/src/fake_images.rs`: `FakeEc2Images`, refusing what EC2 refuses: a reused client token with other
+  parameters, a snapshot that is untagged until `CreateTags` (the task's tags do not reach it, seen in the spike), a
+  duplicate AMI name (`InvalidAMIName.Duplicated`, so the Job adopts), a snapshot an AMI still uses
+  (`InvalidSnapshot.InUse`), tagging what does not exist, throttling.
+- `crates/banlieue-aws/src/s3.rs`: `S3Client` and `S3Api`, the staging upload: multipart create, part, list parts (resume),
+  find an upload in flight by exact key (adopt), complete, abort, delete, head. SigV4 for S3 (key encoded once, payload
+  hash signed); virtual-hosted addressing, path style for a dotted bucket. A `200` carrying an `<Error>` body is a failure.
+  Found by its tests: a HEAD 404 has no body and so no code, and is read by status as "absent".
+- 52 unit tests across the three modules. `Ec2Request` builders, `decode`, `Items`, `non_empty`, `send_all_pages` and
+  `build_http` are `pub(crate)` for them.
+
+### Why
+The publish Job (next) needs these to stage a VMDK, import it, register the AMI and clean up, adopting work in flight
+after a restart. Not yet built: the Job and its entry point, the provider's reconciler and finalizer, operator
+rendering, a live test tier for these calls, and the publisher's AWS identity.
+
+### Impact
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-27 16:00] - banlieue-diskformat: stream-optimized VMDK writer (ADR-0162 Decision 9, roadmap 24 phase D, slice 1)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-diskformat/src/vmdk.rs`, `vmdk_tests.rs`: `VmdkStream`, a `Read` adapter that turns a raw disk reader
+  into a stream-optimized VMDK in one pass without seeking: header, embedded descriptor, deflated non-zero 64 KiB grains
+  each behind a marker (all-zero grains omitted), grain tables, grain directory, footer (the directory offset is
+  "at the end"), end-of-stream marker. It holds one grain and the grain table in memory, never the disk, so a publish
+  Job can feed it straight into a multipart upload. Errors are `VmdkError::{Empty, TooLarge, InvalidName}`; a raw
+  reader shorter than declared is an `UnexpectedEof`, never a short image.
+- 14 unit tests, including a round trip through a decoder written from the VMDK 5.0 specification (not from the
+  writer) across two grain tables, and an `#[ignore]`d test that `qemu-img info` and `qemu-img convert -O raw` read the
+  stream back to the identical disk (run with `cargo test -p banlieue-diskformat -- --ignored`; a missing `qemu-img`
+  fails it, never skips it). Passed against QEMU on the build host.
+
+### Changed
+- `crates/banlieue-diskformat/Cargo.toml`: depends on `flate2 = "1"` (the grains' zlib stream; already in the lockfile
+  through `banlieue-oci`, pure Rust by default) and, for tests, `tempfile`. The crate description now names the VMDK.
+
+### Why
+AWS VM Import reads a stream-optimized VMDK, not a raw disk (ADR-0162 Decision 9). The EC2 publish Job (roadmap 24
+phase D) needs the writer first; the S3 multipart client, `ImportSnapshot`/`RegisterImage`, the Job and the
+reconciler follow.
+
+### Impact
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 16:45] - Tests: exclusive temp files instead of `std::env::temp_dir()` (Semgrep)
 
 **Author:** Erick Bourgeois
@@ -126,16 +352,32 @@ It acts with the developer's rights, not the provider's role, so a missing RBAC 
 - [x] Config change only
 - Threat model: no boundary change (a local developer flag, not reachable from a `Provider`); stamp not advanced here.
 
-## [2026-11-27 13:00] - banlieue-aws live test tags instances banlieue-purpose=banlieue-aws-provider
+## [2026-11-27 13:00] - EC2 live test and local runner use the production tags; the provider can run on a developer machine
 
 **Author:** Erick Bourgeois
 
 ### Changed
-- `crates/banlieue-aws/tests/live_ec2.rs`: the `banlieue-purpose` tag value is now `banlieue-aws-provider`
-  (was `roadmap22-24-25-spike`), matching the tag condition in the account's IAM policy, which is being changed to it.
+- `crates/banlieue-aws/tests/live_ec2.rs`: tags are the ones a real `Provider` sends (ADR-0158 Decision 4), under
+  `banlieue-system.aws-ca-central-1`, instead of a test-only `banlieue-purpose` tag, so the production policy
+  (`deploy/provider-ec2/runtime-policy.json`) admits the test.
+- `crates/banlieue-provider-ec2/src/app.rs`, `src/lib.rs`: `run` is now `run_with_factory` with the production
+  `HttpClientFactory`; the released binary exposes no other source.
+- EXPERIMENTAL, ADR pending (the maintainer deferred it; ADR-0159 Decision 4's static-key fallback is the basis): an
+  IAM user's access key assumes the provider's role. `crates/banlieue-aws/src/sts.rs`: `AssumeRole` (form, validation,
+  `ExternalId`) and `parse_assume_role_response` also reads `AssumeRoleResult`; `src/auth.rs`: `AssumeRoleConfig` and
+  `AssumeRoleSource` (SigV4-signed `sts:AssumeRole` with the base key, cached, refreshed like `WebIdentitySource`, secrets
+  redacted from `Debug`). `crates/banlieue-provider-ec2/src/client.rs`: a `Provider` that names `credentialsRef` reads the
+  Secret (`accessKeyId`, `secretAccessKey`, optional `externalId`) and builds an `AssumeRoleSource`; the Secret's resource
+  version is in the client cache key so a rotated key rebuilds it; `web_identity_config` refuses a `credentialsRef`.
+  `src/app.rs`: `run_with_factory` takes a closure that receives the kube client. Not done: admission still refuses
+  `credentialsRef` on an `ec2` Provider, the operator's workload and RBAC grant no Secret read, CRD docs, CALM, the ADR and
+  the threat-model pass. Verified live against a real account: a `Provider` went `Ready` through the assumed role.
+- `crates/banlieue-provider-ec2/examples/local_provider.rs`: new dev-only runner for the local e2e: an operator's own
+  STS session instead of the token exchange (a kind cluster has no issuer STS trusts). Not a deployment path.
 
 ### Why
-The tag-scoped policy gates `RunInstances`, `CreateTags` and the operate actions on this value; a mismatch is a 403.
+A local e2e (kind, controller and provider as local binaries, real EC2) needs a credential source a laptop can supply, and
+the live tier should be admitted by the same policy as production.
 
 ### Impact
 - [ ] Requires cluster rollout

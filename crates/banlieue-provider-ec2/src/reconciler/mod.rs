@@ -11,7 +11,9 @@
 //! - [`instances`]: the tagged instances banlieue owns, and the orphan sweep
 //!   (ADR-0158 Decisions 4 to 6).
 
+pub mod ami;
 pub mod ec2machine;
 pub mod image;
 pub mod instances;
 pub mod provider;
+pub mod publish_job;

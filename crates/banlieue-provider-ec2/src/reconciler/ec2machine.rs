@@ -294,11 +294,9 @@ pub fn run_request(
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
 ) -> banlieue_aws::Result<RunInstancesRequest> {
-    let tags = target.ownership(m.uid, m.namespace).resource_tags(
-        Some(m.name),
-        None,
-        &target.extra_tags,
-    )?;
+    let tags = target
+        .ownership(m.uid, m.namespace)
+        .resource_tags(Some(m.name), &target.extra_tags)?;
     let request = RunInstancesRequest {
         image_id: spec.image_id.clone(),
         instance_type: spec.instance_type.clone(),

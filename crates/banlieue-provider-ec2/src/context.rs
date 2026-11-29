@@ -11,8 +11,11 @@ use banlieue_provider_sdk::scope::{NamespaceGate, ProviderScope, SharedServing};
 use kube::Client;
 use kube::runtime::controller::Action;
 
+use k8s_openapi::api::core::v1::Toleration;
+
 use crate::client::Ec2ClientFactory;
 use crate::metrics::SweepMetrics;
+use crate::reconciler::publish_job::JobCredentials;
 
 /// When each `Provider`'s orphan sweep last ran (ADR-0158 Decision 5).
 ///
@@ -42,6 +45,22 @@ impl SweepClock {
     }
 }
 
+/// What publishing a `VMImage` needs besides the `Provider`'s own settings
+/// (roadmap 24 phase D): the Job's image, where it runs, who it runs as.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublishConfig {
+    /// banlieue's own image, which runs `image-publish`.
+    pub image: String,
+    /// The imagebuild namespace the Job runs in.
+    pub build_namespace: String,
+    /// The ServiceAccount the Job runs as.
+    pub service_account: String,
+    /// Taints the Job may tolerate (placement follows the build volume).
+    pub tolerations: Vec<Toleration>,
+    /// How the Job authenticates to AWS.
+    pub credentials: JobCredentials,
+}
+
 /// Context passed into every reconcile call.
 #[derive(Clone)]
 pub struct Context {
@@ -61,6 +80,8 @@ pub struct Context {
     /// The orphan sweep's counters; registered at startup, unregistered
     /// (recording into nothing scraped) in tests.
     pub sweep_metrics: SweepMetrics,
+    /// Publishing settings; `None` leaves `Url` sources unpublished.
+    pub publish: Option<PublishConfig>,
     /// What this provider serves (ADR-0133).
     serving: SharedServing,
     /// The same scope, kept to list every `EC2Machine` this provider can see
@@ -83,6 +104,7 @@ impl Context {
             provider_name,
             sweep_clock: Arc::new(SweepClock::default()),
             sweep_metrics: SweepMetrics::default(),
+            publish: None,
             serving: SharedServing::default(),
             scope: None,
         }
@@ -102,6 +124,13 @@ impl Context {
     #[must_use]
     pub fn with_sweep_metrics(mut self, sweep_metrics: SweepMetrics) -> Self {
         self.sweep_metrics = sweep_metrics;
+        self
+    }
+
+    /// Turn on publishing `Url` sources.
+    #[must_use]
+    pub fn with_publish(mut self, publish: Option<PublishConfig>) -> Self {
+        self.publish = publish;
         self
     }
 

@@ -29,25 +29,44 @@ use banlieue_api::banlieue::{
 };
 use banlieue_aws::Ec2Api;
 use banlieue_aws::types::ImageInfo;
+use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::reconciler::{
-    list_providers_of_class, providers_in_scope, requeue_default, requeue_long,
+    list_providers_of_class, providers_in_scope, requeue_default, requeue_long, serves,
 };
-use banlieue_provider_sdk::ssa::{FIELD_MANAGER_PROVIDER_EC2, apply_status, status_field_manager};
+use banlieue_provider_sdk::ssa::{
+    FIELD_MANAGER_PROVIDER_EC2, apply_status, is_not_found, status_field_manager,
+};
 use banlieue_provider_sdk::status::{image_row, provider_rows_status};
-use kube::{ResourceExt, api::Api, runtime::controller::Action};
+use k8s_openapi::api::batch::v1::Job;
+use k8s_openapi::api::core::v1::Pod;
+use kube::{
+    ResourceExt,
+    api::{Api, DeleteParams, ListParams, Patch, PatchParams},
+    runtime::controller::Action,
+};
 use tracing::{info, warn};
 
+use super::ami::{self, JobAction, classify_ami, decide_delete, decide_publish, gate_build};
+use super::publish_job::{self, JobInputs, JobOutput, JobState, Mode};
 use crate::context::Context;
 use crate::error::Result;
 use crate::reconciler::provider::PROVIDER_CLASS_NAME;
 
-/// Stable `reason` strings for `ImagePerProviderStatus.reason`.
+/// Finalizer on a `VMImage` with an `ec2` `Url` source: held until what it
+/// published (the AMI and its snapshot) is deleted (ADR-0162 Decision 8).
+/// Distinct from the other backends', so each releases only its own.
+pub const VM_IMAGE_FINALIZER: &str = "banlieue.io/vmimage-ec2";
+/// The label Kubernetes puts on a Job's pods.
+const JOB_NAME_LABEL: &str = "batch.kubernetes.io/job-name";
+
+/// Stable `reason` strings for `ImagePerProviderStatus.reason`. A `Url`
+/// source's are in [`super::ami::reasons`].
 pub mod reasons {
     /// The reference is an AMI ID.
     pub const RECONCILED: &str = "Reconciled";
     /// `ref` is not an AMI ID.
     pub const INVALID_REF: &str = "InvalidRef";
-    /// Only `Template` sources are served on EC2 for now.
+    /// Only `Template` and `Url` sources are served on EC2.
     pub const UNSUPPORTED_SOURCE_KIND: &str = "UnsupportedSourceKind";
     /// EC2 does not know the AMI, or this identity may not see it.
     pub const AMI_NOT_FOUND: &str = "AmiNotFound";
@@ -300,13 +319,15 @@ fn existing_row<'a>(image: &'a VMImage, provider: &Provider) -> Option<&'a Image
 }
 
 /// Reconcile one `VMImage`: one row per `ec2` `Provider` this workload
-/// serves.
+/// serves. A `Template` source is read from EC2; a `Url` source is published
+/// by a Job (ADR-0162 Decision 9) and finalized by another.
 ///
 /// # Errors
 /// [`crate::Error`] on Kubernetes API failure.
 pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action> {
+    let api: Api<VMImage> = Api::all(ctx.client.clone());
     if image.metadata.deletion_timestamp.is_some() {
-        return Ok(Action::await_change());
+        return finalize(&api, &image, &ctx).await;
     }
     let Some(source) = find_ec2_source(&image.spec.sources) else {
         return Ok(requeue_long());
@@ -318,9 +339,19 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         info!("no ec2 Providers in scope; leaving status untouched");
         return Ok(requeue_long());
     }
+    let is_url = source.kind == ImageSourceKind::Url;
+    if is_url {
+        ensure_finalizer(&api, image.as_ref(), VM_IMAGE_FINALIZER).await?;
+    }
     let mut rows: Vec<ImagePerProviderStatus> = Vec::with_capacity(providers.len());
     let mut any_transient = false;
     for provider in &providers {
+        if is_url {
+            let row = url_row(&ctx, &image, provider).await;
+            any_transient |= !row.ready || row.reason.as_deref() == Some(ami::reasons::PUBLISHING);
+            rows.push(row);
+            continue;
+        }
         let existing = existing_row(&image, provider);
         let decision = match ctx.ec2.build(provider).await {
             Ok(api) => template_row(api.as_ref(), provider, source, existing).await,
@@ -360,16 +391,328 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         ctx.provider_name.as_deref(),
         &namespace,
     );
-    let api: Api<VMImage> = Api::all(ctx.client.clone());
     let status = provider_rows_status(rows, image.metadata.generation.unwrap_or(0));
     apply_status(&api, &image.name_any(), &field_manager, &status, true).await?;
-    // A deregistered AMI is noticed on the long cadence; a throttled read is
-    // tried again soon.
+    // A source switched away from Url: what was published stays in EC2 with its
+    // ownership tags, and the finalizer has no work left to guard.
+    if !is_url && image.finalizers().iter().any(|f| f == VM_IMAGE_FINALIZER) {
+        remove_finalizer(&api, image.as_ref(), VM_IMAGE_FINALIZER).await?;
+    }
+    // A deregistered AMI is noticed on the long cadence; a publish in flight
+    // or a throttled read is tried again soon (and a Job's change wakes it).
     Ok(if any_transient {
         requeue_default()
     } else {
         requeue_long()
     })
+}
+
+/// The row when nothing new can be decided: a ready row stays as it was, with
+/// the new message; otherwise a not-ready row naming `reason`.
+fn holding_row(
+    provider: &Provider,
+    existing: Option<&ImagePerProviderStatus>,
+    reason: &str,
+    message: impl Into<String>,
+) -> ImagePerProviderStatus {
+    let message = Some(message.into());
+    match existing {
+        Some(row) if row.ready => ImagePerProviderStatus {
+            reason: Some(reason.to_string()),
+            message,
+            ..row.clone()
+        },
+        _ => image_row(provider, false, reason, message),
+    }
+}
+
+/// A `Template` source naming `ami_id`, so [`template_row`] reads the AMI and
+/// records its attributes exactly as for a hand-published one.
+fn template_source_for(ami_id: &str) -> ImageSource {
+    ImageSource {
+        provider_class: PROVIDER_CLASS_NAME.to_string(),
+        kind: ImageSourceKind::Template,
+        reference: ami_id.to_string(),
+        import_from: None,
+        checksum: None,
+    }
+}
+
+/// A `Url` source's row for `provider`: read the AMI named like the `VMImage`,
+/// look at its publish Job, decide ([`decide_publish`]), carry the decision
+/// out, and report.
+async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePerProviderStatus {
+    let existing = existing_row(image, provider);
+    let Some(config) = ctx.publish.as_ref() else {
+        return holding_row(
+            provider,
+            existing,
+            ami::reasons::PUBLISH_NOT_ENABLED,
+            "start the provider with --publish-image (banlieue's own image) so it can publish this image",
+        );
+    };
+    let Some(ec2) = provider.spec.connection.ec2.as_ref() else {
+        return holding_row(
+            provider,
+            existing,
+            ami::reasons::PUBLISHER_NOT_CONFIGURED,
+            "the Provider declares no spec.connection.ec2",
+        );
+    };
+    let Some(publisher) = ec2.publisher.as_ref() else {
+        return holding_row(
+            provider,
+            existing,
+            ami::reasons::PUBLISHER_NOT_CONFIGURED,
+            "the Provider declares no spec.connection.ec2.publisher (role, staging bucket, VM Import role)",
+        );
+    };
+    let artifact = image
+        .status
+        .as_ref()
+        .and_then(|s| s.build_artifact.as_ref());
+    let build = match gate_build(artifact) {
+        Ok(b) => b,
+        Err((reason, message)) => return holding_row(provider, existing, reason, message),
+    };
+    let api = match ctx.ec2.build(provider).await {
+        Ok(a) => a,
+        Err(e) => {
+            return holding_row(
+                provider,
+                existing,
+                ami::reasons::LOOKUP_FAILED,
+                e.to_string(),
+            );
+        }
+    };
+    let name = image.name_any();
+    let read = match api.find_image_by_name(&name).await {
+        Ok(r) => r,
+        Err(e) => {
+            return holding_row(
+                provider,
+                existing,
+                ami::reasons::LOOKUP_FAILED,
+                format!("reading the AMI named {name}: {e}"),
+            );
+        }
+    };
+    let state = classify_ami(
+        read.as_ref(),
+        &image.uid().unwrap_or_default(),
+        build.hex.as_deref(),
+    );
+
+    let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &config.build_namespace);
+    let build_uid = build.artifact.os_artifact_uid.clone().unwrap_or_default();
+    let job_name = publish_job::job_name(Mode::Publish, provider, &name, &build_uid);
+    let job = match jobs.get_opt(&job_name).await {
+        Ok(j) => j,
+        Err(e) => {
+            return holding_row(
+                provider,
+                existing,
+                ami::reasons::PUBLISHING,
+                format!("reading publish Job {job_name}: {e}"),
+            );
+        }
+    };
+    let job_state = publish_job::job_state(job.as_ref(), k8s_openapi::jiff::Timestamp::now());
+    let decision = decide_publish(&state, &job_state);
+
+    let digest = build.digest();
+    let inputs = JobInputs {
+        job_name: &job_name,
+        namespace: &config.build_namespace,
+        image: &config.image,
+        service_account: &config.service_account,
+        mode: Mode::Publish,
+        vmimage: image,
+        provider,
+        ec2,
+        publisher,
+        artifact: Some(build.artifact),
+        checksum: digest.as_deref(),
+        tpm: build.tpm,
+        credentials: &config.credentials,
+        tolerations: &config.tolerations,
+    };
+    let mut message = decision.message.clone();
+    if let Err(e) = apply_job_action(&jobs, decision.action, &inputs).await {
+        message = Some(format!("publish Job {job_name}: {e}"));
+    }
+    if matches!(job_state, JobState::Succeeded | JobState::Failed { .. })
+        && let Some(JobOutput::Error { code, message: m }) =
+            job_output(ctx, &config.build_namespace, &job_name).await
+        && !decision.ready
+    {
+        message = Some(format!(
+            "{}; last error {code}: {m}",
+            message.unwrap_or_default()
+        ));
+    }
+
+    // A usable AMI is read like a hand-published one, so its attributes (the
+    // architecture, TPM support, root device, minimum disk) are recorded.
+    let Some(ami_id) = decision.image_id.as_deref() else {
+        return image_row(provider, decision.ready, decision.reason, message);
+    };
+    let mut row = template_row(
+        api.as_ref(),
+        provider,
+        &template_source_for(ami_id),
+        existing,
+    )
+    .await
+    .row;
+    if decision.reason != ami::reasons::RECONCILED {
+        row.reason = Some(decision.reason.to_string());
+        row.message = message;
+    }
+    row.source_digest = digest.or(row.source_digest);
+    row
+}
+
+/// Carry out a Job action. Server-side apply creates (or adopts) the Job; a
+/// delete is in the background and a 404 is success.
+async fn apply_job_action(
+    jobs: &Api<Job>,
+    action: JobAction,
+    inputs: &JobInputs<'_>,
+) -> Result<()> {
+    match action {
+        JobAction::None => Ok(()),
+        JobAction::Create => {
+            let manifest = publish_job::build_job(inputs);
+            jobs.patch(
+                inputs.job_name,
+                &PatchParams::apply(FIELD_MANAGER_PROVIDER_EC2).force(),
+                &Patch::Apply(&manifest),
+            )
+            .await?;
+            info!(
+                job = inputs.job_name,
+                mode = inputs.mode.as_str(),
+                "image Job applied"
+            );
+            Ok(())
+        }
+        JobAction::Delete => {
+            match jobs
+                .delete(inputs.job_name, &DeleteParams::background())
+                .await
+            {
+                Ok(_) => {}
+                Err(e) if is_not_found(&e) => {}
+                Err(e) => return Err(e.into()),
+            }
+            info!(job = inputs.job_name, "image Job deleted, to be recreated");
+            Ok(())
+        }
+    }
+}
+
+/// The termination message of a finished Job's pod, parsed. `None` when the
+/// pod is gone or its message is not one of the Job's JSON lines.
+async fn job_output(ctx: &Context, namespace: &str, job_name: &str) -> Option<JobOutput> {
+    let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), namespace);
+    let listed = pods
+        .list(&ListParams::default().labels(&format!("{JOB_NAME_LABEL}={job_name}")))
+        .await
+        .map_err(|e| warn!(job = job_name, error = %e, "cannot read the Job's pods"))
+        .ok()?;
+    listed.items.iter().rev().find_map(|pod| {
+        pod.status
+            .as_ref()?
+            .container_statuses
+            .as_ref()?
+            .iter()
+            .find_map(|c| {
+                let message = c.state.as_ref()?.terminated.as_ref()?.message.as_deref()?;
+                publish_job::parse_output(message)
+            })
+    })
+}
+
+/// A deleted `VMImage` with an `ec2` `Url` source: for each `Provider` this
+/// workload serves, run the delete Job (the AMI and snapshot this image
+/// published) and keep the finalizer until it has succeeded. A `Provider` that
+/// is gone, or no longer declares a publisher, holds nothing: what it
+/// published stays in EC2 with its ownership tags (ADR-0028).
+async fn finalize(api: &Api<VMImage>, image: &VMImage, ctx: &Context) -> Result<Action> {
+    if !image.finalizers().iter().any(|f| f == VM_IMAGE_FINALIZER) {
+        return Ok(requeue_long());
+    }
+    info!("finalizing VMImage: deleting the AMI and snapshot it published");
+    let Some(config) = ctx.publish.as_ref() else {
+        warn!("publishing is not enabled; releasing the VMImage with its AMI left in EC2");
+        remove_finalizer(api, image, VM_IMAGE_FINALIZER).await?;
+        return Ok(requeue_long());
+    };
+    let scope = ctx.provider_name.as_deref();
+    let rows = image
+        .status
+        .as_ref()
+        .map(|s| s.per_provider.clone())
+        .unwrap_or_default();
+    let mut pending = false;
+    for row in rows.iter().filter(|r| serves(scope, &r.provider_name)) {
+        let providers: Api<Provider> = Api::namespaced(ctx.client.clone(), &row.provider_namespace);
+        let Some(provider) = providers.get_opt(&row.provider_name).await? else {
+            warn!(provider = %row.provider_name, "Provider gone; what it published stays in EC2");
+            continue;
+        };
+        let (Some(ec2), Some(publisher)) = (
+            provider.spec.connection.ec2.as_ref(),
+            provider
+                .spec
+                .connection
+                .ec2
+                .as_ref()
+                .and_then(|e| e.publisher.as_ref()),
+        ) else {
+            warn!(provider = %row.provider_name, "no publisher declared; what it published stays in EC2");
+            continue;
+        };
+        let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &config.build_namespace);
+        let name = image.name_any();
+        let job_name = publish_job::job_name(
+            Mode::Delete,
+            &provider,
+            &name,
+            &image.uid().unwrap_or_default(),
+        );
+        let job = jobs.get_opt(&job_name).await?;
+        let job_state = publish_job::job_state(job.as_ref(), k8s_openapi::jiff::Timestamp::now());
+        let decision = decide_delete(&job_state);
+        let inputs = JobInputs {
+            job_name: &job_name,
+            namespace: &config.build_namespace,
+            image: &config.image,
+            service_account: &config.service_account,
+            mode: Mode::Delete,
+            vmimage: image,
+            provider: &provider,
+            ec2,
+            publisher,
+            artifact: None,
+            checksum: None,
+            tpm: false,
+            credentials: &config.credentials,
+            tolerations: &config.tolerations,
+        };
+        apply_job_action(&jobs, decision.action, &inputs).await?;
+        if !decision.done {
+            pending = true;
+            info!(provider = %row.provider_name, message = %decision.message, "delete in progress");
+        }
+    }
+    if pending {
+        return Ok(requeue_default());
+    }
+    remove_finalizer(api, image, VM_IMAGE_FINALIZER).await?;
+    Ok(requeue_long())
 }
 
 #[cfg(test)]

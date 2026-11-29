@@ -17,6 +17,7 @@ use async_trait::async_trait;
 
 use crate::error::Result;
 use crate::instance::{EkKeyType, RunInstancesRequest};
+use crate::publish::ImageSummary;
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceTypeInfo, InstanceTypeOffering,
     TpmEkPub,
@@ -120,4 +121,14 @@ pub trait Ec2Api: Send + Sync {
     /// anything is sent; any EC2 error but not-found
     /// (`InvalidAMIID.Malformed` is an invalid request).
     async fn describe_image(&self, image_id: &str) -> Result<Option<ImageInfo>>;
+
+    /// `DescribeImages` among the account's own for the AMI named exactly
+    /// `name` (names are unique per account and region): how the provider
+    /// finds the AMI a `VMImage` was published as, with its tags. `Ok(None)`
+    /// when there is none.
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an empty name or one with a wildcard,
+    /// before anything is sent; any EC2 error.
+    async fn find_image_by_name(&self, name: &str) -> Result<Option<ImageSummary>>;
 }

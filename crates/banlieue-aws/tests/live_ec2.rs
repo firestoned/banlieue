@@ -36,8 +36,9 @@
 //! always terminates it; it also needs `AWS_IMAGE_ID` (a UEFI AMI with
 //! NitroTPM), `AWS_SUBNET_ID`, `AWS_SECURITY_GROUP_ID` and `AWS_ZONE` (a
 //! zone name in the subnet's zone), and takes `AWS_ROOT_DEVICE` (default
-//! `/dev/xvda`) and `AWS_ROOT_GIB` (default 10). Its tags carry
-//! `banlieue-purpose=banlieue-aws-provider` so a tag-scoped policy can
+//! `/dev/xvda`) and `AWS_ROOT_GIB` (default 10). Its tags are a real
+//! provider's: `banlieue-provider=banlieue-system.aws-ca-central-1` and the
+//! owner tags, so the production tag-scoped policy can
 //! allow it. Nothing printed names an account, an ARN or a whole
 //! instance ID.
 
@@ -66,12 +67,13 @@ const ENV_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
 const DEFAULT_INSTANCE_TYPE: &str = "t3.small";
 const DEFAULT_ROOT_DEVICE: &str = "/dev/xvda";
 const DEFAULT_ROOT_GIB: u32 = 10;
-const DEFAULT_SESSION_NAME: &str = "banlieue-live.ec2-live";
+const DEFAULT_SESSION_NAME: &str = "banlieue-system.aws-ca-central-1";
 const LIVE_KIND: &str = "EC2Machine";
-const LIVE_NAMESPACE: &str = "banlieue-live";
-const LIVE_PROVIDER: &str = "ec2-live";
-const PURPOSE_TAG: &str = "banlieue-purpose";
-const PURPOSE: &str = "banlieue-aws-provider";
+/// The tags are the ones a real `Provider` sends (ADR-0158 Decision 4): the
+/// `banlieue-provider` value is `<namespace>.<name>`, so a policy written for
+/// production (`deploy/provider-ec2/runtime-policy.json`) admits this test.
+const LIVE_NAMESPACE: &str = "banlieue-system";
+const LIVE_PROVIDER: &str = "aws-ca-central-1";
 const USER_DATA: &[u8] = b"#!/bin/sh\necho banlieue-live-ec2\n";
 
 /// RunInstances to `running`: the spike's launches took well under this.
@@ -274,11 +276,9 @@ fn run_request(uid: &str) -> RunInstancesRequest {
     let zone = env("AWS_ZONE");
     let owner = OwnershipTags::new(uid, LIVE_KIND, LIVE_NAMESPACE, LIVE_PROVIDER);
     let name = format!("banlieue-live-{}", &uid[..UID_GROUPS[0]]);
-    let mut tags = owner
-        .resource_tags(Some(&name), None, &BTreeMap::new())
+    let tags = owner
+        .resource_tags(Some(&name), &BTreeMap::new())
         .expect("tags");
-    // In banlieue's own namespace, so set here rather than as an extra tag.
-    tags.insert(PURPOSE_TAG.to_string(), PURPOSE.to_string());
     let root_gib = env_or("AWS_ROOT_GIB", &DEFAULT_ROOT_GIB.to_string())
         .parse()
         .expect("AWS_ROOT_GIB is a whole number");

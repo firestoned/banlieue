@@ -326,4 +326,145 @@ mod tests {
         let err = StaticSource::from_lookup(|_| None).unwrap_err();
         assert!(err.to_string().contains(ENV_ACCESS_KEY_ID));
     }
+    // ----- AssumeRoleSource (EXPERIMENTAL: ADR pending) ---------------------
+
+    const BASE_KEY: &str = "AKIDBASEEXAMPLE";
+    const BASE_SECRET: &str = "base-secret-EXAMPLEKEY";
+
+    fn assumed(access_key: &str, expiration: Timestamp) -> String {
+        ok(&format!(
+            r#"<AssumeRoleResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+  <AssumeRoleResult>
+    <Credentials>
+      <SessionToken>{SESSION_TOKEN}</SessionToken>
+      <SecretAccessKey>{SECRET}</SecretAccessKey>
+      <Expiration>{expiration}</Expiration>
+      <AccessKeyId>{access_key}</AccessKeyId>
+    </Credentials>
+  </AssumeRoleResult>
+</AssumeRoleResponse>"#
+        ))
+    }
+
+    fn base() -> std::sync::Arc<dyn CredentialSource> {
+        std::sync::Arc::new(StaticSource::new(crate::sigv4::Credentials::new(
+            BASE_KEY,
+            BASE_SECRET,
+            None,
+        )))
+    }
+
+    fn assume_role_config(endpoint: &str) -> AssumeRoleConfig {
+        let mut config = AssumeRoleConfig::new(REGION, ROLE_ARN, SESSION, base());
+        config.sts_endpoint = Some(endpoint.to_string());
+        config
+    }
+
+    fn assume_role_source(endpoint: &str) -> AssumeRoleSource {
+        install_provider();
+        AssumeRoleSource::new(assume_role_config(endpoint)).expect("source")
+    }
+
+    #[tokio::test]
+    async fn assume_role_is_a_signed_post_made_with_the_base_credentials() {
+        let (endpoint, server) = serve(vec![assumed("ASIAEXAMPLE1", in_minutes(15))]).await;
+        let src = assume_role_source(&endpoint);
+
+        let creds = src.credentials().await.expect("credentials");
+        assert_eq!(creds.access_key_id, "ASIAEXAMPLE1");
+        assert_eq!(creds.secret_access_key, SECRET);
+        assert_eq!(creds.session_token.as_deref(), Some(SESSION_TOKEN));
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].target(), "POST /");
+        let authorization = seen[0].header("authorization").expect("signed");
+        assert!(
+            authorization.starts_with(&format!("AWS4-HMAC-SHA256 Credential={BASE_KEY}/")),
+            "{authorization}"
+        );
+        assert!(authorization.contains(&format!("/{REGION}/sts/aws4_request")));
+        assert!(
+            !authorization.contains(BASE_SECRET),
+            "the secret never travels"
+        );
+        let body = seen[0].body_str();
+        assert_eq!(form_value(&body, "Action").as_deref(), Some("AssumeRole"));
+        assert_eq!(form_value(&body, "DurationSeconds").as_deref(), Some("900"));
+        assert_eq!(
+            form_value(&body, "RoleArn"),
+            Some(uri_encode(ROLE_ARN, true))
+        );
+    }
+
+    #[tokio::test]
+    async fn an_assumed_session_is_reused_until_it_nears_expiry() {
+        // One response only: a second exchange would find the listener gone.
+        let (endpoint, server) = serve(vec![assumed("ASIAEXAMPLE1", in_minutes(15))]).await;
+        let src = assume_role_source(&endpoint);
+        let first = src.credentials().await.expect("first");
+        let second = src.credentials().await.expect("cached");
+        assert_eq!(first.access_key_id, second.access_key_id);
+        assert_eq!(server.await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_expiring_assumed_session_is_exchanged_again() {
+        let (endpoint, server) = serve(vec![
+            assumed("ASIAEXAMPLE1", in_minutes(1)),
+            assumed("ASIAEXAMPLE2", in_minutes(15)),
+        ])
+        .await;
+        let src = assume_role_source(&endpoint);
+        assert_eq!(
+            src.credentials().await.unwrap().access_key_id,
+            "ASIAEXAMPLE1"
+        );
+        assert_eq!(
+            src.credentials().await.unwrap().access_key_id,
+            "ASIAEXAMPLE2"
+        );
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_refused_assume_role_is_typed_and_does_not_quote_the_secret() {
+        let (endpoint, _server) = serve(vec![respond(403, &[], STS_ERROR)]).await;
+        let err = assume_role_source(&endpoint)
+            .credentials()
+            .await
+            .unwrap_err();
+        assert!(!err.to_string().contains(BASE_SECRET));
+    }
+
+    #[test]
+    fn assume_role_configuration_is_checked_before_any_request() {
+        install_provider();
+        let mut short = assume_role_config("http://127.0.0.1:9/");
+        short.session_duration = std::time::Duration::from_secs(60);
+        assert!(AssumeRoleSource::new(short).is_err());
+        let mut plain = assume_role_config("http://203.0.113.1:9/");
+        plain.sts_endpoint = Some("http://203.0.113.1:9/".to_string());
+        assert!(AssumeRoleSource::new(plain).is_err());
+        assert!(
+            AssumeRoleSource::new(AssumeRoleConfig::new(
+                "not a region",
+                ROLE_ARN,
+                SESSION,
+                base()
+            ))
+            .is_err()
+        );
+        assert!(
+            AssumeRoleSource::new(AssumeRoleConfig::new(REGION, ROLE_ARN, "x", base())).is_err()
+        );
+    }
+
+    #[test]
+    fn assume_role_debug_redacts_the_role_and_the_base() {
+        let shown = format!("{:?}", assume_role_source("http://127.0.0.1:9/"));
+        assert!(!shown.contains("111122223333"), "{shown}");
+        assert!(!shown.contains(BASE_SECRET));
+        assert!(!shown.contains(BASE_KEY));
+    }
 }

@@ -43,9 +43,13 @@ pub mod client;
 pub mod console;
 pub mod error;
 pub mod fake;
+pub mod fake_images;
+pub mod fake_s3;
 pub mod instance;
+pub mod publish;
 pub mod query;
 pub mod retry;
+pub mod s3;
 pub mod sigv4;
 pub mod sts;
 pub mod tags;
@@ -54,7 +58,10 @@ mod test_server;
 pub mod types;
 
 pub use api::Ec2Api;
-pub use auth::{CredentialSource, StaticSource, WebIdentityConfig, WebIdentitySource};
+pub use auth::{
+    AssumeRoleConfig, AssumeRoleSource, CredentialSource, StaticSource, WebIdentityConfig,
+    WebIdentitySource,
+};
 pub use client::Ec2Client;
 pub use error::{AwsFault, Error, Result, classify};
 pub use fake::FakeEc2;

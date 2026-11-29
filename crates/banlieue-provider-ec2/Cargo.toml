@@ -17,6 +17,7 @@ authors.workspace = true
 [dependencies]
 banlieue-api = { path = "../banlieue-api" }
 banlieue-aws = { path = "../banlieue-aws" }
+banlieue-diskformat = { path = "../banlieue-diskformat" }
 banlieue-provider-sdk = { path = "../banlieue-provider-sdk" }
 
 kube.workspace = true
@@ -27,7 +28,7 @@ anyhow.workspace = true
 # the guest poll cadence, the same crate banlieue-aws and k8s-openapi use.
 jiff.workspace = true
 
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
 tracing.workspace = true
 clap.workspace = true
 async-trait.workspace = true
@@ -37,6 +38,10 @@ banlieue-tls.workspace = true
 # The orphan sweep's counters, registered in the SDK's per-process registry
 # (ADR-0091); already in the graph through banlieue-provider-sdk.
 prometheus-client.workspace = true
+# The source disk's SHA-256, checked before it is uploaded.
+sha2.workspace = true
+# The one-line result of an image-publish run on the termination log.
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

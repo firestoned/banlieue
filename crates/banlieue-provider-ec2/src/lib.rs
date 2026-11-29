@@ -25,12 +25,14 @@ pub mod app;
 pub mod client;
 pub mod context;
 pub mod error;
+pub mod image_publish;
 pub mod metrics;
+pub mod publish;
 pub mod reconciler;
 
 #[cfg(test)]
 mod test_support;
 
-pub use app::{Cli, run};
+pub use app::{Cli, run, run_with_factory};
 pub use context::Context;
 pub use error::{Error, Result};

@@ -380,6 +380,8 @@ dependencies = [
 name = "banlieue-diskformat"
 version = "0.6.1"
 dependencies = [
+ "flate2",
+ "tempfile",
  "thiserror",
 ]
 
@@ -558,6 +560,7 @@ dependencies = [
  "async-trait",
  "banlieue-api",
  "banlieue-aws",
+ "banlieue-diskformat",
  "banlieue-provider-sdk",
  "banlieue-tls",
  "clap",
@@ -565,6 +568,8 @@ dependencies = [
  "k8s-openapi",
  "kube",
  "prometheus-client",
+ "serde_json",
+ "sha2",
  "thiserror",
  "tokio",
  "tracing",

@@ -32,8 +32,11 @@ pub const TAG_PROVIDER: &str = "banlieue-provider";
 /// lets a provider that can list only its home namespace sweep exactly the
 /// resources it can prove are orphans.
 pub const TAG_OWNER_NAMESPACE: &str = "banlieue-owner-namespace";
-/// On a published image: the SHA-256 (lowercase hex) of the raw disk it was
-/// published from (ADR-0162 Decision 6).
+/// The SHA-256 (lowercase hex) of the raw disk an image was published from
+/// (ADR-0162 Decision 6). NOT SET AS A TAG for now: the account's tag policy
+/// allows no key beyond the ownership tags and `Name`, so the digest travels
+/// in the description ([`description_with_digest`]). TODO(ccoe-tags): move it
+/// back to a tag once the policy allows this key.
 pub const TAG_SOURCE_SHA256: &str = "banlieue-source-sha256";
 /// EC2's display name tag, shown in the console's Name column.
 pub const TAG_NAME: &str = "Name";
@@ -50,8 +53,12 @@ pub const AWS_RESERVED_TAG_PREFIX: &str = "aws:";
 /// not use it, in any case (ADR-0172 Decision 1, applied to EC2).
 pub const RESERVED_TAG_PREFIX: &str = "banlieue-";
 /// The most tags banlieue sets itself on one resource: the four ownership
-/// tags, [`TAG_SOURCE_SHA256`] and [`TAG_NAME`].
-pub const BANLIEUE_TAG_COUNT: usize = 6;
+/// tags and [`TAG_NAME`] ([`TAG_SOURCE_SHA256`] is not set, see its docs).
+pub const BANLIEUE_TAG_COUNT: usize = 5;
+/// What precedes the digest in a description.
+pub const DIGEST_DESCRIPTION_MARKER: &str = "banlieue-source-sha256-";
+/// A SHA-256 in lowercase hex, in characters.
+const SHA256_HEX_CHARS: usize = 64;
 /// The most extra tags a `Provider` may configure, so every resource fits
 /// [`MAX_TAGS_PER_RESOURCE`] with all of banlieue's own.
 pub const MAX_EXTRA_TAGS: usize = MAX_TAGS_PER_RESOURCE - BANLIEUE_TAG_COUNT;
@@ -138,9 +145,8 @@ impl OwnershipTags {
     }
 
     /// Every tag for a resource banlieue creates: the ownership tags, the
-    /// [`TAG_NAME`] tag when `name` is given, [`TAG_SOURCE_SHA256`] when
-    /// `source_sha256` is given (a published image), and the `Provider`'s
-    /// configured `extra` tags. banlieue's own tags always win: `extra` may
+    /// [`TAG_NAME`] tag when `name` is given, and the `Provider`'s configured
+    /// `extra` tags. banlieue's own tags always win: `extra` may
     /// not use [`RESERVED_TAG_PREFIX`] nor set [`TAG_NAME`].
     ///
     /// # Errors
@@ -149,7 +155,6 @@ impl OwnershipTags {
     pub fn resource_tags(
         &self,
         name: Option<&str>,
-        source_sha256: Option<&str>,
         extra: &BTreeMap<String, String>,
     ) -> Result<BTreeMap<String, String>> {
         validate_extra_tags(extra)?;
@@ -158,12 +163,31 @@ impl OwnershipTags {
         if let Some(name) = name {
             tags.insert(TAG_NAME.to_string(), name.to_string());
         }
-        if let Some(digest) = source_sha256 {
-            tags.insert(TAG_SOURCE_SHA256.to_string(), digest.to_string());
-        }
         validate_tags(&tags)?;
         Ok(tags)
     }
+}
+
+/// `base` followed by the digest marker and `digest`: where a published
+/// image's source digest lives (a description, which no tag policy governs).
+/// Only letters, digits, spaces and `-`, which every EC2 description field
+/// accepts.
+#[must_use]
+pub fn description_with_digest(base: &str, digest: &str) -> String {
+    format!("{base} {DIGEST_DESCRIPTION_MARKER}{digest}")
+}
+
+/// The digest [`description_with_digest`] put in `description`, lowercase, or
+/// `None` when there is none or it is not exactly 64 hex characters.
+#[must_use]
+pub fn digest_from_description(description: &str) -> Option<String> {
+    let after = description.split(DIGEST_DESCRIPTION_MARKER).nth(1)?;
+    let hex: String = after
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    let valid = hex.len() == SHA256_HEX_CHARS && hex.bytes().all(|b| b.is_ascii_hexdigit());
+    valid.then(|| hex.to_ascii_lowercase())
 }
 
 /// Whether a resource with `tags` belongs to the object with `uid`: its

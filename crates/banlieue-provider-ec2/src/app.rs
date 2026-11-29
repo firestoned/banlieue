@@ -37,26 +37,33 @@ use banlieue_provider_sdk::reconciler::{provider_watch_config, requeue_error_pol
 use banlieue_provider_sdk::runner::run_controller;
 use banlieue_provider_sdk::scope::{ProviderScope, start_gate};
 use clap::Args;
+use k8s_openapi::api::batch::v1::Job;
 use kube::{
-    Api,
-    runtime::{Controller, watcher::Config},
+    Api, ResourceExt,
+    runtime::{Controller, reflector::ObjectRef, watcher::Config},
 };
 use tracing::info;
 
 use crate::client::{
-    DEFAULT_WEB_IDENTITY_TOKEN_FILE, HttpClientFactory, install_default_crypto_provider,
+    DEFAULT_WEB_IDENTITY_TOKEN_FILE, Ec2ClientFactory, HttpClientFactory, SecretRef,
+    install_default_crypto_provider,
 };
-use crate::context::Context;
+use crate::context::{Context, PublishConfig};
 use crate::metrics::SweepMetrics;
+use crate::reconciler::publish_job::{
+    DEFAULT_PUBLISHER_SERVICE_ACCOUNT, JobCredentials, LABEL_VMIMAGE, job_watch_selector,
+};
 use crate::reconciler::{ec2machine, image, provider};
 
 const DEFAULT_LEADER_ELECTION_ID: &str = "banlieue-provider-ec2";
+/// The namespace the image builder builds in (ADR-0016).
+pub const DEFAULT_BUILD_NAMESPACE: &str = "banlieue-imagebuild";
 
 /// This role's name: the OTLP `service.name` (ADR-0092) and the `role`
 /// label of `banlieue_leader` (ADR-0091).
 pub const ROLE: &str = "banlieue-provider-ec2";
 /// Per-crate `tracing` directives layered on top of the base log level.
-const LOG_DIRECTIVES: &[&str] = &["kube=warn"];
+pub(crate) const LOG_DIRECTIVES: &[&str] = &["kube=warn"];
 
 /// Command-line arguments for `banlieue provider ec2`.
 #[derive(Debug, Args)]
@@ -133,6 +140,44 @@ pub struct Cli {
         default_value = DEFAULT_WEB_IDENTITY_TOKEN_FILE,
     )]
     pub web_identity_token_file: std::path::PathBuf,
+
+    /// banlieue's own image, which the publish Job runs (`banlieue provider ec2
+    /// image-publish`). Unset, a `VMImage` with an `ec2` `Url` source is not
+    /// published (`PublishNotEnabled`); a `Template` source still works.
+    #[arg(long, env = "BANLIEUE_PUBLISH_IMAGE")]
+    pub publish_image: Option<String>,
+
+    /// The namespace the image builder builds in and the publish Job runs in.
+    #[arg(long, env = "BANLIEUE_BUILD_NAMESPACE", default_value = DEFAULT_BUILD_NAMESPACE)]
+    pub build_namespace: String,
+
+    /// The ServiceAccount the publish Job runs as; the publisher role's trust
+    /// policy names it.
+    #[arg(
+        long,
+        env = "BANLIEUE_PUBLISHER_SERVICE_ACCOUNT",
+        default_value = DEFAULT_PUBLISHER_SERVICE_ACCOUNT,
+    )]
+    pub publisher_service_account: String,
+
+    /// A Secret in the build namespace holding `accessKeyId` and
+    /// `secretAccessKey`, for a publish Job that assumes the publisher role
+    /// with an access key (experimental). Unset, the Job exchanges a projected
+    /// ServiceAccount token.
+    #[arg(long, env = "BANLIEUE_PUBLISH_CREDENTIALS_SECRET")]
+    pub publish_credentials_secret: Option<String>,
+
+    /// `<namespace>/<name>` of a Secret holding `accessKeyId` and
+    /// `secretAccessKey`, used as the access key for a `Provider` that has no
+    /// `credentialsRef` (the admission policy forbids one on ec2). Experimental
+    /// and outside the CRD; unset, such a Provider uses the token exchange.
+    #[arg(long, env = "BANLIEUE_ACCESS_KEY_SECRET")]
+    pub access_key_secret: Option<String>,
+
+    /// Optional subcommand. When absent, `run` starts the controllers; when
+    /// `image-publish`, it runs one publish or delete and exits.
+    #[command(subcommand)]
+    pub command: Option<crate::image_publish::Ec2Command>,
 }
 
 /// Run the EC2 provider to completion.
@@ -141,6 +186,41 @@ pub struct Cli {
 /// Returns an error if logging init, kube client construction, binding the
 /// health or metrics port, or leader-lease acquisition fails.
 pub async fn run(cli: Cli) -> Result<()> {
+    if let Some(crate::image_publish::Ec2Command::ImagePublish(args)) = cli.command {
+        return crate::image_publish::run(args, &cli.log_format, cli.log_level.as_deref()).await;
+    }
+    let token_file = cli.web_identity_token_file.clone();
+    let default_key = cli
+        .access_key_secret
+        .as_deref()
+        .map(SecretRef::parse)
+        .transpose()
+        .context("--access-key-secret")?;
+    run_with_factory(cli, move |client| {
+        let factory = HttpClientFactory::new(token_file).with_kube_client(client);
+        Arc::new(match default_key {
+            Some(secret) => factory.with_default_key_secret(secret),
+            None => factory,
+        })
+    })
+    .await
+}
+
+/// [`run`] with the EC2 client source supplied by the caller, built from the
+/// kube client once it exists.
+///
+/// `run` passes the production [`HttpClientFactory`] (a projected token
+/// exchanged at STS, ADR-0159). The only other caller is the local e2e
+/// harness (`examples/local_provider.rs`), which supplies an operator's own
+/// session because a kind cluster has no issuer STS trusts. The released
+/// binary exposes no way to choose a different source.
+///
+/// # Errors
+/// As [`run`].
+pub async fn run_with_factory(
+    cli: Cli,
+    make_factory: impl FnOnce(kube::Client) -> Arc<dyn Ec2ClientFactory>,
+) -> Result<()> {
     let telemetry = init_tracing(
         ROLE,
         &cli.log_format,
@@ -206,11 +286,12 @@ pub async fn run(cli: Cli) -> Result<()> {
         Context::new(
             client.clone(),
             Some(namespace.clone()),
-            Arc::new(HttpClientFactory::new(cli.web_identity_token_file.clone())),
+            make_factory(client.clone()),
             cli.provider_name.clone(),
         )
         .with_scope(scope.clone(), gate)
-        .with_sweep_metrics(sweep_metrics),
+        .with_sweep_metrics(sweep_metrics)
+        .with_publish(publish_config(&cli)),
     );
 
     info!("starting Provider controller (class=ec2)");
@@ -244,8 +325,16 @@ pub async fn run(cli: Cli) -> Result<()> {
     // VMImage is cluster-scoped; each reconcile writes only the rows of the
     // Providers this workload serves.
     let image_api: Api<VMImage> = Api::all(client.clone());
+    // A publish or delete Job's change wakes the VMImage it belongs to.
     let image_ctrl = run_controller(
-        Controller::new(image_api, Config::default()),
+        match ctx.publish.as_ref() {
+            Some(publish) => Controller::new(image_api, Config::default()).watches(
+                Api::<Job>::namespaced(client.clone(), &publish.build_namespace),
+                Config::default().labels(&job_watch_selector()),
+                vmimage_ref_from_job,
+            ),
+            None => Controller::new(image_api, Config::default()),
+        },
         "VMImage",
         metrics.clone(),
         image::reconcile,
@@ -263,6 +352,38 @@ pub async fn run(cli: Cli) -> Result<()> {
     }
     telemetry.shutdown();
     Ok(())
+}
+
+/// The publish settings the flags describe, or `None` when no publish image
+/// is given: publishing stays off.
+#[must_use]
+pub fn publish_config(cli: &Cli) -> Option<PublishConfig> {
+    let image = cli
+        .publish_image
+        .as_deref()
+        .filter(|i| !i.trim().is_empty())?;
+    Some(PublishConfig {
+        image: image.to_string(),
+        build_namespace: cli.build_namespace.clone(),
+        service_account: cli.publisher_service_account.clone(),
+        tolerations: Vec::new(),
+        credentials: match cli.publish_credentials_secret.as_deref() {
+            Some(secret) if !secret.trim().is_empty() => JobCredentials::AccessKey {
+                secret_name: secret.to_string(),
+            },
+            _ => JobCredentials::WebIdentity,
+        },
+    })
+}
+
+/// The `VMImage` a publish or delete Job belongs to, from its
+/// [`LABEL_VMIMAGE`] label. `VMImage` is cluster-scoped, so the name is a
+/// complete reference. A Job without the label maps to nothing.
+#[must_use]
+pub fn vmimage_ref_from_job(job: Job) -> Option<ObjectRef<VMImage>> {
+    job.labels()
+        .get(LABEL_VMIMAGE)
+        .map(|name| ObjectRef::new(name))
 }
 
 /// Build a [`LeaderConfig`] from parsed CLI flags.

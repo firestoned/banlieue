@@ -4,7 +4,7 @@
 name = "banlieue-diskformat"
 # Internal to the workspace: only banlieue-api is published (ADR-0100).
 publish = false
-description = "Disk image container formats written by banlieue itself, streaming and without qemu-img: the fixed VHD footer a cloud upload needs (ADR-0162 Decision 2), and later roadmap 15's VMDK."
+description = "Disk image container formats written by banlieue itself, streaming and without qemu-img: the fixed VHD footer Azure needs and the stream-optimized VMDK AWS VM Import reads (ADR-0162 Decisions 2 and 9)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -17,3 +17,9 @@ authors.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+# The grains' deflate (zlib) stream. Already in the lockfile through
+# banlieue-oci; pure Rust by default.
+flate2 = "1"
+
+[dev-dependencies]
+tempfile.workspace = true
