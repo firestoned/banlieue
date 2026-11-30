@@ -1,5 +1,36 @@
 # Changelog
 
+## [2026-11-30 12:00] - Azure pool claim e2e: claim, release and refill checked at ARM
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-azure/tests/e2e_pool_claim.rs` (`#[ignore]`d, never CI): a pool of Azure VMs warms across at
+  least two zones, one member is claimed and the pool refills, and releasing the claim removes the VM, its NIC and its
+  OS disk **at ARM** (strongly consistent VM and NIC reads plus the owner-UID tag in the resource-group listing). A second
+  test deletes the pool under a claim: the claimed VM keeps running and the others are removed at ARM. Members are pinned
+  to the named `Provider`'s failure domains and spread with a `preferred` zone anti-affinity. ARM is read as the
+  provider's own identity (subscription, resource group, tenant and client from `spec.connection.azure`, a projected
+  ServiceAccount token exchanged at Entra ID), or with `AZURE_ACCESS_TOKEN_FILE`. Prints warm-up, refill and
+  release-to-gone times. Missing settings fail, never skip.
+- `Makefile`: `azure-pool-claim-e2e` (local only).
+- `.claude/rules/testing.md`: the E2E tier lists the Azure suite.
+
+### Fixed
+- `crates/banlieue-diskformat/src/vmdk.rs`: `LINE_ENDINGS` written as a byte string (`*b"\n \r\n"`, same bytes), for
+  clippy 1.99's `byte_char_slices`, which failed the workspace lint gate.
+
+### Why
+Roadmap 23 phase F (claim, release and refill across two zones) and the stop condition's "deleting it removes the VM,
+its NIC and its disks" had only been observed by hand; this makes them a repeatable check, as the libvirt and Cloud
+Hypervisor pool suites are.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (a test; no shipped code changed)
+
 ## [2026-11-28 01:15] - EC2 publish within the account's tag policy; first AMI published
 
 **Author:** Erick Bourgeois

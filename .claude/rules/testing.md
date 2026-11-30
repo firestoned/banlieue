@@ -159,7 +159,7 @@ for the wrong reason.
 | **Unit** | `src/*_tests.rs` | nothing | every decision, as a pure function over a snapshot | `cargo test` |
 | **Live protocol** | `banlieue-libvirt/tests/live_libvirtd.rs`, `banlieue-provider-libvirt/tests/live_{machine,cloudinit}.rs` | a libvirt host | that **libvirtd accepts what we produce** — domain XML is a document a real daemon either parses or rejects | `make libvirt-live-test` |
 | **Live API server** | `banlieue-controller/tests/live_claim.rs` | a cluster with the CRDs, **no controller running** | apiserver semantics: `resourceVersion` preconditions really 409, `ownerReferences` really re-parent, finalizers really block | `make claim-live-test` |
-| **E2E** | `banlieue-provider-libvirt/tests/e2e_*.rs`, `banlieue-operator/tests/e2e_*.rs` | cluster **+** libvirt host, banlieue running | the seams between all of the above | `make pool-claim-e2e`, `make libvirt-e2e`, `make kind-e2e` |
+| **E2E** | `banlieue-provider-libvirt/tests/e2e_*.rs`, `banlieue-operator/tests/e2e_*.rs`, `banlieue-provider-azure/tests/e2e_pool_claim.rs` | cluster **+** libvirt host (or an Azure subscription), banlieue running | the seams between all of the above | `make pool-claim-e2e`, `make libvirt-e2e`, `make kind-e2e`, `make azure-pool-claim-e2e` |
 
 > **An e2e does not need a deployed cluster.** A kind cluster plus the
 > controller and provider as **local binaries** is enough, and needs no
