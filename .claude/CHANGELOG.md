@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-11-30 15:30] - Operator holds vmimages/finalizers so it can bind the EC2 provider role
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `deploy/operator/rbac/clusterrole.yaml`: add `update` on `vmimages/finalizers`. The EC2 provider role (ADR-0162
+  Decision 9, #275) grants it for the `banlieue.io/vmimage-ec2` finalizer, and RBAC refuses a binding that hands out a
+  permission the binder does not hold, so the operator could not bind the EC2 provider's ClusterRole.
+  `operator_cluster_role_covers_every_permission_it_grants_to_providers` caught it; main's Test job was red since #275.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the operator's ClusterRole)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-30 12:00] - Azure base runtime role, the one a cloud team approves
 
 **Author:** Erick Bourgeois
