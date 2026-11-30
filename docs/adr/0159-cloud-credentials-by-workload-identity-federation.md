@@ -29,7 +29,7 @@ directly. AWS trusts it through an IAM OIDC identity provider and
 a user-assigned managed identity or an app registration, exchanged at the
 Entra ID token endpoint. Then no cloud key exists anywhere in the cluster.
 
-What the roadmap 23 phase 0 spike established (2026-11-22 to 2026-11-24):
+What the roadmap 23 phase 0 investigation established (2026-11-22 to 2026-11-24):
 
 1. **Long-lived keys expire, and do it quietly.** Two long-lived credentials
    for a third-party service, kept in an operator's shell environment, had

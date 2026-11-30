@@ -18,7 +18,7 @@ pub const REGION: &str = "ca-central-1";
 /// The region's EC2 endpoint.
 pub const ENDPOINT: &str = "https://ec2.ca-central-1.amazonaws.com";
 /// A role in the documentation account.
-pub const ROLE_ARN: &str = "arn:aws:iam::111122223333:role/banlieue-ec2-provider";
+pub const ROLE_ARN: &str = "arn:aws:iam::111122223333:role/banlieue-provider";
 /// Provider name.
 pub const PROVIDER: &str = "ec2-cc";
 /// Provider (home) namespace.

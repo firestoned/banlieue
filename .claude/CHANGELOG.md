@@ -1,5 +1,191 @@
 # Changelog
 
+## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md` (§8 EC2 live-verification row), `.github/community/24-ec2-provider.md` (phase D
+  open item), `docs/src/providers/ec2.md`: the intermittent first-boot failures found live (2 of 26 boots: a plain
+  image idling in recovery, a sealed image looping on encrypt-on-boot) are explained: on an AuroraBoot raw image's
+  recovery first boot, Kairos's yip layout step adds `COS_STATE` and `COS_PERSISTENT` and systemd-udevd (259 or later)
+  removes them from the kernel before `mkfs` runs (kairos-io/kairos#6239, mudler/yip#363; fixes unreleased in Kairos
+  v4.8.0). Not banlieue code; affects every backend that boots a raw image. Revisit when a Kairos release carries the
+  fix, or EC2 images are pre-laid (ADR-0113) so the reset runs once at build time.
+- `.wolf/buglog.json`: bug-197.
+
+### Why
+Recorded so the open item names its real cause and its real exit.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-11-30 22:30] - EC2 live run recorded; threat-model pass after it (ADR-0098 and ADR-0125 amendments)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass after roadmap 24's first live run in the production topology and
+  the two controller fixes it found. Every section walked and every trigger question answered. Header stamp: last
+  full pass 2026-11-30, now naming the EC2 work as run live in part (machine and orphan e2e, an in-cluster publish;
+  pool suites pending) and ADR-0098 and ADR-0125 as amended 2026-11-30, with an evening-pass paragraph. Changed: the
+  TB-1 spread row (pool siblings placed together now spread deterministically), the TB-17 recorded-placement row (an
+  existing machine pins its Provider and failure domain), the TB-4 EC2 prose and its hardening and guest-helper rows,
+  a new TB-4 EC2 row and a new TB-4 Azure row (immutable `spec.zone`/`spec.failureDomain`), the TB-25 prose and a
+  new TB-25 row (the VM Import role, `iam-vmimport-ec2.json`), §7.38 (k) and (m), and the §8 live-verification row
+  (now "verified live only in part": pools, a customer managed KMS key, the publish NetworkPolicy, the zone retry and
+  sealing isolation remain). Unchanged: §1 to §5, §9, §10: no new component, asset, actor, identity, banlieue grant or
+  boundary.
+- `docs/architecture/calm/architecture.json`: the EC2 provider, publish Job, `EC2Machine`, NitroTPM guest and their
+  relationships and controls move from "DESIGNED, NOT IMPLEMENTED" or "not run live" to implemented and run live
+  where the run covered them (the KMS customer-key path, the delete mode, zone retry and pools stated as not yet);
+  stale facts fixed (session and token lifetimes, the digest in the AMI description, the sweep's `DescribeInstances`,
+  `DescribeImages` on a Template AMI); the VM Import role's EC2 grant; immutable zone on `EC2Machine` and
+  `AzureVirtualMachine`; the ADR-0098 sibling simulation on the spread control. `make calm-validate` clean;
+  `make calm-diagrams` regenerated `docs/src/architecture/flows.md`.
+- `.github/community/24-ec2-provider.md`, `22-public-cloud-foundation.md`, `ROADMAPS.md`: the live run recorded;
+  roadmap 24 phases C and E done (zone retry not live), D's in-cluster publish and guest boot done, the publish
+  NetworkPolicy noted as in the tree, F's orphan check done and the definition-of-done orphan box ticked, pool runs
+  pending; roadmap 22 phase E done, A, B and D's AWS halves run live.
+- `docs/src/providers/ec2.md`: the alpha warning lists what ran live and what has not; the stale "no capacity
+  published yet" and "install wiring not in the tree" statements replaced (vCPU headroom from Service Quotas; the
+  operator and bootstrap wire publishing); the pool warning updated; a cloud machine's zone is immutable.
+- `docs/src/providers/azure.md`: the same immutability note.
+- `deploy/provider-ec2/README.md`: verification status rewritten (what ran as shipped, Access Analyzer results,
+  `CreateTags` on the network interface verified; KMS, the publish NetworkPolicy and pools not yet).
+- `examples/33-virtualmachine-ec2.yaml`: no longer "not yet run live".
+- `docs/adr/0174-*.md`, `docs/adr/0175-*.md`: notes record the live run.
+- Pool results (same day, later): `make ec2-pool-e2e` (332 s; warm-up 2 members across 2 zones 140 s, claim 5 s,
+  refill 135 s) and `make ec2-sealed-pool-e2e` (319 s; a distinct NitroTPM EK per member, warm-up 145 s, refill 115 s)
+  passed, so all four EC2 e2e suites have passed live; the "pending" markers above are replaced in the threat model
+  (header, TB-4 EC2, §8), CALM, roadmaps 22 and 24 (stop condition and comparison boxes ticked), `ROADMAPS.md`, the ec2
+  guide, `deploy/provider-ec2/README.md`, example 33 and ADR-0174; `docs/src/providers/comparison.md` gains the EC2
+  pool numbers. The open finding (2 of about 20 first boots of published Kairos AMIs failed in the guest, cause under
+  investigation) is recorded in §8 with a Revisit when, in roadmap 24 phase D and in the ec2 guide.
+
+### Why
+The documents asserted that nothing on EC2 had run live; after 2026-11-30 that is untrue, and the threat model's
+stamp must cover the ADR-0098 and ADR-0125 amendments.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-11-30 21:30] - Pool members scheduled together spread across failure domains deterministically
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-controller/src/reconciler/scheduler.rs`: a pool member's spread now also counts the members of its
+  pool that come before it (creation time, then name) and have recorded no placement yet, at the domain the same
+  spread gives them (`pending_pool_placements`, `spread_choice`, `spread_order`). The scheduler's sibling load came
+  only from `status.scheduled` in the reconciler's listing of `VirtualMachine`s (`provider_lookup::placement_peers`,
+  a live list). A pool creates its members together and the controller reconciles them concurrently, so each member
+  saw every domain empty and only the rendezvous hash separated them, by chance (ADR-0098 recorded this race as
+  mitigated, not eliminated). Found live once the placement-drift fix below removed the second-pass re-spread that had
+  been hiding it: both warm members of a two-zone EC2 pool in one zone. Every member now computes the same assignment
+  from the same listing, and a member that sees an earlier sibling's recorded placement sees the domain the
+  simulation gave it, so the answer does not depend on which status writes the listing caught. A sibling being
+  deleted, or a member of another pool, is not counted.
+
+### Tests
+- `scheduler_tests.rs`: members scheduled together never share a domain while one is free (30 rounds; red before the
+  fix), spread two per host past one each, give the same answer whether an earlier sibling is recorded or pending (red
+  before the fix); the first member is placed as if alone; a deleting sibling and another pool's member are not
+  pending.
+
+### Why
+A pool's warm members exist to survive the loss of one zone (D-023, ADR-0098); two in one zone do not.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (controller image)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 20:45] - A VM read before its placement was recorded keeps its machine's failure domain, not only its Provider
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-controller/src/reconciler/virtualmachine.rs`: `placement_candidates` pins a VM whose infra CR exists
+  but whose `status.scheduled` is not yet readable to that CR's failure domain as well as its Provider
+  (`MachinePlacement`, `pin_failure_domain`; `existing_machine_provider` became `existing_machine_placement`). The
+  controller applies the infra CR before it writes `status.scheduled`, so a pass that reads the VM from a cache the
+  status write has not reached schedules it afresh. Pinning the Provider was enough for a one-host Provider, not for a
+  cloud Provider with one failure domain per zone: the spread (ADR-0098), now counting pool siblings placed in the
+  meantime, chose the other zone, and the re-applied `EC2Machine` took that zone's `zone` and `subnetId` after the
+  provider had launched the instance in the first. Found live: an EC2 pool member's machine named one zone while its
+  only instance (same instance ID, tagged with the machine's UID) ran in the other; the provider log shows the launch
+  in the zone the spec no longer named. The same applied to `AzureVirtualMachine`, and to vSphere and Proxmox Providers
+  with several failure domains. A failure domain the Provider no longer publishes is left to the scheduler, as a
+  Provider that is no longer a candidate already was.
+- `crates/banlieue-controller/src/reconciler/status_mirror.rs`: `InfraMachineRead::spec_failure_domain`, the placement
+  the controller made (`spec.failureDomain`), beside `failure_domain`, what the provider reports.
+
+### Changed
+- `crates/banlieue-api/src/infrastructure/ec2_machine.rs`, `azure_virtual_machine.rs`: `spec.zone` and
+  `spec.failureDomain` carry `self == oldSelf` rules, as `CloudHypervisorMachine.spec.identity` does, so the apiserver
+  refuses a placement change on an existing machine instead of storing a zone its instance or VM is not in (neither
+  provider re-reads the zone of a machine it already created). The controller's recreate and re-placement paths
+  delete the machine first, so neither edits these fields. `deploy/crds/` and the API reference regenerated.
+
+### Tests
+- `virtualmachine_tests.rs`: a machine with a failure domain pins it (red before the fix); one with none, or one its
+  Provider no longer publishes, pins only the Provider; a recorded placement leaves every domain to the migration
+  policy. `status_mirror_tests.rs`: `spec_failure_domain` reads the spec, not the status. `ec2_machine_tests.rs`,
+  `azure_virtual_machine_tests.rs`: the immutability rules are in the CRD schema.
+
+### Why
+A pool member's EC2Machine named a zone its instance was not in, which broke the EC2 pool e2e's member check and
+would mislead anything that reads the machine's zone or subnet.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (controller image and the EC2Machine and AzureVirtualMachine CRDs)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 16:10] - EC2: the VM Import role needs CopySnapshot and DescribeSnapshots (found live); the trial's old name retired
+
+**Author:** Erick Bourgeois
+
+### Added
+- `deploy/provider-ec2/iam/setup/iam-vmimport-ec2.json`: the VM Import service role's EC2 grant, `ec2:CopySnapshot`
+  on the region's snapshots and `ec2:DescribeSnapshots`. Found on the first in-cluster publish: with only
+  `iam-vmimport-s3.json`, `ImportSnapshot` refuses the role ("does not exist or does not have sufficient
+  permissions"); adding grants one at a time showed `CopySnapshot` satisfies that check and the import then fails
+  without `DescribeSnapshots`. With both, an import completes. No KMS grant is needed for the account's default EBS
+  key, and nothing else from AWS's sample `vmimport` role (`RegisterImage`, `ModifySnapshotAttribute`,
+  `ec2:Describe*`).
+
+### Changed
+- `deploy/provider-ec2/README.md`: setup step 4 puts both VM Import documents; the files table lists the new one;
+  the verification status records the live publish.
+- `crates/banlieue-api/src/banlieue/provider.rs` (`vmImportRoleName` doc, so `deploy/crds/` and the API reference),
+  `docs/adr/0162-publishing-a-vmimage-into-a-cloud.md`, `docs/src/providers/ec2.md`: the VM Import role is no longer
+  described as reading the bucket only.
+- Every tracked file: the old name for the early live work is retired. Prose calls it "the investigation" or "the
+  trial"; fixture and test identifiers renamed (the Azure gallery fixture to `banlieueGallery`, the Azure fixture
+  resource names to `demo-*`, the sample-length constants to `SAMPLE_*` / `RAISED_VCPU_QUOTA`, an OpenBao test
+  namespace to `banlieue-test`).
+  Historical CHANGELOG entries were reworded too.
+
+### Why
+The VM Import grant: the role as shipped could not import anything. The wording: Erick asked for the old name to
+be removed everywhere.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (sites must add `iam-vmimport-ec2.json` to the VM Import role)
+- [ ] Documentation only
+
 ## [2026-11-30 15:30] - Operator holds vmimages/finalizers so it can bind the EC2 provider role
 
 **Author:** Erick Bourgeois
@@ -15,6 +201,166 @@
 - [x] Requires cluster rollout (the operator's ClusterRole)
 - [ ] Config change only
 - [ ] Documentation only
+
+## [2026-11-30 15:00] - EC2: a ready AMI row claims the AMI's own digest, not the build's
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-ec2/src/reconciler/ami.rs`, `image.rs`: a `Url` row's `sourceDigest` was set to the current
+  build's digest whatever AMI it resolved to. During a rebuild that made the controller's digest check pass for the
+  previous build's AMI, and an AMI of the same name banlieue did not publish (`ExistingName`) was booted as the current
+  build. The row now carries `ami_source_digest`: the digest banlieue wrote into that AMI's description, none for a
+  foreign AMI. Three tests in `ami_tests.rs`.
+- `deploy/provider-ec2/iam/runtime/provider-ec2.json`: `DeleteVolume` also requires `banlieue-owner-kind` =
+  `EC2Machine`.
+- `deploy/network-policies/ec2-publish.yaml` (new): DNS and 443 only for the EC2 publish Job, the twin of
+  `azure-publish.yaml`; `crates/banlieue-operator/tests/network_policies.rs`, the policy READMEs and the threat model
+  (the accepted risk for the missing template is removed).
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass for ADR-0174, ADR-0167, ADR-0175 and ADR-0162 Decision 9 as now in
+  the tree; stamp advanced to 2026-11-30. New TB-25 (S3 staging and VM Import), A-35, A-36, eight new accepted risks,
+  and the TB-25 row for the digest fix above.
+- `.github/community/24-ec2-provider.md`, `.github/community/22-public-cloud-foundation.md`, `ROADMAPS.md`: status
+  matched to the tree (phase B done; C, D, F, G in progress; the live run is the open gate).
+- `docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md`: Notes now read implemented, not verified live.
+
+### Why
+Found by the threat-model pass: the controller must boot only the published build.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 14:00] - EC2 guest layer and Rust helper (ADR-0175, roadmap 24 phase D)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-guest-ec2`: `banlieue-ec2-guest` with `userdata` (IMDSv2 user data into
+  `/oem/91_ec2_userdata.yaml`, 0600, atomic; IMDS turned off is not an error), `grow` (`COS_PERSISTENT`, its LUKS mapping
+  and ext4 filesystem grown online; GPT and CRC-32 in Rust, `BLKPG_RESIZE_PARTITION`, `cryptsetup` and `resize2fs` run
+  without a shell) and `ready` (level-3 `/dev/kmsg` GuestReady line, only after `userdata` recorded this boot). No new
+  external dependencies.
+- `crates/banlieue-imagebuilder/src/ec2_guest.rs`: the EC2 guest layer, merged after the sealing and Azure layers for
+  every `VMImage` with an `ec2` source; `--ec2-guest-image` (`BANLIEUE_EC2_GUEST_IMAGE`, digest-pinned) bundle; builds
+  refused with `Ec2GuestImageUnset` when unset. `CloudGuests` generalizes the merge and bundles in
+  `reconciler/vmimage.rs`.
+- `banlieue bootstrap imagebuilder --ec2-guest-image`; `Dockerfile.ec2-guest`; `make ec2-guest-binary`,
+  `ec2-guest-image`, `ec2-guest-release-ref`.
+- `banlieue-aws` console test checks the helper's own ready record against the matcher.
+
+### Changed
+- ADR-0175 Notes, CALM EC2 guest node and relationships, imagebuilder guide, imagebuilder ConfigMap comment.
+
+### Why
+ADR-0175 Decisions 3 to 6: any Kairos image built for an `ec2` source boots, grows, applies user data and reports
+GuestReady on EC2 with no site-written EC2 configuration.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (imagebuilder needs `--ec2-guest-image` for ec2 sources)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 13:30] - EC2 provider: leftover volumes, vCPU quota capacity, throttling condition (roadmap 24 phase C)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-aws/src/volume.rs` (new): DescribeVolumes by tag, DeleteVolume, volume states.
+- `crates/banlieue-aws/src/quotas.rs` (new): Service Quotas GetServiceQuota over AWS JSON 1.1, JSON error parsing,
+  instance family to On-Demand vCPU quota code map.
+- `crates/banlieue-aws/src/{api,client,fake,instance,types,error}.rs`: `Ec2Api` gains `find_volumes_by_tag`,
+  `delete_volume`, `find_active_instances`, `ec2_service_quota`, `throttling_sustained`; `Ec2Client` signs JSON 1.1 calls
+  through the same signer, retry and throttle tracker; `Instance` carries `instanceType` and `instanceLifecycle`;
+  `NoSuchResourceException` is not found; `FakeEc2` models root volumes, `VolumeInUse`, `InvalidVolume.NotFound`, the
+  tag-scoped DeleteVolume policy, quotas and sustained throttling.
+- `crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs`: the finalizer deletes leftover `available` volumes tagged
+  with the machine's UID, kind and Provider once every instance is gone, and requeues while one is in use or deleting.
+- `crates/banlieue-provider-ec2/src/reconciler/provider.rs`: failure domains publish `capacity.cpus` as vCPU quota
+  headroom (ADR-0161); new `Throttled` condition for sustained throttling.
+- `crates/banlieue-api/src/banlieue/provider.rs`: optional `Ec2Connection.serviceQuotasEndpoint` (regional or VPC
+  endpoint, validated); CRDs and API reference regenerated.
+- `deploy/provider-ec2/iam/runtime/provider-ec2.json`: `ec2:DescribeVolumes`, `ec2:DeleteVolume` (tag-scoped),
+  `servicequotas:GetServiceQuota` (ec2 quotas); `deploy/provider-ec2/README.md` says so.
+- `deploy/admission/provider-connection.yaml`: `serviceQuotasEndpoint` pinned to the region;
+  `scripts/test-provider-connection-policy.py` and `crates/banlieue-operator/tests/admission_policies.rs` cover it.
+- `deploy/network-policies/provider-ec2.yaml`: comment names Service Quotas.
+- `crates/banlieue-aws/tests/live_ec2.rs`: quota and volume live checks.
+- `crates/banlieue-diskformat/src/vmdk.rs`: `LINE_ENDINGS` as a byte string (`clippy::byte_char_slices` on newer
+  toolchains).
+
+### Why
+Roadmap 24 phase C: the open items in ADR-0174 Decisions 2 and 3 and ADR-0161 Decision 1.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (Provider CRD gains a field; IAM role needs the three new grants)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 13:00] - ec2: operator-managed Providers start and publish Url VMImages (ADR-0162 Decision 9, roadmap 24 phase D)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-ec2/src/app.rs`: accepts `--import-image` (alias of `--publish-image`, the flag the operator
+  passes every backend) and `--build-toleration` for the publish Jobs. Before this the operator's command line was
+  refused, so an operator-managed ec2 provider could not start. A malformed toleration now fails startup.
+- `crates/banlieue-operator/src/workload.rs`: `job_rules("ec2")` returns the Azure set (jobs get/list/watch/create/
+  patch/delete, pods list), so the operator renders a Job Role in the build namespace for an ec2 Provider.
+- `crates/banlieue-operator/src/bootstrap.rs`: `banlieue bootstrap imagebuilder` ships the `banlieue-ec2-publisher`
+  ServiceAccount (no RBAC, no API token); a static `bootstrap provider ec2` gets its Job Role and `--publish-image` set
+  to the installed image.
+- `deploy/imagebuilder/rbac/serviceaccount-ec2-publisher.yaml`: new, the publish Job's identity.
+- `deploy/provider-ec2/rbac/build-role.yaml`: pods narrowed to `list`, matching the operator.
+- `deploy/provider-ec2/rbac/clusterrole.yaml`: dropped `vmimages/finalizers update` (unused: the finalizer is a patch
+  of `metadata.finalizers`; the operator does not hold it, so it could not bind the role).
+- `crates/banlieue-provider-ec2/src/reconciler/image.rs`, `examples/33-virtualmachine-ec2.yaml`: stale prose on `Url`
+  publishing and `Template` reads corrected.
+
+### Why
+An operator-managed ec2 Provider could neither start nor publish a `Url` VMImage. Mirrors Azure.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (operator, ec2 provider, imagebuilder RBAC)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 12:30] - EC2 live e2e suites (roadmap 24 stop condition, phase F, orphan check)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/tests/e2e_machine.rs`: VM with userData -> one hardened instance in the chosen zone,
+  GuestReady, private address and provisioned mirrored, IMDS off, user data seen on the console, power off/on, delete
+  leaves no instance or volume.
+- `crates/banlieue-provider-ec2/tests/e2e_pool.rs`: GuestReady pool across two zones, claim, refill (waits on the
+  replacement existing), release; sealed variant asserts distinct NitroTPM EK public keys from one AMI, matched against
+  GetInstanceTpmEkPub.
+- `crates/banlieue-provider-ec2/tests/e2e_orphan.rs` and `scripts/ec2-e2e-provider.sh`: kill the provider mid-create,
+  restart, exactly one instance per owner UID, none after delete.
+- `crates/banlieue-provider-ec2/tests/common/mod.rs`: env-only settings, fixture preconditions, read-only AWS observer
+  (DescribeInstances, DescribeVolumes, GetConsoleOutput, GetInstanceTpmEkPub) by the banlieue-owner-uid tag.
+- `Makefile`: `ec2-e2e`, `ec2-pool-e2e`, `ec2-sealed-pool-e2e`, `ec2-orphan-e2e`, `ec2-e2e-all`.
+- `examples/34-virtualmachinepool-ec2-sealed.yaml` and its test in `crates/banlieue-api/tests/examples.rs`;
+  `examples/33-virtualmachine-ec2.yaml` maps `ec2-small-tpm`.
+- `crates/banlieue-provider-ec2/Cargo.toml`: `futures` dev-dependency (workspace, already in the graph).
+
+### Why
+Roadmap 24's stop condition, phase F and the orphan check in its definition of done need a live tier; all tests are
+`#[ignore]` and fail loudly without their settings.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (tests, examples, Makefile)
 
 ## [2026-11-30 12:00] - Azure base runtime role, the one a cloud team approves
 
@@ -49,6 +395,61 @@ provider/publisher split.
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [x] Documentation only (plus a CI check)
+
+## [2026-11-30 12:00] - EC2 provider guide and comparison column (roadmap 24 phase G)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/providers/ec2.md`: new guide for the `ec2` class: mapping, prerequisites, IAM OIDC provider, the fixed
+  `banlieue-provider` and `banlieue-publisher` roles with `runtime-base.json` as their permissions boundary,
+  `banlieue-provider` tagging, the `Provider` (`connection.ec2`), network/storage/instance-type mapping, `Template` and
+  `Url` images, first instance, power, delete, orphan sweep, publishing, a first pool, condition reasons and
+  troubleshooting.
+- `docs/src/providers/comparison.md`: Amazon EC2 capability column; trial boot timings, labelled as trial measurements.
+- `docs/src/providers/index.md`, `docs/mkdocs.yml`: `ec2` row and nav entry.
+
+### Why
+Roadmap 24 phase G: the user guide and comparison column. The threat-model pass is separate.
+
+### Impact
+- [x] Documentation only
+
+## [2026-11-30 10:00] - EC2 runtime base policy, one document for a cloud team
+
+**Author:** Erick Bourgeois
+
+### Added
+- `deploy/provider-ec2/iam/runtime-base.json`: every action banlieue takes against AWS at run time (instance launch,
+  start, stop, terminate, console and NitroTPM EK read, IMDS disable; disk import, AMI register, deregister and delete;
+  staging-object writes; EBS key use through EC2; region reads), for review by a cloud team and for attachment to the
+  provider and publisher roles as their permissions boundary. It grants no bucket, IAM (beyond `PassRole` of the VM
+  Import role to `vmie.amazonaws.com`), STS, secret, KMS administration or network action. Mutations are scoped to
+  resources tagged `banlieue-provider`, creates must carry that tag, and the hardening conditions (IMDSv2, hop limit 1,
+  encrypted volumes, no public IP, no instance profile) are kept. It already lists `ec2:DescribeVolumes`,
+  `ec2:DeleteVolume` and `servicequotas:GetServiceQuota` for the roadmap 24 phase C calls still to land.
+
+### Changed
+- `scripts/render-ec2-iam.sh` (`make ec2-iam-check`): fails when an action a `runtime/` file allows is missing from the
+  base (a boundary silently refuses it) or when the base exceeds a managed policy's 6,144 characters.
+- `deploy/provider-ec2/README.md`: the base policy section (what it grants, what it never grants, how to attach it as a
+  boundary); the publisher files are no longer described as uncalled (phase D landed).
+- `docs/src/security/threat-model.md` §7 item 38(b): attach the base as both roles' permissions boundary.
+- The two IAM roles have fixed production names, `banlieue-provider` and `banlieue-publisher`, instead of the
+  `PROVIDER_ROLE_NAME` and `PUBLISHER_ROLE_NAME` placeholders (the publish Job's ServiceAccount stays
+  `banlieue-ec2-publisher`); also `iam/setup/s3-staging-bucket-policy.json`:
+  `deploy/provider-ec2/iam/setup/admin-iam.json`, `scripts/render-ec2-iam.sh` (placeholder removed), the README's
+  commands, `examples/33-virtualmachine-ec2.yaml` and the test data that named `banlieue-ec2-provider`.
+
+### Why
+A regulated organisation's cloud team wants one runtime document to approve, with everything it controls (buckets,
+IAM, STS, secrets, keys, networks) visibly absent.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
 
 ## [2026-11-28 01:15] - EC2 publish within the account's tag policy; first AMI published
 
@@ -128,7 +529,7 @@ Same flow as vSphere: imagebuilder builds the raw disk, the provider uploads it 
 **Author:** Erick Bourgeois
 
 ### Changed
-- `examples/32-vmimage-kairos-ec2.yaml`: the layer's ready step wrote the spike's `BANLIEUE-GUESTREADY by=...` line, which the
+- `examples/32-vmimage-kairos-ec2.yaml`: the layer's ready step wrote the trial's `BANLIEUE-GUESTREADY by=...` line, which the
   provider's console parser (`banlieue-aws/src/console.rs`, ADR-0175 Decision 5) never accepts, so an image built from the
   example could not turn `GuestReady` true. It now writes `banlieue-ec2-guest: GuestReady instance=<instance-id>`, the ID read
   from IMDSv2, once both the network and boot.after sides are done; the header comment says it is the interim form of ADR-0175's
@@ -226,7 +627,7 @@ test tier, and the threat-model pass.
   `DescribeSnapshots` by tag, `DeregisterImage` and `DeleteSnapshot`. Deregistering and deleting what is gone succeed;
   an unknown import task is `None`. Implemented by `Ec2Client`.
 - `crates/banlieue-aws/src/fake_images.rs`: `FakeEc2Images`, refusing what EC2 refuses: a reused client token with other
-  parameters, a snapshot that is untagged until `CreateTags` (the task's tags do not reach it, seen in the spike), a
+  parameters, a snapshot that is untagged until `CreateTags` (the task's tags do not reach it, seen in the trial), a
   duplicate AMI name (`InvalidAMIName.Duplicated`, so the Job adopts), a snapshot an AMI still uses
   (`InvalidSnapshot.InUse`), tagging what does not exist, throttling.
 - `crates/banlieue-aws/src/s3.rs`: `S3Client` and `S3Api`, the staging upload: multipart create, part, list parts (resume),
@@ -866,7 +1267,7 @@ throttling (needs the client's throttling state through the trait), and the live
   `examples/32-vmimage-kairos-ec2.yaml` header, roadmap 24 phase B row and `ROADMAPS.md` updated.
 - `crates/banlieue-api/Cargo.toml`: `regex` as a dev-dependency only (already in the lock file).
 
-- `deploy/provider-ec2/`: the IAM documents ADR-0174 promises, from the roadmap 24 spike's live-tested caller
+- `deploy/provider-ec2/`: the IAM documents ADR-0174 promises, from the roadmap 24 investigation's live-tested caller
   policy, split per ADR-0159 Decision 3: `runtime-policy.json` (RunInstances only with the ownership tags,
   IMDSv2, hop limit 1, encrypted volumes, no public IP, an explicit deny on any instance profile; operations
   only on instances tagged for this `Provider`), `publisher-policy.json` (S3 writes to the staging bucket with
@@ -922,11 +1323,11 @@ compare objects and belong to scheduling.
     PEM SPKI, zones with IDs, offerings, instance types with NitroTPM and boot modes); fixtures from the EC2
     API reference, addresses moved to RFC 5737 ranges.
   - `console`: the guest's `GuestReady` line (ADR-0175), matched only for the exact instance ID.
-  - `api::Ec2Api` and `fake::FakeEc2`: an in-memory EC2 that refuses what EC2 refused in the roadmap 24 spike
+  - `api::Ec2Api` and `fake::FakeEc2`: an in-memory EC2 that refuses what EC2 refused in the roadmap 24 investigation
     and what the shipped IAM policy will refuse (token reuse with new parameters, a type not offered, no
     capacity, vCPU quota, IMDSv1, hop limit above 1, an unencrypted volume, a public IP, a launch without the
     ownership tag, an instance profile, oversized user data, eventual consistency on a fresh ID, throttling,
-    lifecycle states), with a preset matching the spike's region.
+    lifecycle states), with a preset matching the trial's region.
 - The network layer, as `banlieue-azure` has it: `sts` (`AssumeRoleWithWebIdentity` at STS's 900 s floor,
   ADR-0174 Decision 6), `auth` (`WebIdentitySource` re-reading the projected token on every exchange and
   refreshing at ten minutes of fifteen; `StaticSource` as ADR-0159's documented fallback), `client`
@@ -963,7 +1364,7 @@ Roadmap 24 phase A, after ADR-0174 (#257). Same order as the Azure client (#236 
 - `docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md`: Accepted. A
   Provider whose cluster cannot publish its ServiceAccount issuer takes its Entra assertion from an OpenBao
   identity engine; OpenBao stays internal and only two static documents (discovery, public keys) are public. Records
-  what the spike showed (issuer is a bare host that OpenBao extends with `/v1/<namespace>/identity/oidc`, `sub` is
+  what the trial showed (issuer is a bare host that OpenBao extends with `/v1/<namespace>/identity/oidc`, `sub` is
   `<entity uuid>.<namespace id>`, the key list carries the next key ahead of use, Entra accepts an issuer that is
   not the signer's own address, a second workload's entity is refused with `AADSTS700213`).
 - `crates/banlieue-azure/src/assertion.rs`: `AssertionSource`, `FileAssertion` (the previous behaviour) and
@@ -1007,8 +1408,8 @@ trusted by the platform and Entra only needs two public documents, so the signer
 - [x] Documentation updated
 
 ### Not verified
-A real cluster ServiceAccount token as the OpenBao login (the spike used a throwaway-key stand-in), the
-operator-rendered pod running on a cluster, and a republish after a real key rotation. Spike resources (an
+A real cluster ServiceAccount token as the OpenBao login (the trial used a throwaway-key stand-in), the
+operator-rendered pod running on a cluster, and a republish after a real key rotation. Trial resources (an
 OpenBao namespace, a storage account serving the public documents, a federated credential) remain in place.
 
 ## [2026-11-27 02:30] - Release v0.6.1
@@ -1346,7 +1747,7 @@ built for glibc 2.28 in CI would be one, and is still open.
 ### Added
 - `examples/32-vmimage-kairos-ec2.yaml`: a Secret holding the EC2 cloud-config layer and a `VMImage`
   (`providerClass: ec2`, `kind: Url`, `firstBootSealing: {}`) that references it. The layer is the roadmap
-  22/24 spike's config minus its trace and diagnostic stages: grow `COS_PERSISTENT` after sealing, read user
+  22/24 investigation's config minus its trace and diagnostic stages: grow `COS_PERSISTENT` after sealing, read user
   data once over IMDSv2 into `/oem`, and write `BANLIEUE-GUESTREADY` to `/dev/kmsg` for an active boot only
   (the ADR-0163 console transport). The header lists what the base image must carry (`curl`, `growpart`,
   `sfdisk`, `systemd-networkd-wait-online` and `kairos-splash` masked) and the VM Import delivery path
@@ -1356,7 +1757,7 @@ built for glibc 2.28 in CI would be one, and is still open.
   `encrypted_partitions`).
 
 ### Why
-The spike needs a reproducible image definition that exists before the EC2 provider does, and the layer is
+The trial needs a reproducible image definition that exists before the EC2 provider does, and the layer is
 the only part of an EC2 image that is not the base OS.
 
 ### Impact
@@ -1411,7 +1812,7 @@ No ADR, CALM or threat-model change: this is a draft example, not an architectur
 - Roadmap 23 phase D and `ROADMAPS.md`.
 
 ### Why
-ADR-0163 left the image requirements to each image; the spike met them with shell and `curl` in one image.
+ADR-0163 left the image requirements to each image; the trial met them with shell and `curl` in one image.
 Any Kairos image, a site's own base image and a gateway image should boot on Azure with nothing
 Azure-specific in them, and in-guest helpers are Rust.
 
@@ -1964,8 +2365,8 @@ posture nobody checked (`rules/threat-modeling.md`). Every control cited was rea
   resource listing. Asynchronous calls return `Option<OperationHandle>`;
   deleting what is gone is `Ok(None)`.
 - `crates/banlieue-azure/src/fake.rs`: `FakeArm`, in memory, its size
-  catalogue and quota lines taken from the captured spike responses. It
-  refuses, as ARM did in the spike: a size restricted in the zone
+  catalogue and quota lines taken from the captured trial responses. It
+  refuses, as ARM did in the trial: a size restricted in the zone
   (`NotAvailableForSubscription`); an NVMe-only size from an image that does
   not declare NVMe (`InvalidParameter`, and the NIC stays behind); an OS
   disk below the image (`ResizeDiskError`); a tag name with `/`; a create
@@ -2009,7 +2410,7 @@ new to the lockfile.
     creation time is never swept.
   - `same_resource_id`: case-insensitive, because ARM upper-cased a resource
     group name inside disk IDs.
-- `crates/banlieue-azure/fixtures/`: real ARM responses from the spike
+- `crates/banlieue-azure/fixtures/`: real ARM responses from the trial
   subscription (instance views, NIC, resource SKUs, usages, resource list),
   GUIDs and account names replaced by placeholders; one instance view written
   from the recorded `OSProvisioningTimedOut` status. `README.md` says which.
@@ -2032,7 +2433,7 @@ new to the lockfile.
 - `crates/banlieue-azure` (new workspace member, `publish = false`): the first
   increment of the first-party Azure Resource Manager client, protocol only
   (no `kube`, no banlieue API types), written tests first. Each test encodes
-  what ARM did in the roadmap 23 phase 0 spike.
+  what ARM did in the roadmap 23 phase 0 investigation.
   - `tags.rs`: `banlieue-owner-uid`, `banlieue-owner-kind`,
     `banlieue-provider`; Azure's name rules (no `<>%&\?/`, 512/256/50
     limits); `owns` by exact UID; extra (policy-required) tags merged but
@@ -2083,7 +2484,7 @@ planes (ADR-0164).
   quota as capacity; 0162 publishing a `VMImage` into a cloud; 0163
   `GuestReady` on a cloud) and roadmap 23's (0164 `AzureVirtualMachine` and a
   first-party ARM client; 0165 the Trusted Launch vTPM, which has no EK
-  certificate). Each records what a live phase 0 spike on a real Azure
+  certificate). Each records what a live phase 0 investigation on a real Azure
   subscription measured (2026-11-22 to 2026-11-24); no subscription, tenant,
   host or tailnet identifier is in them.
 - `docs/architecture/calm/architecture.json`: models the Azure provider, the
@@ -2096,7 +2497,7 @@ planes (ADR-0164).
   `make calm-validate`: 0 errors, 0 warnings.
 - `docs/src/architecture/system.md`: regenerated by `make calm-diagrams`.
 - `.github/community/23-azure-provider.md`: status and phase 0 checkboxes
-  from the spike (four of five done; the sealed-image timing open; the EK
+  from the trial (four of five done; the sealed-image timing open; the EK
   certificate item answered differently).
 - `.github/community/22-public-cloud-foundation.md`: status, phase 0 row
   (Azure half answered, AWS half open).
@@ -2104,7 +2505,7 @@ planes (ADR-0164).
 
 ### Why
 Roadmap 23 depends on roadmap 22, and both gate their code on a phase 0
-spike. The spike found requirements no document states (NVMe declared on
+investigation. The trial found requirements no document states (NVMe declared on
 both the image definition and the snapshot; the OS disk sized above the
 image; Azure tags without `/`; no EK certificate on the vTPM; a guest ready
 handshake Kairos does not perform), so the ADRs record them before any code.
@@ -5503,7 +5904,7 @@ impersonation headers) and unblocks Dependabot's kube-ecosystem group.
   Records the gaps as declared-absent capabilities (direct kernel boot only,
   no vTPM, no hotplug, limited devices, no live migration), keeps cold boot
   only with snapshot-restore clones gated behind ADR-0052, and sets one VMM
-  per host for v1 so capacity is not double-counted (ADR-0107). Phase 0 spike
+  per host for v1 so capacity is not double-counted (ADR-0107). Phase 0 investigation
   gates the rest. Reserves ADR-0116 to ADR-0122.
 - `ROADMAPS.md`, `.github/community/README.md`: index row, reading-order row
   and dependency-graph entry for roadmap 20.
@@ -10856,7 +11257,7 @@ the deliberate later decision (#64).
 ### Docs
 - Roadmap 09: every task, test and definition-of-done box ticked except
   phase 10 (`banlieue host`, ADR-0067); status banner rewritten; stale
-  boxes (guide, threat model, spike) audited and ticked. Roadmap 17: phase
+  boxes (guide, threat model, trial) audited and ticked. Roadmap 17: phase
   G (Cloud Hypervisor). Roadmap 14: a per-class capability table, and the
   "only vSphere has an infra CRD" note corrected. `ROADMAPS.md` rows 09 and
   17. `docs/src/guides/cloud-hypervisor-host.md`: host capacity, upgrades.
@@ -12010,7 +12411,7 @@ likely to lock someone out of a remote host.
   - why the EK CA key is `banlieue`-only, and the `FORCE` CA-rotation
     warning;
   - verifying, a hand smoke-boot with a Kairos disk and a NoCloud seed;
-  - the spike's gotchas, upgrading the pinned VMM, and troubleshooting.
+  - the trial's gotchas, upgrading the pinned VMM, and troubleshooting.
 
   It states up front that the provider is not released yet.
 - `docs/mkdocs.yml`, `docs/src/guides/index.md`: nav entry and card.
@@ -12074,18 +12475,18 @@ remote bare-metal machine.
 - [ ] Config change only
 - [ ] Documentation only
 
-## [2026-09-25 13:00] - Roadmap 09 spike: swtpm and Deferred install verified on Cloud Hypervisor
+## [2026-09-25 13:00] - Roadmap 09 investigation: swtpm and Deferred install verified on Cloud Hypervisor
 
 **Author:** Erick Bourgeois
 
 ### Why
 ADR-0065 had four decisions that depended on behaviour no one had yet seen
-on this VMM. The phase 0 spike ran them against Cloud Hypervisor v53.0,
+on this VMM. The phase 0 investigation ran them against Cloud Hypervisor v53.0,
 swtpm 0.7.1 and the Kairos Hadron v0.4.0 core ISO.
 
 ### Changed
 - `docs/adr/0065-cloud-hypervisor-vtpm-and-deferred-install.md`: every
-  spike-gated point is now **verified**, with what was observed:
+  trial-gated point is now **verified**, with what was observed:
   - vTPM present in the guest, EK CN `<name>:<uid>`;
   - the firmware falls through from the empty disk to the installer, the
     install seals `COS_PERSISTENT` to the vTPM, and the reboot lands on the
@@ -12120,7 +12521,7 @@ any code (ADD: ADR → CALM → TDD).
 - `docs/adr/0061-banlieue-cloud-hypervisor-vmm-client.md`: first-party
   client over the VMM's Unix-socket REST API; hand-written types checked
   against a vendored, pinned v53.0 spec; `image_type=raw`, `nested=false`
-  and virtio-rng are forced by the builder (spike findings); version gate;
+  and virtio-rng are forced by the builder (trial findings); version gate;
   socket ownership checked before connect.
 - `docs/adr/0062-cloudhypervisormachine-inframachine-contract.md`: the CAPI
   InfraMachine CRD and template; identity is the machine UID; the provider
@@ -12138,7 +12539,7 @@ any code (ADD: ADR → CALM → TDD).
   unit per machine with a `<name>:<uid>` EK CN; `Deferred` disk order;
   installer ejected live and for future starts; `GuestReady` and the EK
   certificate reported by the guest over vsock, read-only; per-host EK CA
-  on `Provider.status`. Three decisions are spike-gated.
+  on `Provider.status`. Three decisions are trial-gated.
 - `.github/community/09-phase-1f-cloud-hypervisor-provider.md`,
   `ROADMAPS.md`: the ADR table links each draft.
 
@@ -12158,8 +12559,8 @@ acceptance and implementation.
 ### Why
 Roadmap 09 left a gate open between a host-resident provider (A) and
 libvirt's `ch` driver (B). The maintainer decided: Cloud Hypervisor gets
-first-class support as its own provider. The spike backs that up — the
-driver is not packaged on Debian 13 — and B would keep libvirtd in the
+first-class support as its own provider. The trial backs that up (the
+driver is not packaged on Debian 13), and B would keep libvirtd in the
 sandbox TCB that is the reason for Cloud Hypervisor in the first place.
 
 ### Changed
@@ -12183,12 +12584,12 @@ sandbox TCB that is the reason for Cloud Hypervisor in the first place.
 - [ ] Config change only
 - [x] Documentation only
 
-## [2026-09-25 11:20] - Roadmap 09: record phase 0 spike results so far
+## [2026-09-25 11:20] - Roadmap 09: record phase 0 investigation results so far
 
 **Author:** Erick Bourgeois
 
 ### Why
-The phase 0 spike ran on a bare-metal Debian 13 KVM host. Two native checks
+The phase 0 investigation ran on a bare-metal Debian 13 KVM host. Two native checks
 and one `ch` driver check now have answers, and it turned up four provider
 gotchas the roadmap did not list.
 
@@ -12197,7 +12598,7 @@ gotchas the roadmap did not list.
   seed checks ticked with the versions used; the Cloud Hypervisor half of the
   timing check recorded; "driver packaged?" answered (no, on Debian 13).
   Gotchas gain `image_type=raw`, `nested=off`, grow-before-first-boot and
-  label-only seed discovery. Status line says the spike is in progress.
+  label-only seed discovery. Status line says the trial is in progress.
 - `ROADMAPS.md`: row 09 moves ⛔ → 🔶 with the same summary.
 
 ### Impact
@@ -12219,7 +12620,7 @@ to find a `CIDATA` seed by label on any block device. Under libvirt nobody
 noticed: the seed is a CD-ROM there, and `/dev/sr*` is mounted without a
 label read. Cloud Hypervisor has no CD-ROM device, so on that backend the
 label lookup is the only path, and the guest booted with no user-data
-(found by the roadmap 09 phase 0 spike).
+(found by the roadmap 09 phase 0 investigation).
 
 ### Changed
 - `crates/banlieue-provider-libvirt/src/cloudinit/iso9660.rs`: creation,

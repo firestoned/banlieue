@@ -15,9 +15,22 @@
 //!   Throttling and other transient failures keep the row as it was, so a
 //!   ready image never flips to not ready on a slow EC2. banlieue never
 //!   touches the AMI (ADR-0028), so the `VMImage` gets no finalizer.
-//! - **`Url`** and every other kind: not ready, `UnsupportedSourceKind`.
-//!   Publishing a `Url` source into an AMI (ADR-0162 Decision 9) is roadmap
-//!   24 phase D.
+//! - **`Url`**: published into an AMI named exactly like the `VMImage`
+//!   (ADR-0162 Decision 9). Per `Provider`, the reconciler reads the AMI of
+//!   that name, looks at its publish Job in the build namespace, and lets
+//!   [`ami::decide_publish`] say what to do: create the Job, delete a
+//!   finished one so the next pass recreates it, or nothing. The Job runs
+//!   `banlieue provider ec2 image-publish` as the publisher ServiceAccount,
+//!   which assumes the `Provider`'s `spec.connection.ec2.publisher` role. A
+//!   usable AMI is then read like a `Template` one, so the row records the
+//!   same attributes. The row is not ready with a named reason while the
+//!   provider has no publish image (`PublishNotEnabled`), the `Provider`
+//!   declares no publisher (`PublisherNotConfigured`), the shared build is
+//!   not done, or the Job is running or failed. The `VMImage` carries
+//!   [`VM_IMAGE_FINALIZER`] until a delete Job has removed the AMI and the
+//!   snapshot it published; one switched away from `Url` is released and
+//!   what was published stays in EC2 with its ownership tags.
+//! - Every other kind: not ready, `UnsupportedSourceKind`.
 
 use std::sync::Arc;
 
@@ -570,7 +583,9 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
         row.reason = Some(decision.reason.to_string());
         row.message = message;
     }
-    row.source_digest = digest.or(row.source_digest);
+    // The digest of the AMI this row resolves to, never the build's: the
+    // controller boots only a row whose digest is the current build's.
+    row.source_digest = ami::ami_source_digest(&state);
     row
 }
 

@@ -45,3 +45,6 @@ serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The live e2e suites (tests/e2e_*.rs): teardown runs after a failed case
+# (`catch_unwind` on the case's future). Already in the workspace graph.
+futures.workspace = true

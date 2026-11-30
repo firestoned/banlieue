@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for `vm.rs`. The expected bodies are the ones that booted a
-//! Trusted Launch VM in the roadmap 23 phase 0 spike.
+//! Trusted Launch VM in the roadmap 23 phase 0 investigation.
 
 #[cfg(test)]
 mod tests {
@@ -53,7 +53,7 @@ mod tests {
     const DES: &str = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sec/providers/Microsoft.Compute/diskEncryptionSets/des-1";
 
     #[test]
-    fn the_body_is_the_shape_that_booted_in_the_spike() {
+    fn the_body_is_the_shape_that_booted_in_the_trial() {
         let body = request().to_body().expect("valid");
         let expected = json!({
             "location": "eastus2",

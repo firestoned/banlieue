@@ -3536,6 +3536,85 @@
         "bug-191"
       ],
       "last_seen": "2026-11-19T18:35:00.000Z"
+    },
+    {
+      "id": "bug-194",
+      "timestamp": "2026-11-30T15:00:00.000Z",
+      "error_message": "EC2 Url VMImage row claimed the current build's digest for whatever AMI it resolved to: during a rebuild the controller's sourceDigest == checksum check passed for the previous build's AMI, and a same-name AMI banlieue did not publish (ExistingName) was booted as the current build",
+      "file": "crates/banlieue-provider-ec2/src/reconciler/image.rs",
+      "root_cause": "url_row set row.source_digest = build.digest() unconditionally. Azure is safe because its gallery version is named per build; EC2 looks the AMI up by VMImage name, so the row can resolve to an AMI of another build or another owner",
+      "fix": "ami::ami_source_digest(&state): the digest banlieue wrote into the AMI's description (sha256:<hex>), None for AmiState::Foreign or no digest; url_row uses it. Tests in ami_tests.rs",
+      "tags": [
+        "ec2",
+        "digest",
+        "vmimage",
+        "publish",
+        "security",
+        "threat-model"
+      ],
+      "occurrences": 0,
+      "related_bugs": [
+        "bug-191"
+      ],
+      "last_seen": ""
+    },
+    {
+      "id": "bug-195",
+      "timestamp": "2026-11-30T20:45:00.000Z",
+      "error_message": "EC2 pool e2e verify_member: a pool member's EC2Machine spec.zone named one zone while its only live instance (tagged with the machine's UID, same instance ID) ran in the other zone",
+      "file": "crates/banlieue-controller/src/reconciler/virtualmachine.rs",
+      "root_cause": "The controller applies the infra CR before writing status.scheduled. A pass reading the VM from a stale cache saw no placement and rescheduled; placement_candidates pinned only the existing machine's Provider, so on a cloud Provider (one failure domain per zone) the spread, now counting siblings placed since, picked the other zone. migration::evaluate returns InPlace with no recorded placement, so SSA rewrote zone/subnetId/failureDomain under a launched instance. Neither the EC2 nor the Azure provider re-reads the zone of an existing machine",
+      "fix": "placement_candidates takes MachinePlacement (provider + spec.failureDomain via new InfraMachineRead::spec_failure_domain) and narrows the Provider's failure domains to the machine's own when still published (pin_failure_domain). Defence: EC2Machine and AzureVirtualMachine spec.zone and spec.failureDomain are self == oldSelf in the CRD. Tests in virtualmachine_tests.rs, status_mirror_tests.rs, ec2_machine_tests.rs, azure_virtual_machine_tests.rs",
+      "tags": [
+        "controller",
+        "scheduler",
+        "placement",
+        "ec2",
+        "azure",
+        "stale-cache",
+        "pool"
+      ]
+    },
+    {
+      "id": "bug-196",
+      "timestamp": "2026-11-30T21:30:00.000Z",
+      "error_message": "EC2 pool e2e: the warm members share a zone (two members created together both placed in the same availability zone)",
+      "file": "crates/banlieue-controller/src/reconciler/scheduler.rs",
+      "root_cause": "placement_load counted only siblings' recorded status.scheduled. Pool members are created together and reconciled concurrently, so each saw all domains empty and the FNV rendezvous tie-break separated them only by chance (ADR-0098 accepted this race). Earlier passing runs were an artefact of bug-195's second-pass re-spread",
+      "fix": "pending_pool_placements: an unplaced member of the same pool ordered before the VM (creation time, then name), not being deleted, counts at the domain the same spread (spread_choice) would give it, simulated in order. Deterministic and independent of which status writes the listing caught. Tests in scheduler_tests.rs",
+      "tags": [
+        "controller",
+        "scheduler",
+        "spread",
+        "pool",
+        "adr-0098",
+        "concurrency"
+      ]
+    },
+    {
+      "id": "bug-197",
+      "timestamp": "2026-11-30T22:20:00.000Z",
+      "error_message": "EC2 Kairos raw-image AMI, first boot, intermittent (2 of 26 launches): (1) plain image stops at 'cos-recovery login:' and never resets or reboots; (2) sealed image loops every ~143 s on 'KAIROS BOOT FAILED / Encrypt on boot: configured partition not found / the filesystem on partition COS_PERSISTENT (/dev/nvme0n1p5) could not be determined; refusing to treat it as plaintext', GRUB 'no such device: COS_STATE'",
+      "file": "N/A (upstream: mudler/yip pkg/plugins/layout.go v1.27.1, via AuroraBoot 01_reset.yaml rootfs.before layout, Kairos v4.8.0)",
+      "root_cause": "Upstream race, kairos-io/kairos#6239 and mudler/yip#363. On the recovery first boot, 01_reset.yaml's rootfs.before layout adds COS_STATE and COS_PERSISTENT. yip's VerifyAndRepairHeaders opens the whole disk read-write and closes it; systemd-udevd >= 259 (image ships 262.1) answers that close with a (udev-synth) child that syncs kernel partitions to the table it read BEFORE yip wrote the new one, and removes the just-added p4/p5 from the kernel. mkfs.ext2 -L COS_STATE then fails ('does not exist'), the layout stops before COS_PERSISTENT too, leaving both partitions in the GPT with no filesystem. Plain: kairos-agent reset fails 'state partition not found' (reset never formats state: FormatState unset) and the box idles at the recovery login. Sealed: immucore's encrypt-pending (kcrypt.encrypt_on_boot, runs concurrently with the rootfs stage) finds COS_PERSISTENT only by its GPT name with no filesystem and halts fail-closed, every boot. Ruled out: banlieue-ec2-guest grow (gated to active/passive, and no active boot ever happened: GRUB cannot find COS_STATE), a provider stop/reboot (CloudTrail: none), a mid-encryption reboot (a LUKS header would be detected), the wait-online mask (healthy resets reboot at 40-47 s).",
+      "fix": "NOT FIXED in banlieue (upstream). yip#364 (hold the udev BSD lock in AddPartitions) and #365 are open; needs a yip tag, a Kairos bump and an AMI rebuild. Mitigation options (each needs an ADR): pre-laid EC2 images (ADR-0113: the reset runs once at build time and the build verifies COS_STATE/active.img), a provider-side boot-failure detector that replaces an instance showing 'KAIROS BOOT FAILED' or no reset within a deadline, or a recovery-only guest repair step. Affects every backend booting an AuroraBoot raw image, not only EC2.",
+      "tags": [
+        "ec2",
+        "kairos",
+        "yip",
+        "udev",
+        "systemd-259",
+        "raw-image",
+        "first-boot",
+        "adr-0088",
+        "adr-0175",
+        "upstream",
+        "race",
+        "open"
+      ],
+      "related_bugs": [],
+      "occurrences": 2,
+      "last_seen": "2026-11-30T21:01:32.000Z"
     }
   ]
 }

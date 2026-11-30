@@ -8,9 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 > reference backend) first. The performance table is complete when every
 > implemented class is measured: Cloud Hypervisor ✅ · vSphere ⏳ ·
 > libvirt ✅ · Proxmox ⏳ (implemented; its column is roadmap 06's last
-> item) · Azure ⏳ (alpha, roadmap 23). Last updated **2026-11-25**.
+> item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ⏳ (alpha, roadmap 24).
+> Last updated **2026-11-30**.
 > The open columns are tracked as tasks in roadmaps 05 (vSphere), 06
-> (Proxmox) and 23 (Azure).
+> (Proxmox), 23 (Azure) and 24 (Amazon EC2).
 > To add or refresh a column, see [Adding a column](#adding-a-column).
 > Firecracker (roadmap 20) has no column yet: nothing runs a guest there
 > today ([Firecracker](firecracker.md)).
@@ -23,26 +24,26 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 
 ## Capabilities
 
-| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) |
-| --- | --- | --- | --- | --- | --- |
-| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet |
-| Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass (ADR-0060) | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider (ADR-0012) | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider (ADR-0158) |
-| Talks to | The local VMM's REST API on a Unix socket (ADR-0061) | vCenter VI JSON API via `vim_rs` (ADR-0008, ADR-0009) | Remote `libvirtd`, native RPC over mutual TLS (ADR-0011) | Proxmox VE REST API with an API token (ADR-0074) | Azure Resource Manager REST, first-party client `banlieue-azure` (ADR-0164) |
-| Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** (ADR-0159) |
-| Hypervisor | Cloud Hypervisor v53 (Rust, KVM) | ESXi | QEMU/KVM (C) via libvirt | Proxmox VE (QEMU/KVM) | Azure (Hyper-V) |
-| One VM is | A systemd unit (`banlieue-ch@<uid>`) running one VMM process | A vSphere VM | A libvirt domain | A Proxmox VM, a full clone of a template (ADR-0075) | An Azure VM with its NIC and OS disk, deleted with it (ADR-0164) |
-| Failure domain | The host | A `(datacenter, cluster)` pair | The host | The node | An availability zone the subscription can use for the mapped sizes (ADR-0158) |
-| Guest isolation on the host | **Own uid and private group per guest**, systemd sandbox, seccomp and Landlock in the VMM (ADR-0063) | ESXi | Host-configured: `libvirt-qemu` user, per-domain AppArmor/SELinux (sVirt) | Not recorded yet | Azure's |
-| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** (ADR-0064) | Per-zone ISO import, templates (ADR-0020) | Admin-placed pool volume, or import Job into each pool (ADR-0011) | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet (ADR-0162) |
-| `Immediate` install (clone) | Reflink, or sparse copy (ADR-0064 D4) | Template clone | Backing-volume overlay (ADR-0050) | Full clone | VM created from the gallery image version |
-| `Deferred` install | Installer as a read-only virtio disk, hot-unplugged when installed (ADR-0065) | Installer CD-ROM (ADR-0040) | Installer CD-ROM, ejected when installed (ADR-0044) | Not recorded yet | Not supported: no install media in a cloud (ADR-0162) |
-| vTPM | swtpm per guest (ADR-0065) | vTPM, needs a KMS (ADR-0039) | swtpm via libvirt (ADR-0050) | Not recorded yet | Trusted Launch vTPM (ADR-0165) |
-| EK certificate source | **Read on the host**, where it was minted | Read from vCenter | Reported by the guest (ADR-0045) | Not recorded yet | **None**: an Azure AK certificate instead, chaining to Microsoft's vTPM root (ADR-0165) |
-| `GuestReady` signal | vsock report (ADR-0065 D5) | `guestinfo` (ADR-0043) | `qemu-guest-agent` file read (ADR-0043) | Not recorded yet | The VM's provisioning state, which the image itself reports ready (ADR-0163) |
-| UEFI Secure Boot | **No**: no persistent UEFI variables (ADR-0065 D7) | Yes | Yes (OVMF secboot, SMM) | Not recorded yet | Yes, with Trusted Launch |
-| Live migration | No: a move between hosts of one zone has its API, no controller yet (ADR-0127, roadmap 14) | No | No | No | No |
-| Snapshots | No (roadmap 10 not started) | No | No | Not recorded yet | No |
-| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) |
+| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 (alpha) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | **Alpha**, in progress (roadmap 24): client, API, provider, controller dispatch and the AMI publisher in the tree; instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30 |
+| Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass (ADR-0060) | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider (ADR-0012) | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider (ADR-0158) | In the cluster, one Deployment per Provider (ADR-0158, ADR-0174) |
+| Talks to | The local VMM's REST API on a Unix socket (ADR-0061) | vCenter VI JSON API via `vim_rs` (ADR-0008, ADR-0009) | Remote `libvirtd`, native RPC over mutual TLS (ADR-0011) | Proxmox VE REST API with an API token (ADR-0074) | Azure Resource Manager REST, first-party client `banlieue-azure` (ADR-0164) | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 (ADR-0174) |
+| Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** (ADR-0159) | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** (ADR-0159, ADR-0174 D6) |
+| Hypervisor | Cloud Hypervisor v53 (Rust, KVM) | ESXi | QEMU/KVM (C) via libvirt | Proxmox VE (QEMU/KVM) | Azure (Hyper-V) | AWS Nitro |
+| One VM is | A systemd unit (`banlieue-ch@<uid>`) running one VMM process | A vSphere VM | A libvirt domain | A Proxmox VM, a full clone of a template (ADR-0075) | An Azure VM with its NIC and OS disk, deleted with it (ADR-0164) | An EC2 instance with its root EBS volume, deleted with it (ADR-0174) |
+| Failure domain | The host | A `(datacenter, cluster)` pair | The host | The node | An availability zone the subscription can use for the mapped sizes (ADR-0158) | An availability zone offering a mapped instance type; zone ID published beside the name (ADR-0158) |
+| Guest isolation on the host | **Own uid and private group per guest**, systemd sandbox, seccomp and Landlock in the VMM (ADR-0063) | ESXi | Host-configured: `libvirt-qemu` user, per-domain AppArmor/SELinux (sVirt) | Not recorded yet | Azure's | AWS's (Nitro) |
+| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** (ADR-0064) | Per-zone ISO import, templates (ADR-0020) | Admin-placed pool volume, or import Job into each pool (ADR-0011) | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet (ADR-0162) | Hand-published AMI by ID (`Template`), or a `Url` source published as an AMI by a Job through VM Import (ADR-0162 D9) |
+| `Immediate` install (clone) | Reflink, or sparse copy (ADR-0064 D4) | Template clone | Backing-volume overlay (ADR-0050) | Full clone | VM created from the gallery image version | Instance launched from the AMI |
+| `Deferred` install | Installer as a read-only virtio disk, hot-unplugged when installed (ADR-0065) | Installer CD-ROM (ADR-0040) | Installer CD-ROM, ejected when installed (ADR-0044) | Not recorded yet | Not supported: no install media in a cloud (ADR-0162) | Not supported: no install media in a cloud (ADR-0162) |
+| vTPM | swtpm per guest (ADR-0065) | vTPM, needs a KMS (ADR-0039) | swtpm via libvirt (ADR-0050) | Not recorded yet | Trusted Launch vTPM (ADR-0165) | NitroTPM 2.0, on a UEFI `TpmSupport=v2.0` AMI and a type that supports it (ADR-0167) |
+| EK certificate source | **Read on the host**, where it was minted | Read from vCenter | Reported by the guest (ADR-0045) | Not recorded yet | **None**: an Azure AK certificate instead, chaining to Microsoft's vTPM root (ADR-0165) | **None**: the EK **public keys** (RSA-2048, ECC P-384) read host-side with `GetInstanceTpmEkPub` (ADR-0167) |
+| `GuestReady` signal | vsock report (ADR-0065 D5) | `guestinfo` (ADR-0043) | `qemu-guest-agent` file read (ADR-0043) | Not recorded yet | The VM's provisioning state, which the image itself reports ready (ADR-0163) | A `/dev/kmsg` line naming the instance, read from the serial console with `GetConsoleOutput` (ADR-0175) |
+| UEFI Secure Boot | **No**: no persistent UEFI variables (ADR-0065 D7) | Yes | Yes (OVMF secboot, SMM) | Not recorded yet | Yes, with Trusted Launch | No (`trustedBoot` refused, ADR-0167 D5) |
+| Live migration | No: a move between hosts of one zone has its API, no controller yet (ADR-0127, roadmap 14) | No | No | No | No | No |
+| Snapshots | No (roadmap 10 not started) | No | No | Not recorded yet | No | No |
+| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) | Yes, verified live 2026-11-30, sealed pools included (roadmap 24 phase F) |
 
 ## Performance through banlieue
 
@@ -118,6 +119,30 @@ table below is the fair comparison of the hypervisors.
 - Both guests settle on their first boot, and deletion takes 6–7 s on both.
 - libvirt's 4 KiB direct reads varied from 7.7 to 93 MB/s across its three
   runs; treat that row as noise until it is rerun.
+
+**Amazon EC2: pool numbers through banlieue (2026-11-30).** From roadmap 24's
+e2e suites against a real account, through the provider and controller, one
+suite at a time:
+
+| Suite | Readiness | Warm-up | Claim bound | Refill (1 member) |
+| --- | --- | --- | --- | --- |
+| `make ec2-pool-e2e` | `GuestReady`, unsealed | 140 s (2 members, 2 zones) | 5 s | 135 s |
+| `make ec2-sealed-pool-e2e` | `GuestReady`, sealed (`tpmEnabled`) | 145 s (2 members, 2 zones) | bound | 115 s |
+
+A single machine (`make ec2-e2e`) reached `GuestReady`, provisioned and an
+address 145 s after scheduling, powered off in 10 s, on in 5 s, and deleted
+in 65 s. In the same runs, 2 of about 20 first boots failed in the guest and
+were replaced by the pool (roadmap 24, open). These are e2e timings, not the
+harness's rows above, so they do not compare row for row.
+
+**Amazon EC2: trial measurement.** EC2 has no column in the table above:
+banlieue's harness has not run against it. What exists besides the pool
+numbers is the roadmap 24 investigation's measurement, from `RunInstances` to `GuestReady` with the guest
+layer of [`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml),
+taken outside the harness and so not comparable row for row: **144 to 156 s**
+for the first unsealed images' first boot, **49.9 s** for a sealed image
+from a pre-laid 8 GiB template that grows on first boot, and **40 s** for a
+restart (ADR-0174, ADR-0175). A harness column is still to come.
 
 **Sandbox pools.** Stage-by-stage timings for a `tpmEnabled`, `Deferred`
 `VirtualMachinePool` on Cloud Hypervisor, from pool creation through claim,

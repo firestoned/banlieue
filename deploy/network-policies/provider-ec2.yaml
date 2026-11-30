@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Allow list for the EC2 provider (ADR-0094, ADR-0174): API server, DNS and
-# HTTPS to STS and EC2 out, metrics and health in.
+# HTTPS to STS, EC2 and Service Quotas out, metrics and health in.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -59,14 +59,16 @@ spec:
           port: 443
         - protocol: TCP
           port: 6443
-    # The region's STS (the token exchange, spec.connection.ec2.stsEndpoint)
-    # and EC2 (spec.connection.endpoint), both HTTPS. The provider sends
-    # tokens only to those two names, pinned to the region by admission and
-    # again by the provider. Their public addresses come from AWS's published
-    # ranges and change without notice, which a NetworkPolicy cannot follow,
-    # so this rule allows any address on 443. With interface VPC endpoints
-    # for STS and EC2 (recommended, ADR-0174 Decision 6), pin it to the
-    # endpoints' subnet, for example:
+    # The region's STS (the token exchange, spec.connection.ec2.stsEndpoint),
+    # EC2 (spec.connection.endpoint) and Service Quotas (the vCPU quota,
+    # spec.connection.ec2.serviceQuotasEndpoint), all HTTPS. The provider
+    # sends tokens only to those three names, pinned to the region by
+    # admission and again by the provider. Their public addresses come from
+    # AWS's published ranges and change without notice, which a
+    # NetworkPolicy cannot follow, so this rule allows any address on 443.
+    # With interface VPC endpoints for STS, EC2 and Service Quotas
+    # (recommended, ADR-0174 Decision 6), pin it to the endpoints' subnet,
+    # for example:
     #   - to:
     #       - ipBlock:
     #           cidr: 198.51.100.0/28

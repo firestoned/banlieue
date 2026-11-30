@@ -28,7 +28,7 @@ import yaml
 
 POLICY = os.path.join(os.path.dirname(__file__), "..", "deploy/admission/provider-ec2-governance.yaml")
 
-ROLE = "arn:aws:iam::111122223333:role/banlieue-ec2-provider"
+ROLE = "arn:aws:iam::111122223333:role/banlieue-provider"
 
 
 def prov(tags=None, ec2=True):

@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0
   Decision 5 bounds a home-only provider's sweep to its home namespace)
 - **Deciders:** Erick Bourgeois
 - **Related:** Roadmap 22 (public-cloud foundation) and roadmap 23 (Azure),
-  whose phase 0 spike this records; roadmap 24 (EC2) confirms the AWS half.
+  whose phase 0 investigation this records; roadmap 24 (EC2) confirms the AWS half.
   Builds on [ADR-0003](0003-provider-deployment-topology.md) (managed
   provider workloads), [ADR-0101](0101-vspheremachine-ownership-marker-and-adoption.md)
   (ownership marker and adoption), [ADR-0098](0098-spread-placement-across-failure-domains.md)
@@ -30,7 +30,7 @@ what one `Provider` stands for, what a failure domain is, how banlieue marks and
 finds what it created, and what happens to a resource that outlives the object
 that asked for it.
 
-The answers were not guessed. A phase 0 spike on a real Azure subscription
+The answers were not guessed. A phase 0 investigation on a real Azure subscription
 (2026-11-22 to 2026-11-24) published a banlieue-built image, booted Trusted
 Launch VMs in two zones of one region, failed and deleted them repeatedly, and
 recorded what the platform did. The findings that bear on this ADR:
@@ -140,7 +140,7 @@ success, never an error.
 - A cloud `Provider` is cheap to add (one per region) and its failure domains
   are honest about what this subscription can actually use there.
 - The orphan sweep makes a crash mid-create recoverable without a person: the
-  spike's orphaned NIC is exactly the case.
+  trial's orphaned NIC is exactly the case.
 - Tag-based ownership requires list permission on the resource group or
   account, scoped by tag where the cloud allows it (ADR-0159 lists the
   actions).
@@ -149,7 +149,7 @@ success, never an error.
 - **Throttling is a first-class condition**, not an error to retry blindly:
   sustained throttling is surfaced on the `Provider`.
 - The EC2 half (tags, zones as `us-east-1a`, idempotency through
-  `RunInstances` client tokens) follows the same rules; roadmap 24's spike
+  `RunInstances` client tokens) follows the same rules; roadmap 24's investigation
   confirms it before code.
 
 ## Alternatives considered

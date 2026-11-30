@@ -1,0 +1,867 @@
+<!--
+Copyright (c) 2026 Erick Bourgeois, banlieue
+SPDX-License-Identifier: Apache-2.0
+-->
+# Amazon EC2 Provider
+
+!!! warning "New and alpha: verified live, with an open first-boot failure"
+    The `ec2` provider class is new (roadmap 24) and **alpha**: its API and
+    behaviour may still change between releases. What has run against a real
+    account, in the production topology (an operator-rendered `Provider` and
+    an in-cluster publish Job, each on its own ServiceAccount under the
+    shipped roles, policies and permissions boundary), on 2026-11-30:
+
+    - the `Provider` becoming Ready through web identity, with its zones,
+      instance-type offerings, vCPU headroom and TPM classes;
+    - publishing a `Url` `VMImage` as an AMI in-cluster (see
+      [Publishing an AMI](#7-publishing-an-ami-from-a-url-source)),
+      including a `TpmSupport=v2.0` AMI for a `firstBootSealing` image;
+    - the instance lifecycle through `banlieue provider ec2` and
+      `banlieue-controller` (`make ec2-e2e`: create, user data, `GuestReady`,
+      private address, IMDS off, stop, start, delete with nothing left), and
+      the orphan check (`make ec2-orphan-e2e`: a provider restarted right
+      after its first launch adopts the instance, with no duplicate);
+    - warm pools (`make ec2-pool-e2e`: two members across two zones, claim,
+      refill, release) and sealed pools on NitroTPM
+      (`make ec2-sealed-pool-e2e`: a distinct EK per member).
+
+    **Open:** in that day's runs, 2 of about 20 first boots of
+    banlieue-published Kairos AMIs failed in the guest (one stayed in the
+    recovery system, one looped on Kairos's "Encrypt on boot: configured
+    partition not found"). The cause is upstream: on a raw image's first
+    recovery boot, Kairos's layout step can lose the new `COS_STATE` and
+    `COS_PERSISTENT` partitions to a udev race before they are formatted
+    (kairos-io/kairos#6239, mudler/yip#363; the fixes are not released in
+    Kairos v4.8.0). It is not specific to EC2. A pool
+    replaces such a member after its provisioning timeout; a single
+    `VirtualMachine` stays not ready, so check `GuestReady` and recreate
+    it if it does not come.
+
+    What has **not** run live yet: the sealing isolation test, the zone
+    retry on `InsufficientInstanceCapacity`, and a customer managed KMS
+    key.
+
+    Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
+    profiles, data disks, a second network interface, `installMode: Deferred`
+    and `trustedBoot`. Current state:
+    [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md),
+    row 24.
+
+The `ec2` class runs a `VirtualMachine` as an Amazon EC2 instance. As with
+[Azure](azure.md), **there is no credential to store**: the provider
+authenticates with its own projected Kubernetes ServiceAccount token, which
+STS exchanges for a fifteen-minute role session by
+`AssumeRoleWithWebIdentity`
+([ADR-0159](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md),
+[ADR-0174](https://github.com/firestoned/banlieue/blob/main/docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md)
+Decision 6). No access key, no `Secret` read.
+
+This page is the operator's guide. The IAM reference (every policy file,
+the placeholders, the source binding and the incident step) is
+[`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md):
+this page links to it rather than repeating it.
+
+## How EC2 maps onto banlieue
+
+| banlieue | EC2 |
+| --- | --- |
+| `Provider` | One account and one region; the role it assumes names the account ([ADR-0158](https://github.com/firestoned/banlieue/blob/main/docs/adr/0158-shape-of-a-cloud-provider-class.md)) |
+| Failure domain | An availability zone of the region that offers at least one mapped instance type, named `<provider>-<zone name>` (for example `ec2-cc-ca-central-1a`). Zone **names** are mapped per account, so the provider also publishes each zone's ID (`cac1-az1`) to compare two accounts |
+| `VMClass` | An instance type (`m7i.large`, `m8g.large`), mapped explicitly per `Provider` in `capabilities.instanceSizes` ([ADR-0160](https://github.com/firestoned/banlieue/blob/main/docs/adr/0160-a-vmclass-becomes-an-instance-size-by-explicit-mapping.md)). Its architecture must match the image's (`amd64`, `arm64`) |
+| Storage class | An EBS volume type and, optionally, its IOPS and throughput: `target: {volumeType: gp3}` |
+| Network class | A subnet ID and the security group IDs, per zone: `perZone[].target: {subnetId, securityGroupIds}` |
+| `VMImage` | A hand-published AMI by ID (`kind: Template`), or an AMI banlieue publishes from a `Url` source through VM Import ([ADR-0162](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md) Decision 9) |
+| `spec.userData` | Instance user data, at most 16,384 bytes |
+| `tpmEnabled` | NitroTPM 2.0: an AMI registered with `BootMode=uefi` and `TpmSupport=v2.0`, on an instance type that supports it ([ADR-0167](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md)) |
+| `desiredPowerState: PoweredOff` | `StopInstances`: compute billing stops, the EBS volume is still billed |
+| Address | The primary private IPv4 and the private DNS name; no public or Elastic IP |
+| Infrastructure CR | `EC2Machine` (short name `ec2m`) in `infrastructure.banlieue.io`, deliberately not `AWSMachine`, which Cluster API's AWS provider (CAPA) owns. Its `providerID` is `aws:///<zone>/<instance-id>` |
+
+## 1. Prerequisites in AWS
+
+banlieue launches, stops, starts and terminates instances, and (only to
+publish) imports snapshots and registers AMIs. It never creates a VPC,
+subnet, security group, bucket, role or key. Have these first (placeholders
+throughout; `111122223333` stands for your account):
+
+- **An account and a region** with availability zones.
+- **A subnet per zone** you want to use, with auto-assign public IP **off**,
+  and whatever route and egress you want for the instances.
+- **Security groups** for the instances' interface.
+- **An AMI** to boot, or a staging bucket and a VM Import role to have
+  banlieue publish one (section 7).
+- **vCPU quota** for the instance types you map. The provider publishes
+  the On-Demand vCPU headroom it reads from Service Quotas as capacity (see
+  [Failure domains](#failure-domains)); a create EC2 still refuses over
+  quota is reported on the machine as `QuotaExceeded`.
+
+Check what a type offers where:
+
+```sh
+aws ec2 describe-instance-type-offerings --region ca-central-1 \
+  --location-type availability-zone --filters Name=instance-type,Values=m7i.large
+aws ec2 describe-instance-types --region ca-central-1 --instance-types m7i.large \
+  --query 'InstanceTypes[].[InstanceType,ProcessorInfo.SupportedArchitectures,NitroTpmSupport,SupportedBootModes]'
+```
+
+## 2. Register the cluster's ServiceAccount issuer with IAM
+
+STS must be able to fetch your cluster's OIDC discovery document and JWKS
+over HTTPS, from the URL in the tokens' `iss` claim. **banlieue does not
+publish the issuer** (ADR-0159 Decision 2): it is a cluster-level decision
+every federated workload shares. The recipe (API server flags, uploading the
+two documents, republishing the JWKS after a key rotation) is the same as
+for Azure:
+[Publish the cluster's ServiceAccount issuer](azure.md#2-publish-the-clusters-serviceaccount-issuer).
+
+Then register the issuer once per account as an IAM OIDC identity provider,
+with audience `sts.amazonaws.com`:
+
+```sh
+aws iam create-open-id-connect-provider \
+  --url https://oidc.example.com/clusters/prod --client-id-list sts.amazonaws.com
+```
+
+In a regulated organisation this is the cloud team's step, through its own
+pipeline; banlieue never holds a permission to create an OIDC provider.
+
+## 3. Two IAM roles, and the boundary a cloud team attaches
+
+banlieue acts as **two roles with fixed names**, split so the identity that
+launches instances cannot publish images and the reverse (ADR-0159
+Decision 3):
+
+| Role | Assumed by | Trusts the ServiceAccount |
+| --- | --- | --- |
+| `banlieue-provider` | the provider workload (`banlieue provider ec2`) | `system:serviceaccount:<provider namespace>:banlieue-provider-ec2-<provider name>` |
+| `banlieue-publisher` | the publish Job (only to publish `Url` images) | `system:serviceaccount:banlieue-imagebuild:banlieue-ec2-publisher` |
+
+`Provider.spec.connection.ec2.roleArn` is
+`arn:aws:iam::<account>:role/banlieue-provider`, and
+`connection.ec2.publisher.roleArn` is
+`arn:aws:iam::<account>:role/banlieue-publisher`. A site that publishes no
+AMIs (only `Template` images) needs no publisher role.
+
+The provider's ServiceAccount is created by the operator when you apply the
+`Provider`, named after the class and the `Provider`: for a `Provider`
+`ec2-cc` in `banlieue-system`,
+`system:serviceaccount:banlieue-system:banlieue-provider-ec2-ec2-cc`. A
+name longer than 63 characters is cut with a hash suffix, and a
+`ProviderClass` with `workloadNamespace` set puts it there, so read it from
+the cluster once the `Provider` exists:
+`kubectl -n banlieue-system get sa -l banlieue.io/provider=ec2-cc`.
+
+Each role's trust policy is
+[`iam/setup/iam-role-trust.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/iam/setup/iam-role-trust.json),
+rendered once per role: one ServiceAccount of one cluster, audience
+`sts.amazonaws.com`. `AssumeRoleWithWebIdentity` needs no permission on the
+role; only that trust policy governs it.
+
+**The permissions boundary.** A cloud team attaches
+`deploy/provider-ec2/iam/runtime-base.json` to **both** roles as their
+permissions boundary. It holds every action banlieue takes at run time and
+nothing a cloud team controls: no bucket create or configuration, no IAM
+beyond `iam:PassRole` of the one VM Import role (to `vmie.amazonaws.com`
+only), no STS, no secrets, no KMS administration, and no network create.
+Whatever inline policy a role later carries, it can never do more than
+that. Each role's own grant then narrows it to its `Provider`'s tag value
+and its own job: the provider role's files (`runtime/provider-ec2.json`,
+`provider-ami.json`) grant no publish action, the publisher role's
+(`runtime/publisher-s3.json`, `publisher-ami.json`, `publisher-iam.json`) no
+instance action. Optional `runtime/kms.json` (a customer managed EBS key, on
+both roles or neither) and `runtime/source-binding.json` (on by default: a
+session works only from the site's egress or VPC endpoint) apply to both.
+
+Render, validate and attach them as
+[`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md)
+describes (`make ec2-iam-render`, `aws accessanalyzer validate-policy`, then
+`create-role`, `put-role-policy` and `put-role-permissions-boundary`). That
+README is also the reference for the extra-tag keys a site must append to
+the launch policy, the source binding's variants and the session revocation
+step.
+
+## 4. Tag what the provider may use
+
+`RunInstances` is allowed only into security groups, and only from AMIs the
+account owns, that carry the tag `banlieue-provider` with the `Provider`'s
+`<namespace>.<name>` as its value. Tag every security group the `Provider`'s
+network classes name, and every hand-published AMI a `Template` `VMImage`
+names (AMIs banlieue publishes carry the tag already):
+
+```sh
+aws ec2 create-tags --resources sg-0123456789abcdef0 ami-0123456789abcdef0 \
+  --tags Key=banlieue-provider,Value=banlieue-system.ec2-cc
+```
+
+An untagged security group or AMI is refused by IAM at launch
+(`VMCreated=False`, reason `CreateRefused`, `UnauthorizedOperation`).
+
+## 5. The `Provider`
+
+[`examples/33-virtualmachine-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/33-virtualmachine-ec2.yaml)
+is a complete set (`Provider`, `VMImage`, `VMClass`, user-data `ConfigMap`
+and `VirtualMachine`) with every placeholder explained. The `Provider`:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: ec2-cc
+  namespace: banlieue-system
+  labels:
+    env: aws
+spec:
+  providerClassRef:
+    name: ec2
+  connection:
+    endpoint: https://ec2.ca-central-1.amazonaws.com   # or an EC2 interface VPC endpoint in the region
+    ec2:
+      region: ca-central-1
+      roleArn: arn:aws:iam::111122223333:role/banlieue-provider
+      # stsEndpoint: https://vpce-0123456789abcdef0-abcd1234.sts.ca-central-1.vpce.amazonaws.com
+      # kmsKeyId: arn:aws:kms:ca-central-1:111122223333:alias/banlieue-ebs
+      # tags:
+      #   cost-centre: "1234"
+      # publisher:                               # only to publish Url images (section 7)
+      #   roleArn: arn:aws:iam::111122223333:role/banlieue-publisher
+      #   stagingBucket: banlieue-image-staging
+      #   vmImportRoleName: vmimport
+      #   kmsKeyId: alias/banlieue-snapshots
+    # No credentialsRef: admission refuses one on an ec2 Provider.
+  capabilities:
+    storageClasses:
+      - name: ssd
+        target:
+          volumeType: gp3
+          # iops: "3000"
+          # throughput: "125"
+      - name: fast
+        target:
+          volumeType: io2
+          iops: "10000"
+    networkClasses:
+      - name: lan
+        perZone:                                 # a subnet is zonal: one entry per zone
+          - zone: ca-central-1a
+            target:
+              subnetId: subnet-0123456789abcdef0
+              securityGroupIds: sg-0123456789abcdef0          # comma-separated for several
+          - zone: ca-central-1b
+            target:
+              subnetId: subnet-0fedcba9876543210
+              securityGroupIds: sg-0123456789abcdef0
+    instanceSizes:
+      - vmClass: ec2-small
+        size: m7i.large
+        # perZone:                               # a zone that does not offer the type
+        #   - zone: ca-central-1d
+        #     size: m6i.large
+      - vmClass: ec2-small-arm
+        size: m8g.large                          # Graviton: boots only arm64 images
+```
+
+### `connection.ec2`
+
+| Field | Required | What it is |
+| --- | --- | --- |
+| `region` | yes | The region; its availability zones are the failure domains. Only the `aws`, `aws-cn` and `aws-us-gov` partitions |
+| `roleArn` | yes | The `banlieue-provider` role, in the region's partition |
+| `stsEndpoint` | no | Where the ServiceAccount token is exchanged. Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region |
+| `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way |
+| `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them |
+| `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
+
+Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
+`Provider` without `connection.ec2`, with a `credentialsRef`, or whose
+`endpoint` is not `https://ec2.<region>.amazonaws.com` (`.amazonaws.com.cn`
+in China) or an EC2 interface VPC endpoint in that region, and pins
+`stsEndpoint` the same way: these two hosts receive the session and the
+ServiceAccount token, so neither is free text. It refuses `connection.ec2`
+on any other class, and `spec.attestation.ekTrustBundle` on an `ec2`
+`Provider` (`provider-attestation-ektrustbundle.yaml`; NitroTPM has no EK
+certificate to chain, ADR-0167 Decision 2). The provider checks the same
+rules again and sets `Ready=False`, reason `ConnectionInvalid`, if one is
+broken.
+
+`deploy/admission/provider-ec2-governance.yaml` checks `tags`: at most 44
+(EC2 allows 50 per resource); no key starting with `banlieue-` or `aws:` in
+any case, and no `Name` (banlieue sets it to the machine's name); keys of 1
+to 128 and values of at most 256 characters of ASCII letters, digits, space
+and `+ - = . _ : / @`. banlieue's own tags always win. Each extra tag's key
+must also be appended to the launch policy's allowed tag keys, or every
+launch is refused (`deploy/provider-ec2/README.md`, *Extra tags on the
+`Provider`*).
+
+### Network classes, storage classes, instance types
+
+- **Network.** Each zone the `Provider` should use needs a `perZone` entry
+  with `subnetId` and `securityGroupIds` (comma-separated). A zone with no
+  entry places nothing there; a class with no usable target in any zone
+  sets `Ready=False`, reason `CapabilitiesIncomplete`. One network
+  interface per instance.
+- **Storage.** `volumeType` is one of `gp3`, `gp2`, `io1` or `io2`; `iops`
+  and `throughput` are optional and passed to EBS as given. The class's OS
+  disk becomes the root volume, encrypted and deleted with the instance.
+  Data disks are refused.
+- **Instance types.** A `VMClass` with no `instanceSizes` entry is not
+  schedulable on this `Provider` (`InstanceSizeUnmapped`). The instance type
+  fixes vCPUs and memory; keep the class's `cpus` and `memoryMiB` in step
+  with it, and per-VM `hardwareOverride` of either is refused.
+- **Architecture.** The provider reads each mapped type with
+  `DescribeInstanceTypes` and publishes which classes run `x86_64` and which
+  `arm64`. The scheduler refuses a class whose type does not run the
+  image's architecture (`ArchitectureMismatch`); the image's architecture is
+  the AMI's recorded one, else `VMImage.spec.architecture`.
+- **NitroTPM.** A `tpmEnabled` class schedules only into zones where its
+  type supports NitroTPM 2.0 and UEFI boot (`NitroTpmUnsupported`
+  otherwise). No `features: [vtpm]` assertion is needed on `ec2`.
+
+## 6. The image, the class and a first instance
+
+### `VMImage` with a `Template` source
+
+A `Template` source names an AMI you registered, by ID:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: kairos-ec2
+spec:
+  osFamily: linux
+  osDistribution: kairos
+  osVersion: "3"
+  architecture: amd64
+  guestAgent: cloud-init
+  sources:
+    - providerClass: ec2
+      kind: Template
+      ref: ami-0123456789abcdef0
+```
+
+The AMI must be EBS-backed, owned by the account and tagged for the
+`Provider` (section 4). For a `tpmEnabled` class it must be registered with
+`BootMode=uefi` and `TpmSupport=v2.0`. For each `ec2` `Provider` the provider
+reads it with `DescribeImages` and writes a row in the image's
+`status.perProvider` with `ready`, `resolvedRef` (the AMI ID),
+`minOsDiskSizeGiB` (from the root snapshot) and `ec2`: `architecture`,
+`rootDeviceName`, `bootMode`, `tpmSupport` and `enaSupport`. The scheduler and
+the `EC2Machine` use those: the root volume maps the AMI's own root device,
+and a `tpmEnabled` class on an AMI without NitroTPM support is refused
+(`AmiTpmUnsupported`). banlieue never modifies or deregisters a `Template`
+AMI. The row's reasons are in [`VMImage` reasons](#vmimage).
+
+Admission (`deploy/admission/vmimage-cloud-install-mode.yaml`) refuses an
+image with an `ec2` source and `spec.template.installMode: deferred` (a cloud
+VM has no install media) or `spec.trustedBoot` (UEFI Secure Boot on EC2
+needs the AMI's own UEFI variable store, which banlieue does not write).
+
+### What the image must do
+
+On EC2, `GuestReady` is a line on the instance's serial console
+([ADR-0175](https://github.com/firestoned/banlieue/blob/main/docs/adr/0175-ec2-guest-layer.md)):
+the guest writes
+
+```text
+banlieue-ec2-guest: GuestReady instance=<instance-id>
+```
+
+to `/dev/kmsg` at level 3 once its user data has applied, and the provider
+reads it with `GetConsoleOutput` (the console refreshes about every 30 s).
+A line naming another instance is never taken (`ReadyLineMismatch`). The
+image must also read its user data over IMDSv2 itself: Kairos's datasource
+does not, and instances are IMDSv2-only.
+
+**ADR-0175's built-in layer and its Rust helper are not built yet**, so an
+image does not get this automatically the way an Azure image does. Until
+they land, carry the layer in the image yourself:
+[`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml)
+is a `cloudConfigs` layer that grows `COS_PERSISTENT` to the volume, reads
+user data once over IMDSv2 into `/oem`, and writes the ready line, with the
+packages and masked units the base image needs (`curl`, `growpart`,
+`sfdisk`; `systemd-networkd-wait-online.service` and `kairos-splash.service`
+masked). Without the line, the instance runs but `GuestReady` stays `False`
+(`AwaitingGuest`), IMDS is never turned off, and a pool with
+`readiness: GuestReady` never fills.
+
+### The class and the `VirtualMachine`
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: ec2-small
+spec:
+  hardware:
+    cpus: 2                   # m7i.large: keep in step with the type
+    memoryMiB: 8192
+    disks:
+      - name: os              # the root volume, at this size
+        sizeGiB: 10
+        storageClass: ssd
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}
+  # tpmEnabled: true          # NitroTPM: a NitroTPM type and a TpmSupport=v2.0 AMI
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: ec2-01
+  namespace: banlieue-system
+spec:
+  classRef:
+    name: ec2-small
+  imageRef:
+    name: kairos-ec2
+  placement:
+    providerSelector:
+      matchLabels:
+        env: aws
+  userData:
+    configMapRef:
+      name: ec2-01-cloud-config
+  desiredPowerState: PoweredOn
+  migrationPolicy: never
+```
+
+The user data, once rendered, must fit EC2's 16,384 bytes: the
+`EC2Machine` schema and `banlieue-controller` both refuse more. A per-VM
+static address, a second interface and `firmware: efi-secure` are refused.
+
+### What happens when you apply it
+
+1. The operator starts one provider pod for the `Provider`, with its own
+   ServiceAccount and Role, and a projected token (audience
+   `sts.amazonaws.com`, ten minutes) at
+   `/var/run/secrets/aws/tokens/aws-identity-token`, named by
+   `AWS_WEB_IDENTITY_TOKEN_FILE`. No Secret.
+2. The provider exchanges the token at STS for a 900 s session, refreshed at
+   ten minutes and held in memory only. It reads the region's zones, where
+   each mapped type is offered and what each type supports (again every 10
+   minutes), and publishes one failure domain per usable zone.
+3. `banlieue-controller` schedules the `VirtualMachine` onto a zone and
+   creates an `EC2Machine` beside it with the zone, instance type, AMI, root
+   device and volume size, volume type, subnet, security groups, KMS key,
+   `tpmEnabled` and user data all resolved.
+4. The provider adds the finalizer `banlieue.io/ec2machine`, looks for an
+   instance already tagged with the machine's UID (and adopts it), and
+   otherwise calls `RunInstances` once, with a client token derived from the
+   UID and the zone so a retry returns the same instance. Every launch is
+   hardened, not configurable down: IMDSv2 required with hop limit 1, the
+   root volume encrypted and deleted on termination, no public IP, no
+   instance profile. The IAM policy requires each of these by condition key
+   as well.
+5. The instance, its volume and its interface are tagged in the same call:
+   `Name` (the machine's name), `banlieue-owner-uid`, `banlieue-owner-kind`
+   (`EC2Machine`), `banlieue-provider` (`<namespace>.<name>`) and
+   `banlieue-owner-namespace`, plus the `Provider`'s extra tags.
+6. The provider observes the instance (2 s, then 30 s after the first three
+   minutes, never blocking a worker), records its private address, zone ID,
+   `providerID` and power state, and sets `GuestReady` from the console line.
+7. Once `GuestReady`, it turns the instance's metadata endpoint **off**
+   (`status.imdsDisabled`), so the user data is no longer readable from inside
+   the guest; it is never turned back on. With `tpmEnabled`, it reads the
+   NitroTPM's RSA-2048 and ECC P-384 endorsement public keys with
+   `GetInstanceTpmEkPub` and publishes them as PEM in
+   `status.tpmEndorsementPublicKeys`, mirrored to the `VirtualMachine` and a
+   bound claim.
+
+```sh
+kubectl get virtualmachine,ec2m -n banlieue-system
+kubectl get ec2m -n banlieue-system -o wide          # adds the providerID
+```
+
+**Measured in the roadmap 24 investigation, not by banlieue's harness:** from
+`RunInstances` to `GuestReady`, 144 to 156 s for the first unsealed images,
+49.9 s for a sealed image from a pre-laid 8 GiB template, 40 s for a
+restart.
+
+### Power off, power on
+
+`desiredPowerState: PoweredOff` stops the instance (`StopInstances`): compute
+billing stops, the EBS volume is kept and billed. It is `PoweredOff` only
+once EC2 reports `stopped`. `PoweredOn` starts it again (`StartInstances`).
+An instance in transition (`pending`, `stopping`) is left to finish first.
+`Suspended` is refused by the `EC2Machine` (`Ready=False`, reason
+`InvalidSpec`).
+
+### Delete
+
+Deleting the `VirtualMachine` terminates every instance tagged with the
+machine's UID (an instance already gone is success); the root volume goes
+with it by `DeleteOnTermination`. The finalizer is then removed. An instance
+not tagged as the machine's is never terminated. An instance terminated
+outside banlieue is reported (`Ready=False`, reason `InstanceTerminated`)
+and not replaced; delete the `VirtualMachine` to recover.
+
+!!! note "Not yet: the leftover-volume check"
+    ADR-0174 also calls for confirming, by tag, that no volume of the
+    instance remains after termination. That check needs `DescribeVolumes`
+    and `DeleteVolume`, which the client does not call yet (roadmap 24
+    phase C); `DeleteOnTermination` covers the only volume banlieue creates.
+
+**The orphan sweep** runs from the `Provider` reconcile every 10 minutes. It
+terminates an instance only when all of these hold: it is tagged for this
+`Provider`; its `banlieue-owner-kind` is `EC2Machine`; its
+`banlieue-owner-uid` matches no `EC2Machine` the provider can see (and, for a
+provider serving only its home namespace, its `banlieue-owner-namespace` is
+that namespace); it is not already terminating; and it was launched or last
+started at least 15 minutes ago. At most 3 per pass; a throttled pass stops,
+and a failed listing skips the pass. Two counters on the provider's
+`/metrics`, labelled with the `Provider`:
+
+| Metric | `result` |
+| --- | --- |
+| `banlieue_ec2_orphan_sweeps_total` | `completed`, `throttled`, `skipped` |
+| `banlieue_ec2_orphan_sweep_resources_total` | `found`, `deleted`, `failed`, `deferred` |
+
+## 7. Publishing an AMI from a `Url` source
+
+A `VMImage` can ask banlieue to build the image and publish it as an AMI
+through VM Import (ADR-0162 Decision 9). VM Import is used, not the EBS
+direct APIs, because governed accounts commonly withhold the `ebs:` actions.
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: kairos-debian-13-ec2
+spec:
+  osFamily: linux
+  osDistribution: debian
+  osVersion: "13"
+  architecture: amd64
+  guestAgent: cloud-init
+  sources:
+    - providerClass: ec2
+      kind: Url
+      ref: unused-for-url-sources
+      importFrom: ghcr.io/example/kairos-debian:13-ec2@sha256:<digest>
+  cloudConfigs:
+    - secretRef:
+        name: kairos-ec2-cloud-config
+        key: cloud-config.yaml
+  firstBootSealing: {}
+```
+
+This is
+[`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml),
+which also holds the guest layer the `cloudConfigs` entry names.
+
+### What it needs
+
+1. **`connection.ec2.publisher`** on the `Provider`: the `banlieue-publisher`
+   role, the staging bucket and the VM Import role's name (section 5).
+2. **The account resources**, created once by the cloud team from
+   `deploy/provider-ec2/iam/setup/`: the staging bucket (block public
+   access, bucket-owner-enforced, a one-day lifecycle, and a policy that
+   lets only the publisher write and only the VM Import role read), the VM
+   Import service role (trusted by `vmie.amazonaws.com` with
+   `sts:ExternalId=vmimport`, reading only that bucket, and allowed only
+   `ec2:CopySnapshot` in the region and `ec2:DescribeSnapshots`, which VM
+   Import needs to write the encrypted snapshot), and the publisher
+   role with its trust and runtime policies. Step 4 of
+   [`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md)
+   is the procedure.
+3. **The `banlieue-ec2-publisher` ServiceAccount** in `banlieue-imagebuild`.
+   It holds no Kubernetes RBAC. `deploy/admission/provider-jobs.yaml`
+   admits a provider's Job only in that namespace, only as that
+   ServiceAccount (or `banlieue-import`, `banlieue-azure-publisher`), and
+   only with a restricted pod.
+4. **The provider started with a publish image** (`--publish-image`,
+   `BANLIEUE_PUBLISH_IMAGE`: banlieue's own image, which the Job runs) and
+   the Job grants of `deploy/provider-ec2/rbac/build-role.yaml` bound to its
+   identity in `banlieue-imagebuild`. Without a publish image, `Url` sources
+   report `PublishNotEnabled`; `Template` sources work either way.
+
+The install wires items 3 and 4: the operator renders an `ec2` workload with
+banlieue's own image as its publish image and a Job `Role` in the build
+namespace, and `banlieue bootstrap imagebuilder` ships the
+`banlieue-ec2-publisher` ServiceAccount
+(`deploy/imagebuilder/rbac/serviceaccount-ec2-publisher.yaml`). This path ran
+live in-cluster on 2026-11-30 with the account's default EBS key; a customer
+managed KMS key has not run live yet.
+
+### What happens
+
+For every `ec2` `Provider` that serves the `VMImage`, with a `Url` source:
+
+1. The image builder builds the source as a raw cloud image. An ISO build
+   (a shared build listing a `vsphere` `Url` source first) is
+   `BuildKindUnsupported`.
+2. The provider looks for an AMI named exactly like the `VMImage`. If none
+   exists for the current build's digest, it creates a publish Job in
+   `banlieue-imagebuild`, labelled `app.kubernetes.io/component=ec2-publish`,
+   running `banlieue provider ec2 image-publish` as
+   `banlieue-ec2-publisher`.
+3. The Job assumes `banlieue-publisher`, verifies the disk's SHA-256 against
+   the build's digest **before** uploading, streams it as a stream-optimized
+   VMDK into the staging bucket by multipart upload, imports it with
+   `ImportSnapshot` (encrypted, through the VM Import role), tags the
+   snapshot, and registers the AMI with `BootMode=uefi`, `EnaSupport=true`,
+   and `TpmSupport=v2.0` when the image declares `tpmEnabled` or
+   `firstBootSealing`. The digest is carried in the AMI's description, the
+   ownership tags (with `banlieue-provider`) on the AMI and snapshot. The
+   staging object is deleted once the AMI is registered (kept after a
+   failure, so a retry does not upload again). Every step is
+   adopted by a restarted Job rather than repeated. In the trial, the upload
+   took about 400 s and the import about 680 s for an 8 GiB disk; one Job is
+   stopped after four hours, and the next adopts what is in flight.
+4. Once the AMI is `available`, the row is ready: `resolvedRef` is the AMI
+   ID, `sourceDigest` the digest, plus the same `ec2` attributes a
+   `Template` row has. The controller boots a `Url` source only from a row
+   whose digest is the current build's.
+
+A rebuild (a new digest) publishes again; the older AMI of the same name
+keeps launching until the very last step, where it is deregistered and its
+snapshot deleted just before the new one is registered (EC2 names are
+unique). An AMI of that name that banlieue did not publish is used as it is
+and never claimed or deleted (`ExistingName`).
+
+**Deletion.** A `VMImage` with an `ec2` `Url` source carries the finalizer
+`banlieue.io/vmimage-ec2`. On delete, a delete-mode Job deregisters the AMI
+and deletes its snapshot and any staging leftovers, each only when tagged as
+this image's; then the finalizer comes off. A source switched away from
+`Url` releases the finalizer and leaves the AMI in EC2 with its tags.
+
+```sh
+kubectl -n banlieue-imagebuild get jobs -l app.kubernetes.io/component=ec2-publish
+kubectl -n banlieue-imagebuild logs job/<job>
+```
+
+## 8. A first pool
+
+!!! note "Verified live, with one open finding"
+    Pools on EC2 ran live on 2026-11-30 (roadmap 24 phase F): a
+    `GuestReady` pool warmed two members across two zones in 140 s, bound a
+    claim in 5 s and refilled in 135 s; a sealed pool warmed in 145 s with a
+    distinct NitroTPM EK per member and refilled in 115 s. Members created
+    together land in different zones while one is free. Not yet verified:
+    the sealing isolation test (a sealed volume attached to another instance
+    does not unlock) is not written for EC2, and the first-boot failure
+    above is open.
+
+A pool is a set of `VirtualMachine`s built from one template; the scheduler
+spreads its members across the `Provider`'s zones (ADR-0098). The general
+guide is [VirtualMachine Pools](../guides/virtualmachine-pools.md). On EC2:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachinePool
+metadata:
+  name: ec2-pool
+  namespace: banlieue-system
+spec:
+  warmReplicas: 2
+  maxReplicas: 4
+  maxSurge: 2
+  readiness: GuestReady          # needs the console ready line (section 6)
+  provisioningTimeoutSeconds: 1800
+  template:
+    spec:
+      classRef:
+        name: ec2-small
+      imageRef:
+        name: kairos-ec2
+      placement:
+        providerSelector:
+          matchLabels:
+            env: aws
+      desiredPowerState: PoweredOn
+      migrationPolicy: never
+```
+
+- `readiness: GuestReady` is the right choice: `InfrastructureReady` fires
+  when EC2 reports the instance running, long before user data has
+  applied.
+- Leave `addressing` unset: EC2 assigns the private address, and a static
+  address override is refused.
+- The scheduler places members only within the published vCPU headroom,
+  which counts every On-Demand instance in the region, banlieue's or not; a
+  member EC2 still refuses over quota is `QuotaExceeded`.
+
+## Status, conditions and reasons
+
+### Failure domains
+
+Each failure domain the `Provider` publishes has `name`
+`<provider>-<zone name>` (cut to 63 characters with a hash suffix), the
+labels `name` and `zone` beside the `Provider`'s own, the storage classes
+whose target names a `volumeType` and the network classes whose target
+names a `subnetId` and `securityGroupIds`, and `attributes.raw`:
+
+| Key | Value |
+| --- | --- |
+| `zone` | The account's zone **name**, copied into `EC2Machine.spec.zone` |
+| `zoneId` | The zone ID, the same in every account |
+| `region`, `endpoint` | From the `Provider` |
+| `vmClasses` | The `VMClass`es whose mapped type is offered in the zone |
+| `tpmVmClasses` | Those whose type supports NitroTPM 2.0 and UEFI boot |
+| `amd64VmClasses`, `arm64VmClasses` | Those whose type runs `x86_64` or `arm64` |
+
+A zone EC2 reports `unavailable` or `impaired` publishes no failure domain.
+**`capacity.cpus`** is the On-Demand vCPU **headroom**: for each mapped type
+offered in the zone, its family's quota from Service Quotas
+(`GetServiceQuota`) less the vCPUs of every On-Demand instance in the region
+counted against it (banlieue's or not); the smallest across the zone's
+types. Quotas are regional, so every zone repeats the figure and the
+scheduler counts it once per `Provider`. A zone whose types have no known
+quota code publishes no `capacity` (unbounded to the scheduler), a quota read
+that fails publishes none and says why, and EC2's own refusal
+(`QuotaExceeded`) is still reported on the machine.
+
+### `Provider`
+
+| `Ready` | Reason | Meaning |
+| --- | --- | --- |
+| `True` | `Reconciled` | Every mapped type and declared class is usable in some zone |
+| `False` | `CapabilitiesIncomplete` | A mapped type is offered in no zone, or a storage or network class has no usable target in any zone. The message lists each |
+| `False` | `Throttled` | EC2 throttled the read; the last failure domains are kept |
+| `False` | `Unauthorized` | STS refused the token exchange, or EC2 refused the action |
+| `False` | `ConnectFailed` | EC2 or STS could not be reached, or answered with an error. No failure domains are published |
+| `False` | `ConnectionInvalid` | `spec.connection.ec2` is missing or breaks a rule in section 5. No failure domains are published |
+
+### `VMImage`
+
+A `Template` source's row:
+
+| Reason | Meaning |
+| --- | --- |
+| `Reconciled` | The AMI was read and recorded; the row is ready |
+| `InvalidRef` | `ref` is not an AMI ID (`ami-` and 8 or 17 hex digits) |
+| `UnsupportedSourceKind` | A source kind other than `Template` or `Url` |
+| `AmiNotFound` | EC2 does not know the AMI, or the provider role may not see it |
+| `AmiNotAvailable` | The AMI's state is not `available` (`pending`, `failed`, `deregistered`) |
+| `AmiNotEbsBacked` | Instance-store backed; banlieue launches EBS only |
+| `AmiArchitectureUnsupported` | Neither `x86_64` nor `arm64` |
+| `AmiRootDeviceInvalid` | The root device name is not a `/dev/` name |
+| `AmiDescribeFailed` | EC2 refused `DescribeImages` (policy, credentials, a malformed ID) |
+| `AmiUnverified` | The AMI could not be read yet (throttled, EC2 or the network failing) and no earlier reading exists. A row already ready stays ready through such failures |
+
+A `Url` source's row:
+
+| Reason | Meaning |
+| --- | --- |
+| `Reconciled` | The AMI for the current build exists, is `available` and is banlieue's |
+| `PublisherNotConfigured` | The `Provider` declares no `connection.ec2.publisher` |
+| `PublishNotEnabled` | The provider was started without a publish image |
+| `BuildPending` / `BuildFailed` | The image builder has not built the source yet, or failed |
+| `BuildKindUnsupported` | The shared build is an ISO |
+| `LookupFailed` | The AMI could not be looked up |
+| `ExistingName` | An AMI of this name exists that banlieue did not publish; it is used as it is |
+| `ImagePending` | The AMI exists and is not `available` yet |
+| `Publishing` | A publish Job is making the AMI (during a rebuild, the old AMI's row stays ready) |
+| `PublishFailed` | The publish Job failed; it is retried 10 minutes after the failure. The message carries its last error |
+
+### `EC2Machine`
+
+Three conditions:
+
+- **`Ready`**: `True` (`InstanceReady`) once the instance exists, has run,
+  and is at its desired power state. Otherwise `False` with `Creating`
+  (`RunInstances` returned, the instance is not visible yet),
+  `InstancePending`, `AwaitingPowerState`, `InstanceTerminated`,
+  `Throttled`, `AwsError`, `InvalidSpec`, or a create failure reason below.
+- **`GuestReady`**: `True` (`GuestReportedReady`) once the console carries
+  this instance's ready line; `False` with `AwaitingGuest` before that, or
+  `ReadyLineMismatch` when a ready line names another instance. Sticky once
+  `True` (`status.guestInstalled`).
+- **`VMCreated`**: `True` (`InstanceExists`) once `RunInstances` returned or
+  an instance was adopted. `False` after a refused create, with
+  `ZoneUnavailable` (`InsufficientInstanceCapacity`, or the type not offered
+  in the zone), `QuotaExceeded`, `CreateRefused` (anything else EC2 or the
+  role's policy refused) or `ForeignResource` (the stored instance ID names
+  an instance not tagged as this machine's; it is never touched).
+
+A refused create waits 5 minutes before it is retried in place, doubling
+with each consecutive failure (`status.createFailures`) to at most an hour.
+A change to the `EC2Machine`'s spec retries at once. Throttling and
+transient AWS errors are retried after 30 s.
+
+### A zone that refuses the instance
+
+`ZoneUnavailable` is re-placed by `banlieue-controller`, exactly as on Azure
+([ADR-0173](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md);
+see [A zone that refuses the VM](azure.md#a-zone-that-refuses-the-vm)): the
+zone is recorded in the `VirtualMachine`'s `status.placementFailures` and
+excluded for 5 minutes (doubling, at most an hour), the machine is scheduled
+again without it, and if another placement fits the `EC2Machine` is deleted
+and recreated there (`PlacementValid=False`, reason `ZoneUnavailable`;
+`Ready=False`, reason `ReplacingAfterAllocationFailure`). The new zone means
+a new client token, so EC2 does not answer with the refused request. A
+machine that has provisioned is never moved this way.
+
+**A machine's zone is immutable.** `EC2Machine.spec.zone` and
+`spec.failureDomain` carry `self == oldSelf` rules, so the API server refuses
+a change to an existing machine: a machine is placed once, and every move
+deletes it and creates a new one. The controller also keeps an existing
+machine's `Provider` and failure domain while the `VirtualMachine`'s own
+placement is not yet readable (ADR-0125, amended 2026-11-30).
+
+### Scheduling reasons on the `VirtualMachine`
+
+`Scheduled=False` names the reason when it is the only cause:
+
+| Reason | Meaning |
+| --- | --- |
+| `InstanceSizeUnmapped` | The `VMClass` has no `instanceSizes` entry on any candidate `Provider` |
+| `InstanceTypeNotOffered` | The class's instance type is offered in no candidate zone (`vmClasses`) |
+| `ArchitectureMismatch` | The class's instance type does not run the image's architecture (`amd64VmClasses`, `arm64VmClasses` against the AMI's recorded architecture, else `VMImage.spec.architecture`) |
+| `NitroTpmUnsupported` | A `tpmEnabled` class on an instance type without NitroTPM (`tpmVmClasses`) |
+| `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI recorded without `TpmSupport=v2.0` and `BootMode=uefi` |
+| `TrustedBootUnsupported` | The image sets `trustedBoot` |
+| `ImageNotReady` | The image's row is not ready on any candidate `Provider` (see the row's reason) |
+
+## Troubleshooting
+
+`GetConsoleOutput` is the first place to look when an instance boots but
+never reports: `aws ec2 get-console-output --region <region> --instance-id <id> --latest --output text`.
+
+| Symptom | Cause |
+| --- | --- |
+| `Provider` `Ready=False`, `Unauthorized`; STS answers `InvalidIdentityToken` or `AccessDenied` on `AssumeRoleWithWebIdentity` | The role's trust policy does not match the token: the subject is not the provider's ServiceAccount (compare with `kubectl get sa -l banlieue.io/provider=<name>`), the audience is not `sts.amazonaws.com`, or the IAM OIDC provider's URL is not the token's issuer. STS cannot fetch the issuer's documents, or the published JWKS is stale after a key rotation: republish it |
+| `Provider` `Ready=False`, `Unauthorized` naming an EC2 action | The `banlieue-provider` role lacks the grant, the permissions boundary is missing an action, or the source binding refuses the call because it came from neither the site's egress nor its VPC endpoint |
+| `Provider` `Ready=False`, `CapabilitiesIncomplete` | A mapped type is offered in no zone of the region, or a storage or network class names no `volumeType`, `subnetId` or `securityGroupIds` in any usable zone. The message lists each |
+| Admission refuses the `Provider` | `connection.ec2` missing, a `credentialsRef` set, an `endpoint` or `stsEndpoint` that is not the region's own AWS name or VPC endpoint, an `ekTrustBundle`, or a governance rule on `tags` (section 5) |
+| `Scheduled=False`, `InstanceSizeUnmapped` | Map the class in `capabilities.instanceSizes` |
+| `Scheduled=False`, `InstanceTypeNotOffered` | The type is not offered in any zone the placement allows. Map another type, or another type per zone with `instanceSizes[].perZone` |
+| `Scheduled=False`, `ArchitectureMismatch` | An `arm64` type for an `amd64` image, or the reverse. Map a type of the image's architecture, or use an image of the type's |
+| `Scheduled=False`, `NitroTpmUnsupported` | A `tpmEnabled` class on a type without NitroTPM. Map a type that supports it (`NitroTpmSupport` in `describe-instance-types`) |
+| `Scheduled=False`, `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI registered without `TpmSupport=v2.0` and `BootMode=uefi`. These are fixed at registration: register a new AMI, or publish from a `Url` source with `tpmEnabled` or `firstBootSealing` |
+| `Scheduled=False`, `TrustedBootUnsupported`, or admission refuses the `VMImage` naming `trustedBoot` | UEFI Secure Boot is not offered on EC2 in v1. Drop `trustedBoot` from the image |
+| `VMImage` row `AmiNotFound` | Wrong AMI ID or region, or the provider role cannot see it (an AMI shared from another account is refused by the launch policy anyway: the account must own it) |
+| `VMImage` row `AmiNotAvailable`, `AmiNotEbsBacked`, `AmiArchitectureUnsupported`, `AmiRootDeviceInvalid` | The AMI itself is unusable: still `pending` or deregistered, instance-store backed, or of an unsupported architecture or root device |
+| `VMImage` row `AmiDescribeFailed` | `DescribeImages` refused: the provider role lacks it, or the source binding refused the call |
+| `VMImage` row `PublisherNotConfigured` or `PublishNotEnabled` | No `connection.ec2.publisher` on the `Provider`, or the provider has no publish image (see [What it needs](#what-it-needs)) |
+| `VMImage` row `PublishFailed` | The publish Job failed; its log and the row's message carry the error. Common causes: the staging bucket policy or the VM Import role's trust, a missing `iam:PassRole`, an extra tag key not in the publisher's allowed list |
+| `VMCreated=False`, `CreateRefused`, `UnauthorizedOperation` | The launch policy refused it: the security group or AMI is not tagged `banlieue-provider=<namespace>.<name>`, the subnet is in another account, an extra tag key is not in the policy's allowed list, or a KMS key the role may not use |
+| `VMCreated=False`, `ZoneUnavailable` | No capacity for the type in that zone, or the type is not offered there. The controller moves the machine to another zone when its placement allows; otherwise it retries in place with the back-off |
+| `VMCreated=False`, `QuotaExceeded` | The account's vCPU or instance quota. Raise it in Service Quotas, or delete machines |
+| `VMCreated=False`, `ForeignResource` | The stored instance ID names an instance not tagged as this machine's. It is never stopped or terminated; check who changed its tags |
+| `Ready=False`, `InstanceTerminated` | The instance was terminated outside banlieue. Delete the `VirtualMachine` (or let the pool replace the member) |
+| `GuestReady=False`, `AwaitingGuest`, for minutes | The image writes no ready line (no guest layer, see [What the image must do](#what-the-image-must-do)), the console log level hides it (`kairos-splash.service` not masked), `console=ttyS0` is missing, or first boot is slow. Read the console output |
+| `GuestReady=False`, `ReadyLineMismatch` | The console carries a ready line for another instance (a disk cloned from another instance). It is never taken; rebuild the image from source |
+| The instance boots but ignores its user data | The image does not read user data over IMDSv2, reads it after it reports ready, or the user data is not a `#cloud-config` document. IMDS is turned off after `GuestReady`, so a later read fails by design |
+| `Ready=False`, `Throttled` | EC2 throttles per account and API. The client retries with jittered back-off; the next pass waits 30 s. Spread bursts |
+| `Ready=False`, `InvalidSpec` | The `EC2Machine` spec broke a rule (`Suspended`, an identifier of the wrong shape, user data over 16,384 bytes) |
+
+## Security notes
+
+- The STS session the provider obtains lasts 900 s and the ServiceAccount
+  token that buys it 600 s; both are held in memory only. A copied session
+  is useful for at most fifteen minutes, and with the default source
+  binding only from the site's own egress or VPC endpoint. The incident
+  step that ends every session of a role is in
+  [`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md).
+- IMDS is turned off once the guest is ready, so a process in the guest
+  cannot read the user data (which may carry a join secret) afterwards.
+- The EK public keys come from the EC2 API, host-side, never from the guest.
+  On EC2 there is no EK certificate: the key itself is the anchor, and only
+  an EC2 provider identity may set or change it
+  (`deploy/admission/ec2machine-attestation-keys.yaml`, ADR-0167).
+- The provider offers the post-quantum hybrid X25519MLKEM768 first; STS, EC2,
+  EBS and S3 negotiated it in the roadmap 24 investigation (ADR-0170).
+- The full analysis is in the [Threat Model](../security/threat-model.md).

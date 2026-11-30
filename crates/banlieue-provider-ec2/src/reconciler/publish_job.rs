@@ -61,7 +61,7 @@ pub const TOKEN_EXPIRATION_SECS: i64 = 3600;
 /// Scratch space, so the root filesystem can be read-only.
 const TMP_MOUNT_PATH: &str = "/tmp";
 /// Hard stop for one Job: the upload is bound by the uplink and the import
-/// took about 680 s for 8 GiB in the spike. A Job that hits it fails and the
+/// took about 680 s for 8 GiB in the trial. A Job that hits it fails and the
 /// next one adopts whatever is in flight. Four hours.
 pub const ACTIVE_DEADLINE_SECS: i64 = 14_400;
 /// Retries inside one Job; the provider's own retry covers the rest.

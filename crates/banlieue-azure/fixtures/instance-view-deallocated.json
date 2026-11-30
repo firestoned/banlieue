@@ -2,7 +2,7 @@
   "bootDiagnostics": {},
   "disks": [
     {
-      "name": "spike-ssh2_OsDisk_1_6be2c058f9934f64a4ba33912e5ffd38",
+      "name": "demo-ssh2_OsDisk_1_6be2c058f9934f64a4ba33912e5ffd38",
       "statuses": [
         {
           "code": "ProvisioningState/succeeded",

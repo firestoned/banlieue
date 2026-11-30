@@ -26,7 +26,7 @@ writes an EK certificate at the TCG index `0x01c00002`; on vSphere it is read
 host-side.
 
 Azure Trusted Launch gives every VM a vTPM. Roadmap 23 assumed it would look
-the same. The phase 0 spike read it from inside real guests with `tpm2-tools`
+the same. The phase 0 investigation read it from inside real guests with `tpm2-tools`
 (2026-11-24):
 
 1. The vTPM is Microsoft's (manufacturer `MSFT`), present as `/dev/tpm0` and

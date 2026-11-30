@@ -28,8 +28,13 @@
 //! ```
 //!
 //! `describe_image_reads_a_real_ami` needs `BANLIEUE_LIVE_AMI_ID`, the ID of
-//! an AMI the role may see (the spike's NitroTPM image, say); it prints the
+//! an AMI the role may see (the trial's NitroTPM image, say); it prints the
 //! fields banlieue records and never the owner account.
+//!
+//! `reads_the_vcpu_quota_and_its_usage` reads the Running On-Demand
+//! Standard vCPU quota (`L-1216C47A`) from Service Quotas over AWS JSON 1.1
+//! and lists the region's active instances; it prints the quota, the vCPU
+//! count in use and the headroom, never an instance ID.
 //!
 //! `reads_zones_offerings_and_instance_types` takes `AWS_INSTANCE_TYPE`
 //! (default `t3.small`). `run_observe_terminate` launches one instance and
@@ -39,8 +44,11 @@
 //! `/dev/xvda`) and `AWS_ROOT_GIB` (default 10). Its tags are a real
 //! provider's: `banlieue-provider=banlieue-system.aws-ca-central-1` and the
 //! owner tags, so the production tag-scoped policy can
-//! allow it. Nothing printed names an account, an ARN or a whole
-//! instance ID.
+//! allow it. It also finds the root volume by the owner tag while the
+//! instance runs, and after the terminate waits for every volume so tagged
+//! to be deleting or gone, deleting any left `available` (the finalizer's
+//! leftover-volume check). Nothing printed names an account, an ARN or a
+//! whole instance ID.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -50,9 +58,11 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use banlieue_aws::api::Ec2Api;
 use banlieue_aws::console::{ReadyState, ready_state};
 use banlieue_aws::instance::{EkKeyType, RunInstancesRequest, VolumeType, client_token_for};
+use banlieue_aws::quotas::{QUOTA_STANDARD, vcpu_quota_code};
 use banlieue_aws::sigv4::sha256_hex;
 use banlieue_aws::tags::{OwnershipTags, TAG_OWNER_UID};
 use banlieue_aws::types::InstanceState;
+use banlieue_aws::volume::VolumeState;
 use banlieue_aws::{
     CredentialSource, Ec2Client, StaticSource, WebIdentityConfig, WebIdentitySource,
 };
@@ -76,7 +86,7 @@ const LIVE_NAMESPACE: &str = "banlieue-system";
 const LIVE_PROVIDER: &str = "aws-ca-central-1";
 const USER_DATA: &[u8] = b"#!/bin/sh\necho banlieue-live-ec2\n";
 
-/// RunInstances to `running`: the spike's launches took well under this.
+/// RunInstances to `running`: the trial's launches took well under this.
 const RUNNING_TIMEOUT: Duration = Duration::from_secs(600);
 /// TerminateInstances to `shutting-down` or `terminated`.
 const TERMINATE_TIMEOUT: Duration = Duration::from_secs(300);
@@ -377,7 +387,59 @@ async fn observe(client: &Ec2Client, instance_id: &str, uid: &str) -> Result<(),
         return Err(format!("{shown} not found by its owner tag"));
     }
     println!("found by owner tag ({} instance(s))", found.len());
+
+    let volumes = client
+        .find_volumes_by_tag(TAG_OWNER_UID, uid)
+        .await
+        .map_err(|e| format!("find volumes by owner tag: {e}"))?;
+    if !volumes.iter().any(|v| {
+        v.state == VolumeState::InUse && v.attachments.iter().any(|a| a.instance_id == instance_id)
+    }) {
+        return Err(format!(
+            "{shown}'s root volume not found in use by its owner tag: {} volume(s)",
+            volumes.len()
+        ));
+    }
+    println!("root volume found by owner tag, in use");
     Ok(())
+}
+
+/// After the terminate: waits until every volume tagged with `uid` is
+/// deleting or gone, deleting any left `available`, as the machine
+/// finalizer does.
+async fn volumes_gone(client: &Ec2Client, uid: &str) -> Result<(), String> {
+    let deadline = Instant::now() + TERMINATE_TIMEOUT;
+    loop {
+        let volumes = client
+            .find_volumes_by_tag(TAG_OWNER_UID, uid)
+            .await
+            .map_err(|e| format!("find volumes by owner tag: {e}"))?;
+        let mut left = 0;
+        for volume in &volumes {
+            if volume.state.is_gone() {
+                continue;
+            }
+            left += 1;
+            if !volume.state.is_deletable() {
+                continue;
+            }
+            match client.delete_volume(&volume.volume_id).await {
+                Ok(()) => println!("deleted a leftover {} volume", volume.state.as_str()),
+                Err(e) if e.is_not_found() => {}
+                Err(e) => return Err(format!("delete volume: {e}")),
+            }
+        }
+        if left == 0 {
+            println!("no volume left by the owner tag");
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "{left} volume(s) tagged with the owner still not deleting after {TERMINATE_TIMEOUT:?}"
+            ));
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 }
 
 /// Terminates and waits for `shutting-down` or `terminated`.
@@ -436,9 +498,64 @@ async fn run_observe_terminate() {
     let outcome = observe(&client, &instance_id, &uid).await;
     // Always, whatever `observe` found.
     let terminated = terminate(&client, &instance_id).await;
+    let volumes = volumes_gone(&client, &uid).await;
 
     outcome.expect("observe");
     terminated.expect("terminate");
+    volumes.expect("volumes");
+}
+
+/// Service Quotas over AWS JSON 1.1, through the same signer: the Running
+/// On-Demand Standard quota, and the usage counted from the region's active
+/// instances the way the provider counts it.
+#[tokio::test]
+#[ignore = "talks to Service Quotas and EC2; see module docs"]
+async fn reads_the_vcpu_quota_and_its_usage() {
+    let client = client();
+    let quota = client
+        .ec2_service_quota(QUOTA_STANDARD)
+        .await
+        .expect("GetServiceQuota")
+        .unwrap_or_else(|| panic!("Service Quotas has no {QUOTA_STANDARD} for ec2"));
+    assert_eq!(quota.quota_code, QUOTA_STANDARD);
+    assert_eq!(quota.service_code, "ec2");
+    assert!(quota.whole_units() > 0, "{quota:?}");
+
+    let active = client
+        .find_active_instances()
+        .await
+        .expect("DescribeInstances by state");
+    let standard: Vec<String> = active
+        .iter()
+        .filter(|i| i.is_on_demand() && vcpu_quota_code(&i.instance_type) == Some(QUOTA_STANDARD))
+        .map(|i| i.instance_type.clone())
+        .collect();
+    let mut used: u32 = 0;
+    if !standard.is_empty() {
+        let mut distinct = standard.clone();
+        distinct.sort();
+        distinct.dedup();
+        let infos = client
+            .instance_types(&distinct)
+            .await
+            .expect("DescribeInstanceTypes");
+        for t in &standard {
+            let info = infos
+                .iter()
+                .find(|i| &i.instance_type == t)
+                .unwrap_or_else(|| panic!("{t} not described"));
+            used += info.default_vcpus;
+        }
+    }
+    println!(
+        "{} ({}): {} vCPUs, {used} in use by {} instance(s), headroom {}",
+        quota.quota_name,
+        quota.quota_code,
+        quota.whole_units(),
+        standard.len(),
+        quota.whole_units().saturating_sub(used)
+    );
+    assert!(!client.throttling_sustained());
 }
 
 /// `id` with its last hex digit changed: an ID EC2 accepts as well formed

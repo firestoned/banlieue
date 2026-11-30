@@ -4,7 +4,7 @@
 //!
 //! A managed disk created with `createOption: Upload` and opened with
 //! `beginGetAccess` takes plain page-blob `Put Page` requests through a
-//! write SAS. The spike found 52 to 53% of a 2.5 GB image was zeros; an
+//! write SAS. The trial found 52 to 53% of a 2.5 GB image was zeros; an
 //! upload disk starts zeroed, so [`upload_pages`] skips every all-zero
 //! range and writes the rest a few at a time.
 //!
@@ -35,7 +35,7 @@ use crate::retry::parse_retry_after;
 pub const PAGE_ALIGNMENT: u64 = 512;
 /// The largest range one Put Page may write.
 pub const MAX_PAGE_WRITE_BYTES: usize = 4 * 1024 * 1024;
-/// Writes in flight at once. The spike measured 2.5 MiB/s on one stream and
+/// Writes in flight at once. The trial measured 2.5 MiB/s on one stream and
 /// 3.1 MiB/s on eight, bound by its uplink; eight is enough to fill one.
 pub const PARALLEL_PAGE_WRITES: usize = 8;
 /// Attempts per range before the upload fails.

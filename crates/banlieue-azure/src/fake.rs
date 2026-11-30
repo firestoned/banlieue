@@ -2,17 +2,17 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An in-memory Azure Resource Manager for unit tests.
 //!
-//! It refuses what ARM refused in the roadmap 23 phase 0 spike
+//! It refuses what ARM refused in the roadmap 23 phase 0 investigation
 //! (rules/testing.md, rule 1): a size restricted in the zone; an NVMe-only
 //! size from an image that does not declare NVMe; an OS disk smaller than
 //! the image; a tag name Azure rejects; a create beyond quota; a VM whose NIC
 //! does not exist; deleting a NIC a VM still uses; changing a VM whose
 //! provisioning failed; a burst of deletes. It allows what ARM allowed:
 //! deleting something already gone, and deleting a VM takes its NIC and OS
-//! disk. A refused VM create leaves its NIC behind, as in the spike.
+//! disk. A refused VM create leaves its NIC behind, as in the trial.
 //!
 //! The VM size catalogue and quota come from real responses captured on the
-//! spike subscription (`fixtures/`); quota is generous unless
+//! trial subscription (`fixtures/`); quota is generous unless
 //! [`FakeArm::use_captured_quota`] switches to the captured figures.
 //!
 //! For the publish Job (ADR-0162) it models the image definition, the
@@ -22,7 +22,7 @@
 //! whole MiB; write access to a disk that is not awaiting an upload; a
 //! snapshot of a disk still being uploaded; a version name that is not
 //! `int.int.int`; a version from a source lacking NVMe when its definition
-//! declares it (the spike's `does not have a matching diskControllerType`);
+//! declares it (the trial's `does not have a matching diskControllerType`);
 //! changing a definition's features; deleting a definition that still has
 //! versions; and a SAS on a host that is not the cloud's upload host.
 //!
@@ -67,7 +67,7 @@ const FAKE_SUBSCRIPTION: &str = "00000000-0000-0000-0000-000000000000";
 /// Quota limit per line when the fake is not using the captured figures.
 const GENEROUS_QUOTA_LIMIT: u64 = 1_000;
 const REGIONAL_CORES: &str = "cores";
-/// Throttle hint the spike saw on a burst of deletes.
+/// Throttle hint the trial saw on a burst of deletes.
 const THROTTLE_HINT: Duration = Duration::from_secs(1);
 /// Azure keeps .0 to .3 of each subnet; the first VM gets .4.
 const FIRST_HOST_OCTET: u16 = 4;
@@ -258,7 +258,7 @@ fn invalid(code: &str, message: String) -> Error {
 
 impl FakeArm {
     /// A fake whose size catalogue and quota lines are the ones captured on
-    /// the spike subscription. `_location` is accepted for symmetry: the
+    /// the trial subscription. `_location` is accepted for symmetry: the
     /// captured catalogue is one region's.
     ///
     /// # Errors

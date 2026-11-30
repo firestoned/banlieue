@@ -70,7 +70,7 @@ pub const TOKEN_EXPIRATION_SECS: i64 = 3600;
 const TMP_MOUNT_PATH: &str = "/tmp";
 
 /// Hard stop for one Job. A version create took 7 to 22 minutes in the
-/// roadmap 23 spike (ADR-0162 finding 4) and the upload is bound by the
+/// roadmap 23 investigation (ADR-0162 finding 4) and the upload is bound by the
 /// uplink, so this is generous; a Job that hits it fails, and the next one
 /// adopts whatever is still in flight (ADR-0162 Decision 3). Four hours.
 pub const ACTIVE_DEADLINE_SECS: i64 = 14_400;

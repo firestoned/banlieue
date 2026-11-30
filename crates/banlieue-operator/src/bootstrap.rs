@@ -205,6 +205,14 @@ pub enum BootstrapTarget {
         /// (`AzureGuestImageUnset`).
         #[arg(long, value_parser = parse_pinned_image)]
         azure_guest_image: Option<String>,
+
+        /// The EC2 guest helper bundle (`banlieue-ec2-guest`, ADR-0175)
+        /// every image with an `ec2` source carries, as
+        /// `<registry>/<repository>@sha256:<digest>`. Only a digest-pinned
+        /// reference is accepted. Without it the imagebuilder refuses EC2
+        /// builds (`Ec2GuestImageUnset`).
+        #[arg(long, value_parser = parse_pinned_image)]
+        ec2_guest_image: Option<String>,
     },
 
     /// Issue a Cloud Hypervisor host its first credential: a kubeconfig and
@@ -285,6 +293,7 @@ impl CommonArgs {
                 image_digest: self.image_digest.clone(),
                 prelay_image_digest: None,
                 azure_guest_image: None,
+                ec2_guest_image: None,
                 watch_namespace_selector: self.watch_namespace_selector.clone(),
             },
             self.dry_run,
@@ -325,6 +334,10 @@ pub struct InstallOptions {
     /// (`bootstrap imagebuilder --azure-guest-image`, ADR-0171). `None`
     /// omits the flag, and Azure builds are refused.
     pub azure_guest_image: Option<String>,
+    /// Digest-pinned EC2 guest helper bundle for the imagebuilder
+    /// (`bootstrap imagebuilder --ec2-guest-image`, ADR-0175). `None` omits
+    /// the flag, and EC2 builds are refused.
+    pub ec2_guest_image: Option<String>,
 }
 
 impl InstallOptions {
@@ -334,6 +347,16 @@ impl InstallOptions {
     pub fn with_azure_guest_image(self, image: Option<String>) -> Self {
         Self {
             azure_guest_image: image,
+            ..self
+        }
+    }
+
+    /// These options with the EC2 guest helper bundle set to `image` (or
+    /// unset for `None`).
+    #[must_use]
+    pub fn with_ec2_guest_image(self, image: Option<String>) -> Self {
+        Self {
+            ec2_guest_image: image,
             ..self
         }
     }
@@ -450,6 +473,10 @@ impl InstallRole {
         args.push(install_image(opts));
         if let Some(image) = &opts.azure_guest_image {
             args.push("--azure-guest-image".to_string());
+            args.push(image.clone());
+        }
+        if let Some(image) = &opts.ec2_guest_image {
+            args.push("--ec2-guest-image".to_string());
             args.push(image.clone());
         }
         args
@@ -618,7 +645,7 @@ pub fn parse_image_digest(value: &str) -> Result<String, String> {
         .map_err(|_| format!("{value:?} is not a digest: expected sha256:<64 lowercase hex>"))
 }
 
-/// `--azure-guest-image` value parser: a registry-qualified reference
+/// `--azure-guest-image` and `--ec2-guest-image` value parser: a registry-qualified reference
 /// pinned by a sha256 digest (`<registry>/<repository>@sha256:<hex>`).
 ///
 /// # Errors
@@ -766,9 +793,9 @@ pub fn build_role_install(role: &InstallRole, opts: &InstallOptions) -> Result<I
         // The identity import Jobs run as. It holds nothing on its own; each
         // Provider's operator-created RoleBinding grants it read access to
         // exactly that Provider and its credentials (ADR-0016 §4). Beside it,
-        // the Azure image publish Job's identity (ADR-0162 Decision 1): no
-        // RBAC and no API server token, only the projected token its
-        // federated credential trusts.
+        // the Azure and EC2 image publish Jobs' identities (ADR-0162
+        // Decisions 1 and 9): no RBAC and no API server token, only the
+        // projected token their cloud identity trusts.
         service_accounts: if matches!(role, InstallRole::Imagebuilder) {
             build_job_service_accounts()
         } else {
@@ -785,9 +812,15 @@ pub fn build_role_install(role: &InstallRole, opts: &InstallOptions) -> Result<I
 /// `deploy/imagebuilder/rbac/serviceaccount-azure-publisher.yaml`.
 pub const AZURE_PUBLISHER_SERVICE_ACCOUNT: &str = "banlieue-azure-publisher";
 
+/// The ServiceAccount the EC2 image publish and delete Jobs run as, in the
+/// build namespace (ADR-0162 Decision 9). Mirrors
+/// `deploy/imagebuilder/rbac/serviceaccount-ec2-publisher.yaml`; the
+/// default of `banlieue provider ec2 --publisher-service-account`.
+pub const EC2_PUBLISHER_SERVICE_ACCOUNT: &str = "banlieue-ec2-publisher";
+
 /// The identities Jobs in the build namespace run as: the import identity
-/// (ADR-0016 §4) and the Azure publisher (ADR-0162 Decision 1). The publisher
-/// mounts no API server token: it never calls the API server.
+/// (ADR-0016 §4) and the Azure and EC2 publishers (ADR-0162 Decisions 1 and
+/// 9). A publisher mounts no API server token: it never calls the API server.
 #[must_use]
 pub fn build_job_service_accounts() -> Vec<ServiceAccount> {
     let account = |name: &str, automount: Option<bool>| ServiceAccount {
@@ -802,6 +835,7 @@ pub fn build_job_service_accounts() -> Vec<ServiceAccount> {
     vec![
         account(crate::workload::IMPORT_SERVICE_ACCOUNT, None),
         account(AZURE_PUBLISHER_SERVICE_ACCOUNT, Some(false)),
+        account(EC2_PUBLISHER_SERVICE_ACCOUNT, Some(false)),
     ]
 }
 
@@ -980,7 +1014,7 @@ pub fn build_namespaced_role(role: &InstallRole, opts: &InstallOptions) -> Role 
 const PROVIDER_JOBS_ROLE_SUFFIX: &str = "-jobs";
 
 /// A standalone provider's Job Role and its RoleBinding, in the build
-/// namespace, for a backend that runs Jobs (vSphere, libvirt, Azure); `None`
+/// namespace, for a backend that runs Jobs (vSphere, libvirt, Azure, EC2); `None`
 /// for any other role or backend.
 ///
 /// The rules are [`crate::workload::job_rules`], the ones the operator renders
@@ -1283,6 +1317,20 @@ fn role_env(role: &InstallRole) -> Vec<EnvVar> {
     env
 }
 
+/// The publish image a static EC2 provider is handed: the image being
+/// installed, so its publish Jobs (ADR-0162 Decision 9) run the same bytes.
+/// `banlieue provider ec2` has no compiled-in default, so without it a static
+/// install would grant the Job Role and still never publish. Empty for every
+/// other role; the operator passes a managed provider its image itself.
+fn static_publish_args(role: &InstallRole, opts: &InstallOptions) -> Vec<String> {
+    match role {
+        InstallRole::Provider(backend) if backend == crate::workload::EC2_BACKEND => {
+            vec!["--publish-image".to_string(), install_image(opts)]
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// Build a role's container.
 fn build_container(role: &InstallRole, opts: &InstallOptions) -> Container {
     // A standalone provider's credential reads stop at the install namespace
@@ -1303,6 +1351,7 @@ fn build_container(role: &InstallRole, opts: &InstallOptions) -> Container {
     // (ADR-0102). The operator keeps its cluster-wide Lease rights and its
     // own default.
     let mut args = args;
+    args.extend(static_publish_args(role, opts));
     if elects_through_own_lease(role) {
         args.push("--leader-election-namespace".to_string());
         args.push(opts.namespace.clone());
@@ -1475,11 +1524,13 @@ pub async fn run(cli: Cli, backends: &[&str]) -> Result<()> {
             common,
             prelay_image_digest,
             azure_guest_image,
+            ec2_guest_image,
         } => {
             let (opts, dry_run) = common.split();
             let opts = opts
                 .with_prelay_digest(prelay_image_digest.clone())
-                .with_azure_guest_image(azure_guest_image.clone());
+                .with_azure_guest_image(azure_guest_image.clone())
+                .with_ec2_guest_image(ec2_guest_image.clone());
             (
                 build_role_install(&InstallRole::Imagebuilder, &opts)?,
                 dry_run,

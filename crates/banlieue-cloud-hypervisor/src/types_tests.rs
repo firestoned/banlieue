@@ -47,7 +47,7 @@ mod tests {
     // Invariants the caller cannot opt out of (ADR-0061 Decision 4)
     // ------------------------------------------------------------------
 
-    /// An auto-detected raw image has sector-0 writes disabled (spike
+    /// An auto-detected raw image has sector-0 writes disabled (trial
     /// finding), so every disk says `Raw` explicitly.
     #[test]
     fn every_disk_is_explicitly_raw() {
@@ -59,7 +59,7 @@ mod tests {
         }
     }
 
-    /// Nested virtualization defaults to ON in v53 (spike finding). The plan
+    /// Nested virtualization defaults to ON in v53 (trial finding). The plan
     /// has no field for it, and the request always says false.
     #[test]
     fn nested_virtualization_is_always_off() {

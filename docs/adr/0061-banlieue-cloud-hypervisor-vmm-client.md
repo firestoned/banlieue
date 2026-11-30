@@ -37,7 +37,7 @@ Options:
    the upstream document. The same approach `banlieue-libvirt` takes with
    libvirt's `.x` protocol files.
 
-The phase 0 spike (roadmap 09, 2026-09-25) against v53.0 also turned up two
+The phase 0 investigation (roadmap 09, 2026-09-25) against v53.0 also turned up two
 defaults that are wrong for banlieue and must never be left to chance:
 disk `image_type` is auto-detected (deprecated, and it disables sector-0
 writes on a raw disk), and `cpus.nested` defaults to `true`.
@@ -76,7 +76,7 @@ match the release it claims to speak.
 
 Every endpoint has a pure `encode_*` (typed request → bytes) and `decode_*`
 (bytes → typed response) half, unit-tested with no socket. Fixtures are
-JSON captured from a real v53.0 VMM (the spike already has a `vm.info`),
+JSON captured from a real v53.0 VMM (the trial already has a `vm.info`),
 committed with a note of where they came from. Same convention as
 `banlieue-libvirt/procs.rs`.
 
@@ -127,7 +127,7 @@ already lives.
   banlieue uses.
 - The pin plus the schema test turns an upstream schema change into a
   failing test, not a silent field drop.
-- The spike's two traps (`image_type`, `nested`) cannot come back through a
+- The trial's two traps (`image_type`, `nested`) cannot come back through a
   forgotten field.
 
 **Negative / accepted costs**
@@ -140,6 +140,6 @@ already lives.
 
 **Follow-ups**
 
-- Capture fixtures for each endpoint during the spike's remaining checks.
+- Capture fixtures for each endpoint during the trial's remaining checks.
 - Add a Makefile target that re-downloads the pinned tag's spec and
   compares digests, for use when bumping the pin (not in CI).

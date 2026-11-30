@@ -721,10 +721,18 @@ fn the_ec2_variables_read_the_right_fields() {
         get("sts"),
         "has(object.spec.connection.ec2) && has(object.spec.connection.ec2.stsEndpoint) ? object.spec.connection.ec2.stsEndpoint : ''"
     );
+    assert_eq!(
+        get("quotas"),
+        "has(object.spec.connection.ec2) && has(object.spec.connection.ec2.serviceQuotasEndpoint) ? object.spec.connection.ec2.serviceQuotasEndpoint : ''"
+    );
     let crd = squash(PROVIDER_CRD);
     assert!(
         crd.contains("stsEndpoint:"),
         "the Provider CRD has no stsEndpoint"
+    );
+    assert!(
+        crd.contains("serviceQuotasEndpoint:"),
+        "the Provider CRD has no serviceQuotasEndpoint"
     );
     assert!(
         crd.contains(banlieue_api::aws::REGION_PATTERN),
@@ -732,9 +740,9 @@ fn the_ec2_variables_read_the_right_fields() {
     );
 }
 
-/// The session token goes only to the region's EC2 (or a VPC endpoint of
-/// it), and the ServiceAccount token only to the region's STS (or a VPC
-/// endpoint of it): anchored, with the service named.
+/// The session token goes only to the region's EC2 and Service Quotas (or
+/// VPC endpoints of them), and the ServiceAccount token only to the region's
+/// STS (or a VPC endpoint of it): anchored, with the service named.
 #[test]
 fn ec2_token_destinations_are_pinned_to_the_regions_names() {
     let policy = only_policy(PROVIDER_CONNECTION);
@@ -748,6 +756,11 @@ fn ec2_token_destinations_are_pinned_to_the_regions_names() {
             "variables.sts.matches(",
             "sts",
             "spec.connection.ec2.stsEndpoint",
+        ),
+        (
+            "variables.quotas.matches(",
+            "servicequotas",
+            "spec.connection.ec2.serviceQuotasEndpoint",
         ),
     ] {
         let expression = rule_with(&policy, &["!variables.isEc2", fragment], field);

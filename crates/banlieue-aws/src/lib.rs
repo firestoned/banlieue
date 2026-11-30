@@ -8,7 +8,7 @@
 //! Decision 6).
 //!
 //! This first increment holds the pure pieces, each tested against what AWS
-//! did in the roadmap 24 phase 0 spike or against AWS's own published
+//! did in the roadmap 24 phase 0 investigation or against AWS's own published
 //! vectors:
 //!
 //! - [`error`]: AWS faults, from any of its error shapes, as typed errors.
@@ -23,6 +23,10 @@
 //! - [`api`]: [`Ec2Api`], the interface reconcilers depend on, and
 //!   [`fake`]: [`FakeEc2`], an in-memory EC2 that refuses what EC2 refuses.
 //! - [`sts`]: `AssumeRoleWithWebIdentity`'s request and response.
+//! - [`volume`]: `DescribeVolumes` and `DeleteVolume`, the leftover-volume
+//!   check after a terminate.
+//! - [`quotas`]: Service Quotas `GetServiceQuota` over AWS JSON 1.1, and
+//!   the instance family to vCPU quota code mapping (ADR-0161).
 //!
 //! The network layer:
 //!
@@ -31,7 +35,8 @@
 //!   cached and refreshed at ten minutes) and [`StaticSource`] (ADR-0159
 //!   Decision 4's fallback).
 //! - [`client`]: [`Ec2Client`], [`Ec2Api`] over HTTPS: signed Query POSTs,
-//!   throttling retried with jittered back-off, `nextToken` followed.
+//!   throttling retried with jittered back-off, `nextToken` followed; and
+//!   Service Quotas' JSON 1.1 calls through the same signer.
 //!
 //! TLS is the process's rustls provider, which the binary installs:
 //! `banlieue-tls`'s aws-lc-rs build, offering X25519MLKEM768 first
@@ -48,6 +53,7 @@ pub mod fake_s3;
 pub mod instance;
 pub mod publish;
 pub mod query;
+pub mod quotas;
 pub mod retry;
 pub mod s3;
 pub mod sigv4;
@@ -56,6 +62,7 @@ pub mod tags;
 #[cfg(test)]
 mod test_server;
 pub mod types;
+pub mod volume;
 
 pub use api::Ec2Api;
 pub use auth::{
