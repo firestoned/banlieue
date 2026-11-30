@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 pub const PROVIDER_ID_SCHEME: &str = "aws";
 
 /// Largest user data EC2 accepts, in bytes before base64 encoding
-/// (ADR-0174 Decision 4; the spike's fake refuses one byte more).
+/// (ADR-0174 Decision 4; the trial's fake refuses one byte more).
 pub const MAX_USER_DATA_BYTES: usize = 16 * 1024;
 
 /// Largest root volume, GiB: io2 Block Express's ceiling. A smaller limit of
@@ -166,7 +166,12 @@ pub struct EC2MachineSpec {
 
     /// CAPI contract (optional): failure domain placement, the name of one of
     /// the `Provider`'s failure domains (one per availability zone).
+    /// Immutable: a machine is placed once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "failureDomain is immutable",
+    }]))]
     pub failure_domain: Option<String>,
 
     // ------------------------------------------------------------------
@@ -179,8 +184,12 @@ pub struct EC2MachineSpec {
     /// Availability zone **name** the instance is launched in, as the account
     /// names it (`ca-central-1a`). Resolved from the failure domain's
     /// `labels.zone`; the zone ID is reported in status (ADR-0158
-    /// Decision 3).
+    /// Decision 3). Immutable: EC2 cannot move an instance to another zone.
     #[schemars(length(min = 1), pattern(r"^[a-z0-9-]+$"))]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "zone is immutable",
+    }]))]
     pub zone: String,
 
     /// Instance type (`m7i.large`), resolved from the `Provider`'s

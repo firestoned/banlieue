@@ -82,7 +82,11 @@
 //!    placement, still spread instead of following one fixed order.
 //!
 //! Load comes from `status.scheduled` of the VMs passed in; a VM never
-//! counts against itself. Still a pure, deterministic function.
+//! counts against itself. A pool member also counts the members of its pool
+//! that come before it (creation time, then name) and have recorded no
+//! placement yet, where the same spread will put them: members scheduled
+//! concurrently from one listing then compute one assignment instead of
+//! relying on the hash to separate them. Still a pure, deterministic function.
 //!
 //! ## Capacity (ADR-0107, ADR-0128)
 //!
@@ -871,17 +875,94 @@ fn place(
     }
 
     // Spread (ADR-0098): least loaded for the VM's group, then overall, then
-    // rendezvous hash.
-    let (provider, fd) = survivors
-        .iter()
-        .min_by_key(|(p, fd)| {
-            let (group, total) = placement_load(vm, existing_vms, &p.name_any(), &fd.name);
-            let rendezvous = fnv1a(&[&vm.name_any(), &p.name_any(), &fd.name]);
-            (group, total, std::cmp::Reverse(rendezvous))
-        })
-        .expect("survivors non-empty");
+    // rendezvous hash; the pool's earlier unplaced members count where they
+    // will go.
+    let pending = pending_pool_placements(vm, existing_vms, &survivors);
+    let (provider, fd) = spread_choice(vm, existing_vms, &survivors, &pending);
 
     Ok(build_decision(vm, class, provider, fd))
+}
+
+/// Simulated placements: how many not-yet-placed VMs each
+/// `(provider, failure domain)` is about to receive.
+type Pending = HashMap<(String, String), usize>;
+
+/// The survivor the spread chooses for `vm`: fewest VMs of its spread group
+/// (recorded plus `pending`), then fewest overall, then the highest
+/// rendezvous hash of `(vm, provider, failure domain)`.
+fn spread_choice<'a>(
+    vm: &VirtualMachine,
+    existing_vms: &[VirtualMachine],
+    survivors: &[(&'a Provider, &'a FailureDomain)],
+    pending: &Pending,
+) -> (&'a Provider, &'a FailureDomain) {
+    let name = vm.name_any();
+    *survivors
+        .iter()
+        .min_by_key(|(p, fd)| {
+            let provider = p.name_any();
+            let (group, total) = placement_load(vm, existing_vms, &provider, &fd.name);
+            let ahead = pending
+                .get(&(provider.clone(), fd.name.clone()))
+                .copied()
+                .unwrap_or_default();
+            let rendezvous = fnv1a(&[&name, &provider, &fd.name]);
+            (group + ahead, total + ahead, std::cmp::Reverse(rendezvous))
+        })
+        .expect("survivors non-empty")
+}
+
+/// Where the members of `vm`'s pool that come before it and have recorded no
+/// placement yet will be placed, by the same spread, in order (ADR-0098,
+/// amended): creation time, then name. Empty for a VM in no pool.
+///
+/// A pool creates its members together and they are reconciled
+/// concurrently, each from a listing in which its siblings have recorded
+/// nothing. Counting recorded placements alone saw every domain empty for
+/// every member, so the rendezvous hash alone separated them, by chance.
+/// Every member computes this same simulation from the same listing (members
+/// of one pool share one template, so the same survivors), and a member that
+/// does see an earlier sibling's recorded placement sees the domain the
+/// simulation gave it, so the assignment does not depend on which status
+/// writes a listing caught. A member being deleted is never placed and is
+/// not counted.
+fn pending_pool_placements(
+    vm: &VirtualMachine,
+    existing_vms: &[VirtualMachine],
+    survivors: &[(&Provider, &FailureDomain)],
+) -> Pending {
+    let mut pending = Pending::new();
+    let Some(pool) = vm.labels().get(LABEL_POOL) else {
+        return pending;
+    };
+    let me = spread_order(vm);
+    let mut earlier: Vec<&VirtualMachine> = existing_vms
+        .iter()
+        .filter(|other| other.labels().get(LABEL_POOL) == Some(pool))
+        .filter(|other| other.metadata.deletion_timestamp.is_none())
+        .filter(|other| {
+            other
+                .status
+                .as_ref()
+                .and_then(|s| s.scheduled.as_ref())
+                .is_none()
+        })
+        .filter(|other| spread_order(other) < me)
+        .collect();
+    earlier.sort_by_key(|other| spread_order(other));
+    for sibling in earlier {
+        let (provider, fd) = spread_choice(sibling, existing_vms, survivors, &pending);
+        *pending
+            .entry((provider.name_any(), fd.name.clone()))
+            .or_default() += 1;
+    }
+    pending
+}
+
+/// The order a pool's unplaced members are placed in: creation time, then
+/// name (members created in one second share a timestamp).
+fn spread_order(vm: &VirtualMachine) -> (Option<k8s_openapi::jiff::Timestamp>, String) {
+    (vm.creation_timestamp().map(|t| t.0), vm.name_any())
 }
 
 /// [`schedule`] with the `(provider, failure domain)` pairs in `excluded`
