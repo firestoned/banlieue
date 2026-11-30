@@ -56,7 +56,7 @@ const FLAGS: u32 = 0x0003_0001;
 /// The deflate compression algorithm.
 const COMPRESS_DEFLATE: u16 = 1;
 /// The header's line-ending probe bytes.
-const LINE_ENDINGS: [u8; 4] = [b'\n', b' ', b'\r', b'\n'];
+const LINE_ENDINGS: [u8; 4] = *b"\n \r\n";
 /// Bytes of padding that end the header.
 const HEADER_PAD_BYTES: usize = 433;
 /// Bytes of a grain marker: the grain's first sector and its deflated size.

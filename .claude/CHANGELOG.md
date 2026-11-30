@@ -1,5 +1,55 @@
 # Changelog
 
+## [2026-11-30 15:30] - Operator holds vmimages/finalizers so it can bind the EC2 provider role
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `deploy/operator/rbac/clusterrole.yaml`: add `update` on `vmimages/finalizers`. The EC2 provider role (ADR-0162
+  Decision 9, #275) grants it for the `banlieue.io/vmimage-ec2` finalizer, and RBAC refuses a binding that hands out a
+  permission the binder does not hold, so the operator could not bind the EC2 provider's ClusterRole.
+  `operator_cluster_role_covers_every_permission_it_grants_to_providers` caught it; main's Test job was red since #275.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the operator's ClusterRole)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-11-30 12:00] - Azure base runtime role, the one a cloud team approves
+
+**Author:** Erick Bourgeois
+
+### Added
+- `deploy/provider-azure/base-role-definition.json`: every Azure action banlieue calls at runtime (VMs, NICs, OS disks,
+  image publishing into an existing gallery, quota, SKU, operation and disk encryption set reads), 36 actions. Nothing a
+  cloud team controls: no resource group, gallery, network, storage account, Key Vault, identity, role assignment,
+  policy or feature write, no wildcard, no data action. A ceiling to approve, never assigned.
+- `scripts/check-azure-roles.sh` (`make azure-roles-check`) and `scripts/check-azure-roles-test.sh`
+  (`make azure-roles-check-test`, 15 cases), both in the build workflow's infrastructure job: every role parses, uses
+  the placeholder subscription, holds nothing forbidden, and the provider, publisher and disk encryption set reader
+  roles add up to exactly the base role.
+
+### Changed
+- `docs/adr/0159-cloud-credentials-by-workload-identity-federation.md`: Decision 3 amended (the base role).
+- `deploy/provider-azure/README.md`, `docs/src/providers/azure.md`: the base role, what it never holds, assign the
+  narrower roles. The guide no longer says the provider writes tags (removed 2026-11-27, ADR-0173).
+- `docs/architecture/calm/architecture.json`: control `azure-rg-scoped-role` cites the ceiling and the check.
+- `docs/src/security/threat-model.md`: pass for ADR-0159 as amended; no component, boundary, identity or accepted-risk
+  change; TB-4's Azure elevation row and §7's Azure item cite the base role and the check; stamp advanced to 2026-11-30.
+- `.github/community/23-azure-provider.md` (phase H), `ROADMAPS.md` (row 23).
+
+### Why
+A regulated organisation's cloud team approves custom roles once and keeps everything that shapes the subscription.
+One reviewed document, kept equal to what is assigned by CI, makes that approval possible without weakening the
+provider/publisher split.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus a CI check)
+
 ## [2026-11-28 01:15] - EC2 publish within the account's tag policy; first AMI published
 
 **Author:** Erick Bourgeois

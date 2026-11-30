@@ -8,6 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-24
 - **Proposed:** 2026-11-24
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-30 (Decision 3: a base role, the ceiling a cloud team approves, for Azure)
 - **Related:** Roadmap 22 (public-cloud foundation), roadmap 23 (Azure).
   [ADR-0003](0003-provider-deployment-topology.md) (per-Provider workload and
   Role), [ADR-0095](0095-credential-rotation-without-secret-watches.md)
@@ -94,6 +95,23 @@ policy: creating snapshots and registering images are rights the runtime
 provider must not hold. A secret a provider legitimately needs from a vault
 (none in the base design) is granted **at secret scope**, never vault-wide
 (finding 2).
+
+**Amended 2026-11-30: a base role is the ceiling a cloud team approves.** A
+regulated organisation's cloud team (a CCoE) approves custom roles once and
+keeps for itself everything that shapes the subscription: resource groups,
+galleries, networks, storage accounts, Key Vault and keys, identities and
+federated credentials, role assignments, policy and feature registration. So
+the Azure class also ships `deploy/provider-azure/base-role-definition.json`:
+every action banlieue calls at runtime (VMs, their NICs and OS disks, and
+publishing images into an existing gallery), and none of the above. It is the
+one document to approve, and it is **never assigned**: the provider, the
+publisher and the disk encryption set reader roles are, so this decision's
+split still holds. `make azure-roles-check` (`scripts/check-azure-roles.sh`,
+in CI) proves the assigned roles add up to exactly the base, and that no role
+holds a wildcard, a data action or an action on that list. A change that
+needs a new action therefore shows up as a change to the base role, which is
+the change the cloud team reviews. EC2 already splits `iam/setup/` (the cloud
+team's) from `iam/runtime/` (banlieue's) and gets no base policy for now.
 
 ### 4. Static keys are a documented fallback only
 

@@ -308,14 +308,28 @@ only, and writes neither token anywhere.
 
 [`deploy/provider-azure/role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/role-definition.json)
 is a custom role with exactly the actions the runtime provider calls: read,
-write, start, deallocate and delete VMs; read and delete their disks; write
-tags (to tag each VM's OS disk, which ARM leaves untagged, ADR-0173); create,
-join and delete NICs; join a subnet; read a gallery image version; read
-quota, SKUs and long-running operations. It holds **no** snapshot, image or
+write, start, deallocate and delete VMs; read and delete their disks (Azure
+tags each VM's OS disk with the VM's tags at create, so no tag write is
+needed, ADR-0173); create, join and delete NICs; join a subnet; read a
+gallery image version; read quota, SKUs and long-running operations. It holds **no** snapshot, image or
 gallery write, no resource-group create or delete, no role assignment and no
 Key Vault access. Its README,
 [`deploy/provider-azure/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/README.md),
-is the reference for the assignments; in short:
+is the reference for the assignments.
+
+**One role for the cloud team to approve.** Where a cloud team (a CCoE)
+approves every custom role, give it
+[`deploy/provider-azure/base-role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/base-role-definition.json):
+every action banlieue calls at runtime, for VMs and for publishing images,
+and nothing that shapes the subscription (no resource group, gallery,
+network, storage account, Key Vault, identity, role assignment or policy
+write). It is the ceiling, not an assignment: the provider, publisher and
+disk encryption set reader roles are what you assign, and CI
+(`make azure-roles-check`) proves they add up to exactly the base. Assigning
+the base itself would give the runtime identity the publisher's image
+writes (ADR-0159 Decision 3).
+
+In short:
 
 ```sh
 # Edit AssignableScopes in the file to your subscription and resource groups first.

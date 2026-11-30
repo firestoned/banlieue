@@ -325,6 +325,12 @@ check-infra-identifiers: ## Fail if a tracked file names real infrastructure (ge
 check-infra-identifiers-test: ## Test scripts/check-infra-identifiers.sh against throwaway repositories
 	@scripts/check-infra-identifiers-test.sh
 
+azure-roles-check: ## Check deploy/provider-azure/ roles: parse, placeholder subscription, nothing a cloud team controls, base role = union of the assigned roles (ADR-0159 Decision 3)
+	@scripts/check-azure-roles.sh
+
+azure-roles-check-test: ## Test scripts/check-azure-roles.sh against broken copies of the roles (needs jq)
+	@scripts/check-azure-roles-test.sh
+
 ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
 	@scripts/render-ec2-iam.sh --check
 

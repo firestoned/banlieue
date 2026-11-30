@@ -163,6 +163,12 @@ jobs:
       - name: EC2 IAM templates carry only known placeholders
         run: make ec2-iam-check
 
+      - name: Azure roles hold only runtime actions, base is their union
+        run: make azure-roles-check
+
+      - name: Test the Azure role check
+        run: make azure-roles-check-test
+
   # ─────────────────────────────────────────────────────────────────────────────
   # PR only: formatting + clippy.
   # ─────────────────────────────────────────────────────────────────────────────
