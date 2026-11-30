@@ -4084,7 +4084,7 @@
           ]
         },
         "azure-rg-scoped-role": {
-          "description": "IMPLEMENTED (ADR-0159 Decision 3): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can).",
+          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
