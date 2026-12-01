@@ -630,6 +630,8 @@ pub fn compute_status(
         } else {
             Vec::new()
         },
+        // Written only by a cloud provider's machine reconciler (ADR-0178).
+        zone_skips: Vec::new(),
     }
 }
 

@@ -79,7 +79,7 @@ never does. Communication between them is CRD-only.
 | `attestation` | object |  | Attestation trust anchors for this backend's vTPMs (ADR-0049 Decision 10). Admin-supplied, never discovered: an anchor read off the hypervisor would let whoever controls the hypervisor choose the anchor that vouches for its own guests. Optional — a Provider that runs no `tpmEnabled` classes has no reason to set it. |
 | `capabilities` | object |  | Admin-defined capability mappings. Every storage / network class that VMClass and VMImage may request MUST be listed here for this provider to be considered by the scheduler. |
 | `connection` | object | Yes | Connection details for the backend. |
-| `failureDomainNameOverrides` | object[] |  | Explicit overrides for individual discovered failure domains' generated `name`. The auto-computed, collision-safe name (`<provider>-<datacenter>-<cluster>`, hashed when too long) is always the fallback for any `(datacenter, cluster)` pair with no matching entry here — this is opt-in, never required. See ADR-0023. |
+| `failureDomainNameOverrides` | object[] |  | Explicit overrides for individual discovered failure domains' generated `name`. The auto-computed, collision-safe name (`<provider>-<datacenter>-<cluster>` on vSphere, `<provider>-<zone>` on a cloud, hashed when too long) is always the fallback for a failure domain with no matching entry here: this is opt-in, never required. A vSphere entry is keyed by `(datacenter, cluster)`, a cloud entry (`azure`) by `zone`. See ADR-0023 and ADR-0178. |
 | `namespaceSelector` | object |  | The namespaces this Provider serves, besides its own (ADR-0133). |
 | `paused` | boolean |  | Suspend reconciliation. Equivalent to setting the `cluster.x-k8s.io/paused` annotation but in-band. |
 | `providerClassRef` | object | Yes | Reference to a ProviderClass that identifies the backend type. |
@@ -466,15 +466,18 @@ Unset: no `Url` source is published to this `Provider`
 
 Explicit overrides for individual discovered failure domains'
 generated `name`. The auto-computed, collision-safe name
-(`<provider>-<datacenter>-<cluster>`, hashed when too long) is
-always the fallback for any `(datacenter, cluster)` pair with no
-matching entry here — this is opt-in, never required. See ADR-0023.
+(`<provider>-<datacenter>-<cluster>` on vSphere, `<provider>-<zone>`
+on a cloud, hashed when too long) is always the fallback for a
+failure domain with no matching entry here: this is opt-in, never
+required. A vSphere entry is keyed by `(datacenter, cluster)`, a
+cloud entry (`azure`) by `zone`. See ADR-0023 and ADR-0178.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `cluster` | string | Yes | Cluster name as vCenter reports it. |
-| `datacenter` | string | Yes | Datacenter name as vCenter reports it (matches `discover_inventory`'s walk, not an operator-chosen alias). |
+| `cluster` | string |  | Cluster name as vCenter reports it. Empty on a cloud `Provider`. |
+| `datacenter` | string |  | Datacenter name as vCenter reports it (matches `discover_inventory`'s walk, not an operator-chosen alias). Empty on a cloud `Provider`. |
 | `name` | string | Yes | The name to use instead of the auto-computed one, e.g. `cluster-01`. Slugified the same way auto-computed names are, so `Cluster 01` still produces a valid Kubernetes name. |
+| `zone` | string |  | Availability zone name as the cloud reports it (`1`, `2` on Azure), on a cloud `Provider`. Empty on vSphere. |
 
 #### `.spec.namespaceSelector`
 
@@ -545,6 +548,7 @@ and the health / reachability conditions.
 | `failureDomains` | object[] |  | Failure domains ("availability zones" — the terms are synonyms; `failureDomain` was kept to align with CAPI v1beta2's own vocabulary) discovered by the provider's controller within this backend. The scheduler matches against `labels` and filters by `attributes.availableStorageClasses` / `availableNetworkClasses`. |
 | `observedGeneration` | integer |  | The generation of the spec that the controller has reconciled. |
 | `workload` | object |  | The provider workload `banlieue-operator` created for this Provider. |
+| `zoneSkips` | object[] |  | Zones that refused a size lately, skipped for every new placement of that size on this `Provider` until each entry's back-off ends (ADR-0178 Decision 2). A preference: the scheduler still places in a skipped zone when nothing else fits. |
 
 #### `.status.conditions[]`
 
@@ -637,6 +641,27 @@ conflict-free (ADR-0012).
 | `observedGeneration` | integer |  | The Provider generation the operator had observed when it last applied this workload. |
 | `readyReplicas` | integer |  | Ready replicas reported by that Deployment. Zero means the backend's controller is not currently running, whatever the Provider's other conditions say. Unset for `External`: there is no Deployment, and whether the provider is running is `heartbeat` (ADR-0102). |
 | `serviceAccountName` | string |  | Name of the ServiceAccount the operator created for this Provider, in `namespace`: the identity its controller runs as, and what a host-resident provider's token is minted for (ADR-0126). Read it rather than derive it: the naming is the operator's. Unset on a Provider an older operator wrote. |
+
+#### `.status.zoneSkips[]`
+
+Zones that refused a size lately, skipped for every new placement of
+that size on this `Provider` until each entry's back-off ends
+(ADR-0178 Decision 2). A preference: the scheduler still places in a
+skipped zone when nothing else fits.
+
+Written **only** by the provider's machine reconciler, by a merge
+patch under its own field manager (`banlieue.io/provider-azure-zone-skips`)
+at the moment a create is refused; the `Provider` reconciler's
+server-side apply never names it, so neither writer removes the
+other's fields.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `failures` | integer | Yes | Refusals in separate episodes; the skip doubles with each. |
+| `lastFailureTime` | string | Yes | When the latest counted refusal happened; the skip runs from here. |
+| `reason` | string | Yes | The infra CR's `VMCreated` reason, such as `ZoneUnavailable`. |
+| `size` | string | Yes | The cloud's size name the zone refused, such as `Standard_D2s_v5`. |
+| `zone` | string | Yes | The availability zone as the cloud reports it (`1`, `2`), the failure domain's `raw.zone`, never its name. |
 
 ---
 

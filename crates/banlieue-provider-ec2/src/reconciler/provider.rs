@@ -510,6 +510,7 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         workload: None,
         observed_generation: Some(generation),
         ek_ca_certificates: vec![],
+        zone_skips: Vec::new(),
     }
 }
 

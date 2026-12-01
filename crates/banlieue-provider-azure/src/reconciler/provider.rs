@@ -10,8 +10,11 @@
 //!
 //! Each failure domain carries:
 //!
-//! - `name` `<provider>-<zone>` (hashed to 63 characters when longer), and
-//!   the labels `name` and `zone` beside the `Provider`'s own labels;
+//! - `name` from a `spec.failureDomainNameOverrides` entry keyed by its
+//!   `zone` (ADR-0178 Decision 1), else `<provider>-<zone>` (hashed to 63
+//!   characters when longer), and the labels `name` and `zone` beside the
+//!   `Provider`'s own labels. Two zones resolving to one name publish no
+//!   failure domains (`Ready=False`, `FailureDomainNameConflict`);
 //! - `attributes.raw`: `zone` (the subscription's zone name, which the
 //!   controller copies into `AzureVirtualMachine.spec.zone`), `location`,
 //!   `resourceGroup`, `endpoint`, and `vmClasses`, the comma-separated
@@ -45,6 +48,7 @@ use banlieue_api::banlieue::{
 use banlieue_api::infrastructure::AzureVirtualMachine;
 use banlieue_azure::ArmApi;
 use banlieue_azure::types::{ResourceSku, Usage, vcpu_headroom};
+use banlieue_provider_sdk::k8s_name::collision_safe_name;
 use banlieue_provider_sdk::naming::truncate_with_hash;
 use banlieue_provider_sdk::reconciler::{requeue_long, requeue_on_error};
 use banlieue_provider_sdk::scope::ProviderScope;
@@ -100,6 +104,8 @@ pub mod reasons {
     pub const UNAUTHORIZED: &str = "Unauthorized";
     /// `spec.connection.azure` is missing or unusable.
     pub const CONNECTION_INVALID: &str = "ConnectionInvalid";
+    /// Two zones resolved to one failure domain name (ADR-0178 Decision 1).
+    pub const FAILURE_DOMAIN_NAME_CONFLICT: &str = "FailureDomainNameConflict";
 }
 
 /// The stable reason for a failure, so operators can match on it.
@@ -122,6 +128,31 @@ pub fn failure_reason(e: &Error) -> &'static str {
 #[must_use]
 pub fn failure_domain_name(provider: &str, zone: &str) -> String {
     truncate_with_hash(&format!("{provider}-{zone}"))
+}
+
+/// The failure domain name for `zone` of `provider`: the name of a
+/// `spec.failureDomainNameOverrides` entry keyed by `zone`, slugified as
+/// vSphere slugifies its overrides, else [`failure_domain_name`]. An
+/// override that slugifies to nothing is ignored (ADR-0178 Decision 1).
+#[must_use]
+pub fn zone_failure_domain_name(provider: &Provider, zone: &str) -> String {
+    provider
+        .spec
+        .failure_domain_name_overrides
+        .iter()
+        .find(|o| o.matches_zone(zone))
+        .map(|o| collision_safe_name(&[o.name.as_str()]))
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| failure_domain_name(&provider.name_any(), zone))
+}
+
+/// The first failure domain name `domains` repeat, if any.
+fn duplicate_name(domains: &[FailureDomain]) -> Option<&str> {
+    let mut seen = BTreeSet::new();
+    domains
+        .iter()
+        .map(|fd| fd.name.as_str())
+        .find(|name| !seen.insert(*name))
 }
 
 fn find_sku<'a>(skus: &'a [ResourceSku], size: &str) -> Option<&'a ResourceSku> {
@@ -173,7 +204,6 @@ pub fn compute_status(
     generation: i64,
 ) -> ProviderStatus {
     let caps = &provider.spec.capabilities;
-    let provider_name = provider.name_any();
     let azure = provider.spec.connection.azure.clone().unwrap_or_default();
     let mut domains = Vec::new();
     let mut classes_seen: BTreeSet<String> = BTreeSet::new();
@@ -209,7 +239,7 @@ pub fn compute_status(
         storage_seen.extend(storage.iter().cloned());
         network_seen.extend(network.iter().cloned());
 
-        let name = failure_domain_name(&provider_name, &zone);
+        let name = zone_failure_domain_name(provider, &zone);
         let mut labels = provider.metadata.labels.clone().unwrap_or_default();
         labels.insert(LABEL_NAME.to_string(), name.clone());
         labels.insert(KEY_ZONE.to_string(), zone.clone());
@@ -281,6 +311,18 @@ pub fn compute_status(
         }
     }
 
+    // ADR-0023 Decision 2 on a cloud: a name is a failure domain's identity
+    // for placement, so a duplicate publishes nothing rather than merging two
+    // zones into one.
+    let conflict = duplicate_name(&domains).map(|name| {
+        format!(
+            "two zones resolve to the failure domain name {name:?}; check spec.failureDomainNameOverrides"
+        )
+    });
+    if conflict.is_some() {
+        domains.clear();
+    }
+
     // Start from the last published conditions of the two types set below, so
     // an unchanged result keeps its `lastTransitionTime`: a status that
     // differs on every reconcile wakes the controller's own watch and loops.
@@ -308,7 +350,16 @@ pub fn compute_status(
         ),
         generation,
     );
-    if problems.is_empty() {
+    if let Some(message) = conflict {
+        set_condition(
+            &mut conditions,
+            condition_types::READY,
+            condition_status::FALSE,
+            reasons::FAILURE_DOMAIN_NAME_CONFLICT,
+            message,
+            generation,
+        );
+    } else if problems.is_empty() {
         set_condition(
             &mut conditions,
             condition_types::READY,
@@ -334,6 +385,8 @@ pub fn compute_status(
         workload: None,
         observed_generation: Some(generation),
         ek_ca_certificates: vec![],
+        // Never applied here: the machine reconciler writes it (ADR-0178).
+        zone_skips: Vec::new(),
     }
 }
 
@@ -347,6 +400,9 @@ pub fn throttled_status(
 ) -> ProviderStatus {
     let mut status = prior.cloned().unwrap_or_default();
     status.workload = None;
+    // The machine reconciler's field (ADR-0178 Decision 2): applying it here
+    // would make this field manager a co-owner of every entry.
+    status.zone_skips.clear();
     set_condition(
         &mut status.conditions,
         condition_types::READY,

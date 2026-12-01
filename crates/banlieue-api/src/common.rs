@@ -708,6 +708,8 @@ pub mod condition_types {
 /// contract; the controller then re-places a machine that never ran,
 /// excluding that failure domain for a while.
 pub mod allocation {
+    use std::time::Duration;
+
     /// Condition type on an infra CR: whether the backend VM was created.
     pub const VM_CREATED: &str = "VMCreated";
     /// `VMCreated=False` reason: the size is not offered to the
@@ -715,6 +717,32 @@ pub mod allocation {
     /// (ADR-0161 Decision 2). Its `lastTransitionTime` is the time of the
     /// latest such failure.
     pub const ZONE_UNAVAILABLE: &str = "ZoneUnavailable";
+
+    /// How long a failure domain, or a zone for one size, is avoided after
+    /// its first refusal (ADR-0161 Decision 2 starts the back-off at 5
+    /// minutes).
+    pub const ZONE_EXCLUSION_BASE: Duration = Duration::from_secs(300);
+    /// The longest it is avoided (ADR-0173 Decision 4, ADR-0178 Decision 2).
+    pub const ZONE_EXCLUSION_MAX: Duration = Duration::from_secs(3600);
+    /// Each further refusal multiplies the exclusion by this.
+    pub const ZONE_EXCLUSION_FACTOR: u32 = 2;
+
+    /// How long a zone is avoided after its `failures`-th refusal:
+    /// [`ZONE_EXCLUSION_BASE`] doubled for each after the first, at most
+    /// [`ZONE_EXCLUSION_MAX`]. Zero failures waits as one does. Shared by
+    /// the per-machine exclusion (ADR-0173 Decision 4) and the
+    /// `Provider`-wide zone skip (ADR-0178 Decision 2), so a zone is never
+    /// avoided longer for the fleet than for one machine.
+    #[must_use]
+    pub fn exclusion_window(failures: u32) -> Duration {
+        ZONE_EXCLUSION_FACTOR
+            .checked_pow(failures.saturating_sub(1))
+            .map_or(ZONE_EXCLUSION_MAX, |factor| {
+                ZONE_EXCLUSION_BASE
+                    .saturating_mul(factor)
+                    .min(ZONE_EXCLUSION_MAX)
+            })
+    }
 }
 
 #[cfg(test)]

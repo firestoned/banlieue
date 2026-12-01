@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-08-20
+- **Amended:** 2026-11-30 (a cloud `Provider` keys an override by `zone`; the map keys become `[datacenter, cluster, zone]`, each defaulting to `""`, [ADR-0178](0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md) Decision 1)
 - **Related:** Extends [ADR-0019](0019-vsphere-capability-introspection-iter2.md)
   (failure-domain discovery) and [ADR-0020](0020-vsphere-per-zone-iso-import.md)
   Decision #5 (per-zone template folder isolation, which made failure-domain

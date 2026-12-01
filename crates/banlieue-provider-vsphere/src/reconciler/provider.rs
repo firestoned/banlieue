@@ -588,6 +588,7 @@ async fn patch_status_success(
         workload: None,
         observed_generation: Some(generation),
         ek_ca_certificates: vec![],
+        zone_skips: Vec::new(),
     };
     let api: Api<Provider> = Api::namespaced(ctx.client.clone(), namespace);
     apply_status(&api, name, FIELD_MANAGER_PROVIDER_VSPHERE, &status, true).await?;

@@ -148,6 +148,7 @@ pub fn unreachable_provider_status(
         workload: None,
         observed_generation: Some(generation),
         ek_ca_certificates: Vec::new(),
+        zone_skips: Vec::new(),
     }
 }
 

@@ -43,6 +43,13 @@
 //!    (`tpmVmClasses`). A list the provider did not publish is unknown and
 //!    filters nothing, except `tpmVmClasses`: a TPM is never assumed. On ec2
 //!    this replaces step 8's `vtpm` feature.
+//!    3e. azure usable sizes (ADR-0178 Decision 3): on an `azure` Provider a
+//!    new placement is refused in a failure domain whose published
+//!    `vmClasses` (the classes whose mapped size the subscription may use in
+//!    the zone: offered there and not restricted) omits the class. An
+//!    unpublished list filters nothing. A zone that refused the size lately
+//!    (`Provider.status.zoneSkips`) is not a filter here: the reconciler
+//!    passes it as an exclusion, a preference ([`schedule_excluding`]).
 //! 4. Storage classes — every disk's `storageClass` must appear in
 //!    `FailureDomain.attributes.availableStorageClasses`.
 //! 5. Network classes — every NIC's `networkClass` must appear in
@@ -115,8 +122,8 @@ use kube::ResourceExt;
 use tracing::warn;
 
 use super::infra::{
-    CLOUD_PROVIDER_CLASSES, FD_ZONE_KEY, PROVIDER_CLASS_EC2, effective_cpus, effective_memory_mi_b,
-    merge_disk_size_override,
+    CLOUD_PROVIDER_CLASSES, FD_ZONE_KEY, PROVIDER_CLASS_AZURE, PROVIDER_CLASS_EC2, effective_cpus,
+    effective_memory_mi_b, merge_disk_size_override,
 };
 
 /// Feature flag a failure domain must advertise to support EFI secure boot.
@@ -237,6 +244,15 @@ pub enum ScheduleError {
     )]
     InstanceSizeUnmapped(String),
 
+    /// Every candidate failure domain was rejected because it is an `azure`
+    /// zone whose published usable classes (`vmClasses`) omit the class: its
+    /// mapped size is not offered to the subscription there, or is
+    /// restricted (ADR-0178 Decision 3). Carries the `VMClass` name.
+    #[error(
+        "VMClass {0}'s instance size is not usable by the subscription in any candidate azure zone (the failure domains' vmClasses omit it); map a size usable there in instanceSizes or perZone"
+    )]
+    InstanceSizeNotUsable(String),
+
     /// Every candidate failure domain was rejected because it is an `ec2`
     /// zone where the class's instance type is not offered (its
     /// `vmClasses` omits the class). Carries the `VMClass` name.
@@ -305,6 +321,8 @@ pub mod reasons {
     /// The `VMClass` has no instance size on any candidate Provider that
     /// maps classes to sizes (ADR-0160 Decision 1).
     pub const INSTANCE_SIZE_UNMAPPED: &str = "InstanceSizeUnmapped";
+    /// The class's azure size is usable in no candidate zone (ADR-0178).
+    pub const INSTANCE_SIZE_NOT_USABLE: &str = "InstanceSizeNotUsable";
     /// The class's ec2 instance type is offered in no candidate zone.
     pub const INSTANCE_TYPE_NOT_OFFERED: &str = "InstanceTypeNotOffered";
     /// `tpmEnabled` on an ec2 instance type without NitroTPM
@@ -333,6 +351,7 @@ impl ScheduleError {
             ScheduleError::ProviderNotAlive => reasons::PROVIDER_NOT_ALIVE,
             ScheduleError::ProviderUnschedulable(_) => reasons::PROVIDER_UNSCHEDULABLE,
             ScheduleError::InstanceSizeUnmapped(_) => reasons::INSTANCE_SIZE_UNMAPPED,
+            ScheduleError::InstanceSizeNotUsable(_) => reasons::INSTANCE_SIZE_NOT_USABLE,
             ScheduleError::InstanceTypeNotOffered(_) => reasons::INSTANCE_TYPE_NOT_OFFERED,
             ScheduleError::NitroTpmUnsupported(_) => reasons::NITRO_TPM_UNSUPPORTED,
             ScheduleError::AmiTpmUnsupported(_) => reasons::AMI_TPM_UNSUPPORTED,
@@ -535,6 +554,7 @@ fn place(
     let mut firmware_unsupported_seen = false;
     let mut tpm_unsupported_seen = false;
     let mut size_rejects: usize = 0;
+    let mut unusable_rejects: usize = 0;
     let mut ec2_rejects = Ec2RejectCounts::default();
     let class_name = class.name_any();
     let mut survivors: Vec<(&Provider, &FailureDomain)> = Vec::new();
@@ -594,6 +614,20 @@ fn place(
                 size_rejects += 1;
                 reject_reasons.push(format!(
                     "{}/{}: VMClass '{}' has no instanceSizes entry on this provider (zone {})",
+                    provider.name_any(),
+                    fd.name,
+                    class_name,
+                    failure_domain_zone(fd).unwrap_or("unset"),
+                ));
+                continue;
+            }
+
+            // Step 3e: azure usable sizes (ADR-0178 Decision 3). New
+            // placements only, as 3c.
+            if !here && is_azure(provider) && azure_size_not_usable(&class_name, fd) {
+                unusable_rejects += 1;
+                reject_reasons.push(format!(
+                    "{}/{}: VMClass '{}' instance size not usable by the subscription in this zone (zone {})",
                     provider.name_any(),
                     fd.name,
                     class_name,
@@ -831,6 +865,9 @@ fn place(
         // keeps the compound message, which names this one among them.
         if size_rejects > 0 && size_rejects == reject_reasons.len() {
             return Err(ScheduleError::InstanceSizeUnmapped(class_name));
+        }
+        if unusable_rejects > 0 && unusable_rejects == reject_reasons.len() {
+            return Err(ScheduleError::InstanceSizeNotUsable(class_name));
         }
         if let Some(err) = ec2_rejects.sole_cause(reject_reasons.len(), &class_name, image) {
             return Err(err);
@@ -1549,6 +1586,19 @@ fn raw_list_contains(fd: &FailureDomain, key: &str, class_name: &str) -> Option<
             .map(str::trim)
             .any(|c| c == class_name)
     })
+}
+
+/// Whether `provider` is of class `azure`.
+fn is_azure(provider: &Provider) -> bool {
+    provider.spec.provider_class_ref.name == PROVIDER_CLASS_AZURE
+}
+
+/// Step 3e for one `azure` failure domain (ADR-0178 Decision 3): whether
+/// its published usable classes ([`FD_RAW_EC2_VM_CLASSES`], the same
+/// `vmClasses` key the Azure provider writes) omit `class_name`. `false`
+/// when the list is not published: unknown is not a refusal.
+pub(crate) fn azure_size_not_usable(class_name: &str, fd: &FailureDomain) -> bool {
+    raw_list_contains(fd, FD_RAW_EC2_VM_CLASSES, class_name) == Some(false)
 }
 
 /// Step 3d for one `ec2` failure domain (roadmap 24 phase E): the first

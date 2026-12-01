@@ -1062,4 +1062,21 @@ mod tests {
         };
         assert!(!sel.is_empty());
     }
+
+    // ----------------------------------------------------------------------
+    // allocation::exclusion_window (ADR-0173 Decision 4, ADR-0178)
+    // ----------------------------------------------------------------------
+
+    #[test]
+    fn exclusion_window_doubles_from_five_minutes_to_an_hour() {
+        use allocation::{ZONE_EXCLUSION_BASE, ZONE_EXCLUSION_MAX, exclusion_window};
+        let minutes = |m: u64| std::time::Duration::from_secs(m * 60);
+        assert_eq!(exclusion_window(0), ZONE_EXCLUSION_BASE);
+        assert_eq!(exclusion_window(1), minutes(5));
+        assert_eq!(exclusion_window(2), minutes(10));
+        assert_eq!(exclusion_window(3), minutes(20));
+        assert_eq!(exclusion_window(4), minutes(40));
+        assert_eq!(exclusion_window(5), ZONE_EXCLUSION_MAX);
+        assert_eq!(exclusion_window(u32::MAX), ZONE_EXCLUSION_MAX);
+    }
 }
