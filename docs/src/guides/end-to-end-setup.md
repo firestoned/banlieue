@@ -276,6 +276,7 @@ CH_FIRMWARE=/opt/banlieue/firmware/<version>/CLOUDHV.fd
 | `CH_VM_DIR` | `<POOL_DIR>/../k0s-ch` | One directory per node: `disk.qcow2`, `seed.iso`, `tpm/`. Every parent must be searchable by `CH_VM_USER`. |
 | `POOL_DIR` | `<libvirt default pool>/k0s-bootstrap`; with no libvirt default pool (`virsh` absent, or naming none) and no libvirt node, `/var/lib/k0s-bootstrap/images` | Installer ISO, cloud image and seeds. The libvirt-free default is created through `sudo`, owned by you; any other `POOL_DIR` must be creatable by you. |
 | `CH_TPM` | `true` | Give each CH node a vTPM. Needs `swtpm` (`SWTPM`). |
+| `NESTED_VIRT` | `imagebuild` | Which CH nodes expose nested virtualization, so the guest has `/dev/kvm`: `imagebuild` (the nodes `label` dedicates to image builds), `all`, `none`, or a list of node names. See [Nested virtualization for image builds](#nested-virtualization-for-image-builds). |
 
 **A cluster built on libvirt** (before Cloud Hypervisor became the default)
 sets `DEFAULT_VMM=libvirt` in its env file. Until it does, every command
@@ -308,6 +309,72 @@ Requirements and differences from a libvirt node:
 - An install that was interrupted (the script killed, the host rebooted) is
   redone by the next `vms`: a node with units but no `.installed` marker is
   removed on its own and installed again. Only that node is touched.
+
+##### Nested virtualization for image builds
+
+A pre-laid image (`spec.prelay`, and every EC2 image) is booted once under
+QEMU/KVM by a Job on the build node, which needs `/dev/kvm`. On a cluster
+whose nodes are Cloud Hypervisor VMs, that means nested virtualization.
+`NESTED_VIRT` chooses the nodes that get it:
+
+| Value | Nodes |
+| --- | --- |
+| `imagebuild` (default) | The nodes `label` dedicates to image builds: `IMAGEBUILD_NODE`, else every pure worker. With no pure worker, none. |
+| `all` | Every node. |
+| `none` | No node. |
+| `"<name> ..."` | Those nodes. A name that is not a node, or is retired, is refused. |
+
+What the script does:
+
+- **`vms`** writes `--cpus boot=<n>,nested=on` into a chosen node's VMM
+  unit and `nested=off` into every other CH node's, always explicitly:
+  Cloud Hypervisor before v54 exposes the CPU's virtualization extensions
+  unless told `nested=off`, and v54 and later hide them unless told
+  `nested=on`.
+- **`label`** labels the chosen nodes `banlieue.io/kvm=true` (no taint),
+  and removes that label from the other CH nodes.
+- Before either, it checks the **host**: when any node asks for nested
+  virtualization, the host's `kvm_intel` or `kvm_amd` module must have
+  `nested` on (`/sys/module/kvm_intel/parameters/nested` reads `Y`, or
+  `kvm_amd`'s reads `1`). If it does not, the script refuses and prints the
+  `modprobe` setting that turns it on.
+- **libvirt nodes** are not changed: `imagebuild` and `all` pass over them
+  and say so, and a libvirt node named in a list is refused. The **vSphere
+  backend** ignores `NESTED_VIRT` and logs it; expose hardware-assisted
+  virtualization on its template instead.
+
+Then point the imagebuilder at those nodes **before the first pre-laid
+build**:
+
+```sh
+banlieue bootstrap imagebuilder --build-node-selector banlieue.io/kvm=true
+```
+
+On `local-path` storage, a build's artifacts volume stays on the node that
+first built it, and the pre-lay Job must run there. A build that first ran
+on a node without KVM leaves its pre-lay Job `Pending`; see
+[Pre-laying a raw image](using-banlieue-imagebuilder.md#pre-laying-a-raw-image)
+for the recovery. If builds can land on any node, use `NESTED_VIRT=all`.
+
+**On a running cluster**, `vms` does not rebuild an existing node: it edits
+the `--cpus` line of the node's unit in place (nothing else in the unit
+changes, so the node keeps its sizing), reloads systemd, and logs that the
+change applies at the node's next restart. It does **not** restart the
+node. Restart each node yourself, one at a time, after draining it:
+
+```sh
+NESTED_VIRT=all ./scripts/bootstrap-k0s-cluster.sh vms
+kubectl drain <name> --ignore-daemonsets --delete-emptydir-data
+sudo systemctl restart k0s-vm-<name>    # a guest shutdown and boot
+kubectl uncordon <name>
+# when every chosen node has restarted:
+NESTED_VIRT=all ./scripts/bootstrap-k0s-cluster.sh label
+```
+
+Run `label` after the restarts, so the label never names a node that has no
+`/dev/kvm` yet. A hand-written drop-in that replaces the unit's
+`ExecStart=` overrides the unit's `--cpus`; `vms` names such a drop-in, and
+it should be removed once the unit carries the value you want.
 
 ##### Adding a node to a running cluster
 

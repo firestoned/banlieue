@@ -359,6 +359,35 @@ a single entry point is intended. See
     With no pure worker the image-build labelling step reports that it is
     skipping and continues.
 
+    With no pure worker, the default `NESTED_VIRT=imagebuild` also gives no
+    node nested virtualization: set `NESTED_VIRT=all` (or name the nodes)
+    for a cluster that pre-lays images.
+
+### KVM on the image-build nodes
+
+Pre-laid images, and every EC2 image, boot once under QEMU/KVM on the build
+node, so that node needs `/dev/kvm`. The script's Cloud Hypervisor nodes get
+nested virtualization from `NESTED_VIRT` (default `imagebuild`: the pure
+workers, or `IMAGEBUILD_NODE`) and the label `banlieue.io/kvm=true`. The
+host must allow it too; check before the first run:
+
+```sh
+cat /sys/module/kvm_intel/parameters/nested   # Y (Intel)
+cat /sys/module/kvm_amd/parameters/nested     # 1 (AMD)
+```
+
+If it reads `N` or `0`, stop every VM on the host and turn it on:
+
+```sh
+echo 'options kvm_intel nested=1' | sudo tee /etc/modprobe.d/kvm-nested.conf
+sudo modprobe -r kvm_intel && sudo modprobe kvm_intel
+```
+
+The script refuses to give a node nested virtualization on a host that does
+not allow it. Then install the imagebuilder with
+`--build-node-selector banlieue.io/kvm=true`. Details, and how to turn it on
+for a running cluster: [End-to-End Setup](end-to-end-setup.md#nested-virtualization-for-image-builds).
+
 Per node the defaults are 2 vCPU, 8192 MB and 25 GB. Check the arithmetic
 against the host before starting: three nodes is 24 GB of RAM and 75 GB of
 disk, plus about 2 GB for the Kairos installer ISO.

@@ -8,6 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-10-13
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-10-13 (Decision 5: Cloud Hypervisor is the default VMM)
+- **Amended:** 2026-12-01 (nested virtualization per node: `NESTED_VIRT`
+  writes an explicit `nested=on|off` into every CH node's `--cpus` and
+  labels the chosen nodes `banlieue.io/kvm=true`; see "Amendment
+  2026-12-01")
 - **Related:** Extends [ADR-0017](0017-vsphere-bootstrap-backend.md) (the
   bootstrap script and its backends) and
   [ADR-0085](0085-management-cluster-kine-bridge-kairos-debian.md)
@@ -209,3 +213,83 @@ their addresses, so the default runs on a stock KVM host.
   libvirt-only run never did.
 - A derived MAC is stable but not reserved: the LAN's DHCP server must
   still reserve it, as for libvirt nodes (ADR-0085).
+
+## Amendment 2026-12-01: nested virtualization for the image-build nodes
+
+Decided by the maintainer's delegate, recorded as such.
+
+**Context.** The pre-lay Job of
+[ADR-0113](0113-pre-laid-images-for-fast-sealed-clones.md) boots each image
+once under QEMU with KVM and refuses to run without `/dev/kvm`, and since
+the 2026-12-01 amendment of [ADR-0175](0175-ec2-guest-layer.md) every EC2
+image is pre-laid. On a management cluster whose nodes are Cloud Hypervisor
+VMs, `/dev/kvm` in a node needs nested virtualization from the host. Cloud
+Hypervisor added `--cpus nested=on|off` in v50 with nested **on** by
+default (VMX/SVM left in the guest's CPUID), and turned the default **off**
+in v54 (upstream commit d5ad36699, "Disabled nested virtualization by
+default", citing the L0 kernel's exposure). The units this ADR writes said
+only `--cpus boot=<n>`, so the same node had KVM on a v53 host and none on
+a v54 one. A node was given it by hand: a systemd drop-in replacing
+`ExecStart=` and a hand-set `banlieue.io/kvm=true` label for
+`--build-node-selector`. A second constraint comes from `local-path`
+storage: a build's artifacts volume stays on the node that first built it,
+so a build first made on a node without KVM leaves its pre-lay Job
+`Pending`.
+
+**Decision.**
+
+1. `NESTED_VIRT` selects the CH nodes that get nested virtualization:
+   `imagebuild` (the nodes `label` dedicates to image builds:
+   `IMAGEBUILD_NODE`, else every pure worker), `all`, `none`, or a list of
+   node names. The default is `imagebuild`: the nodes that run image builds
+   are the only ones that need KVM, and they already carry the
+   `dedicated=imagebuild:NoSchedule` taint that keeps other workloads off
+   them, so the wider KVM surface lands where the privileged build pods
+   already run and nowhere else. A cluster whose builds can land on any
+   node (no pure worker, or `local-path` volumes already spread) sets
+   `all` in its own configuration. The Makefile passes it as
+   `K0S_NESTED_VIRT`, empty meaning the script's default.
+2. Every CH node's VMM unit carries an **explicit** value,
+   `--cpus boot=<n>,nested=on` for a chosen node and `nested=off` for every
+   other. Explicit both ways, so the guest's CPU does not depend on the CH
+   release installed on the host (Non-Negotiable 4). Every CH the script
+   accepts has the option: it already requires `pci_device_id` (v52).
+3. For an **existing** node, `vms` edits the `--cpus` line of its unit in
+   place, leaving the rest (and the sizing it was built with) unchanged,
+   reloads systemd and logs that the change applies at the node's next
+   restart. It never restarts a node, as for the slice drop-in of
+   ADR-0106: a restart is a guest shutdown, and draining first is the
+   operator's call. A drop-in that replaces `ExecStart=` is named, since it
+   would override the unit.
+4. `label` sets `banlieue.io/kvm=true` on the chosen nodes and removes it
+   from every other CH node, so the label states what the node's unit
+   says. It adds no taint: the label only steers builds, through
+   `banlieue bootstrap imagebuilder --build-node-selector
+   banlieue.io/kvm=true`.
+5. When any node asks for nested virtualization, the host's own support is
+   checked first: `/sys/module/kvm_intel/parameters/nested` must read `Y`
+   (or `kvm_amd`'s `1`). Otherwise the script refuses and prints the
+   `modprobe` option that enables it; with neither module loaded it
+   refuses too.
+6. **libvirt nodes** are not changed: their CPU model is virt-install's
+   default and is not rewritten for a running domain. `imagebuild` and
+   `all` pass over a libvirt node and log it; a libvirt node named in a
+   list is refused. The **vSphere backend** ignores `NESTED_VIRT` with a
+   log line: there the template's "expose hardware-assisted
+   virtualization" setting is the control.
+
+**Consequences.**
+
+- The pre-lay Job, and so EC2 publishing, works on a CH management cluster
+  without hand edits to units, and the build node selector has a label
+  that the script keeps true.
+- On a host running CH before v54, every node not chosen loses the VMX/SVM
+  it had by default, at its next restart. That is the point (a node that
+  does not build images has no reason to run a hypervisor), but a cluster
+  that relied on the old default must name those nodes.
+- A node with nested virtualization exposes the host kernel's nested KVM
+  code to its guest kernel, and its guest kernel to anything that can open
+  `/dev/kvm` in it (privileged pods: the build Jobs). The threat model
+  records this against the build nodes.
+- The default `imagebuild` gives no node nested virtualization on a
+  cluster with no pure worker; such a cluster sets `all` or names nodes.
