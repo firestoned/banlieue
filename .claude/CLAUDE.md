@@ -28,7 +28,7 @@ ADR  →  CALM  →  TDD  →  implement  →  docs  →  threat model
    Consequences.
 2. **CALM** — model it in `docs/architecture/calm/architecture.json`; `make calm-validate` + `make calm-diagrams`.
 3. **TDD** — only then write failing tests, then the minimum implementation.
-4. **Threat model** — after implementing, make a **full pass** over `docs/src/security/threat-model.md` and bump its header stamp (date + ADR range). See `rules/threat-modeling.md`. **An ADR is not implemented until this pass is done.**
+4. **Threat model**: after implementing, make a **full pass** over `docs/src/security/threat-model.md` and bump its `Last full pass` header line (date + ADR range), never adding a narrative to the header. See `rules/threat-modeling.md`. **An ADR is not implemented until this pass is done.**
 
 ADRs, CALM diagrams, and the threat model are **first-class deliverables, equal to code and tests.** Applies to new CRDs/controllers/providers/binaries, contract changes, deploy/GitOps topology, and any decision worth a "why A over B." Trivial changes (typos, isolated bugfixes) are TDD-only — but **when unsure whether a change is architectural, write the ADR.**
 

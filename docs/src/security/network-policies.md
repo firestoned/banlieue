@@ -4,8 +4,8 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Network Policies
 
-banlieue ships opt-in NetworkPolicy templates in `deploy/network-policies/`
-(ADR-0094). Without them, every banlieue pod can reach anything on the pod
+banlieue ships opt-in NetworkPolicy templates in `deploy/network-policies/`.
+Without them, every banlieue pod can reach anything on the pod
 network and beyond, and anything in the cluster can reach its ports. With
 them, each component can talk only to what it needs.
 
@@ -127,7 +127,7 @@ Other site edits:
 
 - **A registry on another port** (for example `registry.internal:5000`, or
   plain HTTP) needs that port added to `registry-push.yaml`.
-- **OpenTelemetry tracing** (ADR-0092): when you set
+- **OpenTelemetry tracing**: when you set
   `OTEL_EXPORTER_OTLP_ENDPOINT`, each exporting component needs one more
   egress rule for the collector's address and port. The shipped policies do
   not guess it, so without that rule spans are dropped.

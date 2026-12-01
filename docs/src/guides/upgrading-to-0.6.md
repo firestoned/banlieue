@@ -50,8 +50,7 @@ records (provider name and namespace, storage and network classes, the guest
 uid range, the registry) from the file when the flag is not given, and
 **refuses** a flag that says something else, naming the flag, the file and
 `--force`.
-([ADR-0067](https://github.com/firestoned/banlieue/blob/main/docs/adr/0067-banlieue-host-install-subcommand.md)
-Decision 5, PR #205.)
+(PR #205.)
 
 **Who is affected.** Every Cloud Hypervisor host, when you upgrade its
 provider. A re-run that passes a storage class, network class or uid range
@@ -73,7 +72,7 @@ nothing is written.
 
 **What changed.** The installer now checks the unit directives the host's
 systemd can enforce
-([ADR-0139](https://github.com/firestoned/banlieue/blob/main/docs/adr/0139-hosts-without-systemd-userdb-or-cgroup-v2.md),
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0139-hosts-without-systemd-userdb-or-cgroup-v2.md),
 PR #209). The guest units use `PrivateIPC=` (since v0.5.9), which needs
 systemd 248. On an older systemd, `install` and `preflight` refuse unless
 `--accept-reduced-hardening` names exactly the directives the host lacks. In
@@ -98,7 +97,7 @@ What that gives up is described in
 
 **What changed.** `--guest-cpus` (`AllowedCPUs=` on the guests' slice) is now
 refused on a cgroup v1 host and on systemd before 244, which accept the
-directive and never enforce it (ADR-0139, PR #209).
+directive and never enforce it (PR #209).
 
 **Who is affected.** A host on cgroup v1 or an old systemd that was installed
 with `--guest-cpus`. On that host the limit never applied.
@@ -119,14 +118,13 @@ Only for code that depends on `banlieue-api`; see
   audits its own progress: an object it has never been invoked for, for five
   minutes in a row, turns `/livez` into `503 stale` and the kubelet restarts
   the pod. A reconcile that keeps failing does not trip it.
-  ([ADR-0145](https://github.com/firestoned/banlieue/blob/main/docs/adr/0145-controllers-audit-their-own-progress-and-fail-liveness-when-objects-go-unreconciled.md),
+  (More details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0145-controllers-audit-their-own-progress-and-fail-liveness-when-objects-go-unreconciled.md),
   PR #215.) Alert on `banlieue_audit_unreconciled_objects` above `0`; see
-  [Observability](observability.md#when-livez-says-stale-adr-0145).
+  [Observability](observability.md#when-livez-says-stale).
 - **Claims avoid unhealthy hosts** (already in v0.5.10). Every claim, including
   one with no `spec.selection`, now takes a member on a cordoned or `Stale`
   host last instead of in turn
-  ([ADR-0135](https://github.com/firestoned/banlieue/blob/main/docs/adr/0135-claim-selection-strategies.md),
-  PR #204).
+  (PR #204).
 - **A placed VM keeps its host.** A tenant VM whose infra machine already
   exists is never rescheduled onto another provider, and a Cloud Hypervisor
   host never hands out a guest uid that still has a run directory on it
@@ -139,16 +137,14 @@ Only for code that depends on `banlieue-api`; see
   power state the host shows, instead of `HostError` every 5 seconds. Its TPM
   identity cannot be recovered and banlieue never manufactures a new one in
   its place: delete and recreate the `VirtualMachine`. Deleting it works as
-  usual
-  ([ADR-0065](https://github.com/firestoned/banlieue/blob/main/docs/adr/0065-cloud-hypervisor-vtpm-and-deferred-install.md),
-  amendment 2026-11-25).
+  usual.
 - `status.scheduledAt` on a `VirtualMachine` is kept while its placement is
   unchanged (PR #215).
 - **The `credentialsRef` admission policy is narrower and accepts a new verb**,
   once you re-apply it: it checks only a create, or an update that changes
   `spec.connection`, and admits `get` **or** the custom verb `reference` on the
   named Secret
-  ([ADR-0157](https://github.com/firestoned/banlieue/blob/main/docs/adr/0157-referencing-provider-credentials-is-its-own-permission.md),
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0157-referencing-provider-credentials-is-its-own-permission.md),
   PR #231). Nobody holds `reference` by default.
 
 ## Order of operations
@@ -210,8 +206,8 @@ The RBAC changes in this range:
 
 | File | Change | Needed for |
 | --- | --- | --- |
-| `deploy/provider-vsphere/rbac/clusterrole.yaml`, `deploy/provider-libvirt/rbac/clusterrole.yaml`, `deploy/provider-proxmox/rbac/clusterrole.yaml` | `list`, `watch` on `namespaces` (no write verb, no Secret rule) | a shared provider ([ADR-0133](https://github.com/firestoned/banlieue/blob/main/docs/adr/0133-shared-provider-serves-tenant-namespaces.md)); already in v0.5.10 |
-| `deploy/provider-cloud-hypervisor/rbac/clusterrole-shared.yaml` (new) | `banlieue-provider-cloud-hypervisor-shared`: machines and read-only namespaces; the operator binds it only to a Cloud Hypervisor `Provider` with a `namespaceSelector` | a shared Cloud Hypervisor host ([ADR-0134](https://github.com/firestoned/banlieue/blob/main/docs/adr/0134-cloud-hypervisor-serves-tenant-namespaces.md)); already in v0.5.10 |
+| `deploy/provider-vsphere/rbac/clusterrole.yaml`, `deploy/provider-libvirt/rbac/clusterrole.yaml`, `deploy/provider-proxmox/rbac/clusterrole.yaml` | `list`, `watch` on `namespaces` (no write verb, no Secret rule) | a shared provider (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0133-shared-provider-serves-tenant-namespaces.md)); already in v0.5.10 |
+| `deploy/provider-cloud-hypervisor/rbac/clusterrole-shared.yaml` (new) | `banlieue-provider-cloud-hypervisor-shared`: machines and read-only namespaces; the operator binds it only to a Cloud Hypervisor `Provider` with a `namespaceSelector` | a shared Cloud Hypervisor host; already in v0.5.10 |
 | `deploy/capi/clusterrole-aggregate.yaml` | `firecrackermachines`, its `/status`, `firecrackermachinetemplates` | Cluster API users |
 
 Apply each one you use, for example
@@ -237,7 +233,7 @@ Apply them **after** the CRDs, because they name the new fields. What changed:
 | --- | --- | --- |
 | `provider-attestation-ektrustbundle.yaml` | evaluated only when `ekTrustBundle` is present, so a `Provider` asserting only `hostCa` is no longer denied | no |
 | `provider-attestation-hostca.yaml` (new) | `spec.attestation.hostCa` sets exactly one of `inline`, `configMapRef`, `secretRef` | no |
-| `provider-credentialsref-authorization.yaml` | ADR-0157, above | no |
+| `provider-credentialsref-authorization.yaml` | the narrower check and the `reference` verb, above | no |
 | `machine-provider-ref.yaml` (new) | only `banlieue-controller` sets `spec.providerRef.namespace` on a machine or machine template | yes |
 | `provider-namespace-selector-authorization.yaml` (new) | setting `Provider.spec.namespaceSelector` needs `update` on `providers/namespaceselector`; ships the `banlieue-provider-namespaceselector-admin` ClusterRole | yes |
 | `virtualmachineclaim-subject-authorization.yaml` | `spec.selection` is immutable | yes |
@@ -346,7 +342,7 @@ CRDs when you do:
 
 - a v0.5.x `providers` CRD requires `ekTrustBundle` again, so a `Provider`
   that asserts only `hostCa` would fail validation on its next write;
-- rolling back to **v0.5.9** also gives up shared providers (ADR-0133 shipped
+- rolling back to **v0.5.9** also gives up shared providers (they shipped
   in v0.5.10): its controller does not read `providerRef.namespace`.
 
 On a Cloud Hypervisor host, rolling back is re-running the old installer with
@@ -358,11 +354,11 @@ the v0.6.0 installer wrote before you start the old provider.
 
 | Feature | Opt in with | Read |
 | --- | --- | --- |
-| One provider serves tenant namespaces and keeps its credentials (vSphere, libvirt, Proxmox, Cloud Hypervisor). Already in v0.5.10 | `Provider.spec.namespaceSelector`; the controller's `BANLIEUE_PROVIDER_NAMESPACE`; the two admission policies above | [Multi-tenancy](multi-tenancy.md#one-shared-provider-for-every-team), [ADR-0133](https://github.com/firestoned/banlieue/blob/main/docs/adr/0133-shared-provider-serves-tenant-namespaces.md), `examples/28-provider-vsphere-shared.yaml` |
+| One provider serves tenant namespaces and keeps its credentials (vSphere, libvirt, Proxmox, Cloud Hypervisor). Already in v0.5.10 | `Provider.spec.namespaceSelector`; the controller's `BANLIEUE_PROVIDER_NAMESPACE`; the two admission policies above | [Multi-tenancy](multi-tenancy.md#one-shared-provider-for-every-team), `examples/28-provider-vsphere-shared.yaml` |
 | A claim's selection strategy (`LongestReady`, the default, `MostAvailable`, `Spread`). Already in v0.5.10 | `VirtualMachineClaim.spec.selection.strategy` | [Claims](virtualmachine-claims.md#choosing-a-strategy-specselectionstrategy), `examples/29-virtualmachineclaim-spread.yaml` |
-| Cloud Hypervisor guests attest with `x509pop` and a certificate their host signs, with an optional upstream PKI or OpenBao signing the host CA | `install --attestation` or `--attestation-ca-name`; then `Provider.spec.attestation.hostCa` | [Attesting with x509pop](../providers/cloud-hypervisor.md#attesting-with-x509pop-adr-0146), [ADR-0146](https://github.com/firestoned/banlieue/blob/main/docs/adr/0146-cloud-hypervisor-guests-may-attest-with-x509pop-and-a-certificate-their-host-signs.md) |
-| Cloud Hypervisor hosts without systemd userdb or cgroup v2 (RHEL 8 class) | `--guest-accounts files`, `--guest-cpu-quota`, `--accept-reduced-hardening` | [Step 2: settings](../providers/cloud-hypervisor.md#step-2-settings), [ADR-0139](https://github.com/firestoned/banlieue/blob/main/docs/adr/0139-hosts-without-systemd-userdb-or-cgroup-v2.md) |
-| Naming a Provider's credentials without reading them | grant the `reference` verb on that Secret, by exact `resourceNames` | `deploy/admission/README.md`, [ADR-0157](https://github.com/firestoned/banlieue/blob/main/docs/adr/0157-referencing-provider-credentials-is-its-own-permission.md) |
+| Cloud Hypervisor guests attest with `x509pop` and a certificate their host signs, with an optional upstream PKI or OpenBao signing the host CA | `install --attestation` or `--attestation-ca-name`; then `Provider.spec.attestation.hostCa` | [Attesting with x509pop](../providers/cloud-hypervisor.md#attesting-with-x509pop) |
+| Cloud Hypervisor hosts without systemd userdb or cgroup v2 (RHEL 8 class) | `--guest-accounts files`, `--guest-cpu-quota`, `--accept-reduced-hardening` | [Step 2: settings](../providers/cloud-hypervisor.md#step-2-settings) |
+| Naming a Provider's credentials without reading them | grant the `reference` verb on that Secret, by exact `resourceNames` | `deploy/admission/README.md` |
 
 !!! warning "An opted-in host holds until the CA is asserted"
     A Cloud Hypervisor host installed with `--attestation` is `Ready=False`
@@ -375,14 +371,14 @@ the v0.6.0 installer wrote before you start the old provider.
 - **Firecracker.** The `FirecrackerMachine` and `FirecrackerMachineTemplate`
   CRDs, the `OciArtifact` image source kind and the attestation signer
   library ship, but there is no Firecracker provider, `ProviderClass` or host
-  installer: ADR-0137 to ADR-0143 are Proposed and not implemented
-  ([ADR-0137](https://github.com/firestoned/banlieue/blob/main/docs/adr/0137-firecracker-provider-class.md)).
+  installer: those are proposed and not implemented
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0137-firecracker-provider-class.md)).
   A `VMImage` source of kind `OciArtifact` is reported `UnsupportedSourceKind`
   by the vSphere and libvirt providers.
 - **Azure.** `banlieue-azure` is an internal library (the ARM client, roadmap
   23); there is no Azure CRD or provider
-  ([ADR-0164](https://github.com/firestoned/banlieue/blob/main/docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)).
-- **VFIO devices** for Cloud Hypervisor guests (ADR-0136) are Proposed.
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)).
+- **VFIO devices** for Cloud Hypervisor guests are proposed and not implemented.
 
 ## Deprecations and removals
 

@@ -8,10 +8,9 @@ banlieue's infrastructure CRDs (`VSphereMachine`, `ProxmoxMachine`,
 `LibvirtMachine`, `CloudHypervisorMachine`, their templates, and
 `VSphereCluster`) satisfy the Cluster API **v1beta2** InfraMachine and
 InfraCluster contracts. Each CRD carries the `cluster.x-k8s.io/v1beta2:
-v1alpha1` label, which is how Cluster API finds the version to use
-(ADR-0005). This guide installs banlieue next to Cluster API with
-`clusterctl`, so a CAPI `Machine` can reference a banlieue infrastructure
-object. The decision is ADR-0096 (`docs/adr/` in the repository).
+v1alpha1` label, which is how Cluster API finds the version to use.
+This guide installs banlieue next to Cluster API with `clusterctl`, so a
+CAPI `Machine` can reference a banlieue infrastructure object.
 
 ## What banlieue provides, and what it does not
 
@@ -137,7 +136,7 @@ A `Machine` names its bootstrap data in `spec.bootstrap.dataSecretName`: a
 Secret your bootstrap provider (kubeadm, k0smotron, ...) renders. The
 InfraMachine contract leaves getting it into the guest to the infrastructure
 provider. banlieue does it in two halves
-([ADR-0129](https://github.com/firestoned/banlieue/blob/main/docs/adr/0129-capi-inframachines-receive-the-machines-bootstrap-data.md)):
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0129-capi-inframachines-receive-the-machines-bootstrap-data.md)):
 
 - **`banlieue-controller` copies it.** For an InfraMachine a `Machine`
   controls, it waits for `dataSecretName`, reads that Secret by name in the
@@ -174,7 +173,7 @@ name is safe.
 | Backend | Data delivered | Guest held until delivered |
 | --- | --- | --- |
 | Cloud Hypervisor | yes | yes |
-| libvirt, vSphere, Proxmox | not yet (ADR-0129 milestone 2) | not yet |
+| libvirt, vSphere, Proxmox | not yet (milestone 2) | not yet |
 
 Until milestone 2, a Cluster API machine on libvirt, vSphere or Proxmox gets
 no bootstrap data from banlieue: those providers do not hold the guest and
@@ -223,8 +222,7 @@ The controller reads bootstrap Secrets by name, through a namespaced Role,
 never a ClusterRole. In the install namespace, `banlieue-system`, it already
 has one. Cloud Hypervisor machines live there too unless the host's
 `Provider` declares a `namespaceSelector`
-([ADR-0134](https://github.com/firestoned/banlieue/blob/main/docs/adr/0134-cloud-hypervisor-serves-tenant-namespaces.md),
-see [multi-tenancy](multi-tenancy.md#one-shared-provider-for-every-team)).
+(see [multi-tenancy](multi-tenancy.md#one-shared-provider-for-every-team)).
 For InfraMachines in any other namespace, grant it:
 
 ```yaml

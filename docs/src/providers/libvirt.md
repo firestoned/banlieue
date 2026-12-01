@@ -5,7 +5,8 @@ run a VM.
 
 Unlike the vSphere provider, this one speaks **libvirt's RPC protocol
 directly** — a first-party client in `banlieue-libvirt`, no `libvirt-dev`, no
-`virsh` subprocess, no third-party crate (ADR-0011).
+`virsh` subprocess, no third-party crate (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0011-libvirt-provider-own-client.md)).
 Two consequences shape everything below:
 
 - **Mutual TLS is the only transport.** `qemu+ssh://` and `qemu+tcp://` are
@@ -15,12 +16,11 @@ Two consequences shape everything below:
   `auth_tls="none"`, so there is no password anywhere in this guide.
 
 !!! note "Scope"
-    The libvirt provider verifies host capabilities, imports images, and —
-    since [ADR-0050](https://github.com/firestoned/banlieue/blob/main/docs/adr/0050-libvirtmachine-domain-lifecycle.md) —
-    provisions VMs through the `LibvirtMachine` CRD.
+    The libvirt provider verifies host capabilities, imports images, and
+    provisions VMs through the `LibvirtMachine` CRD (more details
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0050-libvirtmachine-domain-lifecycle.md)).
 
-    cloud-init user-data is delivered too, as of
-    [ADR-0054](https://github.com/firestoned/banlieue/blob/main/docs/adr/0054-nocloud-seed-iso-first-party.md).
+    cloud-init user-data is delivered too.
 
 ## Prerequisites
 
@@ -153,8 +153,7 @@ kubectl -n banlieue-system get providers.banlieue.io libvirt-edge-host-7
 ```
 
 Applying the `Provider` is all that is needed: the operator creates the
-Deployment, ServiceAccount, Role, RoleBinding and ClusterRoleBinding for it
-(ADR-0012).
+Deployment, ServiceAccount, Role, RoleBinding and ClusterRoleBinding for it.
 
 A libvirt host is a single failure boundary, so exactly one failure domain is
 published per `Provider` — unlike vSphere, where a datacenter/cluster hierarchy
@@ -163,8 +162,7 @@ yields several.
 ## 4. Import an image
 
 With a `VMImage` whose source has `providerClass: libvirt` and
-`kind: Url`, the pipeline runs in two halves
-(ADR-0010):
+`kind: Url`, the pipeline runs in two halves:
 
 1. `banlieue-imagebuilder` turns the OCI reference into a raw cloud image on a
    PVC and publishes `status.buildArtifact` (`kind: cloudImage`).
@@ -177,8 +175,8 @@ kubectl get vmimage kairos-ubuntu-2404 \
 ```
 
 ```sh
-# Watch the transfer. Import Jobs run in the build namespace (ADR-0016),
-# where the shared artifacts PVC lives — not in the Provider's namespace.
+# Watch the transfer. Import Jobs run in the build namespace,
+# where the shared artifacts PVC lives, not in the Provider's namespace.
 kubectl -n banlieue-imagebuild get jobs -l banlieue.io/vmimage=kairos-ubuntu-2404
 kubectl -n banlieue-imagebuild logs -l banlieue.io/vmimage=kairos-ubuntu-2404 -f
 ```
@@ -270,7 +268,7 @@ Volume names follow from the domain name for the same reason:
 ### The two disk shapes
 
 Which one a machine gets follows from its image's `installMode`
-([ADR-0040](https://github.com/firestoned/banlieue/blob/main/docs/adr/0040-deferred-install-for-vtpm-encryption.md)), not
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0040-deferred-install-for-vtpm-encryption.md)), not
 from anything set per-VM:
 
 | `installMode` | Shape | What the provider does |
@@ -283,8 +281,8 @@ two shapes that produce a disk sealed to that VM's own vTPM. On libvirt it is
 also the *simpler* path: no template, no backing chain, nothing to copy.
 
 The other is an `Immediate` image that declares `spec.firstBootSealing`
-([ADR-0088](https://github.com/firestoned/banlieue/blob/main/docs/adr/0088-first-boot-sealing-for-immediate-images.md),
-Kairos v4.4.0 or later). The imagebuilder's raw `cloudImage` carries the
+(Kairos v4.4.0 or later; more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0088-first-boot-sealing-for-immediate-images.md)). The imagebuilder's raw `cloudImage` carries the
 sealing policy on `COS_OEM` and no key material. Each overlay's first boot
 runs Kairos's recovery reset, which lays out `COS_PERSISTENT`, and the next
 boot seals it to that domain's own swtpm before anything mounts it; the base
@@ -304,9 +302,9 @@ reintroduce that.
 ### The installer is ejected once the guest reports installed
 
 An `installMedia` machine does **not** keep its CD-ROM forever. When the
-guest's `GuestReady` marker appears (ADR-0043), the provider ejects the medium
+guest's `GuestReady` marker appears, the provider ejects the medium
 with `virDomainUpdateDeviceFlags` and records
-`status.installMediaDetached: true` (ADR-0044). Two reasons:
+`status.installMediaDetached: true`. Two reasons:
 
 - the ISO carries the image's baked cloud-config overlay, and a workload that
   can still mount it can read that overlay;
@@ -353,14 +351,13 @@ backed by swtpm). Two things to know:
 
 - **The Provider must advertise it.** The scheduler rejects a candidate whose
   failure domain does not list `vtpm` in `capabilities.features`. This is
-  never auto-discovered
-  ([ADR-0039](https://github.com/firestoned/banlieue/blob/main/docs/adr/0039-vsphere-vtpm-support.md)) — set it by hand once
-  you have confirmed swtpm works on the host.
+  never auto-discovered: set it by hand once you have confirmed swtpm works on
+  the host.
 - **Never clone a domain that has TPM state.** swtpm keys its state by domain
-  UUID, so a fresh domain always gets a fresh TPM — but a *copy* carries the
-  original's sealed keys, which is the shared-vTPM problem ADR-0040 exists to
-  avoid. banlieue never clones a libvirt domain, and nothing in this guide
-  should lead you to.
+  UUID, so a fresh domain always gets a fresh TPM, but a *copy* carries the
+  original's sealed keys, which is the shared-vTPM problem `Deferred` install
+  exists to avoid. banlieue never clones a libvirt domain, and nothing in this
+  guide should lead you to.
 
 ### cloud-init user-data
 
@@ -394,8 +391,8 @@ merely rebooted.
 
 A machine with a static NIC (`ipam.static` in the `VMClass`, or an address
 from `spec.networkOverrides` or a pool's `spec.addressing`) also gets a
-generated `network-config`, matched to the NIC by MAC
-([ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
+generated `network-config`, matched to the NIC by MAC (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
 
 The volume is `<domain>-cidata.iso` in the machine's pool, and it is deleted
 with the domain.
@@ -436,8 +433,7 @@ The host's failure domain publishes its CPUs and memory
 and cache) and, per storage class, the targeted pool's capacity and
 available space (`virStoragePoolGetInfo`, after a refresh). Each VM counts
 256 MiB of QEMU overhead on top of its memory. A new VM is placed only where
-it fits, less `spec.scheduling.storageReservePercent` of each pool
-([ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)).
+it fits, less `spec.scheduling.storageReservePercent` of each pool.
 Compare with `virsh nodememstats` and `virsh pool-info <pool>`; see
 [Capacity-Aware Scheduling](../guides/capacity-scheduling.md) for the refusal messages
 and how to test it.
@@ -456,8 +452,7 @@ banlieue never watches the Secret. Each reconcile reads it by name and builds
 a fresh connection from it, so the new credential is in use within one
 requeue interval (about 30 seconds), with no restart. Watching would need
 read access to every Secret in the namespace, which the provider
-deliberately does not have
-([ADR-0095](https://github.com/firestoned/banlieue/blob/main/docs/adr/0095-credential-rotation-without-secret-watches.md)).
+deliberately does not have.
 To cut a credential off immediately, revoke it on the backend: that stops it
 everywhere at once.
 
@@ -465,7 +460,7 @@ everywhere at once.
 
 | Symptom | Cause |
 | --- | --- |
-| `scheme "qemu+ssh" is not supported` | This provider is TLS-only (ADR-0011). Use `qemu+tls://host/system`. |
+| `scheme "qemu+ssh" is not supported` | This provider is TLS-only. Use `qemu+tls://host/system`. |
 | `Ready=False`, reason `CapabilitiesIncomplete` | A declared pool or network is not on the host. The message names which. |
 | `Ready=False`, reason `ConnectFailed` | TLS or reachability. Check 16514, then reproduce with `virsh -c qemu+tls://…`. |
 | `Ready=False`, reason `CredentialsUnavailable` | The Secret or CA ConfigMap is missing a key. `tls.crt` / `tls.key` / `ca.crt`. |
@@ -476,7 +471,7 @@ everywhere at once.
 | `LibvirtMachine` `Ready=False`: *volume … is not in pool* | The image has not finished importing, or a `BackingFile` names a volume that is not there. `virsh vol-list <pool>`. |
 | `LibvirtMachine` `Ready=False`: *storage pool … does not exist* | `spec.pool` came from the Provider's `storageClasses` mapping. The mapping names a pool the host does not have. |
 | `VirtualMachine` never gets a `LibvirtMachine` | The chosen Provider's class has no builder in `banlieue-controller`. The `Scheduled` condition names the class. |
-| `tpmEnabled` class will not schedule | The Provider's failure domain does not advertise `vtpm` in `capabilities.features`. Never auto-discovered (ADR-0039). |
+| `tpmEnabled` class will not schedule | The Provider's failure domain does not advertise `vtpm` in `capabilities.features`. Never auto-discovered. |
 | Guest boots but ignores its user-data | Check the seed mounted: `virsh domblklist <domain>` should list a second CD-ROM. Mount the volume and confirm `user-data` is at the root. |
 | cloud-init skips per-instance modules on a rebuilt VM | `instance-id` was reused. banlieue derives it from the domain UUID, so this means the domain was redefined rather than recreated. |
 | Deletion hangs | Expected while the domain is still being torn down. If it persists, the message on `LibvirtMachine` says which step failed — teardown errors are never swallowed. |
@@ -494,4 +489,4 @@ changes.
 - [`Provider` API reference](../reference/api.md#provider)
 - [`VMImage` API reference](../reference/api.md#vmimage)
 - [`LibvirtMachine` API reference](../reference/api.md#libvirtmachine)
-- [ADR-0050 — `LibvirtMachine`: the InfraMachine contract on libvirt](https://github.com/firestoned/banlieue/blob/main/docs/adr/0050-libvirtmachine-domain-lifecycle.md)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).

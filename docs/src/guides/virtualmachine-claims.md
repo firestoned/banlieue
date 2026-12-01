@@ -5,7 +5,7 @@ you are done.
 
 A `VirtualMachineClaim` is the only way a member ever leaves a
 `VirtualMachinePool`
-([ADR-0047](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)).
 Without one, a pool is inert capacity: it fills, self-heals and rolls, and
 nothing can consume it.
 
@@ -87,20 +87,18 @@ interprets it.
 
 ### `status.nonce` is retired
 
-Up to v0.4.13 a bind minted a 128-bit `status.nonce` for ADR-0049's
+Up to v0.4.13 a bind minted a 128-bit `status.nonce` for a
 quote-over-nonce handshake. That handshake was never used: the consumer
 (mediatore) attests each guest with SPIRE's TPM node attestation, whose
 credential-activation challenge is its own replay guard. Since v0.4.14 no
 nonce is minted; the field stays in the schema, deprecated, so older claims
-still parse, and goes with the next API version
-([ADR-0049](https://github.com/firestoned/banlieue/blob/main/docs/adr/0049-attestation-trust-anchors.md),
-amended 2026-11-05).
+still parse, and goes with the next API version.
 
 ### Verifying the guest: where the trust anchor comes from
 
 A bound `tpmEnabled` member publishes its vTPM's endorsement-key certificate
 on the claim (`status.tpmEndorsementCertificates`,
-[ADR-0045](https://github.com/firestoned/banlieue/blob/main/docs/adr/0045-vtpm-endorsement-key-certificate.md)).
+more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0045-vtpm-endorsement-key-certificate.md)).
 That certificate is what a verifier checks the guest's attestation against, but a
 certificate is only as good as its issuer, and which issuers count is a
 per-backend decision the administrator makes explicitly on the **Provider**:
@@ -115,8 +113,8 @@ spec:
 ```
 
 `ekTrustBundle`
-([ADR-0049](https://github.com/firestoned/banlieue/blob/main/docs/adr/0049-attestation-trust-anchors.md)
-Decision 10) is the same value-or-source shape as `connection.caBundle`. The
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0049-attestation-trust-anchors.md))
+is the same value-or-source shape as `connection.caBundle`. The
 issuing CA differs by backend: on vSphere it is vCenter's; on libvirt it is
 each host's own `swtpm_localca` issuer certificate
 (`/var/lib/swtpm-localca/issuercert.pem`), one entry per host.
@@ -209,7 +207,8 @@ message: no Ready, unclaimed member in any of 2 matching pools:
 
 ## Choosing the pool: `poolRef` or `poolSelector`
 
-A claim takes **exactly one** of two fields (ADR-0132):
+A claim takes **exactly one** of two fields (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0132-claim-selects-its-pool-by-label.md)):
 
 - `spec.poolRef` names one pool in the claim's namespace.
 - `spec.poolSelector` is a label selector over the pools in the claim's
@@ -333,9 +332,7 @@ This **blocks until the VM is really gone from the hypervisor**, not until
 the delete is issued. The claim holds a finalizer
 (`banlieue.io/claim-protection`) until its member is gone from the API
 server, and the member's own finalizer holds *it* until the backend VM is
-destroyed
-([ADR-0026](https://github.com/firestoned/banlieue/blob/main/docs/adr/0026-vspheremachine-deletion-lifecycle.md),
-[ADR-0050](https://github.com/firestoned/banlieue/blob/main/docs/adr/0050-libvirtmachine-domain-lifecycle.md)).
+destroyed.
 
 So "claim deleted" means "sandbox destroyed", transitively. A claim deletion
 can therefore take as long as a hypervisor takes — that is the contract
@@ -381,7 +378,7 @@ in ConfigMap `banlieue-claim-subject-policy`.
     issuer minted the caller's token, so the allowlist only stops a claim
     naming an issuer your site does not use. Verifying the subject's *token*
     is the in-guest agent's job, after the guest has attested against the
-    member's EK certificate (ADR-0049).
+    member's EK certificate.
 
     **A broker is trusted for attribution.** Anyone on the `brokers` list can
     attribute a sandbox to any identity, which is what brokering means.
@@ -406,9 +403,8 @@ pool's `spec.readiness`. `InfrastructureReady` is correct for
 `installMode: Immediate` images and **wrong for `Deferred` ones**, where it
 fires when the install *starts*.
 
-`GuestReady` ([ADR-0043](https://github.com/firestoned/banlieue/blob/main/docs/adr/0043-guestready-installed-guest-signal.md))
-is the correct choice for a Deferred pool, and works on both backends: on
-libvirt provided the image carries the guest-phase layer and
+`GuestReady` is the correct choice for a Deferred pool, and works on both
+backends: on libvirt provided the image carries the guest-phase layer and
 `qemu-guest-agent`, and on vSphere from `guestinfo.banlieue.phase`
 (verified live against a real vCenter, 2026-09-23). See
 [VirtualMachine Pools](virtualmachine-pools.md#the-one-field-that-can-fail-silently).
@@ -428,13 +424,11 @@ libvirt provided the image carries the guest-phase layer and
 | `Spread` put two of a subject's sandboxes in one domain | Every Ready member was in a domain the subject already held, or two claims raced on one snapshot. Spread is soft; the `Bound` message says `already holds N member(s)`. |
 | Claim refused: `spec.selection is immutable` | The strategy is read once, at pick time. Create a new claim. |
 | Bound, but `status.addresses` is empty | The member has no address yet. The claim mirrors what the VM reports. |
-| `status.tpmEndorsementCertificates` always empty | The member's class is not `tpmEnabled` — publication gates `GuestReady` for `tpmEnabled` members (ADR-0045), so a bound one always carries its certificate. |
+| `status.tpmEndorsementCertificates` always empty | The member's class is not `tpmEnabled`: publication gates `GuestReady` for `tpmEnabled` members, so a bound one always carries its certificate. |
 
 ## Reference
 
 - [`VirtualMachineClaim` API reference](../reference/api.md#virtualmachineclaim)
-- [ADR-0047 — `VirtualMachineClaim`: bound once, released by deletion](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)
-- [ADR-0132: A claim may select its pool by label](https://github.com/firestoned/banlieue/blob/main/docs/adr/0132-claim-selects-its-pool-by-label.md)
-- [ADR-0135: A claim chooses its member by strategy](https://github.com/firestoned/banlieue/blob/main/docs/adr/0135-claim-selection-strategies.md)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 - [The Claim Flow, End to End](../concepts/virtualmachine-claim-flow.md) — every actor and message, end to end
 - [VirtualMachine Pools guide](virtualmachine-pools.md) — where the members come from

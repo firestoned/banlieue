@@ -52,9 +52,8 @@ The `ec2` class runs a `VirtualMachine` as an Amazon EC2 instance. As with
 authenticates with its own projected Kubernetes ServiceAccount token, which
 STS exchanges for a fifteen-minute role session by
 `AssumeRoleWithWebIdentity`
-([ADR-0159](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md),
-[ADR-0174](https://github.com/firestoned/banlieue/blob/main/docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md)
-Decision 6). No access key, no `Secret` read.
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
+No access key, no `Secret` read.
 
 This page is the operator's guide. The IAM reference (every policy file,
 the placeholders, the source binding and the incident step) is
@@ -65,14 +64,14 @@ this page links to it rather than repeating it.
 
 | banlieue | EC2 |
 | --- | --- |
-| `Provider` | One account and one region; the role it assumes names the account ([ADR-0158](https://github.com/firestoned/banlieue/blob/main/docs/adr/0158-shape-of-a-cloud-provider-class.md)) |
+| `Provider` | One account and one region; the role it assumes names the account |
 | Failure domain | An availability zone of the region that offers at least one mapped instance type, named `<provider>-<zone name>` (for example `ec2-cc-ca-central-1a`). Zone **names** are mapped per account, so the provider also publishes each zone's ID (`cac1-az1`) to compare two accounts |
-| `VMClass` | An instance type (`m7i.large`, `m8g.large`), mapped explicitly per `Provider` in `capabilities.instanceSizes` ([ADR-0160](https://github.com/firestoned/banlieue/blob/main/docs/adr/0160-a-vmclass-becomes-an-instance-size-by-explicit-mapping.md)). Its architecture must match the image's (`amd64`, `arm64`) |
+| `VMClass` | An instance type (`m7i.large`, `m8g.large`), mapped explicitly per `Provider` in `capabilities.instanceSizes`. Its architecture must match the image's (`amd64`, `arm64`) |
 | Storage class | An EBS volume type and, optionally, its IOPS and throughput: `target: {volumeType: gp3}` |
 | Network class | A subnet ID and the security group IDs, per zone: `perZone[].target: {subnetId, securityGroupIds}` |
-| `VMImage` | A hand-published AMI by ID (`kind: Template`), or an AMI banlieue publishes from a `Url` source through VM Import ([ADR-0162](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md) Decision 9) |
+| `VMImage` | A hand-published AMI by ID (`kind: Template`), or an AMI banlieue publishes from a `Url` source through VM Import |
 | `spec.userData` | Instance user data, at most 16,384 bytes |
-| `tpmEnabled` | NitroTPM 2.0: an AMI registered with `BootMode=uefi` and `TpmSupport=v2.0`, on an instance type that supports it ([ADR-0167](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md)) |
+| `tpmEnabled` | NitroTPM 2.0: an AMI registered with `BootMode=uefi` and `TpmSupport=v2.0`, on an instance type that supports it (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md)) |
 | `desiredPowerState: PoweredOff` | `StopInstances`: compute billing stops, the EBS volume is still billed |
 | Address | The primary private IPv4 and the private DNS name; no public or Elastic IP |
 | Infrastructure CR | `EC2Machine` (short name `ec2m`) in `infrastructure.banlieue.io`, deliberately not `AWSMachine`, which Cluster API's AWS provider (CAPA) owns. Its `providerID` is `aws:///<zone>/<instance-id>` |
@@ -108,7 +107,7 @@ aws ec2 describe-instance-types --region ca-central-1 --instance-types m7i.large
 
 STS must be able to fetch your cluster's OIDC discovery document and JWKS
 over HTTPS, from the URL in the tokens' `iss` claim. **banlieue does not
-publish the issuer** (ADR-0159 Decision 2): it is a cluster-level decision
+publish the issuer**: it is a cluster-level decision
 every federated workload shares. The recipe (API server flags, uploading the
 two documents, republishing the JWKS after a key rotation) is the same as
 for Azure:
@@ -128,8 +127,7 @@ pipeline; banlieue never holds a permission to create an OIDC provider.
 ## 3. Two IAM roles, and the boundary a cloud team attaches
 
 banlieue acts as **two roles with fixed names**, split so the identity that
-launches instances cannot publish images and the reverse (ADR-0159
-Decision 3):
+launches instances cannot publish images and the reverse:
 
 | Role | Assumed by | Trusts the ServiceAccount |
 | --- | --- | --- |
@@ -279,7 +277,7 @@ in China) or an EC2 interface VPC endpoint in that region, and pins
 ServiceAccount token, so neither is free text. It refuses `connection.ec2`
 on any other class, and `spec.attestation.ekTrustBundle` on an `ec2`
 `Provider` (`provider-attestation-ektrustbundle.yaml`; NitroTPM has no EK
-certificate to chain, ADR-0167 Decision 2). The provider checks the same
+certificate to chain). The provider checks the same
 rules again and sets `Ready=False`, reason `ConnectionInvalid`, if one is
 broken.
 
@@ -359,7 +357,7 @@ needs the AMI's own UEFI variable store, which banlieue does not write).
 ### What the image must do
 
 On EC2, `GuestReady` is a line on the instance's serial console
-([ADR-0175](https://github.com/firestoned/banlieue/blob/main/docs/adr/0175-ec2-guest-layer.md)):
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0175-ec2-guest-layer.md)):
 the guest writes
 
 ```text
@@ -372,7 +370,7 @@ A line naming another instance is never taken (`ReadyLineMismatch`). The
 image must also read its user data over IMDSv2 itself: Kairos's datasource
 does not, and instances are IMDSv2-only.
 
-**ADR-0175's built-in layer and its Rust helper are not built yet**, so an
+**The built-in guest layer and its Rust helper are not built yet**, so an
 image does not get this automatically the way an Azure image does. Until
 they land, carry the layer in the image yourself:
 [`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml)
@@ -498,7 +496,7 @@ outside banlieue is reported (`Ready=False`, reason `InstanceTerminated`)
 and not replaced; delete the `VirtualMachine` to recover.
 
 !!! note "Not yet: the leftover-volume check"
-    ADR-0174 also calls for confirming, by tag, that no volume of the
+    The design also calls for confirming, by tag, that no volume of the
     instance remains after termination. That check needs `DescribeVolumes`
     and `DeleteVolume`, which the client does not call yet (roadmap 24
     phase C); `DeleteOnTermination` covers the only volume banlieue creates.
@@ -521,7 +519,8 @@ and a failed listing skips the pass. Two counters on the provider's
 ## 7. Publishing an AMI from a `Url` source
 
 A `VMImage` can ask banlieue to build the image and publish it as an AMI
-through VM Import (ADR-0162 Decision 9). VM Import is used, not the EBS
+through VM Import (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md)). VM Import is used, not the EBS
 direct APIs, because governed accounts commonly withhold the `ebs:` actions.
 
 ```yaml
@@ -645,7 +644,7 @@ kubectl -n banlieue-imagebuild logs job/<job>
     above is open.
 
 A pool is a set of `VirtualMachine`s built from one template; the scheduler
-spreads its members across the `Provider`'s zones (ADR-0098). The general
+spreads its members across the `Provider`'s zones. The general
 guide is [VirtualMachine Pools](../guides/virtualmachine-pools.md). On EC2:
 
 ```yaml
@@ -784,8 +783,7 @@ transient AWS errors are retried after 30 s.
 ### A zone that refuses the instance
 
 `ZoneUnavailable` is re-placed by `banlieue-controller`, exactly as on Azure
-([ADR-0173](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md);
-see [A zone that refuses the VM](azure.md#a-zone-that-refuses-the-vm)): the
+(see [A zone that refuses the VM](azure.md#a-zone-that-refuses-the-vm)): the
 zone is recorded in the `VirtualMachine`'s `status.placementFailures` and
 excluded for 5 minutes (doubling, at most an hour), the machine is scheduled
 again without it, and if another placement fits the `EC2Machine` is deleted
@@ -799,7 +797,7 @@ machine that has provisioned is never moved this way.
 a change to an existing machine: a machine is placed once, and every move
 deletes it and creates a new one. The controller also keeps an existing
 machine's `Provider` and failure domain while the `VirtualMachine`'s own
-placement is not yet readable (ADR-0125, amended 2026-11-30).
+placement is not yet readable.
 
 ### Scheduling reasons on the `VirtualMachine`
 
@@ -861,7 +859,7 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 - The EK public keys come from the EC2 API, host-side, never from the guest.
   On EC2 there is no EK certificate: the key itself is the anchor, and only
   an EC2 provider identity may set or change it
-  (`deploy/admission/ec2machine-attestation-keys.yaml`, ADR-0167).
+  (`deploy/admission/ec2machine-attestation-keys.yaml`).
 - The provider offers the post-quantum hybrid X25519MLKEM768 first; STS, EC2,
-  EBS and S3 negotiated it in the roadmap 24 investigation (ADR-0170).
+  EBS and S3 negotiated it in the roadmap 24 investigation.
 - The full analysis is in the [Threat Model](../security/threat-model.md).

@@ -3,7 +3,7 @@
 Every banlieue custom resource is generated from the Rust types in
 `crates/banlieue-api`, and every release publishes that crate to
 [crates.io](https://crates.io/crates/banlieue-api) at the release's own
-version ([ADR-0100](https://github.com/firestoned/banlieue/blob/main/docs/adr/0100-publish-banlieue-api-to-crates-io.md)).
+version (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0100-publish-banlieue-api-to-crates-io.md)).
 A program that creates, reads or watches banlieue objects can use the same
 types the API server's schema came from, instead of re-deriving them from
 the CRD YAML.

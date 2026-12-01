@@ -3,7 +3,7 @@
 Register a Proxmox VE node or cluster with banlieue and run VMs on it.
 
 The provider talks to Proxmox's REST API through a **first-party client**
-(`banlieue-proxmox`, [ADR-0074](https://github.com/firestoned/banlieue/blob/main/docs/adr/0074-banlieue-proxmox-rest-client.md)):
+(`banlieue-proxmox`, more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0074-banlieue-proxmox-rest-client.md)):
 no community crate, no `pvesh` over SSH. Two consequences shape this guide:
 
 - **API tokens are the only credential.** Password and ticket auth are not
@@ -13,8 +13,7 @@ no community crate, no `pvesh` over SSH. Two consequences shape this guide:
   a UPID; the provider waits for each, with a timeout, and treats a non-`OK`
   exit status as a failure.
 
-VMs are realised as `ProxmoxMachine` objects
-([ADR-0075](https://github.com/firestoned/banlieue/blob/main/docs/adr/0075-proxmoxmachine-inframachine-contract.md)):
+VMs are realised as `ProxmoxMachine` objects:
 a full clone of a template VM, configured, grown, seeded with cloud-init and
 started.
 
@@ -167,8 +166,7 @@ Each node's failure domain publishes its CPUs and memory (`maxcpu`,
 storage's `total` and `avail`, all from responses the provider already reads.
 A storage Proxmox marks `shared` (Ceph, NFS) is published `shared: true`,
 and in-flight disks on every node count against it. Each VM counts 256 MiB
-of QEMU overhead
-([ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)).
+of QEMU overhead.
 See [Capacity-Aware Scheduling](../guides/capacity-scheduling.md).
 
 ## Rotating credentials
@@ -186,7 +184,7 @@ a fresh connection from it, so the new credential is in use within one
 requeue interval (about 30 seconds), with no restart. Watching would need
 read access to every Secret in the namespace, which the provider
 deliberately does not have
-([ADR-0095](https://github.com/firestoned/banlieue/blob/main/docs/adr/0095-credential-rotation-without-secret-watches.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0095-credential-rotation-without-secret-watches.md)).
 To cut a credential off immediately, revoke it on the backend: that stops it
 everywhere at once.
 

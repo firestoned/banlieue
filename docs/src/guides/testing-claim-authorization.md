@@ -2,8 +2,8 @@
 
 `VirtualMachineClaim.spec.subject` records *who* a sandbox VM was handed to,
 and an admission policy requires it to name the person creating the claim
-([ADR-0047](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)
-Decision 10). On a stock `kind` cluster you are `kubernetes-admin`, so the
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)).
+On a stock `kind` cluster you are `kubernetes-admin`, so the
 only identity you can test with is a certificate CN — which tells you the
 CEL compiles but nothing about how the policy behaves for a real human.
 
@@ -344,7 +344,7 @@ than it is:
   check it. The allowlist only stops a claim naming an issuer your site does
   not use. Verifying the subject's *token* is the in-guest agent's job
   (mediatore), after the guest has attested against the member's EK
-  certificate (ADR-0049).
+  certificate.
 - **Whether a VM is involved depends on the route.** `make dev-oidc-try-claim`
   uses `--dry-run=server`, which exercises admission and stops there — the
   right scope for a cluster built by `up`, which has no `Provider`. On a
@@ -383,7 +383,7 @@ nothing else depends on it.
 
 ## Reference
 
-- [ADR-0047 — `VirtualMachineClaim`](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md), Decision 10
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 - `deploy/admission/virtualmachineclaim-subject-authorization.yaml`
 - `scripts/dev-oidc-kind.sh`
 - [Dex GitHub connector](https://dexidp.io/docs/connectors/github/)

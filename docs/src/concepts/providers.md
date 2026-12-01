@@ -60,8 +60,8 @@ Notes:
 - `providerClassRef.name` references a `ProviderClass` CR, which carries the
   backend kind (`spec.backend`, drawn from a well-known set: `cloud-hypervisor`,
   `vsphere`, `libvirt`, `proxmox` and `azure`) plus install metadata (image,
-  resources, RBAC) without changing this reference. See
-  [ADR-0012](https://github.com/firestoned/banlieue/blob/main/docs/adr/0012-providerclass-crd-and-operator-role.md).
+  resources, RBAC) without changing this reference (more details
+  [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0012-providerclass-crd-and-operator-role.md)).
 - The user never sees the `connection:` / `capabilities:` blocks. They're owned
   by whoever administers the cluster's `Provider`s.
 - `connection.credentialsRef` points at a `Secret`. Credentials are *not*
@@ -81,11 +81,11 @@ Notes:
   overcommitted. Every provider (vSphere, libvirt, Proxmox, Cloud
   Hypervisor) publishes capacity; a failure domain without it, or without a
   figure, is not checked on it
-  ([ADR-0107](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)).
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)).
 - `scheduling.storageReservePercent` *(0 to 50, default 10)* is the share of
   each store's `totalGiB` the scheduler leaves free when it places a new VM's
   disks: a full store pauses the guests already on it. `0` disables the
-  reserve ([ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)).
+  reserve.
 
     ```yaml
     spec:
@@ -122,7 +122,7 @@ kubectl -n banlieue-system label provider hv01 banlieue.io/unschedulable-   # un
 ```
 
 The scheduler then skips it for every new placement, right after `providerSelector`
-([ADR-0124](https://github.com/firestoned/banlieue/blob/main/docs/adr/0124-unschedulable-providers.md)). VMs already on it stay where
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0124-unschedulable-providers.md)). VMs already on it stay where
 they are and the provider keeps looking after them: a VM's own provider stays a candidate for
 it, so the cordon is never drift and never recreates it. Only the value `"true"` cordons. A VM
 that only cordoned providers could take (every candidate cordoned, or one pinned to a cordoned
@@ -133,7 +133,7 @@ host by its `failureDomainSelector`) waits with `Scheduled=False`, reason
 
 > **API only.** The types below are served, but no controller acts on them yet: a
 > `VirtualMachineMove` stays `Pending` (it shows no phase) until Stage 1 of
-> [ADR-0127](https://github.com/firestoned/banlieue/blob/main/docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md)
+> [the move design](https://github.com/firestoned/banlieue/blob/main/docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md)
 > ships.
 
 Two `cloud-hypervisor` providers with the same non-empty `banlieue.io/zone` label are hosts a
@@ -169,15 +169,12 @@ A provider controller is a Kubernetes controller. Its responsibilities:
 1. **Watch its infrastructure CRD** (`VSphereMachine`,
    `VSphereMachineTemplate`, etc.).
 2. **Reconcile to the backend.** Translate the uniform spec into native API
-   calls — the first-party `vim_rs`-based BYOC HTTP client for vSphere
-   ([ADR-0008](https://github.com/firestoned/banlieue/blob/main/docs/adr/0008-byoc-vsphere-http-client.md)),
-   the first-party `banlieue-libvirt` RPC/XDR client for libvirt
-   ([ADR-0011](https://github.com/firestoned/banlieue/blob/main/docs/adr/0011-libvirt-provider-own-client.md)),
-   the first-party `banlieue-proxmox` REST client for Proxmox VE
-   ([ADR-0074](https://github.com/firestoned/banlieue/blob/main/docs/adr/0074-banlieue-proxmox-rest-client.md)),
-   and the first-party `banlieue-azure` Azure Resource Manager client for Azure
-   ([ADR-0164](https://github.com/firestoned/banlieue/blob/main/docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)). No third-party
-   Go/Python client libraries are vendored — everything is native Rust.
+   calls: the first-party `vim_rs`-based BYOC HTTP client for vSphere,
+   the first-party `banlieue-libvirt` RPC/XDR client for libvirt,
+   the first-party `banlieue-proxmox` REST client for Proxmox VE,
+   and the first-party `banlieue-azure` Azure Resource Manager client for Azure.
+   No third-party
+   Go/Python client libraries are vendored: everything is native Rust.
 3. **Report status uniformly.** Patch `.status` on the infra CR with the CAPI
    v1beta2 condition vocabulary, regardless of how the backend natively
    surfaces errors. See [Infrastructure CRDs & CAPI](infra-crds-capi.md).
@@ -197,20 +194,16 @@ A provider controller is a Kubernetes controller. Its responsibilities:
    every 5 seconds. banlieue-operator reads it into
    `status.workload.heartbeat`, and the scheduler places nothing new on a
    provider whose Lease has stopped (`Stale`), because a provider that is
-   down cannot clear its own `Ready=True`
-   ([ADR-0102](https://github.com/firestoned/banlieue/blob/main/docs/adr/0102-provider-liveness-from-its-lease.md)).
+   down cannot clear its own `Ready=True`.
    The operator publishes the name of the ServiceAccount the provider runs as in
    `status.workload.serviceAccountName`, beside `status.workload.namespace`: whoever mints a
-   host-resident provider's first token reads it there rather than deriving it
-   ([ADR-0126](https://github.com/firestoned/banlieue/blob/main/docs/adr/0126-provider-status-publishes-its-serviceaccount.md)).
+   host-resident provider's first token reads it there rather than deriving it.
 8. **Mark what it creates, and touch nothing unmarked.** Each backend object
    carries the machine's UID, written by the call that creates it (the
    Proxmox VM description, the vSphere `extraConfig` key
    `banlieue.machine.uid`). A crash between creating an object and recording
    it in status is then recoverable, and a same-named object somebody else
-   owns is never adopted or destroyed
-   ([ADR-0075](https://github.com/firestoned/banlieue/blob/main/docs/adr/0075-proxmoxmachine-inframachine-contract.md),
-   [ADR-0101](https://github.com/firestoned/banlieue/blob/main/docs/adr/0101-vspheremachine-ownership-marker-and-adoption.md)).
+   owns is never adopted or destroyed.
 9. **Publish capacity, if it can measure it.** Optional, but it is what lets
    the scheduler stop placing VMs on a full failure domain. Fill
    `status.failureDomains[].attributes.capacity` with what guests may use
@@ -222,9 +215,7 @@ A provider controller is a Kubernetes controller. Its responsibilities:
    backs other failure domains of the Provider). Round measured figures down
    to whole GiB with `banlieue_provider_sdk::capacity`: every Provider status
    change requeues every VirtualMachine. Publish only figures you measured;
-   leave out any you cannot, and the scheduler does not check that resource
-   ([ADR-0107](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md),
-   [ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)).
+   leave out any you cannot, and the scheduler does not check that resource.
 
 ## What a provider controller does **not** do
 
@@ -241,8 +232,7 @@ A provider controller is a Kubernetes controller. Its responsibilities:
 
 Each provider is a **library crate** — it has no `main.rs`. The single
 `banlieue` binary owns the one entrypoint and dispatches the
-`banlieue provider <name>` subcommand into the provider's `run()`
-([ADR-0004](https://github.com/firestoned/banlieue/blob/main/docs/adr/0004-single-binary-subcommand-dispatch.md)).
+`banlieue provider <name>` subcommand into the provider's `run()`.
 All providers share `banlieue-provider-sdk`:
 
 ```
@@ -260,8 +250,8 @@ crates/banlieue-provider-vsphere/
     └── reconciler/
         ├── mod.rs
         ├── provider.rs     # Provider inventory walk → failureDomains[]
-        ├── vmimage.rs      # per-zone Kairos template build/import (ADR-0020/0021)
-        └── vspheremachine.rs  # VSphereMachine lifecycle: clone and power-on (ADR-0024), observed power state (ADR-0034), deletion (ADR-0026), ownership marker (ADR-0101)
+        ├── vmimage.rs      # per-zone Kairos template build/import
+        └── vspheremachine.rs  # VSphereMachine lifecycle: clone and power-on, observed power state, deletion, ownership marker
 ```
 
 The crate exports `Cli` (a `clap::Args` payload) and `pub async fn run(cli)`;

@@ -5,14 +5,15 @@ SPDX-License-Identifier: Apache-2.0
 # Cloud Hypervisor host: systemd, polkit and identities
 
 The Cloud Hypervisor provider runs **on the KVM host**, and every guest is a
-systemd unit on that host (ADR-0060, ADR-0063). This page explains every
+systemd unit on that host (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0063-cloud-hypervisor-host-supervision.md)). This page explains every
 piece of host configuration involved: what it is, why it is there, and what
 breaks without it. Nothing on this page is optional; anything that turned out
 not to be needed has been removed (see
 [Deliberately not set](#deliberately-not-set)).
 
 The files live in the repository as templates, compiled into the `banlieue`
-binary and rendered and installed by `banlieue host cloud-hypervisor install` (ADR-0067;
+binary and rendered and installed by `banlieue host cloud-hypervisor install` (see the
 [bootstrap guide](cloud-hypervisor.md)). A placeholder left unfilled
 is an error, never an installed unit:
 
@@ -29,7 +30,7 @@ is an error, never an installed unit:
 
 The last four are **templates, installed root-owned**. The provider only
 starts, stops and resets their instances; what an instance runs, as whom,
-and in which sandbox is in the file (ADR-0063, amended 2026-09-27). Earlier
+and in which sandbox is in the file. Earlier
 versions created *transient* units, which the provider described itself;
 because polkit sees only a unit's name, that let the provider's user start a
 unit as root. `systemd_tests.rs` reads these files and checks their
@@ -56,11 +57,11 @@ as the unprivileged `banlieue` user.
 | `AmbientCapabilities=` / `CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN CAP_FOWNER` | The only three privileges it holds, and each is used: **`CAP_NET_ADMIN`** creates each guest's tap, sets its owner and persistence, adds it to the bridge and brings it up. **`CAP_CHOWN`** hands machine directories, OS disks and seeds to the guest's uid. **`CAP_FOWNER`** re-modes files the guest owns — its directories each pass, and the VMM's API socket, which Cloud Hypervisor always creates `0700` (see [the API socket](#the-vmms-api-socket)). |
 | `NoNewPrivileges=yes` | Nothing it runs can gain privileges. |
 | `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes` | The whole filesystem is read-only to it except `ReadWritePaths` and the kernel's API filesystems (`/dev`, `/proc`, `/sys`), which `strict` leaves alone (see `ReadOnlyPaths=` below); home directories are invisible. |
-| `ReadWritePaths=` run root + each storage class directory + `/var/lib/banlieue/{ek,tpm,units}` + `/etc/banlieue/credentials` | Where it creates and removes per-guest run and machine directories (and, after each import, evicts superseded cache files), each vTPM's state and EK certificate directories, the template units' environment files, and where it **replaces its own token** at half-life (ADR-0060 Decision 5). It reads its config and the firmware; it writes nothing else. |
+| `ReadWritePaths=` run root + each storage class directory + `/var/lib/banlieue/{ek,tpm,units}` + `/etc/banlieue/credentials` | Where it creates and removes per-guest run and machine directories (and, after each import, evicts superseded cache files), each vTPM's state and EK certificate directories, the template units' environment files, and where it **replaces its own token** at half-life. It reads its config and the firmware; it writes nothing else. |
 | `ReadOnlyPaths=/dev /sys /proc` | It writes none of the three: it opens `/dev/net/tun` (a device node still opens read-write on a read-only mount), checks that `/dev/kvm` exists, and reads `/sys/class/net`, `/proc/net/arp`, `/proc/meminfo` and the like. Writable, they are within reach of its own capabilities: `CAP_CHOWN` could re-own a device node, a sysfs attribute (`/sys/power/state`, a PCI device's `remove`) or the root cgroup's `cgroup.procs`, and moving itself there would take it out from under `DevicePolicy=`; `CAP_NET_ADMIN` writes every `/proc/sys/net` sysctl. |
 | *not* `ProtectKernelTunables=`, `ProtectControlGroups=` | Both imply `MountAPIVFS=yes`, and on systemd 257 that mounts `/dev` and `/sys` afresh **over** `ReadOnlyPaths=`, leaving both writable (`/sys` included, despite `ProtectKernelTunables`). Measured; a test keeps them out of the unit. |
 | `DevicePolicy=closed` + `DeviceAllow=/dev/net/tun rw` | Its one device, to create taps. `closed` also always allows `/dev/null`, `zero`, `full`, `random`, `urandom`, `tty`, `ptmx` and `/dev/pts/*`; file permissions still apply to those. The `banlieue` user is **not** in the `kvm` group: checking that `/dev/kvm` exists needs no access. |
-| `KillMode=process` | Stopping, restarting or upgrading the provider must **not** stop guests. They are separate units owned by systemd (ADR-0063 Decision 1); the provider re-adopts them when it comes back. |
+| `KillMode=process` | Stopping, restarting or upgrading the provider must **not** stop guests. They are separate units owned by systemd; the provider re-adopts them when it comes back. |
 | `Restart=on-failure`, `RestartSec=5s` | A crash is retried without a tight loop. |
 
 ## The guest unit
@@ -99,7 +100,7 @@ device silently drops out of the VM and the guest boots with no NIC.
 
 ## The guests slice
 
-`banlieue-guests.slice` (ADR-0105) is the parent cgroup of every
+`banlieue-guests.slice` is the parent cgroup of every
 `banlieue-ch@` and `banlieue-swtpm@` instance (`Slice=` in both templates).
 Per-guest `MemoryMax` bounds one guest; the slice bounds **all of them
 together**, which is what matters on a host that also runs other workloads.
@@ -115,7 +116,7 @@ The limits exist only if you declare them to `install`:
 
 An unset flag emits no line, so that dimension is unbounded, and `install`
 says so. A flag whose setting the host would silently ignore is refused with a
-message instead of written (ADR-0139): `--guest-cpus` on cgroup v1 (a RHEL 8
+message instead of written: `--guest-cpus` on cgroup v1 (a RHEL 8
 host, systemd 239). Use `--guest-cpu-quota` there: it is a **share of time,
 not a set of cores**, so guests are not kept off other workloads' cores and
 share SMT siblings with them; `install` says so when it is used instead of
@@ -129,7 +130,7 @@ systemctl show banlieue-guests.slice -p AllowedCPUs -p CPUWeight -p MemoryMax -p
 systemd-cgls /banlieue-guests.slice     # the running guests and their vTPMs
 ```
 
-`banlieue-guests.slice` is a child of `banlieue.slice` (ADR-0106), which
+`banlieue-guests.slice` is a child of `banlieue.slice`, which
 systemd creates implicitly and which has no unit file. Its other child is
 `banlieue-nodes.slice`, where `scripts/bootstrap-k0s-cluster.sh` puts
 management-cluster nodes on Cloud Hypervisor. `systemd-cgtop banlieue.slice`
@@ -141,7 +142,7 @@ overhead`), are in the
 
 ## The vTPM units
 
-A `tpmEnabled` machine (ADR-0065) gets two more units, instances named by
+A `tpmEnabled` machine gets two more units, instances named by
 the guest's uid:
 
 | Unit | Runs as | Does |
@@ -178,7 +179,7 @@ certificate is published on `Provider.status.ekCaCertificates`.
 
 ## The image import unit
 
-For a `Url` source (ADR-0064) the provider starts
+For a `Url` source the provider starts
 `banlieue-ch-import@<vmimage uid>.service`, which runs this binary's
 `provider cloud-hypervisor import` and exits. The reference and cache file
 name come from `/var/lib/banlieue/units/import-<vmimage uid>.env`. The pull runs in its own unit
@@ -363,7 +364,7 @@ Removed after an audit on 2026-09-26, because nothing uses them:
 | provider `ReadWritePaths=` the kubeconfig | Replaced by the credentials directory once token renewal landed: the kubeconfig names a token *file* beside it and never changes, so the provider writes only the token, atomically, in its own `0700` directory. |
 | guest `UMask=0007` | Cloud Hypervisor overrides the umask to `0077`; the setting had no effect. |
 | polkit verbs `restart`, `kill` | The provider never issues them. |
-| Transient units | Replaced by root-owned templates (ADR-0063, amended 2026-09-27): polkit cannot see what a transient unit runs. |
+| Transient units | Replaced by root-owned templates: polkit cannot see what a transient unit runs. |
 
 Each comes back in the change that needs it.
 
