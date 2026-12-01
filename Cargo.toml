@@ -12,6 +12,7 @@ members = [
     "crates/banlieue-controller",
     "crates/banlieue-diskformat",
     "crates/banlieue-guest-azure",
+    "crates/banlieue-guest-ec2",
     "crates/banlieue-host",
     "crates/banlieue-imagebuilder",
     "crates/banlieue-libvirt",
@@ -175,14 +176,18 @@ banlieue-tls = { path = "crates/banlieue-tls" }
 # Disk container formats banlieue writes itself: the fixed VHD for Azure
 # (ADR-0162 Decision 2) and, later, roadmap 15's VMDK.
 banlieue-diskformat = { path = "crates/banlieue-diskformat" }
+# The EC2 guest helper (ADR-0175): a dev-dependency of banlieue-aws only, whose
+# console matcher is tested against the helper's own ready record.
+banlieue-guest-ec2 = { path = "crates/banlieue-guest-ec2" }
 
 [profile.release]
 lto = "thin"
 codegen-units = 1
 
-# The Azure guest helper (ADR-0171) ships inside every Azure-bound image,
-# so it is built for size: `cargo build -p banlieue-guest-azure --profile
-# guest --target x86_64-unknown-linux-musl`. Only that binary uses it.
+# The cloud guest helpers (ADR-0171, ADR-0175) ship inside every Azure- or
+# EC2-bound image, so they are built for size: `cargo build -p
+# banlieue-guest-azure` (or `-p banlieue-guest-ec2`) `--profile guest
+# --target x86_64-unknown-linux-musl`. Only those binaries use it.
 [profile.guest]
 inherits = "release"
 opt-level = "z"

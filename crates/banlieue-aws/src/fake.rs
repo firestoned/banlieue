@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An in-memory EC2 for unit tests (ADR-0174 Decision 4).
 //!
-//! It refuses what EC2 refused in the roadmap 24 phase 0 spike, and what
+//! It refuses what EC2 refused in the roadmap 24 phase 0 investigation, and what
 //! the IAM policy shipped in `deploy/provider-ec2/` denies
 //! (rules/testing.md, rule 1). Every refusal is the fault EC2 answers, run
 //! through [`classify`], so a reconciler sees exactly the typed [`Error`] a
@@ -11,7 +11,7 @@
 //! - **A reused client token with different parameters**:
 //!   `IdempotentParameterMismatch` (400). The whole parameter set is
 //!   compared, as EC2 does; the same token and parameters return the first
-//!   instance, even once capacity or quota has run out (spike, ADR-0174
+//!   instance, even once capacity or quota has run out (trial, ADR-0174
 //!   finding 1 and Decision 3).
 //! - **A type not offered in the zone**: `Unsupported` (400), from the
 //!   configured offerings ([`FakeEc2::set_offered`]) (ADR-0174 Decision 3,
@@ -22,7 +22,7 @@
 //! - **The vCPU quota**: `VcpuLimitExceeded` (400) when the new instance's
 //!   vCPUs (from the configured type table) plus those of every `pending`,
 //!   `running` and `stopping` instance exceed [`FakeEc2::set_vcpu_quota`];
-//!   a start is counted the same way. The spike's account had the default
+//!   a start is counted the same way. The trial's account had the default
 //!   of 5 and raised it to 16 (ADR-0174 finding 8).
 //! - **The shipped IAM policy's conditions**: `UnauthorizedOperation`
 //!   (403) unless `MetadataOptions.HttpTokens=required`,
@@ -31,17 +31,17 @@
 //!   `NetworkInterface.1.AssociatePublicIpAddress=false` and an `instance`
 //!   tag specification carrying `banlieue-owner-uid`; and for any
 //!   `IamInstanceProfile*` parameter (ADR-0174 finding 5, Decisions 3 and
-//!   6). The spike's live run refused IMDSv1, hop limit 2, an untagged
+//!   6). The trial's live run refused IMDSv1, hop limit 2, an untagged
 //!   launch and a public IP this way. A denial comes before anything else,
 //!   an idempotent retry included, as IAM is evaluated first.
 //! - **User data over 16,384 raw bytes**, or not base64:
 //!   `InvalidParameterValue` (400), measured after decoding, so it holds
-//!   even for parameters that bypass the builder (spike).
+//!   even for parameters that bypass the builder (trial).
 //! - **Eventual consistency**: a fresh instance ID is
 //!   `InvalidInstanceID.NotFound` on its first
 //!   [`DEFAULT_VISIBILITY_DELAY`] describes, by ID or by tag
 //!   ([`FakeEc2::set_visibility_delay`]); [`Ec2Api::describe_instance`]
-//!   reads that as `Ok(None)` (spike, ADR-0174 Decision 2).
+//!   reads that as `Ok(None)` (trial, ADR-0174 Decision 2).
 //! - **Throttling**: `RequestLimitExceeded` (503) for the next calls of any
 //!   method ([`FakeEc2::throttle_next`]).
 //! - **Lifecycle**: `IncorrectInstanceState` (400) for starting an instance
@@ -70,6 +70,31 @@
 //!   that the caller may not see. An ID that is not `ami-<hex>` is refused
 //!   before the call, as [`crate::Ec2Client`] refuses it.
 //!
+//! - **Volumes**: each launch creates the root volume, `in-use`, tagged
+//!   with the request's `volume` tag specification and deleted with the
+//!   instance when `BlockDeviceMapping.1.Ebs.DeleteOnTermination=true`
+//!   (`deleting` on the next `DescribeVolumes` after the instance is
+//!   `terminated` or gone, then vanished); otherwise it turns `available`.
+//!   [`FakeEc2::attach_volume`] and [`FakeEc2::add_volume`] add others.
+//!   `DeleteVolume` answers `VolumeInUse` (400) for an attached volume,
+//!   `IncorrectState` (400) for one already `deleting`,
+//!   `InvalidVolume.NotFound` (400) for one it does not know (which
+//!   [`Ec2Api::delete_volume`] returns as [`Error::NotFound`]), and
+//!   `UnauthorizedOperation` (403) for one without a `banlieue-provider`
+//!   tag, which the shipped policy's `aws:ResourceTag/banlieue-provider`
+//!   condition refuses. An ID that is not `vol-<hex>` is refused before the
+//!   call, as [`crate::Ec2Client`] refuses it.
+//! - **Service Quotas**: `GetServiceQuota` knows the quotas set with
+//!   [`FakeEc2::set_service_quota`] ([`FakeEc2::set_vcpu_quota`] sets
+//!   [`QUOTA_STANDARD`] too); any other well-formed code is
+//!   `NoSuchResourceException` (400), which [`Ec2Api::ec2_service_quota`]
+//!   reads as `Ok(None)`.
+//! - **Sustained throttling**: every `RequestLimitExceeded` the fake answers
+//!   is counted as [`crate::Ec2Client`] counts them, so
+//!   [`Ec2Api::throttling_sustained`] turns true after
+//!   [`crate::retry::SUSTAINED_THROTTLE_COUNT`] of them within the window;
+//!   [`FakeEc2::reset_throttling`] stands for the window passing.
+//!
 //! What EC2 allows, the fake allows: terminating an instance that is
 //! already terminating, terminated or gone (`Ok(None)` once it has
 //! vanished); stopping a `stopping` or `stopped` instance; disabling the
@@ -94,6 +119,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -103,14 +129,17 @@ use crate::console::READY_MARKER;
 use crate::error::{AwsFault, Error, Result, classify};
 use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest};
 use crate::publish::ImageSummary;
-use crate::tags::{TAG_OWNER_UID, TagResourceType};
+use crate::quotas::{EC2_SERVICE_CODE, QUOTA_STANDARD, ServiceQuota, get_service_quota};
+use crate::retry::Throttling;
+use crate::tags::{TAG_OWNER_UID, TAG_PROVIDER, TagResourceType};
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceTypeInfo, InstanceTypeOffering,
     TpmEkPub,
 };
+use crate::volume::{self, Volume, VolumeAttachment, VolumeState};
 
 /// Describes that answer `InvalidInstanceID.NotFound` for a fresh instance
-/// (seen once in the spike).
+/// (seen once in the trial).
 pub const DEFAULT_VISIBILITY_DELAY: u32 = 1;
 /// Describes that still show a `terminated` instance before it vanishes.
 pub const DEFAULT_TERMINATED_DESCRIBES: u32 = 3;
@@ -135,6 +164,10 @@ const CODE_UNSUPPORTED_OPERATION: &str = "UnsupportedOperation";
 const CODE_INVALID_INSTANCE_TYPE: &str = "InvalidInstanceType";
 const CODE_EK_NOT_FOUND: &str = "InstanceTpmEkPub.NotFound";
 const CODE_IMAGE_NOT_FOUND: &str = "InvalidAMIID.NotFound";
+const CODE_VOLUME_NOT_FOUND: &str = "InvalidVolume.NotFound";
+const CODE_VOLUME_IN_USE: &str = "VolumeInUse";
+const CODE_INCORRECT_VOLUME_STATE: &str = "IncorrectState";
+const CODE_NO_SUCH_QUOTA: &str = "NoSuchResourceException";
 
 const P_IMAGE_ID: &str = "ImageId";
 const P_INSTANCE_TYPE: &str = "InstanceType";
@@ -147,6 +180,7 @@ const P_HTTP_TOKENS: &str = "MetadataOptions.HttpTokens";
 const P_HOP_LIMIT: &str = "MetadataOptions.HttpPutResponseHopLimit";
 const P_HTTP_ENDPOINT: &str = "MetadataOptions.HttpEndpoint";
 const P_ROOT_ENCRYPTED: &str = "BlockDeviceMapping.1.Ebs.Encrypted";
+const P_ROOT_DELETE_ON_TERMINATION: &str = "BlockDeviceMapping.1.Ebs.DeleteOnTermination";
 const P_PUBLIC_IP: &str = "NetworkInterface.1.AssociatePublicIpAddress";
 const P_INSTANCE_PROFILE_PREFIX: &str = "IamInstanceProfile";
 const P_TAG_SPECIFICATION_PREFIX: &str = "TagSpecification.";
@@ -169,6 +203,10 @@ const ZONE_AVAILABLE: &str = "available";
 const KEY_FORMAT_DER: &str = "der";
 
 const INSTANCE_ID_PREFIX: &str = "i-";
+const VOLUME_ID_PREFIX: &str = "vol-";
+/// The first fake volume number, read as a volume ID rather than zeroes.
+const FIRST_VOLUME_NUMBER: u64 = 0x0fa_4e00_0000_0001;
+const ATTACHMENT_ATTACHED: &str = "attached";
 /// EC2's current instance IDs: `i-` and 17 lowercase hex digits.
 const INSTANCE_ID_HEX_DIGITS: usize = 17;
 /// The first fake instance number; any value is fine, this one reads as an
@@ -194,7 +232,7 @@ const CONSOLE_BOOT_LINE: &str = "[    0.000000] Linux version 6.12.0 (fake)\r\n"
 const CONSOLE_READY_TIMESTAMP: &str = "[   12.345678] ";
 const CONSOLE_LINE_END: &str = "\r\n";
 
-/// The `ca-central-1` preset's zones: name and ID, as in the spike account.
+/// The `ca-central-1` preset's zones: name and ID, as in the trial account.
 const CA_CENTRAL_1_ZONES: [(&str, &str); 3] = [
     ("ca-central-1a", "cac1-az1"),
     ("ca-central-1b", "cac1-az2"),
@@ -203,12 +241,43 @@ const CA_CENTRAL_1_ZONES: [(&str, &str); 3] = [
 const CA_CENTRAL_1_TYPES: [&str; 2] = ["t3.small", "m7i.large"];
 /// Both preset types have 2 default vCPUs.
 const PRESET_VCPUS: u32 = 2;
-/// The spike's raised vCPU quota (`L-1216C47A`, default 5).
+/// The trial's raised vCPU quota (`L-1216C47A`, default 5).
 const PRESET_VCPU_QUOTA: u32 = 16;
 const ARCH_X86_64: &str = "x86_64";
 const NITRO_TPM_2_0: &str = "2.0";
 const BOOT_MODE_LEGACY_BIOS: &str = "legacy-bios";
 const BOOT_MODE_UEFI: &str = "uefi";
+
+struct FakeVolume {
+    zone_name: String,
+    state: VolumeState,
+    /// The instance it is attached to, if any.
+    attached_to: Option<String>,
+    delete_on_termination: bool,
+    tags: BTreeMap<String, String>,
+    /// A `deleting` volume is shown once, then vanishes.
+    deleting_shown: bool,
+}
+
+impl FakeVolume {
+    fn snapshot(&self, volume_id: &str) -> Volume {
+        Volume {
+            volume_id: volume_id.to_string(),
+            state: self.state.clone(),
+            zone_name: self.zone_name.clone(),
+            attachments: self
+                .attached_to
+                .iter()
+                .map(|instance_id| VolumeAttachment {
+                    instance_id: instance_id.clone(),
+                    state: ATTACHMENT_ATTACHED.to_string(),
+                    delete_on_termination: self.delete_on_termination,
+                })
+                .collect(),
+            tags: self.tags.clone(),
+        }
+    }
+}
 
 struct FakeInstance {
     instance_type: String,
@@ -243,6 +312,8 @@ impl FakeInstance {
             zone_name: self.zone_name.clone(),
             launch_time: Some(self.launch_time),
             tags: self.tags.clone(),
+            instance_type: self.instance_type.clone(),
+            lifecycle: None,
         }
     }
 
@@ -286,6 +357,12 @@ struct State {
     /// AMI name -> (AMI ID, tags), for [`Ec2Api::find_image_by_name`].
     image_names: BTreeMap<String, (String, BTreeMap<String, String>)>,
     tokens: BTreeMap<String, TokenUse>,
+    volumes: BTreeMap<String, FakeVolume>,
+    /// Service Quotas: quota code to its value.
+    quotas: BTreeMap<String, f64>,
+    /// Every throttled answer, as the real client counts them.
+    throttling: Throttling,
+    next_volume: u64,
     next_instance: u64,
     next_host: u32,
     next_request: u64,
@@ -312,6 +389,7 @@ impl State {
             return Ok(());
         }
         self.throttle_remaining -= 1;
+        self.throttling.record_throttled(Instant::now());
         Err(self.fault(
             HTTP_SERVICE_UNAVAILABLE,
             CODE_THROTTLED,
@@ -439,7 +517,67 @@ impl State {
                 ek_not_found_left: self.ek_not_found_reads,
             },
         );
+        let root = FakeVolume {
+            zone_name: param(params, P_ZONE).to_string(),
+            state: VolumeState::InUse,
+            attached_to: Some(id.clone()),
+            delete_on_termination: param(params, P_ROOT_DELETE_ON_TERMINATION) == TRUE,
+            tags: spec_tags(params, TagResourceType::Volume),
+            deleting_shown: false,
+        };
+        self.insert_volume(root);
         id
+    }
+
+    fn insert_volume(&mut self, volume: FakeVolume) -> String {
+        let id = format!(
+            "{VOLUME_ID_PREFIX}{:0width$x}",
+            FIRST_VOLUME_NUMBER + self.next_volume,
+            width = INSTANCE_ID_HEX_DIGITS
+        );
+        self.next_volume += 1;
+        self.volumes.insert(id.clone(), volume);
+        id
+    }
+
+    /// Moves volumes on from their instances: one attached to an instance
+    /// that is `terminated` or gone is `deleting` when it goes with it, and
+    /// `available` (detached) otherwise.
+    fn refresh_volumes(&mut self) {
+        let Self {
+            volumes, instances, ..
+        } = self;
+        for volume in volumes.values_mut() {
+            let Some(instance_id) = volume.attached_to.clone() else {
+                continue;
+            };
+            let ended = instances
+                .get(&instance_id)
+                .is_none_or(|i| i.state == InstanceState::Terminated);
+            if !ended {
+                continue;
+            }
+            volume.attached_to = None;
+            volume.state = if volume.delete_on_termination {
+                VolumeState::Deleting
+            } else {
+                VolumeState::Available
+            };
+        }
+    }
+
+    /// One describe of `volume_id`: a `deleting` volume shows once, then
+    /// vanishes.
+    fn observe_volume(&mut self, volume_id: &str) -> Option<Volume> {
+        let volume = self.volumes.get_mut(volume_id)?;
+        if volume.state == VolumeState::Deleting {
+            if volume.deleting_shown {
+                self.volumes.remove(volume_id);
+                return None;
+            }
+            volume.deleting_shown = true;
+        }
+        Some(volume.snapshot(volume_id))
     }
 }
 
@@ -464,8 +602,16 @@ fn param<'a>(params: &'a BTreeMap<String, String>, key: &str) -> &'a str {
 
 /// The tags of the request's `instance` tag specification.
 fn instance_tags(params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    spec_tags(params, TagResourceType::Instance)
+}
+
+/// The tags of the request's tag specification for `resource`.
+fn spec_tags(
+    params: &BTreeMap<String, String>,
+    resource: TagResourceType,
+) -> BTreeMap<String, String> {
     let Some(prefix) = params.iter().find_map(|(k, v)| {
-        if v != TagResourceType::Instance.as_str() || !k.starts_with(P_TAG_SPECIFICATION_PREFIX) {
+        if v != resource.as_str() || !k.starts_with(P_TAG_SPECIFICATION_PREFIX) {
             return None;
         }
         k.strip_suffix(P_RESOURCE_TYPE_SUFFIX)
@@ -646,15 +792,16 @@ impl FakeEc2 {
             state: Mutex::new(State {
                 visibility_delay: DEFAULT_VISIBILITY_DELAY,
                 terminated_describes: DEFAULT_TERMINATED_DESCRIBES,
+                throttling: Throttling::default(),
                 ..State::default()
             }),
         }
     }
 
-    /// The spike's region: zones `ca-central-1a`, `-1b` and `-1d` (IDs
+    /// The trial's region: zones `ca-central-1a`, `-1b` and `-1d` (IDs
     /// `cac1-az1`, `-az2` and `-az4`); `t3.small` and `m7i.large` (2 vCPUs,
     /// `x86_64`, NitroTPM 2.0, legacy BIOS and UEFI) offered in all three;
-    /// a vCPU quota of 16, as raised in the spike.
+    /// a vCPU quota of 16, as raised in the trial.
     #[must_use]
     pub fn ca_central_1() -> Self {
         let fake = Self::new();
@@ -747,9 +894,61 @@ impl FakeEc2 {
         s.no_capacity.remove(&key);
     }
 
-    /// The account's vCPU quota for On-Demand instances.
+    /// The account's vCPU quota for On-Demand instances, which launches and
+    /// starts are checked against; also the [`QUOTA_STANDARD`] quota
+    /// `GetServiceQuota` answers.
     pub fn set_vcpu_quota(&self, vcpus: u32) {
-        self.lock().vcpu_quota = vcpus;
+        let mut s = self.lock();
+        s.vcpu_quota = vcpus;
+        s.quotas
+            .insert(QUOTA_STANDARD.to_string(), f64::from(vcpus));
+    }
+
+    /// The value `GetServiceQuota` answers for EC2's `quota_code` (launches
+    /// are still checked against [`Self::set_vcpu_quota`] alone).
+    pub fn set_service_quota(&self, quota_code: &str, value: f64) {
+        self.lock().quotas.insert(quota_code.to_string(), value);
+    }
+
+    /// Forgets every throttled answer counted so far, as the sustained
+    /// throttling window passing does.
+    pub fn reset_throttling(&self) {
+        self.lock().throttling.clear();
+    }
+
+    /// Attaches a new volume to `instance_id` (a data volume, say) with
+    /// `tags`; it goes with the instance when `delete_on_termination`, and
+    /// turns `available` otherwise. Returns its ID, or `None` for an
+    /// instance the fake does not hold.
+    pub fn attach_volume(
+        &self,
+        instance_id: &str,
+        tags: BTreeMap<String, String>,
+        delete_on_termination: bool,
+    ) -> Option<String> {
+        let mut s = self.lock();
+        let zone_name = s.instances.get(instance_id)?.zone_name.clone();
+        Some(s.insert_volume(FakeVolume {
+            zone_name,
+            state: VolumeState::InUse,
+            attached_to: Some(instance_id.to_string()),
+            delete_on_termination,
+            tags,
+            deleting_shown: false,
+        }))
+    }
+
+    /// Adds an `available` volume in `zone_name` with `tags`, attached to
+    /// nothing; returns its ID.
+    pub fn add_volume(&self, zone_name: &str, tags: BTreeMap<String, String>) -> String {
+        self.lock().insert_volume(FakeVolume {
+            zone_name: zone_name.to_string(),
+            state: VolumeState::Available,
+            attached_to: None,
+            delete_on_termination: false,
+            tags,
+            deleting_shown: false,
+        })
     }
 
     /// The next `calls` calls, of any method, answer `RequestLimitExceeded`.
@@ -816,6 +1015,21 @@ impl FakeEc2 {
             .instances
             .get(instance_id)
             .map(|i| i.state.clone())
+    }
+
+    /// The volume's state without a describe; `None` when unknown or
+    /// vanished.
+    #[must_use]
+    pub fn peek_volume_state(&self, volume_id: &str) -> Option<VolumeState> {
+        let mut s = self.lock();
+        s.refresh_volumes();
+        s.volumes.get(volume_id).map(|v| v.state.clone())
+    }
+
+    /// The IDs of the volumes the fake holds, vanished ones excepted.
+    #[must_use]
+    pub fn volume_ids(&self) -> Vec<String> {
+        self.lock().volumes.keys().cloned().collect()
     }
 
     /// Whether the instance's metadata endpoint is on; `None` when unknown
@@ -1102,6 +1316,97 @@ impl Ec2Api for FakeEc2 {
             return Ok(None);
         }
         Err(err)
+    }
+
+    async fn find_volumes_by_tag(&self, key: &str, value: &str) -> Result<Vec<Volume>> {
+        volume::describe_volumes_by_tag(key, value)?;
+        let mut s = self.call()?;
+        s.refresh_volumes();
+        let ids: Vec<String> = s
+            .volumes
+            .iter()
+            .filter(|(_, v)| v.tags.get(key).is_some_and(|t| t == value))
+            .map(|(id, _)| id.clone())
+            .collect();
+        Ok(ids.iter().filter_map(|id| s.observe_volume(id)).collect())
+    }
+
+    async fn delete_volume(&self, volume_id: &str) -> Result<()> {
+        volume::delete_volume(volume_id)?;
+        let mut s = self.call()?;
+        s.refresh_volumes();
+        let Some(volume) = s.volumes.get(volume_id) else {
+            return Err(s.bad_request(
+                CODE_VOLUME_NOT_FOUND,
+                &format!("The volume '{volume_id}' does not exist."),
+            ));
+        };
+        let tagged_for_a_provider = volume.tags.contains_key(TAG_PROVIDER);
+        let attached = volume.attached_to.clone();
+        let state = volume.state.clone();
+        if !tagged_for_a_provider {
+            return Err(s.fault(
+                HTTP_FORBIDDEN,
+                CODE_UNAUTHORIZED,
+                "You are not authorized to perform this operation. Encoded authorization failure message: (fake) aws:ResourceTag/banlieue-provider must match",
+            ));
+        }
+        if let Some(instance_id) = attached {
+            return Err(s.bad_request(
+                CODE_VOLUME_IN_USE,
+                &format!("Volume {volume_id} is currently attached to {instance_id}"),
+            ));
+        }
+        if !state.is_deletable() {
+            return Err(s.bad_request(
+                CODE_INCORRECT_VOLUME_STATE,
+                &format!("The volume '{volume_id}' is '{}'", state.as_str()),
+            ));
+        }
+        if let Some(volume) = s.volumes.get_mut(volume_id) {
+            volume.state = VolumeState::Deleting;
+        }
+        Ok(())
+    }
+
+    async fn find_active_instances(&self) -> Result<Vec<Instance>> {
+        let mut s = self.call()?;
+        let ids: Vec<String> = s.instances.keys().cloned().collect();
+        Ok(ids
+            .iter()
+            .filter_map(|id| s.observe(id))
+            .filter(|i| {
+                matches!(
+                    i.state,
+                    InstanceState::Pending | InstanceState::Running | InstanceState::Stopping
+                )
+            })
+            .collect())
+    }
+
+    async fn ec2_service_quota(&self, quota_code: &str) -> Result<Option<ServiceQuota>> {
+        get_service_quota(EC2_SERVICE_CODE, quota_code)?;
+        let mut s = self.call()?;
+        if let Some(value) = s.quotas.get(quota_code) {
+            return Ok(Some(ServiceQuota {
+                service_code: EC2_SERVICE_CODE.to_string(),
+                quota_code: quota_code.to_string(),
+                quota_name: format!("fake quota {quota_code}"),
+                value: *value,
+            }));
+        }
+        let err = s.bad_request(
+            CODE_NO_SUCH_QUOTA,
+            &format!("The request failed because the specified quota {quota_code} does not exist."),
+        );
+        if err.is_not_found() {
+            return Ok(None);
+        }
+        Err(err)
+    }
+
+    fn throttling_sustained(&self) -> bool {
+        self.lock().throttling.is_sustained(Instant::now())
     }
 }
 

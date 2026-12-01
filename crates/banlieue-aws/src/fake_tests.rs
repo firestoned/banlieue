@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for `fake.rs`: the fake refuses what EC2 refused in the
-//! roadmap 24 spike and what the shipped IAM policy denies, and allows what
+//! roadmap 24 investigation and what the shipped IAM policy denies, and allows what
 //! EC2 allows (rules/testing.md, rule 1).
 
 #[cfg(test)]
@@ -18,6 +18,7 @@ mod tests {
     };
     use crate::tags::{OwnershipTags, TAG_OWNER_UID};
     use crate::types::{InstanceState, InstanceTypeInfo};
+    use crate::volume::VolumeState;
 
     const UID: &str = "0b9c5f0e-7a40-4d27-9e2c-1c3a8f5d2b11";
     const ZONE_A: &str = "ca-central-1a";
@@ -906,7 +907,7 @@ mod tests {
     // ----- 14. the ca-central-1 preset -----------------------------------
 
     #[tokio::test]
-    async fn the_preset_has_the_spike_s_zones() {
+    async fn the_preset_has_the_trial_zones() {
         let zones = fake().availability_zones().await.expect("zones");
         let pairs: Vec<(&str, &str)> = zones
             .iter()
@@ -943,7 +944,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_preset_has_the_spike_s_instance_types() {
+    async fn the_preset_has_the_trial_instance_types() {
         let types = fake()
             .instance_types(&[T3.to_string(), M7I.to_string()])
             .await
@@ -1072,5 +1073,194 @@ mod tests {
             "also described by ID"
         );
         assert!(fake.find_image_by_name("has*wildcard").await.is_err());
+    }
+
+    // ----- volumes (the leftover check after a terminate) ----------------
+
+    fn owner_tags(uid: &str) -> BTreeMap<String, String> {
+        OwnershipTags::new(uid, "EC2Machine", "ns", "p").to_map()
+    }
+
+    async fn volumes_of(fake: &FakeEc2, uid: &str) -> Vec<crate::volume::Volume> {
+        fake.find_volumes_by_tag(TAG_OWNER_UID, uid)
+            .await
+            .expect("describes volumes")
+    }
+
+    /// Terminates `id` and describes it until it is `terminated`.
+    async fn terminate_and_settle(fake: &FakeEc2, id: &str) {
+        fake.terminate_instance(id).await.expect("terminates");
+        assert_eq!(state(fake, id).await, InstanceState::Terminated);
+    }
+
+    #[tokio::test]
+    async fn a_launch_creates_its_tagged_root_volume_in_use() {
+        let fake = fake();
+        let id = launch(&fake, &request()).await;
+        let volumes = volumes_of(&fake, UID).await;
+        assert_eq!(volumes.len(), 1);
+        let root = &volumes[0];
+        assert_eq!(root.state, VolumeState::InUse);
+        assert_eq!(root.zone_name, ZONE_A);
+        assert_eq!(root.attachments.len(), 1);
+        assert_eq!(root.attachments[0].instance_id, id);
+        assert!(root.attachments[0].delete_on_termination);
+        assert_eq!(root.tags[TAG_OWNER_UID], UID);
+        assert!(volumes_of(&fake, &uid(9)).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_root_volume_goes_with_its_instance() {
+        let fake = fake();
+        let id = launch(&fake, &request()).await;
+        terminate_and_settle(&fake, &id).await;
+        let volumes = volumes_of(&fake, UID).await;
+        assert_eq!(volumes.len(), 1);
+        assert_eq!(volumes[0].state, VolumeState::Deleting);
+        assert!(volumes_of(&fake, UID).await.is_empty(), "then vanishes");
+        assert!(fake.volume_ids().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_volume_kept_after_terminate_turns_available_and_deletes() {
+        let fake = fake();
+        let id = launch(&fake, &request()).await;
+        let data = fake
+            .attach_volume(&id, owner_tags(UID), false)
+            .expect("attached");
+        terminate_and_settle(&fake, &id).await;
+        assert_eq!(fake.peek_volume_state(&data), Some(VolumeState::Available));
+        fake.delete_volume(&data).await.expect("deletes");
+        assert_eq!(fake.peek_volume_state(&data), Some(VolumeState::Deleting));
+        let err = fake.delete_volume(&data).await.unwrap_err();
+        assert_eq!(code(&err), (400, "IncorrectState"));
+    }
+
+    #[tokio::test]
+    async fn an_attached_volume_is_refused_as_in_use() {
+        let fake = fake();
+        let id = launch(&fake, &request()).await;
+        let data = fake
+            .attach_volume(&id, owner_tags(UID), false)
+            .expect("attached");
+        let err = fake.delete_volume(&data).await.unwrap_err();
+        assert_eq!(code(&err), (400, "VolumeInUse"));
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+        assert_eq!(fake.peek_volume_state(&data), Some(VolumeState::InUse));
+    }
+
+    #[tokio::test]
+    async fn a_missing_volume_is_not_found() {
+        let err = fake()
+            .delete_volume("vol-0123456789abcdef0")
+            .await
+            .unwrap_err();
+        assert_eq!(code(&err), (400, "InvalidVolume.NotFound"));
+        assert!(err.is_not_found());
+    }
+
+    /// The shipped policy deletes only volumes tagged for the provider.
+    #[tokio::test]
+    async fn a_volume_without_the_provider_tag_is_refused_by_policy() {
+        let fake = fake();
+        let tags = BTreeMap::from([(TAG_OWNER_UID.to_string(), UID.to_string())]);
+        let volume = fake.add_volume(ZONE_A, tags);
+        let err = fake.delete_volume(&volume).await.unwrap_err();
+        assert_eq!(code(&err), (403, "UnauthorizedOperation"));
+        assert_eq!(
+            fake.peek_volume_state(&volume),
+            Some(VolumeState::Available)
+        );
+    }
+
+    #[tokio::test]
+    async fn volume_calls_refuse_bad_input_before_sending() {
+        let fake = fake();
+        fake.throttle_next(1);
+        assert!(matches!(
+            fake.delete_volume("i-0123456789abcdef0").await,
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            fake.find_volumes_by_tag(TAG_OWNER_UID, "").await,
+            Err(Error::Invalid(_))
+        ));
+        // The throttled answer was not spent on a refused request.
+        assert!(
+            fake.find_volumes_by_tag(TAG_OWNER_UID, UID)
+                .await
+                .unwrap_err()
+                .is_throttled()
+        );
+    }
+
+    // ----- Service Quotas and usage ---------------------------------------
+
+    #[tokio::test]
+    async fn the_standard_quota_is_the_vcpu_quota() {
+        let fake = fake();
+        let quota = fake
+            .ec2_service_quota(crate::quotas::QUOTA_STANDARD)
+            .await
+            .unwrap()
+            .expect("known");
+        assert_eq!(quota.whole_units(), PRESET_VCPU_QUOTA);
+        assert_eq!(quota.service_code, "ec2");
+    }
+
+    #[tokio::test]
+    async fn an_unknown_quota_is_none_and_a_bad_code_is_refused() {
+        let fake = fake();
+        assert!(
+            fake.ec2_service_quota(crate::quotas::QUOTA_P)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        fake.set_service_quota(crate::quotas::QUOTA_P, 192.0);
+        assert_eq!(
+            fake.ec2_service_quota(crate::quotas::QUOTA_P)
+                .await
+                .unwrap()
+                .map(|q| q.whole_units()),
+            Some(192)
+        );
+        assert!(matches!(
+            fake.ec2_service_quota("l-1216c47a").await,
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn active_instances_are_those_holding_vcpus() {
+        let fake = fake();
+        let running = launch(&fake, &request_for(&uid(1), ZONE_A, T3)).await;
+        let stopped = launch(&fake, &request_for(&uid(2), ZONE_B, M7I)).await;
+        let gone = launch(&fake, &request_for(&uid(3), ZONE_D, T3)).await;
+        fake.stop_instance(&stopped).await.expect("stops");
+        assert_eq!(state(&fake, &stopped).await, InstanceState::Stopped);
+        terminate_and_settle(&fake, &gone).await;
+        let active = fake.find_active_instances().await.expect("lists");
+        let ids: Vec<&str> = active.iter().map(|i| i.instance_id.as_str()).collect();
+        assert_eq!(ids, vec![running.as_str()]);
+        assert_eq!(active[0].instance_type, T3);
+        assert!(active[0].is_on_demand());
+    }
+
+    // ----- sustained throttling -------------------------------------------
+
+    #[tokio::test]
+    async fn throttling_turns_sustained_and_the_window_clears_it() {
+        let fake = fake();
+        let count = u32::try_from(crate::retry::SUSTAINED_THROTTLE_COUNT).unwrap();
+        fake.throttle_next(count);
+        for _ in 1..count {
+            assert!(fake.availability_zones().await.unwrap_err().is_throttled());
+        }
+        assert!(!fake.throttling_sustained(), "one short of the threshold");
+        assert!(fake.availability_zones().await.unwrap_err().is_throttled());
+        assert!(fake.throttling_sustained());
+        fake.reset_throttling();
+        assert!(!fake.throttling_sustained());
     }
 }

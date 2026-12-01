@@ -6,7 +6,7 @@
 //! an `Azure-AsyncOperation` URL (preferred) or a `Location` URL. The caller
 //! stores the [`OperationHandle`] on its object's status, returns, and polls
 //! it on a later reconcile: no worker ever blocks on one. A gallery image
-//! version took 7 to 22 minutes in the spike; nothing here assumes a duration.
+//! version took 7 to 22 minutes in the trial; nothing here assumes a duration.
 //!
 //! The handle is followed with the ARM bearer token, so a URL that is not on
 //! the configured Resource Manager endpoint is refused.

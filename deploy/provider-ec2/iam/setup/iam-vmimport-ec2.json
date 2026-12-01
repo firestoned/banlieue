@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CopyTheImportedSnapshotInRegion",
+      "Effect": "Allow",
+      "Action": "ec2:CopySnapshot",
+      "Resource": "arn:aws:ec2:REGION::snapshot/*"
+    },
+    {
+      "Sid": "FindTheImportedSnapshot",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeSnapshots",
+      "Resource": "*"
+    }
+  ]
+}

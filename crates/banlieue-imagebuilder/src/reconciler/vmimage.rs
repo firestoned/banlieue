@@ -47,6 +47,7 @@ use tracing::{info, warn};
 
 use crate::azure_guest::{azure_guest_layer, has_azure_source};
 use crate::cloud_config_merge::merge_cloud_configs;
+use crate::ec2_guest::{ec2_guest_layer, has_ec2_source};
 
 use crate::context::Context;
 use crate::error::{Error, Result};
@@ -903,44 +904,104 @@ pub fn merge_with_sealing(
 /// imagebuilder has no `--azure-guest-image` to put in it (ADR-0171).
 pub const REASON_AZURE_GUEST_IMAGE_UNSET: &str = "AzureGuestImageUnset";
 
+/// `buildArtifact.reason` when a `VMImage` has an `ec2` source but the
+/// imagebuilder has no `--ec2-guest-image` to put in it (ADR-0175).
+pub const REASON_EC2_GUEST_IMAGE_UNSET: &str = "Ec2GuestImageUnset";
+
+/// Which cloud guest layers a build carries: Azure's for an image with an
+/// `azure` source (ADR-0171), EC2's for one with an `ec2` source
+/// (ADR-0175), both for one with both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CloudGuests {
+    /// The Azure guest layer and helper.
+    pub azure: bool,
+    /// The EC2 guest layer and helper.
+    pub ec2: bool,
+}
+
+impl CloudGuests {
+    /// Neither: the build is byte for byte what it was before either ADR.
+    pub const NONE: Self = Self {
+        azure: false,
+        ec2: false,
+    };
+    /// Azure's only.
+    pub const AZURE: Self = Self {
+        azure: true,
+        ec2: false,
+    };
+    /// EC2's only.
+    pub const EC2: Self = Self {
+        azure: false,
+        ec2: true,
+    };
+
+    /// The layers `sources` call for.
+    #[must_use]
+    pub fn of(sources: &[ImageSource]) -> Self {
+        Self {
+            azure: has_azure_source(sources),
+            ec2: has_ec2_source(sources),
+        }
+    }
+
+    /// Any layer at all.
+    #[must_use]
+    pub fn any(self) -> bool {
+        self.azure || self.ec2
+    }
+}
+
 /// Merge the operator layers and the first-boot sealing layer
-/// ([`merge_with_sealing`]), then, for an image with an `azure` source,
-/// banlieue's Azure guest layer **last** (ADR-0171 Decision 3). With
-/// `azure_guest == false` the result is exactly [`merge_with_sealing`]'s, so
-/// an image without an `azure` source builds byte for byte as before.
+/// ([`merge_with_sealing`]), then banlieue's cloud guest layers **last**:
+/// Azure's for an image with an `azure` source (ADR-0171 Decision 3), then
+/// EC2's for one with an `ec2` source (ADR-0175 Decision 1). With
+/// [`CloudGuests::NONE`] the result is exactly [`merge_with_sealing`]'s, so
+/// an image without a cloud source builds byte for byte as before.
 ///
 /// # Errors
 /// [`Error::CloudConfigMerge`] when the layers do not merge.
 pub fn merge_build_layers(
     operator_docs: &[&str],
     sealing: Option<SealingRequest<'_>>,
-    azure_guest: bool,
+    guests: CloudGuests,
 ) -> Result<MergedCloudConfig> {
     let merged = merge_with_sealing(operator_docs, sealing)?;
-    if !azure_guest {
+    if !guests.any() {
         return Ok(merged);
     }
     match merged {
         MergedCloudConfig::Ready {
             yaml,
             sealing_layer,
-        } => Ok(MergedCloudConfig::Ready {
-            yaml: merge_cloud_configs(&[&yaml, &azure_guest_layer()])?,
-            sealing_layer,
-        }),
+        } => {
+            let azure = guests.azure.then(azure_guest_layer);
+            let ec2 = guests.ec2.then(ec2_guest_layer);
+            let mut layers: Vec<&str> = vec![&yaml];
+            layers.extend(azure.as_deref());
+            layers.extend(ec2.as_deref());
+            Ok(MergedCloudConfig::Ready {
+                yaml: merge_cloud_configs(&layers)?,
+                sealing_layer,
+            })
+        }
         refused @ MergedCloudConfig::SealingRefused(_) => Ok(refused),
     }
 }
 
 /// The `spec.artifacts.bundles` a build carries: the Azure guest helper
-/// image for an image with an `azure` source (ADR-0171 Decision 2), nothing
-/// otherwise.
+/// image for an image with an `azure` source (ADR-0171 Decision 2), the EC2
+/// one for an image with an `ec2` source (ADR-0175 Decision 3), in that
+/// order; nothing otherwise.
 #[must_use]
-pub fn build_bundles(azure_guest: bool, helper_image: Option<&str>) -> Vec<String> {
-    match (azure_guest, helper_image) {
-        (true, Some(image)) => vec![image.to_string()],
-        _ => Vec::new(),
-    }
+pub fn build_bundles(
+    guests: CloudGuests,
+    azure_image: Option<&str>,
+    ec2_image: Option<&str>,
+) -> Vec<String> {
+    let azure = azure_image.filter(|_| guests.azure);
+    let ec2 = ec2_image.filter(|_| guests.ec2);
+    azure.into_iter().chain(ec2).map(str::to_string).collect()
 }
 
 /// Add `bundles` to a desired `OSArtifact` as `spec.artifacts.bundles`.
@@ -972,6 +1033,30 @@ pub fn bundles_match(data: &Value, bundles: &[String]) -> bool {
     live.len() == bundles.len() && live.iter().zip(bundles).all(|(l, b)| *l == b)
 }
 
+/// A build refused before any `OSArtifact` exists, for want of a guest
+/// helper image.
+fn guest_refused_status(
+    os_artifact_name: &str,
+    kind: BuildArtifactKind,
+    reason: &str,
+    message: &str,
+) -> BuildArtifactStatus {
+    BuildArtifactStatus {
+        kind,
+        reason: Some(reason.to_string()),
+        phase: BuildArtifactPhase::Failed,
+        os_artifact_ref: os_artifact_name.to_string(),
+        os_artifact_uid: None,
+        pvc_ref: None,
+        file: None,
+        message: Some(message.to_string()),
+        checksum: None,
+        oci_artifact: None,
+        first_boot_sealing_layer: false,
+        prelaid_disk_size_gi_b: None,
+    }
+}
+
 /// `status.buildArtifact` for a build refused before any `OSArtifact`
 /// exists because the image has an `azure` source and no helper image is
 /// configured (ADR-0171).
@@ -980,25 +1065,32 @@ pub fn azure_guest_refused_status(
     os_artifact_name: &str,
     kind: BuildArtifactKind,
 ) -> BuildArtifactStatus {
-    BuildArtifactStatus {
+    guest_refused_status(
+        os_artifact_name,
         kind,
-        reason: Some(REASON_AZURE_GUEST_IMAGE_UNSET.to_string()),
-        phase: BuildArtifactPhase::Failed,
-        os_artifact_ref: os_artifact_name.to_string(),
-        os_artifact_uid: None,
-        pvc_ref: None,
-        file: None,
-        message: Some(
-            "this VMImage has an azure source, and an image for Azure must carry the \
-             banlieue-azure-guest helper, but the imagebuilder has no --azure-guest-image \
-             (BANLIEUE_AZURE_GUEST_IMAGE) set (ADR-0171)"
-                .to_string(),
-        ),
-        checksum: None,
-        oci_artifact: None,
-        first_boot_sealing_layer: false,
-        prelaid_disk_size_gi_b: None,
-    }
+        REASON_AZURE_GUEST_IMAGE_UNSET,
+        "this VMImage has an azure source, and an image for Azure must carry the \
+         banlieue-azure-guest helper, but the imagebuilder has no --azure-guest-image \
+         (BANLIEUE_AZURE_GUEST_IMAGE) set (ADR-0171)",
+    )
+}
+
+/// `status.buildArtifact` for a build refused before any `OSArtifact`
+/// exists because the image has an `ec2` source and no helper image is
+/// configured (ADR-0175 Decision 3).
+#[must_use]
+pub fn ec2_guest_refused_status(
+    os_artifact_name: &str,
+    kind: BuildArtifactKind,
+) -> BuildArtifactStatus {
+    guest_refused_status(
+        os_artifact_name,
+        kind,
+        REASON_EC2_GUEST_IMAGE_UNSET,
+        "this VMImage has an ec2 source, and an image for EC2 must carry the \
+         banlieue-ec2-guest helper, but the imagebuilder has no --ec2-guest-image \
+         (BANLIEUE_EC2_GUEST_IMAGE) set (ADR-0175)",
+    )
 }
 
 /// `status.buildArtifact` for a build refused before any `OSArtifact`
@@ -1043,7 +1135,7 @@ async fn merge_and_apply_cloud_configs(
     vmimage_uid: &str,
     cloud_configs: &[CloudConfigSource],
     sealing: Option<SealingRequest<'_>>,
-    azure_guest: bool,
+    guests: CloudGuests,
 ) -> Result<CloudConfigOutcome> {
     let secrets_api: Api<Secret> = Api::namespaced(ctx.client.clone(), &ctx.build_namespace);
 
@@ -1071,9 +1163,9 @@ async fn merge_and_apply_cloud_configs(
     }
 
     // 2. Merge, with banlieue's first-boot sealing layer (ADR-0088) and then
-    //    its Azure guest layer (ADR-0171) last.
+    //    its cloud guest layers (ADR-0171, ADR-0175) last.
     let doc_refs: Vec<&str> = yaml_docs.iter().map(String::as_str).collect();
-    let (merged_yaml, sealing_layer) = match merge_build_layers(&doc_refs, sealing, azure_guest)? {
+    let (merged_yaml, sealing_layer) = match merge_build_layers(&doc_refs, sealing, guests)? {
         MergedCloudConfig::Ready {
             yaml,
             sealing_layer,
@@ -1112,7 +1204,8 @@ async fn merge_and_apply_cloud_configs(
         secret = %merged_name,
         sources = cloud_configs.len(),
         sealing_layer,
-        azure_guest,
+        azure_guest = guests.azure,
+        ec2_guest = guests.ec2,
         "SSA-applied merged cloud-config Secret"
     );
 
@@ -1225,15 +1318,27 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     // and layer. Without a helper image to put in it the build is refused
     // before any OSArtifact exists: an image that cannot report ready would
     // fail every Azure VM after 20 minutes.
-    let azure_guest = has_azure_source(&image.spec.sources);
-    if azure_guest && ctx.azure_guest_image.is_none() {
+    let guests = CloudGuests::of(&image.spec.sources);
+    if guests.azure && ctx.azure_guest_image.is_none() {
         warn!("VMImage has an azure source but --azure-guest-image is unset; refusing the build");
         let build_status = azure_guest_refused_status(&os_name, kind.clone());
         patch_vmimage_status(&ctx, &name, build_status).await?;
         // Nothing changes until the imagebuilder restarts with the flag.
         return Ok(requeue_long());
     }
-    let bundles = build_bundles(azure_guest, ctx.azure_guest_image.as_deref());
+    // ADR-0175: likewise for an ec2 source and the EC2 guest helper; an
+    // image without it never reports GuestReady on EC2.
+    if guests.ec2 && ctx.ec2_guest_image.is_none() {
+        warn!("VMImage has an ec2 source but --ec2-guest-image is unset; refusing the build");
+        let build_status = ec2_guest_refused_status(&os_name, kind.clone());
+        patch_vmimage_status(&ctx, &name, build_status).await?;
+        return Ok(requeue_long());
+    }
+    let bundles = build_bundles(
+        guests,
+        ctx.azure_guest_image.as_deref(),
+        ctx.ec2_guest_image.as_deref(),
+    );
 
     let os_api: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),
@@ -1315,8 +1420,8 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     // Secrets. If empty, no cloud-config at all.
     // ADR-0088: an image that seals on first boot always gets a merged
     // Secret, since banlieue's own layer is a cloud-config even when the
-    // operator supplied none. ADR-0171: so does an image with an azure
-    // source.
+    // operator supplied none. ADR-0171 and ADR-0175: so does an image with
+    // an azure or ec2 source.
     let sealing = image
         .spec
         .first_boot_sealing
@@ -1326,7 +1431,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             kind: &kind,
             install_mode,
         });
-    let needs_merge = !image.spec.cloud_configs.is_empty() || sealing.is_some() || azure_guest;
+    let needs_merge = !image.spec.cloud_configs.is_empty() || sealing.is_some() || guests.any();
     let (merged_cc, sealing_layer) = if needs_merge {
         match merge_and_apply_cloud_configs(
             &ctx,
@@ -1334,7 +1439,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             &uid,
             &image.spec.cloud_configs,
             sealing,
-            azure_guest,
+            guests,
         )
         .await?
         {

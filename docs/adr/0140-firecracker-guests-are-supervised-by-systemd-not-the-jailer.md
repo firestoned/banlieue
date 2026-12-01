@@ -28,7 +28,7 @@ per-guest uid, and left two questions to measurement (roadmap 20, phase 0):
 
 Both were measured on a RHEL 8.10 host (kernel 4.18, systemd 239, cgroup v1),
 Firecracker v1.18.0, in transient units in `banlieue-firecracker.slice`, with
-the guest and kernel of the spike (a 512 MiB Ubuntu guest, kernel 6.1.155).
+the guest and kernel of the trial (a 512 MiB Ubuntu guest, kernel 6.1.155).
 Everything below was observed unless it says otherwise.
 
 ### Jailer and systemd, side by side
@@ -155,7 +155,7 @@ overhead).
   supervision: one template, one uid, no new root-owned per-guest state, and
   nothing for the provider to clean beyond its own tap and files.
 - Cold boot on this host measured 1.64 to 1.70 s with no NIC and 1.91 to 2.03 s
-  with a NIC and a hardened unit, for the spike's Ubuntu guest. That is not the
+  with a NIC and a hardened unit, for the trial's Ubuntu guest. That is not the
   sandbox image and not time to `GuestReady`; neither is measured yet.
 - The hardened unit was slower than the plain jailer unit by about 150 to
   190 ms in these runs; the cause (which directive, or the uid) was **not

@@ -29,7 +29,7 @@ per-storage-class cache, and each machine gets its own reflinked, grown copy
 A Firecracker guest cannot boot a disk. It boots a **kernel** the VMM loads
 directly, usually with an **initramfs**, over a **root filesystem** the kernel
 mounts (ADR-0137 Decision 4). Three things follow from the sandbox image that
-the spike built (a monolithic kernel of about 44 MB, a 2 MB initramfs, a
+the trial built (a monolithic kernel of about 44 MB, a 2 MB initramfs, a
 read-only squashfs root of about 100 MB, mounted with a tmpfs overlay):
 
 - the three files must travel and be verified **together**: a kernel and a root

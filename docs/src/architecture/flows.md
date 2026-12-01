@@ -412,7 +412,7 @@ flowchart TD
 
 ## An EC2 capacity failure re-places the machine in another zone (ADR-0173, ADR-0174)
 
-DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3, ADR-0173 unchanged). The provider reports a zone-specific create failure; the controller, the only placer, re-places a machine that never ran, excluding the failed zone for a bounded, exponential time. Nothing new crosses the CRD-only bus.
+IMPLEMENTED, unit tested, not run live (ADR-0174 Decision 3, ADR-0173 unchanged). The provider reports a zone-specific create failure; the controller, the only placer, re-places a machine that never ran, excluding the failed zone for a bounded, exponential time. Nothing new crosses the CRD-only bus.
 
 ```mermaid
 flowchart TD

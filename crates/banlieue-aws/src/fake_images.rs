@@ -10,7 +10,7 @@
 //!   `IdempotentParameterMismatch` (400); the same token and parameters
 //!   return the same task.
 //! - **The task's tags do not reach its snapshot** (seen in the roadmap 24
-//!   spike): a snapshot is untagged until `CreateTags`, so the Job must tag
+//!   trial): a snapshot is untagged until `CreateTags`, so the Job must tag
 //!   it.
 //! - **A snapshot VM Import produces is encrypted** (`Encrypted=true`).
 //! - **`RegisterImage` from a snapshot that does not exist**:

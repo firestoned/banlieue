@@ -322,4 +322,38 @@ mod tests {
         let err = azure_guest_image(&cli).expect_err("refused");
         assert!(err.to_string().contains("--azure-guest-image"));
     }
+
+    // ---- --ec2-guest-image (ADR-0175) ----
+
+    const PINNED_EC2_HELPER: &str = "registry.internal:5000/banlieue-ec2-guest@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// Unset by default: a VMImage with an ec2 source then fails with
+    /// `Ec2GuestImageUnset`.
+    #[test]
+    fn ec2_guest_image_is_unset_by_default() {
+        assert_eq!(ec2_guest_image(&parse(&[])).expect("ok"), None);
+        assert_eq!(
+            ec2_guest_image(&parse(&["--ec2-guest-image", "  "])).expect("ok"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_digest_pinned_ec2_guest_image_is_accepted() {
+        let cli = parse(&["--ec2-guest-image", PINNED_EC2_HELPER]);
+        assert_eq!(
+            ec2_guest_image(&cli).expect("ok").as_deref(),
+            Some(PINNED_EC2_HELPER)
+        );
+    }
+
+    #[test]
+    fn a_tagged_ec2_guest_image_refuses_to_start() {
+        let cli = parse(&[
+            "--ec2-guest-image",
+            "ghcr.io/firestoned/banlieue-ec2-guest:v0.6.1",
+        ]);
+        let err = ec2_guest_image(&cli).expect_err("refused");
+        assert!(err.to_string().contains("--ec2-guest-image"));
+    }
 }

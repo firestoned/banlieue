@@ -1215,14 +1215,25 @@ mod tests {
         );
     }
 
-    /// No Secret, no Job Role, and nothing about OpenBao (an Azure-only
-    /// block) for an ec2 workload.
+    /// No Secret and nothing about OpenBao (an Azure-only block) for an ec2
+    /// workload, but a Job Role in the build namespace for its publish and
+    /// delete Jobs (ADR-0162 Decision 9), bound to the provider's own
+    /// ServiceAccount.
     #[test]
-    fn ec2_workload_grants_no_secret_and_no_jobs() {
+    fn ec2_workload_grants_no_secret_and_its_publish_jobs_in_the_build_namespace() {
         let class = ec2_class();
         let set = build_workload(&ec2_inputs(&class), "banlieue-imagebuild");
         assert!(rule_for(&set.role, "", "secrets").is_empty());
-        assert!(set.jobs_role.is_none() && set.jobs_role_binding.is_none());
+        let jobs = set.jobs_role.expect("ec2 runs publish Jobs");
+        assert_eq!(
+            jobs.metadata.namespace.as_deref(),
+            Some("banlieue-imagebuild")
+        );
+        assert_eq!(jobs.rules, job_rules("ec2"));
+        let binding = set.jobs_role_binding.expect("bound");
+        let subject = &binding.subjects.as_ref().unwrap()[0];
+        assert_eq!(subject.name, workload_name("ec2", "ec2-cc"));
+        assert_ne!(subject.name, "banlieue-ec2-publisher");
         let deployment = set.deployment.expect("a Managed deployment");
         let c = container(&deployment);
         assert!(
@@ -1232,6 +1243,66 @@ mod tests {
                 .iter()
                 .all(|e| !e.name.starts_with("BANLIEUE_OPENBAO"))
         );
+    }
+
+    /// The EC2 provider's own `Api<Job>` / `Api<Pod>` calls: it applies,
+    /// reads, deletes and watches its Jobs, and lists a finished Job's pods
+    /// for the termination message. The Azure set, exactly; no pod `get`,
+    /// `watch` or log.
+    #[test]
+    fn ec2_job_rules_are_the_publishers() {
+        let rules = job_rules("ec2").expect("ec2 runs Jobs");
+        assert_eq!(Some(rules.clone()), job_rules(AZURE_BACKEND));
+        let jobs: Vec<_> = rules
+            .iter()
+            .filter(|r| r.resources.as_deref() == Some(&["jobs".to_string()]))
+            .collect();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(
+            jobs[0].verbs,
+            ["get", "list", "watch", "create", "patch", "delete"]
+        );
+        let pods: Vec<_> = rules
+            .iter()
+            .filter(|r| r.resources.as_deref() == Some(&["pods".to_string()]))
+            .collect();
+        assert_eq!(pods.len(), 1);
+        assert_eq!(pods[0].verbs, ["list"]);
+        assert_eq!(rules.len(), 2, "jobs and pods only: {rules:?}");
+    }
+
+    /// The command line the operator renders for an ec2 Provider is one
+    /// `banlieue provider ec2` accepts, and it turns publishing on with the
+    /// image the provider itself runs and the operator's build tolerations.
+    /// Before, `--import-image` stopped the provider starting at all.
+    #[test]
+    fn ec2_args_parse_and_turn_publishing_on_with_the_providers_own_image() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            cli: banlieue_provider_ec2::Cli,
+        }
+
+        let class = ec2_class();
+        let tolerations = vec!["dedicated=imagebuild:NoSchedule".to_string()];
+        let mut i = ec2_inputs(&class);
+        i.build_toleration = &tolerations;
+        let args = args_of(&build_deployment(&i));
+        assert_eq!(&args[..2], ["provider", "ec2"]);
+        let argv = std::iter::once("ec2").chain(args[2..].iter().map(String::as_str));
+        let cli = Wrapper::try_parse_from(argv)
+            .unwrap_or_else(|e| panic!("the provider refuses {args:?}: {e}"))
+            .cli;
+        let config = banlieue_provider_ec2::app::publish_config(&cli)
+            .expect("valid")
+            .expect("publishing on");
+        let want = class.image.as_ref().expect("image").reference();
+        assert_eq!(config.image, want);
+        assert_eq!(config.service_account, "banlieue-ec2-publisher");
+        assert_eq!(config.build_namespace, "banlieue-imagebuild");
+        assert_eq!(config.tolerations.len(), 1);
     }
 
     #[test]

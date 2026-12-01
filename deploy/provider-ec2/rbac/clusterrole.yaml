@@ -39,9 +39,8 @@ rules:
     verbs: ["get", "update", "patch"]
 
   # VMImage is cluster-scoped. Read every one, write only this provider's own
-  # row of status.perProvider (server-side apply, merge-keyed, ADR-0015). No
-  # update or patch on the VMImage itself: the finalizer is added and removed
-  # through the `vmimages/finalizers` subresource grant below.
+  # row of status.perProvider (server-side apply, merge-keyed, ADR-0015), and
+  # its own finalizer (below). No update on the VMImage itself.
   - apiGroups: ["banlieue.io"]
     resources:
       - vmimages
@@ -51,15 +50,15 @@ rules:
       - vmimages/status
     verbs: ["get", "update", "patch"]
   # The finalizer banlieue.io/vmimage-ec2 on a Url source: held until the AMI
-  # and snapshot the image published are deleted.
+  # and snapshot the image published are deleted. Added and removed by a merge
+  # patch of metadata.finalizers on the VMImage itself, so `patch` on the main
+  # resource. No `vmimages/finalizers`: that subresource only gates an
+  # ownerReference with blockOwnerDeletion, which no Job of this provider
+  # sets, and the operator could not grant it (it does not hold it).
   - apiGroups: ["banlieue.io"]
     resources:
       - vmimages
     verbs: ["patch"]
-  - apiGroups: ["banlieue.io"]
-    resources:
-      - vmimages/finalizers
-    verbs: ["update"]
 
   # ---------------------------------------------------------------------------
   # infrastructure.banlieue.io group: EC2Machine lifecycle (ADR-0174)

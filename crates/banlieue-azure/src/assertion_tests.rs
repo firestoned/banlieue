@@ -15,7 +15,7 @@ mod tests {
     const SA_TOKEN: &str = "eyJ.sa-token-for-openbao.sig";
     const LOGIN_TOKEN: &str = "s.login-token-secret";
     const OIDC_JWT: &str = "eyJ.openbao-signed-assertion.sig";
-    const NAMESPACE: &str = "banlieue-spike";
+    const NAMESPACE: &str = "banlieue-test";
     const MOUNT: &str = "k8s-jwt";
     const LOGIN_ROLE: &str = "azure-prov";
     const TOKEN_ROLE: &str = "azure-prov";

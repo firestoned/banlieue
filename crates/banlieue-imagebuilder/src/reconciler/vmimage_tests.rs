@@ -1542,11 +1542,11 @@ mod tests {
         let sealing = banlieue_api::common::FirstBootSealing::default();
         for docs in [&[][..], &[OPERATOR][..]] {
             assert_eq!(
-                merge_build_layers(docs, None, false).unwrap(),
+                merge_build_layers(docs, None, CloudGuests::NONE).unwrap(),
                 merge_with_sealing(docs, None).unwrap()
             );
             assert_eq!(
-                merge_build_layers(docs, Some(sealing_req(&sealing)), false).unwrap(),
+                merge_build_layers(docs, Some(sealing_req(&sealing)), CloudGuests::NONE).unwrap(),
                 merge_with_sealing(docs, Some(sealing_req(&sealing))).unwrap()
             );
         }
@@ -1554,7 +1554,8 @@ mod tests {
 
     #[test]
     fn with_an_azure_source_the_layer_alone_is_a_cloud_config() {
-        let (yaml, sealing_layer) = ready_yaml(merge_build_layers(&[], None, true).unwrap());
+        let (yaml, sealing_layer) =
+            ready_yaml(merge_build_layers(&[], None, CloudGuests::AZURE).unwrap());
         assert!(!sealing_layer);
         assert!(yaml.starts_with("#cloud-config\n"), "yip needs the header");
         assert!(yaml.contains(crate::azure_guest::HELPER_PATH));
@@ -1567,7 +1568,12 @@ mod tests {
         let operator = "stages:\n  boot:\n    - name: operator-step\n      commands: [\"true\"]\n  initramfs:\n    - name: operator-initramfs\n";
         let sealing = banlieue_api::common::FirstBootSealing::default();
         let (yaml, sealing_layer) = ready_yaml(
-            merge_build_layers(&[OPERATOR, operator], Some(sealing_req(&sealing)), true).unwrap(),
+            merge_build_layers(
+                &[OPERATOR, operator],
+                Some(sealing_req(&sealing)),
+                CloudGuests::AZURE,
+            )
+            .unwrap(),
         );
         assert!(sealing_layer);
         assert!(yaml.contains("name: kairos"), "operator content survives");
@@ -1600,16 +1606,19 @@ mod tests {
         };
         let operator = "install:\n  encrypted_partitions:\n    - COS_PERSISTENT\n";
         assert!(matches!(
-            merge_build_layers(&[operator], Some(req), true).unwrap(),
+            merge_build_layers(&[operator], Some(req), CloudGuests::AZURE).unwrap(),
             MergedCloudConfig::SealingRefused(_)
         ));
     }
 
     #[test]
     fn bundles_carry_the_helper_only_for_an_azure_image() {
-        assert_eq!(build_bundles(true, Some(HELPER)), [HELPER.to_string()]);
-        assert!(build_bundles(false, Some(HELPER)).is_empty());
-        assert!(build_bundles(true, None).is_empty());
+        assert_eq!(
+            build_bundles(CloudGuests::AZURE, Some(HELPER), Some(EC2_HELPER)),
+            [HELPER.to_string()]
+        );
+        assert!(build_bundles(CloudGuests::NONE, Some(HELPER), Some(EC2_HELPER)).is_empty());
+        assert!(build_bundles(CloudGuests::AZURE, None, Some(EC2_HELPER)).is_empty());
     }
 
     /// An image without an azure source renders the same OSArtifact as
@@ -1632,7 +1641,7 @@ mod tests {
         let mut args = OsArtifactArgs::new(&source);
         args.kind = BuildArtifactKind::CloudImage;
         let mut desired = args.render();
-        let bundles = build_bundles(true, Some(HELPER));
+        let bundles = build_bundles(CloudGuests::AZURE, Some(HELPER), None);
         with_bundles(&mut desired, &bundles);
         assert_eq!(desired["spec"]["artifacts"]["bundles"], json!([HELPER]));
         assert_eq!(desired["spec"]["artifacts"]["cloudImage"], json!(true));
@@ -1647,7 +1656,7 @@ mod tests {
         let with = json!({"spec": {"artifacts": {"bundles": [HELPER]}}});
         let without = json!({"spec": {"artifacts": {"cloudImage": true}}});
         let other = json!({"spec": {"artifacts": {"bundles": ["r@sha256:00"]}}});
-        let helper = build_bundles(true, Some(HELPER));
+        let helper = build_bundles(CloudGuests::AZURE, Some(HELPER), None);
         assert!(bundles_match(&with, &helper));
         assert!(!bundles_match(&without, &helper));
         assert!(!bundles_match(&with, &[]));
@@ -1664,6 +1673,121 @@ mod tests {
             s.message
                 .as_deref()
                 .is_some_and(|m| m.contains("--azure-guest-image"))
+        );
+        assert_eq!(s.checksum, None);
+    }
+
+    // ---- the EC2 guest layer (ADR-0175) ----
+
+    const EC2_HELPER: &str = "registry.internal:5000/banlieue-ec2-guest@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    #[test]
+    fn cloud_guests_follow_the_sources() {
+        let src = |class: &str| ImageSource {
+            provider_class: class.to_string(),
+            kind: banlieue_api::banlieue::ImageSourceKind::Url,
+            reference: "ignored".to_string(),
+            import_from: None,
+            checksum: None,
+        };
+        assert_eq!(CloudGuests::of(&[src("libvirt")]), CloudGuests::NONE);
+        assert_eq!(CloudGuests::of(&[src("ec2")]), CloudGuests::EC2);
+        assert_eq!(
+            CloudGuests::of(&[src("azure"), src("ec2")]),
+            CloudGuests {
+                azure: true,
+                ec2: true
+            }
+        );
+        assert!(!CloudGuests::NONE.any());
+        assert!(CloudGuests::EC2.any());
+    }
+
+    #[test]
+    fn with_an_ec2_source_the_layer_alone_is_a_cloud_config() {
+        let (yaml, sealing_layer) =
+            ready_yaml(merge_build_layers(&[], None, CloudGuests::EC2).unwrap());
+        assert!(!sealing_layer);
+        assert!(yaml.starts_with("#cloud-config\n"), "yip needs the header");
+        assert!(yaml.contains(crate::ec2_guest::HELPER_PATH));
+        assert!(!yaml.contains(crate::azure_guest::HELPER_PATH));
+    }
+
+    /// Operator steps, then sealing's, then EC2's: `grow` is the last boot
+    /// step and the ready unit the last initramfs step.
+    #[test]
+    fn the_ec2_layer_is_merged_last() {
+        let operator = "stages:\n  boot:\n    - name: operator-step\n      commands: [\"true\"]\n  initramfs:\n    - name: operator-initramfs\n";
+        let sealing = banlieue_api::common::FirstBootSealing::default();
+        let (yaml, sealing_layer) = ready_yaml(
+            merge_build_layers(
+                &[OPERATOR, operator],
+                Some(sealing_req(&sealing)),
+                CloudGuests::EC2,
+            )
+            .unwrap(),
+        );
+        assert!(sealing_layer);
+        assert!(yaml.contains("name: kairos"), "operator content survives");
+        assert_eq!(
+            step_names(&yaml, "boot"),
+            [
+                "operator-step",
+                crate::first_boot_sealing::REPORT_STEP_NAME,
+                crate::ec2_guest::STEP_GROW,
+            ]
+        );
+        assert_eq!(
+            step_names(&yaml, "initramfs"),
+            [
+                "operator-initramfs",
+                crate::ec2_guest::STEP_NO_WAIT_ONLINE,
+                crate::ec2_guest::STEP_USER_DATA,
+                crate::ec2_guest::STEP_READY_UNIT,
+            ]
+        );
+    }
+
+    /// An image for both clouds carries both layers, Azure's then EC2's,
+    /// each gated on its own cloud's DMI identity.
+    #[test]
+    fn an_image_for_both_clouds_carries_both_layers_in_order() {
+        let both = CloudGuests {
+            azure: true,
+            ec2: true,
+        };
+        let (yaml, _) = ready_yaml(merge_build_layers(&[], None, both).unwrap());
+        assert_eq!(
+            step_names(&yaml, "boot"),
+            [
+                crate::azure_guest::STEP_CUSTOM_DATA,
+                crate::ec2_guest::STEP_GROW,
+            ]
+        );
+        assert_eq!(
+            build_bundles(both, Some(HELPER), Some(EC2_HELPER)),
+            [HELPER.to_string(), EC2_HELPER.to_string()]
+        );
+    }
+
+    #[test]
+    fn bundles_carry_the_ec2_helper_only_for_an_ec2_image() {
+        assert_eq!(
+            build_bundles(CloudGuests::EC2, Some(HELPER), Some(EC2_HELPER)),
+            [EC2_HELPER.to_string()]
+        );
+        assert!(build_bundles(CloudGuests::EC2, Some(HELPER), None).is_empty());
+    }
+
+    #[test]
+    fn ec2_guest_refused_status_is_a_failed_build_naming_the_flag() {
+        let s = ec2_guest_refused_status("img-build", BuildArtifactKind::CloudImage);
+        assert_eq!(s.phase, BuildArtifactPhase::Failed);
+        assert_eq!(s.reason.as_deref(), Some(REASON_EC2_GUEST_IMAGE_UNSET));
+        assert!(
+            s.message
+                .as_deref()
+                .is_some_and(|m| m.contains("--ec2-guest-image"))
         );
         assert_eq!(s.checksum, None);
     }

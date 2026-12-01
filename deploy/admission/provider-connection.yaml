@@ -63,6 +63,14 @@ spec:
           && has(object.spec.connection.ec2.stsEndpoint)
           ? object.spec.connection.ec2.stsEndpoint
           : ''
+    # '' when unset: the provider then uses the region's own Service Quotas
+    # endpoint.
+    - name: quotas
+      expression: >-
+        has(object.spec.connection.ec2)
+          && has(object.spec.connection.ec2.serviceQuotasEndpoint)
+          ? object.spec.connection.ec2.serviceQuotasEndpoint
+          : ''
   validations:
     - expression: "isURL(object.spec.connection.endpoint)"
       messageExpression: >-
@@ -175,7 +183,8 @@ spec:
       message: spec.connection.ec2 is only valid for ec2 providers.
       reason: Invalid
     # ec2 token destinations (ADR-0159, ADR-0174 Decision 6). Every request
-    # to spec.connection.endpoint carries the STS session token, and
+    # to spec.connection.endpoint and spec.connection.ec2.serviceQuotasEndpoint
+    # (the vCPU quota, ADR-0161) carries the STS session token, and
     # spec.connection.ec2.stsEndpoint receives the projected ServiceAccount
     # token. ec2 has no credentialsRef, so the Secret-read check never fires
     # for it: both are pinned to the region's own AWS names instead, the
@@ -206,6 +215,19 @@ spec:
         endpoint (https://sts.' + variables.region + '.amazonaws.com) or the DNS
         name of an interface VPC endpoint for STS in that region (got '
         + variables.sts + ').'
+      reason: Invalid
+    - expression: >-
+        !variables.isEc2
+        || variables.quotas == ''
+        || variables.quotas.matches(
+             '^https://(servicequotas[.]' + variables.region
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]servicequotas[.]' + variables.region + '[.]vpce)[.]'
+             + variables.awsSuffix + '/?$')
+      messageExpression: >-
+        'spec.connection.ec2.serviceQuotasEndpoint must be unset, the Service
+        Quotas endpoint (https://servicequotas.' + variables.region + '.amazonaws.com)
+        or the DNS name of an interface VPC endpoint for Service Quotas in that
+        region (got ' + variables.quotas + ').'
       reason: Invalid
     - expression: >-
         object.spec.providerClassRef.name != 'cloud-hypervisor'

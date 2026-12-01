@@ -16,8 +16,8 @@ class, from preparing the host or account to a first VM.
 | Object | Scope | Who writes it | What it says |
 | --- | --- | --- | --- |
 | `ProviderClass` | cluster | `banlieue bootstrap operator`, once per compiled backend | **What banlieue runs** for a class of backends: the provider image, and whether the process runs in the cluster (`Managed`) or on a host (`External`) |
-| `Provider` | namespaced | you, one per backend instance | **Where**: one vCenter, one libvirt host, one Cloud Hypervisor host, one Proxmox cluster, one Azure subscription in one region. Its `connection`, its storage and network class mappings, and the features you assert |
-| Infrastructure CR (`CloudHypervisorMachine`, `VSphereMachine`, `LibvirtMachine`, `ProxmoxMachine`, `AzureVirtualMachine`, ...) | namespaced | `banlieue-controller`, never you | **One scheduled VM** on that backend, satisfying the Cluster API v1beta2 InfraMachine contract |
+| `Provider` | namespaced | you, one per backend instance | **Where**: one vCenter, one libvirt host, one Cloud Hypervisor host, one Proxmox cluster, one Azure subscription in one region, one AWS account in one region. Its `connection`, its storage and network class mappings, and the features you assert |
+| Infrastructure CR (`CloudHypervisorMachine`, `VSphereMachine`, `LibvirtMachine`, `ProxmoxMachine`, `AzureVirtualMachine`, `EC2Machine`, ...) | namespaced | `banlieue-controller`, never you | **One scheduled VM** on that backend, satisfying the Cluster API v1beta2 InfraMachine contract |
 
 Applying a `Provider` is what brings a backend up: `banlieue-operator` gives
 each one its own ServiceAccount and a Role scoped to that one `Provider`, and,
@@ -37,6 +37,7 @@ day-two lifecycle of a `Provider` (upgrades, liveness, deletion) are in
 | `proxmox` | Implemented | In the cluster | Proxmox API token (Secret) | [Proxmox VE](proxmox.md) |
 | `firecracker` | **In progress** (roadmap 20): API only, nothing runs a guest yet | On the host (`External`) | n/a yet | [Firecracker](firecracker.md) |
 | `azure` | **New, alpha** (roadmap 23) | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at Entra ID; no Secret | [Azure](azure.md) |
+| `ec2` | **New, alpha** (roadmap 24): lifecycle not yet verified live | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
 
 The [Provider Comparison](comparison.md) sets the classes side by side,
 capability by capability, with performance measured through banlieue's own
@@ -59,6 +60,8 @@ API.
 - **You want VMs in a public cloud with no cloud key in the cluster:**
   Azure (alpha). One `Provider` per subscription and region; its
   availability zones are the failure domains.
+  Amazon EC2 (alpha) is the same shape: one `Provider` per account and
+  region, a role assumed by web identity, NitroTPM for `tpmEnabled`.
 - **You want many small, identical, short-lived sandboxes:** Firecracker
   is being built for that; until it runs guests, use Cloud Hypervisor pools.
 

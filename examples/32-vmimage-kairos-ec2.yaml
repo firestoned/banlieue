@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # DRAFT, roadmap 24 (EC2). A Kairos VMImage with the cloud-config layer an EC2
-# guest needs, measured by the roadmap 22/24 spike. The `ec2` Provider class
+# guest needs, measured by the roadmap 22/24 investigation. The `ec2` Provider class
 # and the EC2Machine API exist (roadmap 24 phase B, ADR-0174; a Provider and
 # VirtualMachine are in examples/33-virtualmachine-ec2.yaml), but nothing
 # publishes or consumes this image until the EC2 provider and its publisher
@@ -14,7 +14,7 @@
 #   ADR-0171 bakes a Rust helper into every image with an `azure` source,
 #   because Azure needs imperative work (XML, HTTP with retries) at boot. EC2
 #   needs only three small steps, all expressible as cloud-config, so the
-#   layer below is enough for the spike's measurements. A Rust helper
+#   layer below is enough for the trial's measurements. A Rust helper
 #   (the standing rule for in-guest code) is a decision for ADR-0166/0167.
 #
 # WHAT THE LAYER DOES (each step is gated on the EC2 DMI vendor)
@@ -44,7 +44,7 @@
 #     its full 120 s timeout.
 #   - `kairos-splash.service` masked: it lowers the console log level and hid
 #     the /dev/kmsg lines GuestReady depends on.
-#   - Kairos v4.4.0 or later (first-boot sealing). The spike measured v4.7.0:
+#   - Kairos v4.4.0 or later (first-boot sealing). The trial measured v4.7.0:
 #     sealing to NitroTPM works, unlock about 3 s per boot.
 #
 # WHAT IS NOT HERE ON PURPOSE
@@ -53,7 +53,7 @@
 #     `firstBootSealing` (ADR-0088). This layer must NOT set
 #     install.encrypted_partitions (the build is refused with
 #     FirstBootSealingConflict).
-#   - The spike's trace and diagnostic stages (BANLIEUE-STAGE, -NET, -TIME,
+#   - The trial's trace and diagnostic stages (BANLIEUE-STAGE, -NET, -TIME,
 #     -SEAL, EK dump): they measured boot time and are not needed to run. The
 #     EK comes from the EC2 API (GetInstanceTpmEkPub), not from the guest.
 #

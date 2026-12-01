@@ -33,18 +33,20 @@ import yaml
 
 POLICY = os.path.join(os.path.dirname(__file__), "..", "deploy/admission/provider-connection.yaml")
 
-ROLE = "arn:aws:iam::111122223333:role/banlieue-ec2-provider"
+ROLE = "arn:aws:iam::111122223333:role/banlieue-provider"
 EC2 = "https://ec2.ca-central-1.amazonaws.com"
 VPCE = "vpce-0123456789abcdef0-abcd1234"
 ZERO = "00000000-0000-0000-0000-000000000000"
 
 
-def ec2(endpoint=EC2, region="ca-central-1", sts=None, block=True, creds=False, cls="ec2"):
+def ec2(endpoint=EC2, region="ca-central-1", sts=None, block=True, creds=False, cls="ec2", quotas=None):
     conn = {"endpoint": endpoint}
     if block:
         conn["ec2"] = {"region": region, "roleArn": ROLE}
         if sts is not None:
             conn["ec2"]["stsEndpoint"] = sts
+        if quotas is not None:
+            conn["ec2"]["serviceQuotasEndpoint"] = quotas
     if creds:
         conn["credentialsRef"] = {"name": "aws-keys"}
     return {"metadata": {}, "spec": {"providerClassRef": {"name": cls}, "connection": conn}}
@@ -102,6 +104,16 @@ CASES = [
     ("ec2, an attacker STS", ec2(sts="https://sts.bar.foo.io"), False),
     ("ec2, the EC2 endpoint as STS", ec2(sts=EC2), False),
     ("ec2, plain http STS", ec2(sts="http://sts.ca-central-1.amazonaws.com"), False),
+    # ---- ec2: the session token's other destination, Service Quotas
+    ("ec2, regional Service Quotas", ec2(quotas="https://servicequotas.ca-central-1.amazonaws.com"), True),
+    ("ec2, regional Service Quotas with a trailing slash", ec2(quotas="https://servicequotas.ca-central-1.amazonaws.com/"), True),
+    ("ec2, Service Quotas VPC endpoint", ec2(quotas=f"https://{VPCE}.servicequotas.ca-central-1.vpce.amazonaws.com"), True),
+    ("ec2, Service Quotas in China", ec2(endpoint="https://ec2.cn-north-1.amazonaws.com.cn", region="cn-north-1", quotas="https://servicequotas.cn-north-1.amazonaws.com.cn"), True),
+    ("ec2, another region's Service Quotas", ec2(quotas="https://servicequotas.us-east-1.amazonaws.com"), False),
+    ("ec2, an attacker Service Quotas", ec2(quotas="https://servicequotas.bar.foo.io"), False),
+    ("ec2, STS as Service Quotas", ec2(quotas="https://sts.ca-central-1.amazonaws.com"), False),
+    ("ec2, an STS VPC endpoint as Service Quotas", ec2(quotas=f"https://{VPCE}.sts.ca-central-1.vpce.amazonaws.com"), False),
+    ("ec2, plain http Service Quotas", ec2(quotas="http://servicequotas.ca-central-1.amazonaws.com"), False),
     # ---- azure: unchanged
     ("azure, public cloud", azure(), True),
     ("azure, its own authority", azure(authority="https://login.microsoftonline.com/"), True),
