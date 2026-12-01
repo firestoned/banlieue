@@ -412,9 +412,7 @@ The `connection.azure` fields are all required except `authorityHost`.
 Failure domains are named `<provider>-<zone>` unless
 `spec.failureDomainNameOverrides` renames a zone. On `azure` an entry is
 keyed by `zone`, the zone name Azure uses, and leaves `datacenter` and
-`cluster` unset
-([ADR-0178](https://github.com/firestoned/banlieue/blob/main/docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)
-Decision 1):
+`cluster` unset:
 
 ```yaml
   failureDomainNameOverrides:
@@ -996,8 +994,7 @@ machine; `banlieue-controller` does
    retries it in place.
 
 **The refusal is news for every VM of that size**
-([ADR-0178](https://github.com/firestoned/banlieue/blob/main/docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)
-Decision 2). In the same pass that records `ZoneUnavailable`, the provider
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)). In the same pass that records `ZoneUnavailable`, the provider
 adds the zone and size to its `Provider`'s `status.zoneSkips` (`zone`,
 `size`, `reason`, `failures`, `lastFailureTime`; at most 16 entries). Every
 new placement of a `VMClass` mapped to that size in that zone then avoids
