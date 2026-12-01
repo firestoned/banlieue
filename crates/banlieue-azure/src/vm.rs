@@ -36,7 +36,8 @@ use crate::encryption::parse_disk_encryption_set_id;
 use crate::error::{Error, Result};
 use crate::tags::validate_tags;
 
-/// Azure's limit on decoded `customData`.
+/// Azure's limit on decoded `customData`: ARM refuses a base64 string over
+/// 87,380 characters, which is 65,535 bytes encoded (ADR-0164 Decision 5).
 pub const MAX_CUSTOM_DATA_BYTES: usize = 65_535;
 /// The admin user name in `osProfile`; the image never lets it log in.
 pub const DEFAULT_ADMIN_USERNAME: &str = "banlieue";

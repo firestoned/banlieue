@@ -22,6 +22,11 @@ mod tests {
     const IMAGE_SCSI: &str = "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/galleries/gal/images/scsi/versions/1.0.0";
     const SUBNET: &str = "/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/sn";
     const IMAGE_FLOOR_GB: u32 = 3;
+    /// A Standard Gen2 definition: no `SecurityType` feature.
+    const IMAGE_STANDARD: &str = "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/galleries/gal/images/standard/versions/1.0.0";
+    /// A definition declaring `SecurityType=TrustedLaunch`: Trusted Launch only.
+    const IMAGE_TL_ONLY: &str = "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/galleries/gal/images/tl-only/versions/1.0.0";
+    const TRUSTED_LAUNCH_SUPPORTED: &str = "TrustedLaunchSupported";
 
     fn tags() -> BTreeMap<String, String> {
         OwnershipTags::new(UID, "AzureVirtualMachine", "ns", "p").to_map()
@@ -29,8 +34,25 @@ mod tests {
 
     fn fake() -> FakeArm {
         let fake = FakeArm::from_fixtures("eastus2").expect("fixtures load");
-        fake.register_image(IMAGE_NVME, IMAGE_FLOOR_GB, &["SCSI", "NVMe"]);
-        fake.register_image(IMAGE_SCSI, IMAGE_FLOOR_GB, &["SCSI"]);
+        fake.register_image(
+            IMAGE_NVME,
+            IMAGE_FLOOR_GB,
+            &["SCSI", "NVMe"],
+            Some(TRUSTED_LAUNCH_SUPPORTED),
+        );
+        fake.register_image(
+            IMAGE_SCSI,
+            IMAGE_FLOOR_GB,
+            &["SCSI"],
+            Some(TRUSTED_LAUNCH_SUPPORTED),
+        );
+        fake.register_image(IMAGE_STANDARD, IMAGE_FLOOR_GB, &["SCSI", "NVMe"], None);
+        fake.register_image(
+            IMAGE_TL_ONLY,
+            IMAGE_FLOOR_GB,
+            &["SCSI", "NVMe"],
+            Some("TrustedLaunch"),
+        );
         fake
     }
 
@@ -144,6 +166,120 @@ mod tests {
                 .unwrap_err()
                 .is_not_found()
         );
+    }
+
+    #[tokio::test]
+    async fn a_trusted_launch_vm_from_a_standard_definition_is_refused_and_the_nic_stays() {
+        let f = fake();
+        with_nic(&f).await;
+        let err = f
+            .put_vm(
+                RG,
+                &vm_name(UID),
+                &vm("1", "Standard_D2s_v7", IMAGE_STANDARD),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidRequest { ref code, .. } if code == crate::gallery::CODE_SECURITY_TYPE_MISMATCH),
+            "{err}"
+        );
+        assert!(f.nic_private_ip(RG, &nic_name(UID)).await.is_ok());
+        assert!(
+            f.vm_instance_view(RG, &vm_name(UID))
+                .await
+                .unwrap_err()
+                .is_not_found()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_standard_vm_from_a_trusted_launch_only_definition_is_refused() {
+        let f = fake();
+        with_nic(&f).await;
+        let mut req = vm("1", "Standard_D2s_v7", IMAGE_TL_ONLY);
+        req.trusted_launch = false;
+        assert!(matches!(
+            f.put_vm(RG, &vm_name(UID), &req).await,
+            Err(Error::InvalidRequest { .. })
+        ));
+        req.trusted_launch = true;
+        f.put_vm(RG, &vm_name(UID), &req).await.expect("TL from TL");
+    }
+
+    #[tokio::test]
+    async fn a_standard_vm_from_a_standard_definition_is_created() {
+        let f = fake();
+        with_nic(&f).await;
+        let mut req = vm("1", "Standard_D2s_v7", IMAGE_STANDARD);
+        req.trusted_launch = false;
+        f.put_vm(RG, &vm_name(UID), &req).await.expect("created");
+    }
+
+    #[tokio::test]
+    async fn a_registered_image_reads_back_as_its_definition() {
+        let f = fake();
+        let def = f
+            .get_gallery_image_definition("G", "GAL", "tl-only")
+            .await
+            .expect("read")
+            .expect("exists");
+        assert!(
+            def.id.ends_with("/galleries/gal/images/tl-only"),
+            "{}",
+            def.id
+        );
+        assert_eq!(
+            def.features.get("SecurityType").map(String::as_str),
+            Some("TrustedLaunch")
+        );
+        let standard = f
+            .get_gallery_image_definition("g", "gal", "standard")
+            .await
+            .expect("read")
+            .expect("exists");
+        assert!(!standard.features.contains_key("SecurityType"));
+        assert!(
+            f.get_gallery_image_definition("g", "gal", "missing")
+                .await
+                .expect("read")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_published_definition_decides_what_its_versions_boot() {
+        use crate::api::PublishApi;
+        use crate::gallery::ImageDefinitionRequest;
+        let f = fake();
+        let version = "/subscriptions/s/resourceGroups/g/providers/Microsoft.Compute/galleries/gal/images/published/versions/1.0.0";
+        f.put_gallery_image_definition(
+            "g",
+            "gal",
+            "published",
+            &ImageDefinitionRequest {
+                location: "eastus2".into(),
+                offer: "published".into(),
+                trusted_launch: false,
+                tags: tags(),
+            },
+        )
+        .await
+        .expect("definition");
+        // The registration claims Trusted Launch support; the definition,
+        // which ARM consults, declares none.
+        f.register_image(
+            version,
+            IMAGE_FLOOR_GB,
+            &["SCSI", "NVMe"],
+            Some(TRUSTED_LAUNCH_SUPPORTED),
+        );
+        with_nic(&f).await;
+        assert!(matches!(
+            f.put_vm(RG, &vm_name(UID), &vm("1", "Standard_D2s_v7", version))
+                .await,
+            Err(Error::InvalidRequest { .. })
+        ));
     }
 
     #[tokio::test]

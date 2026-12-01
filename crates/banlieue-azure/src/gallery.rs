@@ -50,8 +50,22 @@ pub const DISK_CONTROLLER_TYPES: &str = "SCSI, NVMe";
 pub const FEATURE_DISK_CONTROLLER_TYPES: &str = "DiskControllerTypes";
 /// The image definition feature naming the security type.
 pub const FEATURE_SECURITY_TYPE: &str = "SecurityType";
-/// [`FEATURE_SECURITY_TYPE`]'s value for Trusted Launch.
+/// [`FEATURE_SECURITY_TYPE`]'s value for Trusted Launch: the image boots
+/// Trusted Launch VMs only.
 pub const SECURITY_TYPE_TRUSTED_LAUNCH: &str = "TrustedLaunch";
+/// [`FEATURE_SECURITY_TYPE`]'s value for an image that boots either a
+/// Trusted Launch or a Standard Gen2 VM.
+pub const SECURITY_TYPE_TRUSTED_LAUNCH_SUPPORTED: &str = "TrustedLaunchSupported";
+/// [`FEATURE_SECURITY_TYPE`]'s value for an image that boots Trusted Launch,
+/// a confidential VM, or a Standard Gen2 VM.
+pub const SECURITY_TYPE_TRUSTED_LAUNCH_AND_CONFIDENTIAL_VM_SUPPORTED: &str =
+    "TrustedLaunchAndConfidentialVmSupported";
+/// [`FEATURE_SECURITY_TYPE`]'s value for an image that boots confidential
+/// VMs only.
+pub const SECURITY_TYPE_CONFIDENTIAL_VM: &str = "ConfidentialVM";
+/// The error code banlieue gives a VM whose security type its image
+/// definition does not allow (ADR-0165 Decision 5, amended 2026-11-30).
+pub const CODE_SECURITY_TYPE_MISMATCH: &str = "ImageSecurityTypeMismatch";
 /// Generation 2 (UEFI): banlieue's raw disks boot through an EFI partition.
 pub const HYPER_V_GENERATION: &str = "V2";
 /// The OS type of every banlieue image.
@@ -711,6 +725,130 @@ pub fn check_version_name(name: &str) -> Result<()> {
         message: format!(
             "image version name {name:?} must be major.minor.patch with 32-bit integers"
         ),
+    })
+}
+
+/// The value of a definition's [`FEATURE_SECURITY_TYPE`] feature, its name
+/// matched without regard to case; `None` for a Standard definition.
+#[must_use]
+pub fn definition_security_type(features: &BTreeMap<String, String>) -> Option<&str> {
+    features
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(FEATURE_SECURITY_TYPE))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Refuses a VM whose security type its image definition does not allow
+/// (ADR-0165 Decision 5, amended 2026-11-30). A Trusted Launch VM
+/// (`trusted_launch`) needs `TrustedLaunch`, `TrustedLaunchSupported` or
+/// `TrustedLaunchAndConfidentialVmSupported`; a Standard VM is refused only
+/// by a definition that boots nothing else (`TrustedLaunch`,
+/// `ConfidentialVM`). Values compare without regard to case.
+///
+/// This is the rule ARM applies at the VM create, under the pinned Compute
+/// `api-version` (a VM without a `securityProfile` is Standard).
+///
+/// # Errors
+/// [`Error::InvalidRequest`] with code [`CODE_SECURITY_TYPE_MISMATCH`].
+pub fn check_security_type(
+    features: &BTreeMap<String, String>,
+    trusted_launch: bool,
+) -> Result<()> {
+    let declared = definition_security_type(features);
+    let is = |value: &str| declared.is_some_and(|d| d.eq_ignore_ascii_case(value));
+    if trusted_launch {
+        let supports = is(SECURITY_TYPE_TRUSTED_LAUNCH)
+            || is(SECURITY_TYPE_TRUSTED_LAUNCH_SUPPORTED)
+            || is(SECURITY_TYPE_TRUSTED_LAUNCH_AND_CONFIDENTIAL_VM_SUPPORTED);
+        if supports {
+            return Ok(());
+        }
+        return Err(security_type_mismatch(format!(
+            "a Trusted Launch VM (tpmEnabled) needs an image definition whose {FEATURE_SECURITY_TYPE} \
+             is {SECURITY_TYPE_TRUSTED_LAUNCH}, {SECURITY_TYPE_TRUSTED_LAUNCH_SUPPORTED} or \
+             {SECURITY_TYPE_TRUSTED_LAUNCH_AND_CONFIDENTIAL_VM_SUPPORTED}; this one declares {}",
+            declared.unwrap_or("none (Standard)")
+        )));
+    }
+    let only = [SECURITY_TYPE_TRUSTED_LAUNCH, SECURITY_TYPE_CONFIDENTIAL_VM];
+    if let Some(d) = declared.filter(|_| only.iter().any(|value| is(value))) {
+        return Err(security_type_mismatch(format!(
+            "an image definition whose {FEATURE_SECURITY_TYPE} is {d} boots only that security \
+             type, not a Standard VM (a class without tpmEnabled)"
+        )));
+    }
+    Ok(())
+}
+
+fn security_type_mismatch(message: String) -> Error {
+    Error::InvalidRequest {
+        code: CODE_SECURITY_TYPE_MISMATCH.to_string(),
+        message,
+    }
+}
+
+/// The parts of a gallery image version resource ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GalleryImageVersionPath {
+    /// The gallery's subscription.
+    pub subscription_id: String,
+    /// The gallery's resource group.
+    pub resource_group: String,
+    /// The gallery.
+    pub gallery: String,
+    /// The image definition.
+    pub image: String,
+    /// The version.
+    pub version: String,
+}
+
+/// Splits `/subscriptions/<s>/resourceGroups/<rg>/providers/Microsoft.Compute/galleries/<g>/images/<i>/versions/<v>`
+/// into its parts: segment names compared without regard to case, as ARM
+/// does, values kept as written. `None` for any other shape (a community
+/// or shared gallery, a trailing segment, an empty value).
+#[must_use]
+pub fn parse_gallery_image_version_id(id: &str) -> Option<GalleryImageVersionPath> {
+    const PARTS: usize = 6;
+    const KEYS: [&str; PARTS] = [
+        "subscriptions",
+        "resourceGroups",
+        "providers",
+        "galleries",
+        "images",
+        "versions",
+    ];
+    const COMPUTE_NAMESPACE: &str = "Microsoft.Compute";
+    let segments: Vec<&str> = id.trim().strip_prefix('/')?.split('/').collect();
+    if segments.len() != KEYS.len() * 2 {
+        return None;
+    }
+    let mut values = Vec::with_capacity(KEYS.len());
+    for (pair, key) in segments.chunks(2).zip(KEYS) {
+        let [name, value] = pair else {
+            return None;
+        };
+        if !name.eq_ignore_ascii_case(key) || value.is_empty() {
+            return None;
+        }
+        values.push((*value).to_string());
+    }
+    let [
+        subscription_id,
+        resource_group,
+        namespace,
+        gallery,
+        image,
+        version,
+    ] = <[String; PARTS]>::try_from(values).ok()?;
+    if !namespace.eq_ignore_ascii_case(COMPUTE_NAMESPACE) {
+        return None;
+    }
+    Some(GalleryImageVersionPath {
+        subscription_id,
+        resource_group,
+        gallery,
+        image,
+        version,
     })
 }
 

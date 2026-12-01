@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -787,6 +787,9 @@ ektrustbundle-policy-test: ## Evaluate the Provider ekTrustBundle admission poli
 
 azure-governance-policy-test: ## Evaluate the azure Provider governance admission policy (ADR-0172) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-azure-governance-policy.py
+
+azure-custom-data-policy-test: ## Evaluate the AzureVirtualMachine user-data size admission policy (ADR-0164) offline as CEL (needs: pip install cel-python pyyaml)
+	python3 scripts/test-azurevirtualmachine-custom-data-policy.py
 
 ec2-governance-policy-test: ## Evaluate the ec2 Provider extra-tags admission policy (ADR-0174) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-ec2-governance-policy.py

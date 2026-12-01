@@ -5,8 +5,10 @@
 //! It refuses what ARM refused in the roadmap 23 phase 0 investigation
 //! (rules/testing.md, rule 1): a size restricted in the zone; an NVMe-only
 //! size from an image that does not declare NVMe; an OS disk smaller than
-//! the image; a tag name Azure rejects; a create beyond quota; a VM whose NIC
-//! does not exist; deleting a NIC a VM still uses; changing a VM whose
+//! the image; a Trusted Launch VM from an image definition that does not
+//! declare Trusted Launch, or a Standard VM from one that boots nothing else
+//! (ADR-0165 Decision 5); a tag name Azure rejects; a create beyond quota; a
+//! VM whose NIC does not exist; deleting a NIC a VM still uses; changing a VM whose
 //! provisioning failed; a burst of deletes. It allows what ARM allowed:
 //! deleting something already gone, and deleting a VM takes its NIC and OS
 //! disk. A refused VM create leaves its NIC behind, as in the trial.
@@ -45,10 +47,10 @@ use crate::error::{Error, Result};
 use crate::fake_blob::FakePageBlob;
 use crate::gallery::{
     DISK_STATE_ACTIVE_UPLOAD, DISK_STATE_READY_TO_UPLOAD, DISK_STATE_UNATTACHED,
-    FEATURE_DISK_CONTROLLER_TYPES, GalleryImageDefinition, GalleryImageVersion,
-    GalleryImageVersionRequest, ImageDefinitionRequest, ManagedDisk, PROVISIONING_CREATING,
-    PROVISIONING_SUCCEEDED, Snapshot, SnapshotRequest, UploadDiskRequest, check_version_name,
-    declares_nvme,
+    FEATURE_DISK_CONTROLLER_TYPES, FEATURE_SECURITY_TYPE, GalleryImageDefinition,
+    GalleryImageVersion, GalleryImageVersionRequest, ImageDefinitionRequest, ManagedDisk,
+    PROVISIONING_CREATING, PROVISIONING_SUCCEEDED, Snapshot, SnapshotRequest, UploadDiskRequest,
+    check_security_type, check_version_name, declares_nvme, parse_gallery_image_version_id,
 };
 use crate::operation::{OperationHandle, OperationStatus};
 use crate::tags::validate_tags;
@@ -87,6 +89,8 @@ const FAKE_SAS_QUERY: &str = "sv=2018-03-28&sr=b&si=fake&sig=FAKE";
 const MIB: u64 = 1024 * 1024;
 const CODE_INVALID_PARAMETER: &str = "InvalidParameter";
 const CODE_OPERATION_NOT_ALLOWED: &str = "OperationNotAllowed";
+/// How a definition lists its disk controllers (`"SCSI, NVMe"`).
+const CONTROLLER_LIST_SEPARATOR: &str = ", ";
 
 /// The resource ID the fake gives NIC `name` in `resource_group`.
 #[must_use]
@@ -154,8 +158,27 @@ struct FakeDisk {
 }
 
 struct FakeImage {
+    /// The version's resource ID as registered.
+    id: String,
     floor_gb: u32,
     controllers: Vec<String>,
+    /// The definition's `SecurityType` feature; `None` for Standard.
+    security_type: Option<String>,
+}
+
+impl FakeImage {
+    /// The features of the definition this version belongs to, as ARM
+    /// reports them.
+    fn definition_features(&self) -> BTreeMap<String, String> {
+        let mut features = BTreeMap::from([(
+            FEATURE_DISK_CONTROLLER_TYPES.to_string(),
+            self.controllers.join(CONTROLLER_LIST_SEPARATOR),
+        )]);
+        if let Some(security_type) = &self.security_type {
+            features.insert(FEATURE_SECURITY_TYPE.to_string(), security_type.clone());
+        }
+        features
+    }
 }
 
 type GalleryKey = (String, String, String);
@@ -290,16 +313,65 @@ impl FakeArm {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Registers a gallery image version: its minimum OS disk size and the
-    /// disk controllers its definition declares.
-    pub fn register_image(&self, id: &str, floor_gb: u32, controllers: &[&str]) {
+    /// Registers a gallery image version: its minimum OS disk size, and the
+    /// disk controllers and `SecurityType` (`None` for a Standard
+    /// definition) its definition declares. The definition reads back
+    /// through [`ArmApi::get_gallery_image_definition`] unless one was put
+    /// in place at the same path, which then wins, as in ARM.
+    pub fn register_image(
+        &self,
+        id: &str,
+        floor_gb: u32,
+        controllers: &[&str],
+        security_type: Option<&str>,
+    ) {
         self.lock().images.insert(
             id.to_ascii_lowercase(),
             FakeImage {
+                id: id.to_string(),
                 floor_gb,
                 controllers: controllers.iter().map(|c| (*c).to_string()).collect(),
+                security_type: security_type.map(ToString::to_string),
             },
         );
+    }
+
+    /// The definition a version ID belongs to: one put in place by the
+    /// publish path, else the one a registration implies.
+    fn definition_of_version(state: &State, version_id: &str) -> Option<GalleryImageDefinition> {
+        let path = parse_gallery_image_version_id(version_id)?;
+        Self::definition_at(state, &path.resource_group, &path.gallery, &path.image)
+    }
+
+    fn definition_at(
+        state: &State,
+        resource_group: &str,
+        gallery: &str,
+        image: &str,
+    ) -> Option<GalleryImageDefinition> {
+        let k = gallery_key(resource_group, gallery, image);
+        if let Some(d) = state.gallery.definitions.get(&k) {
+            return Some(GalleryImageDefinition {
+                id: d.id.clone(),
+                tags: d.tags.clone(),
+                features: d.features.clone(),
+            });
+        }
+        state.images.values().find_map(|registered| {
+            let path = parse_gallery_image_version_id(&registered.id)?;
+            if gallery_key(&path.resource_group, &path.gallery, &path.image) != k {
+                return None;
+            }
+            let id = format!(
+                "/subscriptions/{}/resourceGroups/{}/providers/{GALLERY_TYPE}/{}/images/{}",
+                path.subscription_id, path.resource_group, path.gallery, path.image
+            );
+            Some(GalleryImageDefinition {
+                id,
+                tags: BTreeMap::new(),
+                features: registered.definition_features(),
+            })
+        })
     }
 
     /// A disk encryption set exists with resource ID `id` in `location`
@@ -777,6 +849,9 @@ impl ArmApi for FakeArm {
                 ),
             ));
         }
+        let features = Self::definition_of_version(&s, &request.image_version_id)
+            .map_or_else(|| image.definition_features(), |d| d.features);
+        check_security_type(&features, request.trusted_launch)?;
         if request.os_disk_size_gb < image.floor_gb {
             return Err(invalid(
                 "ResizeDiskError",
@@ -1005,6 +1080,16 @@ impl ArmApi for FakeArm {
             .collect())
     }
 
+    async fn get_gallery_image_definition(
+        &self,
+        resource_group: &str,
+        gallery: &str,
+        image: &str,
+    ) -> Result<Option<GalleryImageDefinition>> {
+        let s = self.gallery_call();
+        Ok(Self::definition_at(&s, resource_group, gallery, image))
+    }
+
     async fn get_gallery_image_version(
         &self,
         resource_group: &str,
@@ -1061,23 +1146,6 @@ fn refuse(code: &str, message: String) -> Error {
 
 #[async_trait]
 impl PublishApi for FakeArm {
-    async fn get_gallery_image_definition(
-        &self,
-        resource_group: &str,
-        gallery: &str,
-        image: &str,
-    ) -> Result<Option<GalleryImageDefinition>> {
-        let s = self.gallery_call();
-        Ok(s.gallery
-            .definitions
-            .get(&gallery_key(resource_group, gallery, image))
-            .map(|d| GalleryImageDefinition {
-                id: d.id.clone(),
-                tags: d.tags.clone(),
-                features: d.features.clone(),
-            }))
-    }
-
     async fn put_gallery_image_definition(
         &self,
         resource_group: &str,

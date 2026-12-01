@@ -52,6 +52,30 @@ mod tests {
         assert!(spec.validate().unwrap_err().contains("customData"));
     }
 
+    /// ARM's rule (ADR-0164 Decision 5): at most 65,535 bytes before
+    /// base64, which is 87,380 base64 characters.
+    #[test]
+    fn the_user_data_limit_is_azures_65535_bytes() {
+        const BASE64_CHARS_PER_GROUP: usize = 4;
+        const BYTES_PER_GROUP: usize = 3;
+        const ARM_MAX_BASE64_CHARS: usize = 87_380;
+        assert_eq!(MAX_USER_DATA_BYTES, 65_535);
+        assert_eq!(
+            MAX_USER_DATA_BYTES.div_ceil(BYTES_PER_GROUP) * BASE64_CHARS_PER_GROUP,
+            ARM_MAX_BASE64_CHARS
+        );
+    }
+
+    /// The limit counts bytes, as ARM does, not characters.
+    #[test]
+    fn multi_byte_user_data_is_counted_in_bytes() {
+        let mut spec = minimal_spec();
+        // 'é' is two bytes in UTF-8.
+        let chars = MAX_USER_DATA_BYTES / 2 + 1;
+        spec.user_data = Some("é".repeat(chars));
+        assert!(spec.validate().is_err());
+    }
+
     #[test]
     fn suspended_is_refused() {
         let mut spec = minimal_spec();

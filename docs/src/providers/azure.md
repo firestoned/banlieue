@@ -35,7 +35,7 @@ No client secret, no key, no `Secret` read anywhere in the cluster.
 | Storage class | A managed-disk SKU: `target: {sku: Premium_LRS}` |
 | Network class | A subnet, by resource ID: `target: {subnetId: ...}`, per zone if needed |
 | `VMImage` | An Azure Compute Gallery image version, by resource ID (`kind: Template`) |
-| `spec.userData` | `osProfile.customData`, at most 64 KiB |
+| `spec.userData` | `osProfile.customData`, at most 65,535 bytes before base64 (an `AzureVirtualMachine` over that is refused at admission, a `VirtualMachine` when the controller resolves it) |
 | `tpmEnabled` | Trusted Launch: Secure Boot and a vTPM ([ADR-0165](https://github.com/firestoned/banlieue/blob/main/docs/adr/0165-trusted-launch-vtpm-identity-on-azure.md)) |
 | `desiredPowerState: PoweredOff` | **Deallocate**, which stops compute billing |
 | Address | The NIC's private IP; no public IP |
@@ -59,8 +59,10 @@ resource group, network, security group or image. Have these first
   [What the image must do](#what-the-image-must-do-and-what-banlieue-adds-for-you)). Its image definition
   must have:
     - `HyperVGeneration` **V2**;
-    - `SecurityType=TrustedLaunch`, when VMs of a `tpmEnabled` class will
-      boot it;
+    - a `SecurityType` that fits the classes that boot it: `TrustedLaunch`
+      for `tpmEnabled` classes only, `TrustedLaunchSupported` for both, none
+      for classes without `tpmEnabled` only (see
+      [Trusted Launch and the image definition](#trusted-launch-and-the-image-definition));
     - **`DiskControllerTypes=SCSI,NVMe`**: the provider creates every VM
       with the NVMe disk controller. Image definition features cannot be
       changed after creation, and the disk or snapshot the version is made
@@ -346,8 +348,9 @@ grants there:
 
 - **The subnet**: `Microsoft.Network/virtualNetworks/subnets/join/action`, on
   the subnet or its virtual network's resource group.
-- **The gallery**: `Microsoft.Compute/galleries/images/versions/read`, on the
-  gallery.
+- **The gallery**: `Microsoft.Compute/galleries/images/versions/read` and
+  `Microsoft.Compute/galleries/images/read` (the image definition, for the
+  Trusted Launch check), on the gallery.
 
 Quota and SKU reads (`Microsoft.Compute/locations/usages/read`,
 `Microsoft.Compute/skus/read`) are calls on subscription-scoped URLs
@@ -582,10 +585,45 @@ Notes on each:
   needs a disk larger than the image itself. With a disk the image's size,
   first boot fails.
 - **`tpmEnabled: true`** on a class gives its VMs Trusted Launch (Secure
-  Boot and a vTPM). The image definition must declare
-  `SecurityType=TrustedLaunch`. The vTPM has **no EK certificate**: Azure
-  provides an attestation key (AK) certificate instead, chaining to
-  Microsoft's `Azure Virtual TPM Root Certificate Authority 2023` (ADR-0165).
+  Boot and a vTPM). The image definition must allow it (below). The vTPM has
+  **no EK certificate**: Azure provides an attestation key (AK) certificate
+  instead, chaining to Microsoft's `Azure Virtual TPM Root Certificate
+  Authority 2023` (ADR-0165).
+
+### Trusted Launch and the image definition
+
+A gallery image definition's `SecurityType` feature decides which VMs its
+versions boot, and ARM refuses a mismatch only at the VM create, after the
+NIC exists. So before creating anything, the provider reads the definition
+behind the machine's `imageVersionId` and refuses a mismatch itself
+(ADR-0165 Decision 5, amended 2026-11-30):
+
+| Definition's `SecurityType` | `tpmEnabled: true` | `tpmEnabled: false` |
+| --- | --- | --- |
+| none (a Standard Gen2 definition) | refused | boots |
+| `TrustedLaunchSupported` | boots | boots |
+| `TrustedLaunchAndConfidentialVmSupported` | boots | boots |
+| `TrustedLaunch` | boots | refused |
+| `ConfidentialVM` | refused | refused |
+| `ConfidentialVmSupported` | refused | boots |
+
+A refusal is `VMCreated=False` and `Ready=False`, reason
+`ImageSecurityTypeMismatch`, naming the definition; nothing is created, and
+the provider tries again on the create back-off. Features are immutable, so
+the fix is another image (or class): a definition created with
+`SecurityType=TrustedLaunchSupported` serves both kinds of class.
+
+What banlieue publishes for a `Url` source has a `TrustedLaunch` definition
+(`-tl`) when the `VMImage` declares `firstBootSealing`, and a Standard one
+otherwise: boot a sealed image from a `tpmEnabled` class, and an unsealed one
+from a class without it.
+
+Reading the definition needs `Microsoft.Compute/galleries/images/read` on
+the gallery (in `role-definition.json`). The check is a convenience, not a
+security boundary, since ARM enforces the same rule: when the provider cannot
+read the definition (an image in another subscription than the `Provider`'s,
+or an identity without that action), it logs why and lets ARM decide, and
+the refusal then arrives as `CreateRefused`.
 
 ## Publishing images
 
@@ -653,7 +691,8 @@ Azure row reports `BuildPending`.
 3. **The publisher role**, `deploy/provider-azure/publisher-role-definition.json`,
    assigned to the publisher identity at the gallery's resource group (see
    `deploy/provider-azure/README.md`). The runtime identity keeps
-   `Microsoft.Compute/galleries/images/versions/read` on the gallery.
+   `Microsoft.Compute/galleries/images/versions/read` and
+   `Microsoft.Compute/galleries/images/read` on the gallery.
 
 4. **The `banlieue-azure-publisher` ServiceAccount** in `banlieue-imagebuild`.
    `banlieue bootstrap imagebuilder` creates it; for a manifest install, apply
@@ -1087,6 +1126,8 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | `VMCreated=False`, reason `ZoneUnavailable`, and the machine stays in that zone | No other placement fits: the Provider has one usable zone for the size, the `VirtualMachine`'s `failureDomainSelector` allows only this zone, or every other zone refused it lately (see `status.placementFailures`). The provider retries in place with the back-off above. Widen the selector, map another size for the zone (`instanceSizes[].perZone`), or wait. |
 | `VirtualMachine` `Ready=False`, reason `ReplacingAfterAllocationFailure` | The pass that moved a refused machine; its `AzureVirtualMachine` is being deleted and a new one created in the zone `status.scheduled` names. Transient. |
 | `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/role-definition.json` to drop it. |
+| `VMCreated=False`, reason `ImageSecurityTypeMismatch` | The image definition's `SecurityType` does not allow the class's `tpmEnabled` setting: a Trusted Launch VM from a definition without Trusted Launch, or a VM without `tpmEnabled` from a `TrustedLaunch`-only one. Nothing was created. Use an image whose definition fits (see [Trusted Launch and the image definition](#trusted-launch-and-the-image-definition)), or the other class. |
+| An `AzureVirtualMachine` or `AzureVirtualMachineTemplate` is refused at admission, `spec.userData is N bytes` | Azure's `customData` holds at most 65,535 bytes before base64 (`deploy/admission/azurevirtualmachine-custom-data.yaml`, ADR-0164 Decision 5). For a `VirtualMachine`, the same limit is reported by the controller once its user data is resolved. Move bulk content out of user data. |
 | `VMCreated=False`, reason `CreateRefused` | ARM refused the create for another reason: a wrong image version ID, the identity lacking a role, a disk below the image's size. The message carries ARM's error. |
 | A create fails naming disk controller types | The size is NVMe-only (or SCSI-only) and the image definition does not declare `DiskControllerTypes=SCSI,NVMe`. Image definition features are immutable: create a new definition. |
 | `Ready=False`, reason `Throttled`, on the `Provider` or a machine | ARM throttles per subscription, deletes early. The provider waits as `Retry-After` says; a throttled `Provider` keeps its last failure domains. Spread bursts (mass deletes) or split across subscriptions. |

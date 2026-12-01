@@ -1,0 +1,64 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# The size of an Azure VM's user data (ADR-0164 Decision 5). ARM refuses
+# osProfile.customData longer than 87,380 base64 characters, which is
+# exactly 65,535 bytes before encoding; spec.userData is that text before
+# encoding, so the rule counts its UTF-8 bytes (bytes(...).size()), not its
+# characters, as ARM does.
+#
+# Checked here for an AzureVirtualMachine and an AzureVirtualMachineTemplate,
+# whose user data is inline and final. A VirtualMachine's spec.userData is
+# not: it may be a configMapRef or secretRef that admission cannot read, its
+# placeholders are substituted after admission (ADR-0038), and which backend
+# serves it, with which limit, is decided by scheduling. The controller sizes
+# it once resolved, and the provider again before any ARM write
+# (AzureVirtualMachineSpec::validate, crates/banlieue-api).
+#
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+# Offline test: make azure-custom-data-policy-test.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-azurevirtualmachine-custom-data
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["infrastructure.banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["azurevirtualmachines", "azurevirtualmachinetemplates"]
+  validations:
+    - expression: >-
+        !has(object.spec.userData)
+        || bytes(object.spec.userData).size() <= 65535
+      messageExpression: >-
+        'spec.userData is ' + string(bytes(object.spec.userData).size()) +
+        ' bytes; Azure customData allows at most 65535 bytes before base64
+        encoding (ADR-0164).'
+      reason: Invalid
+    - expression: >-
+        !has(object.spec.template)
+        || !has(object.spec.template.spec.userData)
+        || bytes(object.spec.template.spec.userData).size() <= 65535
+      messageExpression: >-
+        'spec.template.spec.userData is ' +
+        string(bytes(object.spec.template.spec.userData).size()) +
+        ' bytes; Azure customData allows at most 65535 bytes before base64
+        encoding (ADR-0164).'
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-azurevirtualmachine-custom-data
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-azurevirtualmachine-custom-data
+  validationActions: ["Deny"]

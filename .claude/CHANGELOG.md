@@ -229,6 +229,47 @@ be removed everywhere.
 - [x] Config change only (sites must add `iam-vmimport-ec2.json` to the VM Import role)
 - [ ] Documentation only
 
+## [2026-11-30 16:00] - Azure: Trusted Launch against the image definition, user data refused at admission
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-azure/src/gallery.rs`: `check_security_type` (a Trusted Launch VM needs `TrustedLaunch`,
+  `TrustedLaunchSupported` or `TrustedLaunchAndConfidentialVmSupported`; a Standard VM is refused by `TrustedLaunch` or
+  `ConfidentialVM`), `definition_security_type`, `parse_gallery_image_version_id`, code `ImageSecurityTypeMismatch`.
+- `crates/banlieue-azure/src/api.rs`, `client.rs`: `get_gallery_image_definition` moved from `PublishApi` to `ArmApi`
+  (read-only; default `NotSupported` for test doubles), so the runtime provider can call it.
+- `crates/banlieue-azure/src/fake.rs`: `FakeArm` refuses a VM whose security type its definition does not allow;
+  `register_image` takes the definition's `SecurityType`, and a registered version reads back as its definition.
+- `crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs`: before the NIC `PUT`, the provider reads the
+  definition behind `imageVersionId` and refuses a mismatch as `VMCreated=False`/`ImageSecurityTypeMismatch` with the
+  create back-off. An image in another subscription, an absent definition or a refused read is left to ARM; a throttled
+  or failed read is retried.
+- `crates/banlieue-api/src/infrastructure/azure_virtual_machine.rs`: `MAX_USER_DATA_BYTES` is 65,535 (was 65,536, one
+  byte more than the request body accepts); doc comments on `trustedLaunch` and `userData`. CRDs and
+  `docs/src/reference/api.md` regenerated (descriptions only).
+- `deploy/admission/azurevirtualmachine-custom-data.yaml` (new): refuses an `AzureVirtualMachine`'s or template's
+  user data over 65,535 UTF-8 bytes. `scripts/test-azurevirtualmachine-custom-data-policy.py` and
+  `make azure-custom-data-policy-test`; structural test in `crates/banlieue-operator/tests/admission_policies.rs`.
+  Picked up by `make admission-policies-yaml` (it concatenates `deploy/admission/*.yaml`).
+- `deploy/provider-azure/role-definition.json`: adds `Microsoft.Compute/galleries/images/read`.
+- ADR-0164 amended (Decision 5), ADR-0165 amended (Decision 5); CALM controls `azure-image-security-type-check` and
+  `azure-custom-data-admission`; `docs/src/providers/azure.md`, `deploy/provider-azure/README.md`,
+  `deploy/admission/README.md`; roadmap 23 phase B and `ROADMAPS.md` row 23.
+- Threat model pass, stamp 2026-11-30: A-2, one TB-1 row, the TB-4 Azure stolen-token and user-data rows, one new
+  TB-4 Azure row, §7.36 (i). No new boundary, component or accepted risk.
+
+### Why
+Roadmap 23 phase B's two open items. ARM refuses a security-type mismatch only at the VM create, after the NIC,
+with a message that does not name the definition; and a user-data limit checked only at reconcile time surfaced
+long after the object was stored. ARM's `customData` rule: at most 87,380 base64 characters, 65,535 bytes decoded.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (provider image; the azure CRDs' descriptions; apply the new admission policy)
+- [x] Config change only (the runtime Azure role needs `Microsoft.Compute/galleries/images/read` on the gallery)
+- [ ] Documentation only
+
 ## [2026-11-30 15:30] - Operator holds vmimages/finalizers so it can bind the EC2 provider role
 
 **Author:** Erick Bourgeois

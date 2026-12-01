@@ -4161,6 +4161,36 @@
               }
             }
           ]
+        },
+        "azure-image-security-type-check": {
+          "description": "IMPLEMENTED (ADR-0165 Decision 5, amended 2026-11-30): before the NIC PUT of a create, the provider reads the gallery image definition behind spec.imageVersionId (GET .../galleries/{g}/images/{def}; Microsoft.Compute/galleries/images/read in deploy/provider-azure/role-definition.json) and refuses a SecurityType that does not fit tpmEnabled, in both directions (a Trusted Launch VM needs TrustedLaunch, TrustedLaunchSupported or TrustedLaunchAndConfidentialVmSupported; a Standard VM is refused on TrustedLaunch or ConfidentialVM), as VMCreated=False/ImageSecurityTypeMismatch with ADR-0173's back-off (crates/banlieue-azure/src/gallery.rs check_security_type, crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs). A usability guard, not a security boundary: ARM enforces the same rule, so a definition the provider cannot read (another subscription, absent, read refused) is left for ARM to decide.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SI-10"
+                ],
+                "evidence": "docs/adr/0165-trusted-launch-vtpm-identity-on-azure.md"
+              }
+            }
+          ]
+        },
+        "azure-custom-data-admission": {
+          "description": "IMPLEMENTED (ADR-0164 Decision 5, 2026-11-30): an AzureVirtualMachine's spec.userData, or an AzureVirtualMachineTemplate's spec.template.spec.userData, over 65,535 bytes (ARM's limit on the decoded customData, 87,380 base64 characters) is refused at admission by deploy/admission/azurevirtualmachine-custom-data.yaml, and again by AzureVirtualMachineSpec::validate in the controller and the provider before any ARM write. A VirtualMachine's userData is sized in the controller, after its references are resolved and its placeholders substituted.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SI-10"
+                ],
+                "evidence": "docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md"
+              }
+            }
+          ]
         }
       }
     },
