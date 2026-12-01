@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -878,6 +878,21 @@ ch-pool-claim-e2e: ## Cloud Hypervisor: pool -> warm guests -> claim -> release 
 	  echo "BANLIEUE_E2E_STORAGE_DIR (see tests/e2e_pool_claim.rs)."; \
 	  exit 1; }
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+azure-pool-claim-e2e: ## Azure: pool -> VMs across zones -> claim -> release leaves nothing at ARM; prints warm-up, refill and release times (LOCAL ONLY, never CI)
+	@# Roadmap 23 phase F (ADR-0046/0047, ADR-0164). Assumes the controller and
+	@# the Provider's azure provider are running; ARM is read as the provider's
+	@# identity (tests/e2e_pool_claim.rs module docs). Creates a few VMs.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_IMAGE, BANLIEUE_E2E_CLASS and"; \
+	  echo "AZURE_FEDERATED_TOKEN_FILE or AZURE_ACCESS_TOKEN_FILE (see tests/e2e_pool_claim.rs)."; \
+	  exit 1; }
+	@test -n "$$AZURE_FEDERATED_TOKEN_FILE$$AZURE_ACCESS_TOKEN_FILE" || { \
+	  echo "Set AZURE_FEDERATED_TOKEN_FILE (a token for the provider's ServiceAccount,"; \
+	  echo "audience api://AzureADTokenExchange) or AZURE_ACCESS_TOKEN_FILE."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-azure --test e2e_pool_claim -- \
 	  --ignored --nocapture --test-threads=1
 
 ch-vtpm-e2e: ## Cloud Hypervisor: tpmEnabled machine -> own swtpm, host-minted EK -> delete leaves no TPM unit (ON THE HOST, never CI)

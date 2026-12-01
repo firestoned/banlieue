@@ -1,5 +1,30 @@
 # Changelog
 
+## [2026-12-01 12:10] - Azure live verification: pools, lifecycle and the orphan sweep (roadmap 23 phases A, C and F)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/community/23-azure-provider.md`: status block, phase A (the lifecycle live test passes through the
+  provider's own identity and custom role), phase C (orphan sweep and a provider killed mid-create verified live),
+  phase F (`make azure-pool-claim-e2e` green: warm across two zones, claim, refill in 222 s, release to VM, NIC and OS
+  disk gone at ARM in 31 s, a pool deleted under a claim keeps the claimed VM), definition of done (orphan sweep box
+  ticked).
+- `ROADMAPS.md`: row 23.
+
+### Why
+The run of 2026-11-30 against a real subscription, through the provider's ServiceAccount token exchanged at Entra
+ID: the live tier (6 of 7; the OpenBao signer test needs an OpenBao the cluster does not run), both pool e2e tests,
+a hand-made orphan NIC swept after its grace while NICs of another provider, another namespace and none were kept,
+and the provider deleted about a second after a VM `PUT`, leaving one VM, NIC and OS disk after restart. Still open:
+sealed pools on Trusted Launch, the sealing isolation test, the zone move seen live.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
 
 **Author:** Erick Bourgeois
@@ -361,6 +386,37 @@ Roadmap 24's stop condition, phase F and the orphan check in its definition of d
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [x] Documentation only (tests, examples, Makefile)
+
+## [2026-11-30 12:00] - Azure pool claim e2e: claim, release and refill checked at ARM
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-azure/tests/e2e_pool_claim.rs` (`#[ignore]`d, never CI): a pool of Azure VMs warms across at
+  least two zones, one member is claimed and the pool refills, and releasing the claim removes the VM, its NIC and its
+  OS disk **at ARM** (strongly consistent VM and NIC reads plus the owner-UID tag in the resource-group listing). A second
+  test deletes the pool under a claim: the claimed VM keeps running and the others are removed at ARM. Members are pinned
+  to the named `Provider`'s failure domains and spread with a `preferred` zone anti-affinity. ARM is read as the
+  provider's own identity (subscription, resource group, tenant and client from `spec.connection.azure`, a projected
+  ServiceAccount token exchanged at Entra ID), or with `AZURE_ACCESS_TOKEN_FILE`. Prints warm-up, refill and
+  release-to-gone times. Missing settings fail, never skip.
+- `Makefile`: `azure-pool-claim-e2e` (local only).
+- `.claude/rules/testing.md`: the E2E tier lists the Azure suite.
+
+### Fixed
+- `crates/banlieue-diskformat/src/vmdk.rs`: `LINE_ENDINGS` written as a byte string (`*b"\n \r\n"`, same bytes), for
+  clippy 1.99's `byte_char_slices`, which failed the workspace lint gate.
+
+### Why
+Roadmap 23 phase F (claim, release and refill across two zones) and the stop condition's "deleting it removes the VM,
+its NIC and its disks" had only been observed by hand; this makes them a repeatable check, as the libvirt and Cloud
+Hypervisor pool suites are.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (a test; no shipped code changed)
 
 ## [2026-11-30 12:00] - Azure base runtime role, the one a cloud team approves
 
