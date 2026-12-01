@@ -576,6 +576,7 @@ dependencies = [
  "banlieue-provider-sdk",
  "banlieue-tls",
  "clap",
+ "futures",
  "jiff 0.2.46",
  "k8s-openapi",
  "kube",
