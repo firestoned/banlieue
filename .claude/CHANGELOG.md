@@ -1,5 +1,30 @@
 # Changelog
 
+## [2026-12-01 12:10] - Azure live verification: pools, lifecycle and the orphan sweep (roadmap 23 phases A, C and F)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/community/23-azure-provider.md`: status block, phase A (the lifecycle live test passes through the
+  provider's own identity and custom role), phase C (orphan sweep and a provider killed mid-create verified live),
+  phase F (`make azure-pool-claim-e2e` green: warm across two zones, claim, refill in 222 s, release to VM, NIC and OS
+  disk gone at ARM in 31 s, a pool deleted under a claim keeps the claimed VM), definition of done (orphan sweep box
+  ticked).
+- `ROADMAPS.md`: row 23.
+
+### Why
+The run of 2026-11-30 against a real subscription, through the provider's ServiceAccount token exchanged at Entra
+ID: the live tier (6 of 7; the OpenBao signer test needs an OpenBao the cluster does not run), both pool e2e tests,
+a hand-made orphan NIC swept after its grace while NICs of another provider, another namespace and none were kept,
+and the provider deleted about a second after a VM `PUT`, leaving one VM, NIC and OS disk after restart. Still open:
+sealed pools on Trusted Launch, the sealing isolation test, the zone move seen live.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
 
 **Author:** Erick Bourgeois
