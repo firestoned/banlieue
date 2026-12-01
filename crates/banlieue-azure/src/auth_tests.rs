@@ -115,7 +115,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_refused_exchange_keeps_entra_s_code() {
-        // Captured in the spike with a wrong subject.
+        // Captured in the trial with a wrong subject.
         let body = r#"{"error":"invalid_request","error_description":"AADSTS700213: No matching federated identity record found for presented assertion subject.","error_codes":[700213]}"#;
         let (authority, _server) = serve(vec![respond(400, &[], body)]).await;
         let src = source(&authority, token_file(SA_TOKEN_A));

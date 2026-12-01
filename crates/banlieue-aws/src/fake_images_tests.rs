@@ -76,7 +76,7 @@ mod tests {
         assert_eq!(seen.snapshot_id.as_deref(), Some(snapshot.as_str()));
     }
 
-    /// The spike found the task's tags do not reach the snapshot.
+    /// The trial found the task's tags do not reach the snapshot.
     #[tokio::test]
     async fn the_snapshot_does_not_inherit_the_tasks_tags() {
         let fake = FakeEc2Images::new();

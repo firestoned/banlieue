@@ -28,6 +28,7 @@ mod tests {
             image_digest: None,
             prelay_image_digest: None,
             azure_guest_image: None,
+            ec2_guest_image: None,
             watch_namespace_selector: None,
         }
     }
@@ -1092,7 +1093,7 @@ mod tests {
     #[test]
     fn the_operator_holds_every_job_rule_it_grants() {
         let operator = granted_triples(&InstallRole::Operator);
-        for backend in ["vsphere", "libvirt", "azure"] {
+        for backend in ["vsphere", "libvirt", "azure", "ec2"] {
             let rules = crate::workload::job_rules(backend).expect("runs Jobs");
             for triple in triples(&rules) {
                 assert!(operator.contains(&triple), "{backend}: {triple:?}");
@@ -1105,7 +1106,7 @@ mod tests {
     /// its ServiceAccount in the install namespace; the others get none.
     #[test]
     fn a_standalone_provider_gets_its_job_role_in_the_build_namespace() {
-        for backend in ["vsphere", "libvirt", "azure"] {
+        for backend in ["vsphere", "libvirt", "azure", "ec2"] {
             let role = InstallRole::Provider(backend.to_string());
             let manifests = build_role_install(&role, &opts()).unwrap();
             let name = format!("{}-jobs", role.name());
@@ -1595,6 +1596,66 @@ mod tests {
             Wrapper::try_parse_from(["bootstrap", "operator", "--azure-guest-image", PINNED_GUEST])
                 .is_err(),
             "only the imagebuilder install takes it"
+        );
+    }
+
+    /// The EC2 guest image (ADR-0175) reaches the imagebuilder verbatim,
+    /// is omitted when unset, and never reaches another role.
+    #[test]
+    fn the_ec2_guest_image_reaches_only_the_imagebuilder() {
+        let pinned = PINNED_GUEST.replace("azure", "ec2");
+        let unset = InstallRole::Imagebuilder.args_with(&opts());
+        assert_eq!(flag_value(&unset, "--ec2-guest-image"), None);
+        let opts = opts().with_ec2_guest_image(Some(pinned.clone()));
+        let args = InstallRole::Imagebuilder.args_with(&opts);
+        assert_eq!(
+            flag_value(&args, "--ec2-guest-image"),
+            Some(pinned.as_str())
+        );
+        for role in [
+            InstallRole::Controller,
+            InstallRole::Operator,
+            InstallRole::Provider("ec2".to_string()),
+        ] {
+            assert_eq!(
+                flag_value(&role.args_with(&opts), "--ec2-guest-image"),
+                None,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ec2_guest_image_flag_is_parsed_and_validated() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            target: BootstrapTarget,
+        }
+        let pinned = PINNED_GUEST.replace("azure", "ec2");
+        let parsed = Wrapper::try_parse_from([
+            "bootstrap",
+            "imagebuilder",
+            "--ec2-guest-image",
+            pinned.as_str(),
+        ])
+        .expect("a digest-pinned reference parses");
+        let BootstrapTarget::Imagebuilder {
+            ec2_guest_image, ..
+        } = parsed.target
+        else {
+            panic!("expected the imagebuilder target");
+        };
+        assert_eq!(ec2_guest_image.as_deref(), Some(pinned.as_str()));
+        assert!(
+            Wrapper::try_parse_from([
+                "bootstrap",
+                "imagebuilder",
+                "--ec2-guest-image",
+                "ghcr.io/firestoned/banlieue-ec2-guest:v0.6.1",
+            ])
+            .is_err()
         );
     }
 
@@ -2566,21 +2627,12 @@ mod tests {
         }
     }
 
-    /// The publish Job's identity ships beside the import identity, with no
-    /// API server token (ADR-0162 Decision 1).
+    /// The publish Jobs' identities (Azure, ADR-0162 Decision 1; EC2,
+    /// Decision 9) ship beside the import identity, with no API server token
+    /// and no Kubernetes RBAC.
     #[test]
-    fn an_imagebuilder_install_ships_the_azure_publisher_identity() {
+    fn an_imagebuilder_install_ships_the_publisher_identities() {
         let manifests = build_role_install(&InstallRole::Imagebuilder, &opts()).unwrap();
-        let publisher = manifests
-            .service_accounts
-            .iter()
-            .find(|sa| sa.metadata.name.as_deref() == Some(AZURE_PUBLISHER_SERVICE_ACCOUNT))
-            .expect("publisher ServiceAccount");
-        assert_eq!(
-            publisher.metadata.namespace.as_deref(),
-            Some(DEFAULT_IMAGEBUILD_NAMESPACE)
-        );
-        assert_eq!(publisher.automount_service_account_token, Some(false));
         assert!(
             manifests
                 .service_accounts
@@ -2588,19 +2640,53 @@ mod tests {
                 .any(|sa| sa.metadata.name.as_deref()
                     == Some(crate::workload::IMPORT_SERVICE_ACCOUNT))
         );
-        // No Role or binding names it: it holds no Kubernetes RBAC.
-        assert!(manifests.role_bindings.iter().all(|b| {
-            b.subjects
+        for name in [
+            AZURE_PUBLISHER_SERVICE_ACCOUNT,
+            EC2_PUBLISHER_SERVICE_ACCOUNT,
+        ] {
+            let publisher = manifests
+                .service_accounts
                 .iter()
-                .flatten()
-                .all(|s| s.name != AZURE_PUBLISHER_SERVICE_ACCOUNT)
-        }));
-        assert!(manifests.cluster_role_bindings.iter().all(|b| {
-            b.subjects
-                .iter()
-                .flatten()
-                .all(|s| s.name != AZURE_PUBLISHER_SERVICE_ACCOUNT)
-        }));
+                .find(|sa| sa.metadata.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("{name}: no ServiceAccount"));
+            assert_eq!(
+                publisher.metadata.namespace.as_deref(),
+                Some(DEFAULT_IMAGEBUILD_NAMESPACE),
+                "{name}"
+            );
+            assert_eq!(
+                publisher.automount_service_account_token,
+                Some(false),
+                "{name}"
+            );
+            // No Role or binding names it: it holds no Kubernetes RBAC.
+            assert!(
+                manifests.role_bindings.iter().all(|b| b
+                    .subjects
+                    .iter()
+                    .flatten()
+                    .all(|s| s.name != name)),
+                "{name}"
+            );
+            assert!(
+                manifests.cluster_role_bindings.iter().all(|b| b
+                    .subjects
+                    .iter()
+                    .flatten()
+                    .all(|s| s.name != name)),
+                "{name}"
+            );
+        }
+    }
+
+    /// The EC2 publisher is the name `banlieue provider ec2` runs its Jobs as
+    /// by default, and the one the admission policy admits.
+    #[test]
+    fn the_ec2_publisher_is_the_one_the_provider_runs_its_jobs_as() {
+        assert_eq!(
+            EC2_PUBLISHER_SERVICE_ACCOUNT,
+            banlieue_provider_ec2::reconciler::publish_job::DEFAULT_PUBLISHER_SERVICE_ACCOUNT
+        );
     }
 
     /// A statically installed Azure provider gets the same projected token
@@ -2645,11 +2731,12 @@ mod tests {
     }
 
     /// A statically installed EC2 provider gets the same projected STS
-    /// token the operator mounts (ADR-0174 Decision 6), and no Job Role:
-    /// nothing it runs is a Job until the publisher lands (roadmap 24
-    /// phase D).
+    /// token the operator mounts (ADR-0174 Decision 6), the Job Role the
+    /// operator renders, and the installed image for its publish Jobs
+    /// (ADR-0162 Decision 9): it has no compiled-in default, so without one
+    /// publishing would stay off.
     #[test]
-    fn a_static_ec2_provider_mounts_the_sts_token_and_gets_no_job_role() {
+    fn a_static_ec2_provider_mounts_the_sts_token_and_publishes() {
         let role = InstallRole::Provider("ec2".to_string());
         assert_eq!(role.name(), "banlieue-provider-ec2");
         let d = build_deployment(&role, &opts());
@@ -2685,13 +2772,44 @@ mod tests {
             Some(crate::workload::ec2_web_identity_token_file().as_str())
         );
 
-        let manifests = build_role_install(&role, &opts()).unwrap();
+        let args = c.args.as_ref().unwrap();
+        let want = install_image(&opts());
         assert!(
-            manifests
-                .roles
-                .iter()
-                .all(|r| r.metadata.name.as_deref() != Some("banlieue-provider-ec2-jobs"))
+            args.windows(2)
+                .any(|w| w[0] == "--publish-image" && w[1] == want),
+            "{args:?}"
         );
-        assert!(crate::workload::job_rules("ec2").is_none());
+
+        let manifests = build_role_install(&role, &opts()).unwrap();
+        let jobs = manifests
+            .roles
+            .iter()
+            .find(|r| r.metadata.name.as_deref() == Some("banlieue-provider-ec2-jobs"))
+            .expect("the ec2 Job Role");
+        assert_eq!(jobs.rules, crate::workload::job_rules("ec2"));
+    }
+
+    /// Only a static EC2 provider is handed a publish image: every other
+    /// role's command line is unchanged.
+    #[test]
+    fn only_a_static_ec2_provider_gets_a_publish_image() {
+        for role in [
+            InstallRole::Controller,
+            InstallRole::Operator,
+            InstallRole::Imagebuilder,
+            InstallRole::Provider("azure".to_string()),
+            InstallRole::Provider("vsphere".to_string()),
+        ] {
+            let d = build_deployment(&role, &opts());
+            let args = d.spec.template.spec.as_ref().unwrap().containers[0]
+                .args
+                .clone()
+                .unwrap();
+            assert!(
+                !args.iter().any(|a| a == "--publish-image"),
+                "{}: {args:?}",
+                role.name()
+            );
+        }
     }
 }

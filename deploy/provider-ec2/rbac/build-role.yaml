@@ -4,7 +4,11 @@
 # Namespaced Role for the EC2 provider's image publish and delete Jobs. Bind it
 # to the identity the provider runs as, in the build namespace only
 # (default `banlieue-imagebuild`). Confined further by
-# deploy/admission/provider-jobs.yaml.
+# deploy/admission/provider-jobs.yaml. The same rules the operator renders for
+# an ec2 Provider (`job_rules` in crates/banlieue-operator/src/workload.rs),
+# and `banlieue bootstrap provider ec2` installs as banlieue-provider-ec2-jobs.
+# The Jobs themselves run as banlieue-ec2-publisher, which holds no RBAC
+# (deploy/imagebuilder/rbac/serviceaccount-ec2-publisher.yaml).
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -17,7 +21,8 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "watch", "create", "patch", "delete"]
-  # Read a finished Job's termination message (the AMI id, or the error).
+  # Read a finished Job's termination message (the AMI id, or the error),
+  # by the batch.kubernetes.io/job-name label: list only, no get or logs.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list"]
+    verbs: ["list"]

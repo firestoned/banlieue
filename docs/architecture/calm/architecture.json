@@ -122,7 +122,7 @@
           ]
         },
         "placement-spread-across-failure-domains": {
-          "description": "The scheduler orders the (provider, failure domain) candidates that pass its filters by least load (VMs of the same pool, then all VMs in the namespace, counted from status.scheduled) and breaks ties by rendezvous hashing of (VM, provider, failure domain), so a pool's members spread across hosts instead of all landing on the lexicographically first one (ADR-0098, D-023).",
+          "description": "The scheduler orders the (provider, failure domain) candidates that pass its filters by least load (VMs of the same pool, then all VMs in the namespace, counted from status.scheduled) and breaks ties by rendezvous hashing of (VM, provider, failure domain), so a pool's members spread across hosts instead of all landing on the lexicographically first one (ADR-0098, D-023). Members of one pool created together and not yet placed are simulated in creation order at the domain the same spread gives them, so concurrent reconciles of siblings agree on distinct domains (crates/banlieue-controller/src/reconciler/scheduler.rs, pending_pool_placements; ADR-0098 amended 2026-11-30).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -1223,7 +1223,7 @@
       "unique-id": "data-asset-azure-virtual-machine-cr",
       "node-type": "data-asset",
       "name": "AzureVirtualMachine Custom Resource",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0164). infrastructure.banlieue.io/v1alpha1 InfraMachine for the azure class (short name azvm; deliberately not CAPZ's AzureMachine). CAPI v1beta2 contract: providerID azure:///subscriptions/.../virtualMachines/<name>, addresses (the NIC's private IP), failureDomain (the zone), initialization.provisioned. Carries the operation handle of an in-flight create or delete, guestInstalled (sticky) and the vTPM's AK certificate (ADR-0165)."
+      "description": "IMPLEMENTED (ADR-0164; crates/banlieue-api/src/infrastructure/azure_virtual_machine.rs). infrastructure.banlieue.io/v1alpha1 InfraMachine for the azure class (short name azvm; deliberately not CAPZ's AzureMachine). CAPI v1beta2 contract: providerID azure:///subscriptions/.../virtualMachines/<name>, addresses (the NIC's private IP), failureDomain (the zone), initialization.provisioned. Carries the operation handle of an in-flight create or delete, guestInstalled (sticky) and the vTPM's AK certificate (ADR-0165). spec.zone and spec.failureDomain are immutable (self == oldSelf, deploy/crds/infrastructure.banlieue.io_azurevirtualmachines.yaml; ADR-0125 amended 2026-11-30): a machine is placed once."
     },
     {
       "unique-id": "system-azure-guest",
@@ -1257,19 +1257,19 @@
       "unique-id": "service-provider-ec2",
       "node-type": "service",
       "name": "banlieue-provider-ec2",
-      "description": "IMPLEMENTED, unit tested against FakeEc2, not run live (ADR-0174, Proposed; roadmap 24 phases C and E). In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates by workload identity federation only: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names; it holds no static key, no Secret, and its Role reads none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5). Not yet built: vCPU quota headroom as capacity (Service Quotas), the leftover-volume check, publishing a Url VMImage into an AMI (roadmap 24 phase D)."
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174; roadmap 24 phases C, D and E): an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; 2 of about 20 first boots of banlieue-published Kairos AMIs failed in the guest that day (root cause open), and pools replaced them. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates by workload identity federation only: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names; it holds no static key, no Secret, and its Role reads none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D)."
     },
     {
       "unique-id": "service-ec2-image-publisher",
       "node-type": "service",
       "name": "EC2 image publish Job",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9, ADR-0175 Decision 2). A Job in the imagebuild namespace with its own federated identity, separate from the provider's (ADR-0159 Decision 3): verifies the VMImage's source digest, writes the pre-laid disk (ADR-0113) as a stream-optimized VMDK in banlieue-diskformat (all-zero grains omitted, the rest compressed), uploads it by S3 multipart upload (64 MiB parts in parallel) to the admin-owned staging bucket under a key derived from the source digest, starts ImportSnapshot with Encrypted=true and the admin's VM Import service role (the one role it may pass, iam:PassRole to vmie.amazonaws.com only), tags the resulting snapshot with CreateTags, registers an AMI with RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when the VMImage declares tpmEnabled or firstBootSealing, one gp3 root volume with DeleteOnTermination), deletes the staging object, and records the AMI ID, region, source digest and minimum OS disk size on the VMImage's per-Provider status. Every step is named or tagged from the source digest, so a restarted Job adopts the upload (ListParts), the import task or the snapshot in flight. Deletion is DeregisterImage then DeleteSnapshot, only for a tagged, unreferenced image (ADR-0162 Decision 8). The EBS direct APIs are not used."
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 IN-CLUSTER (ADR-0162 Decision 9, ADR-0175 Decision 2; crates/banlieue-provider-ec2/src/image_publish.rs, publish.rs): as banlieue-ec2-publisher under the banlieue-publisher role and the runtime-base.json boundary it staged a 1.2 GB raw disk as a 242 MB stream-optimized VMDK with no S3 read and registered a UEFI, ENA AMI, and a firstBootSealing image with TpmSupport v2.0; the delete mode and a customer managed KMS key are not yet verified live. A Job in the imagebuild namespace with its own federated identity, separate from the provider's (ADR-0159 Decision 3): verifies the VMImage's source digest, writes the pre-laid disk (ADR-0113) as a stream-optimized VMDK in banlieue-diskformat (all-zero grains omitted, the rest compressed), uploads it by S3 multipart upload (64 MiB parts in parallel) to the admin-owned staging bucket under a key derived from the source digest, starts ImportSnapshot with Encrypted=true and the admin's VM Import service role (the one role it may pass, iam:PassRole to vmie.amazonaws.com only), tags the resulting snapshot with CreateTags, registers an AMI with RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when the VMImage declares tpmEnabled or firstBootSealing, one gp3 root volume with DeleteOnTermination), carries the source digest in the AMI's description, and deletes the staging object; the provider then reads the AMI back with DescribeImages and records the AMI ID, region, source digest and minimum OS disk size on the VMImage's per-Provider status (the Job never calls the Kubernetes API). Every step is named or tagged from the source digest, so a restarted Job adopts the upload (ListParts), the import task or the snapshot in flight. Deletion is DeregisterImage then DeleteSnapshot, only for a tagged, unreferenced image (ADR-0162 Decision 8). The EBS direct APIs are not used."
     },
     {
       "unique-id": "network-aws-sts",
       "node-type": "network",
       "name": "AWS Security Token Service (external)",
-      "description": "Exchanges a federated assertion (a Kubernetes ServiceAccount token) for a temporary session of the IAM role whose trust policy names the cluster's IAM OIDC identity provider, subject and audience, by AssumeRoleWithWebIdentity: the one unsigned call banlieue makes to AWS (ADR-0174 finding 3). Fetches the issuer's discovery document and JWKS to verify the assertion. Negotiates X25519MLKEM768 with rustls and aws-lc-rs (measured in the roadmap 24 spike, ADR-0174 finding 2). External to banlieue.",
+      "description": "Exchanges a federated assertion (a Kubernetes ServiceAccount token) for a temporary session of the IAM role whose trust policy names the cluster's IAM OIDC identity provider, subject and audience, by AssumeRoleWithWebIdentity: the one unsigned call banlieue makes to AWS (ADR-0174 finding 3). Fetches the issuer's discovery document and JWKS to verify the assertion. Negotiates X25519MLKEM768 with rustls and aws-lc-rs (measured in the roadmap 24 investigation, ADR-0174 finding 2). External to banlieue.",
       "interfaces": [
         {
           "unique-id": "aws-sts-https",
@@ -1317,7 +1317,7 @@
       "unique-id": "network-aws-vm-import",
       "node-type": "network",
       "name": "AWS VM Import service (external)",
-      "description": "The AWS service (principal vmie.amazonaws.com) that runs an ImportSnapshot task: it assumes the admin's VM Import service role (trust policy for vmie.amazonaws.com with sts:ExternalId=vmimport, permissions to read only the staging bucket), reads the staged VMDK, and writes an encrypted EBS snapshot into the account (ADR-0162 Decision 9). banlieue never holds that role's credentials: the publisher only passes the role by name. External to banlieue."
+      "description": "The AWS service (principal vmie.amazonaws.com) that runs an ImportSnapshot task: it assumes the admin's VM Import service role (trust policy for vmie.amazonaws.com with sts:ExternalId=vmimport, permissions to read only the staging bucket, and ec2:CopySnapshot on the region's snapshots and ec2:DescribeSnapshots, deploy/provider-ec2/iam/setup/iam-vmimport-ec2.json, without which ImportSnapshot refuses the role: found live 2026-11-30), reads the staged VMDK, and writes an encrypted EBS snapshot into the account (ADR-0162 Decision 9). banlieue never holds that role's credentials: the publisher only passes the role by name. External to banlieue."
     },
     {
       "unique-id": "network-aws-imds",
@@ -1339,19 +1339,19 @@
       "unique-id": "data-asset-ec2-machine-cr",
       "node-type": "data-asset",
       "name": "EC2Machine Custom Resource",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 1, Proposed). infrastructure.banlieue.io/v1alpha1 InfraMachine for the ec2 class (short name ec2m; deliberately not CAPA's AWSMachine), with EC2MachineTemplate. CAPI v1beta2 contract: providerID aws:///<zone-name>/<instance-id>, addresses (the primary private IPv4 as InternalIP and the private DNS name as InternalDNS, no public or Elastic IP), failureDomain (the zone name, with the zone ID recorded in status), initialization.provisioned. Status carries tpmEndorsementPublicKeys: the instance's NitroTPM EK public keys (RSA-2048 and ECC P-384, PEM SubjectPublicKeyInfo) read host-side by the provider with GetInstanceTpmEkPub and mirrored to the VirtualMachine and a bound VirtualMachineClaim; tpmEndorsementCertificates stays empty on EC2 and an ec2 Provider's ekTrustBundle is refused at admission (ADR-0167)."
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174 Decision 1; crates/banlieue-api/src/infrastructure/ec2_machine.rs). infrastructure.banlieue.io/v1alpha1 InfraMachine for the ec2 class (short name ec2m; deliberately not CAPA's AWSMachine), with EC2MachineTemplate. CAPI v1beta2 contract: providerID aws:///<zone-name>/<instance-id>, addresses (the primary private IPv4 as InternalIP and the private DNS name as InternalDNS, no public or Elastic IP), failureDomain (the zone name, with the zone ID recorded in status), initialization.provisioned. Status carries tpmEndorsementPublicKeys: the instance's NitroTPM EK public keys (RSA-2048 and ECC P-384, PEM SubjectPublicKeyInfo) read host-side by the provider with GetInstanceTpmEkPub and mirrored to the VirtualMachine and a bound VirtualMachineClaim; tpmEndorsementCertificates stays empty on EC2 and an ec2 Provider's ekTrustBundle is refused at admission (ADR-0167). spec.zone and spec.failureDomain are immutable (self == oldSelf, deploy/crds/infrastructure.banlieue.io_ec2machines.yaml; ADR-0125 amended 2026-11-30): a machine is placed once, so its spec cannot name a zone its instance is not in."
     },
     {
       "unique-id": "system-ec2-guest",
       "node-type": "system",
       "name": "EC2 NitroTPM guest",
-      "description": "DESIGNED, NOT IMPLEMENTED, NOT VERIFIED LIVE (ADR-0175, ADR-0167, both Proposed). A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, installed at /usr/bin, --ec2-guest-image must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` extends COS_PERSISTENT (and its LUKS mapping) to the volume with no shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
+      "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
     },
     {
       "unique-id": "service-openbao-oidc-signer",
       "node-type": "service",
       "name": "OpenBao identity engine as federation assertion signer (internal, operator-run)",
-      "description": "ACCEPTED, NOT IMPLEMENTED (ADR-0176; gated by its Decision 6 spike). For a Provider whose cluster cannot publish its ServiceAccount issuer, OpenBao's identity secrets engine signs the OIDC JWT the provider presents to Entra ID as its federation assertion. A Kubernetes auth role per Provider, bound to that Provider's ServiceAccount, with a policy that reads exactly one identity/oidc/token/<role>; an RS256 key on a long rotation period; the role's client_id is the cloud audience and the key's allowed_client_ids lists exactly the audiences in use. The token's sub is the Provider's entity UUID. The private key never leaves OpenBao; the discovery and key endpoints are unauthenticated and carry public keys only.",
+      "description": "ACCEPTED, NOT IMPLEMENTED (ADR-0176; gated by its Decision 6 trial). For a Provider whose cluster cannot publish its ServiceAccount issuer, OpenBao's identity secrets engine signs the OIDC JWT the provider presents to Entra ID as its federation assertion. A Kubernetes auth role per Provider, bound to that Provider's ServiceAccount, with a policy that reads exactly one identity/oidc/token/<role>; an RS256 key on a long rotation period; the role's client_id is the cloud audience and the key's allowed_client_ids lists exactly the audiences in use. The token's sub is the Provider's entity UUID. The private key never leaves OpenBao; the discovery and key endpoints are unauthenticated and carry public keys only.",
       "interfaces": [
         {
           "unique-id": "openbao-oidc-api-https",
@@ -4084,7 +4084,7 @@
           ]
         },
         "azure-rg-scoped-role": {
-          "description": "IMPLEMENTED (ADR-0159 Decision 3): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can).",
+          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4263,7 +4263,7 @@
     },
     {
       "unique-id": "rel-azure-guest-wireserver-ready",
-      "description": "IMPLEMENTED, NOT VERIFIED LIVE (ADR-0163, ADR-0171): banlieue-azure-guest ready (crates/banlieue-guest-azure/src/ready.rs, src/goalstate.rs, src/http.rs), run by banlieue-azure-ready.service after Kairos's network stage so every stage of customData has applied, only on an active or passive boot, GETs the goal state from the host-local WireServer (168.63.129.16:80, a constant, plain HTTP as Azure designs it, x-ms-version 2012-11-30) and POSTs a Health document with State Ready, echoing Incarnation, ContainerId and InstanceId after checking each against a narrow character set; retried with back-off (1 s doubling to 30 s) for at most 15 minutes. Azure then marks the VM Succeeded, which the provider reads through ARM as GuestReady. The guest only reports; it receives no credential from WireServer, and banlieue's side is read-only. The spike's shell version was verified on real VMs 2026-11-23/24.",
+      "description": "IMPLEMENTED, NOT VERIFIED LIVE (ADR-0163, ADR-0171): banlieue-azure-guest ready (crates/banlieue-guest-azure/src/ready.rs, src/goalstate.rs, src/http.rs), run by banlieue-azure-ready.service after Kairos's network stage so every stage of customData has applied, only on an active or passive boot, GETs the goal state from the host-local WireServer (168.63.129.16:80, a constant, plain HTTP as Azure designs it, x-ms-version 2012-11-30) and POSTs a Health document with State Ready, echoing Incarnation, ContainerId and InstanceId after checking each against a narrow character set; retried with back-off (1 s doubling to 30 s) for at most 15 minutes. Azure then marks the VM Succeeded, which the provider reads through ARM as GuestReady. The guest only reports; it receives no credential from WireServer, and banlieue's side is read-only. The trial's shell version was verified on real VMs 2026-11-23/24.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4408,7 +4408,7 @@
     },
     {
       "unique-id": "rel-provider-ec2-kube-api",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174): watches its Provider, EC2Machines and VMImages; server-side-applies Provider status (zones by name and ID, offered instance types, vCPU quota headroom, throttling), machine status (including tpmEndorsementPublicKeys, ADR-0167) and its perProvider VMImage row. Same CRD-only contract as every provider. Also creates the EC2 image publish Job in the imagebuild namespace for each VMImage with an ec2 Url source (ADR-0162 Decisions 4 and 9), as the Azure provider does.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174): watches its Provider, EC2Machines and VMImages; server-side-applies Provider status (zones by name and ID, offered instance types, vCPU quota headroom, throttling), machine status (including tpmEndorsementPublicKeys, ADR-0167) and its perProvider VMImage row. Same CRD-only contract as every provider. Also creates the EC2 image publish Job in the imagebuild namespace for each VMImage with an ec2 Url source (ADR-0162 Decisions 4 and 9), as the Azure provider does.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4425,7 +4425,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-provider-no-secret-reads": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0159 Decision 1, ADR-0174 Decision 5): the per-Provider Role grants no get on any Secret; credentialsRef is refused at admission for an ec2 Provider. The only credential is the projected ServiceAccount token the operator mounts with the audience sts.amazonaws.com.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0159 Decision 1, ADR-0174 Decision 5; deploy/provider-ec2/rbac/clusterrole.yaml): the per-Provider Role grants no get on any Secret; credentialsRef is refused at admission for an ec2 Provider. The only credential is the projected ServiceAccount token the operator mounts with the audience sts.amazonaws.com.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4444,7 +4444,7 @@
     },
     {
       "unique-id": "rel-provider-ec2-sts",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0159, ADR-0174 Decision 2): exchanges its projected ServiceAccount token (audience sts.amazonaws.com, 1 hour, kubelet-refreshed) by AssumeRoleWithWebIdentity for a one-hour session of the role named in Provider spec.connection.ec2; the token is re-read on every exchange and the session refreshed five minutes before it expires. Verified in the roadmap 24 spike: a token for the wrong subject or the wrong audience was refused (ADR-0174 finding 4).",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0159, ADR-0174 Decisions 2 and 6; crates/banlieue-aws/src/auth.rs, sts.rs): exchanges its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, kubelet-refreshed) by AssumeRoleWithWebIdentity for a fifteen-minute session (DurationSeconds=900) of the role named in Provider spec.connection.ec2; the token is re-read on every exchange and the session refreshed at ten minutes. Verified in the roadmap 24 investigation: a token for the wrong subject or the wrong audience was refused (ADR-0174 finding 4).",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4461,7 +4461,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-federated-identity-binding": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0159): the role's trust policy binds exactly one issuer (the cluster's IAM OIDC identity provider), one subject (the provider's ServiceAccount) and one audience; nothing else in the cluster can assume the Provider's role, and no static access key exists.",
+          "description": "IMPLEMENTED as a setup document (deploy/provider-ec2/iam/setup/iam-role-trust.json), RUN LIVE 2026-11-30 (ADR-0159); Access Analyzer reported no finding on it, only its CONFIRM_AUDIENCE_CLAIM_TYPE suggestion: the role's trust policy binds exactly one issuer (the cluster's IAM OIDC identity provider), one subject (the provider's ServiceAccount) and one audience; nothing else in the cluster can assume the Provider's role, and no static access key exists.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4478,7 +4478,7 @@
           ]
         },
         "ec2-session-bounded-bound-revocable": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 6). A stolen credential is short-lived, bound to the site and revocable: STS sessions requested at the 900 s minimum and refreshed at 10 min; the projected ServiceAccount token at Kubernetes' 600 s minimum (STS checks only its signature and expiry); every action in the shipped IAM policies denied unless aws:SourceIp is one of the site's egress addresses (or aws:SourceVpce for a VPC endpoint), on by default and dropped only by an explicit, documented choice; role-wide revocation by a deny on aws:TokenIssueTime as the incident step. Held in memory only, never logged or persisted (ADR-0159).",
+          "description": "IMPLEMENTED (ADR-0174 Decision 6; crates/banlieue-aws/src/auth.rs, deploy/provider-ec2/iam/runtime/source-binding.json, iam/incident/revoke-sessions.json), RUN LIVE 2026-11-30 with the egress-only source-binding.json on both roles. A stolen credential is short-lived, bound to the site and revocable: STS sessions requested at the 900 s minimum and refreshed at 10 min; the projected ServiceAccount token at Kubernetes' 600 s minimum (STS checks only its signature and expiry); every action in the shipped IAM policies denied unless aws:SourceIp is one of the site's egress addresses (or aws:SourceVpce for a VPC endpoint), on by default and dropped only by an explicit, documented choice; role-wide revocation by a deny on aws:TokenIssueTime as the incident step. Held in memory only, never logged or persisted (ADR-0159).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4496,7 +4496,7 @@
           ]
         },
         "ec2-pq-key-exchange": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 2, ADR-0170): STS negotiates X25519MLKEM768 with rustls and aws-lc-rs (measured in the roadmap 24 spike, ADR-0174 finding 2), so the exchange and the session it returns cross a post-quantum key exchange.",
+          "description": "IMPLEMENTED (ADR-0174 Decision 2, ADR-0170; crates/banlieue-aws/src/client.rs through banlieue-tls): STS negotiates X25519MLKEM768 with rustls and aws-lc-rs (measured in the roadmap 24 investigation, ADR-0174 finding 2), so the exchange and the session it returns cross a post-quantum key exchange.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4534,7 +4534,7 @@
     },
     {
       "unique-id": "rel-provider-ec2-ec2",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3, ADR-0167): one RunInstances per machine with a ClientToken derived from the EC2Machine's UID and TagSpecifications on the instance and its volumes, after an adopt-by-tag lookup; DescribeInstances for state and address; GetConsoleOutput with Latest to read the guest's GuestReady line (ADR-0175), requeued on ADR-0043 Decision 8's cadence; ModifyInstanceMetadataOptions HttpEndpoint=disabled once the guest is ready; GetInstanceTpmEkPub once running, for tpmEndorsementPublicKeys; StopInstances and StartInstances for power; TerminateInstances then a tag sweep for leftover volumes; DescribeInstanceTypeOfferings, DescribeInstanceTypes, DescribeAvailabilityZones, Service Quotas GetServiceQuota and the Tagging API's GetResources for failure domains, quota and the orphan sweep. InsufficientInstanceCapacity and Unsupported re-place the machine in another zone under ADR-0173. It cannot register, import or delete images.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174 Decision 3, ADR-0167; crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs): one RunInstances per machine with a ClientToken derived from the EC2Machine's UID and TagSpecifications on the instance and its volumes, after an adopt-by-tag lookup; DescribeInstances for state and address; GetConsoleOutput with Latest to read the guest's GuestReady line (ADR-0175), requeued on ADR-0043 Decision 8's cadence; ModifyInstanceMetadataOptions HttpEndpoint=disabled once the guest is ready; GetInstanceTpmEkPub once running, for tpmEndorsementPublicKeys; StopInstances and StartInstances for power; TerminateInstances then a tag sweep for leftover volumes; DescribeInstanceTypeOfferings, DescribeInstanceTypes, DescribeAvailabilityZones, Service Quotas GetServiceQuota and DescribeInstances filtered by the Provider's tag for failure domains, quota and the orphan sweep. InsufficientInstanceCapacity and Unsupported re-place the machine in another zone under ADR-0173 (not yet run live). It cannot register, import or delete images.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4551,7 +4551,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-ownership-tags": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0158 Decisions 4-6, ADR-0174 Decision 3): every instance and volume carries banlieue-owner-uid, banlieue-owner-kind and banlieue-provider at creation; the provider deletes only what carries its owner's UID, adopts instead of duplicating (the ClientToken makes a retried create return the same instance), and sweeps tagged orphans after a grace period.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0158 Decisions 4-6, ADR-0174 Decision 3; crates/banlieue-aws/src/tags.rs, crates/banlieue-provider-ec2/src/reconciler/instances.rs): make ec2-orphan-e2e stopped the provider right after the first instance was tagged and restarted it, and one instance was adopted with no duplicate and nothing left after delete. Every instance and volume carries banlieue-owner-uid, banlieue-owner-kind and banlieue-provider at creation; the provider deletes only what carries its owner's UID, adopts instead of duplicating (the ClientToken makes a retried create return the same instance), and sweeps tagged orphans after a grace period.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4567,7 +4567,7 @@
           ]
         },
         "ec2-launch-hardening-by-iam-condition": {
-          "description": "IMPLEMENTED, unit tested against FakeEc2 (ADR-0174 Decision 3, amended 2026-11-28): every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split per AWS resource in deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, optional kms.json, source-binding.json), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The spike's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
+          "description": "IMPLEMENTED, unit tested against FakeEc2 and RUN LIVE 2026-11-30 (ADR-0174 Decision 3, amended 2026-11-28): the provider holding these exact files under the runtime-base.json boundary launched a hardened instance whose launch tags, the network interface's included, passed the policy; the KMS actions for a customer managed key (kms.json) are not yet verified live. Every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split per AWS resource in deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, optional kms.json, source-binding.json), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The trial's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4584,7 +4584,7 @@
           ]
         },
         "ec2-imds-disabled-after-guestready": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3): once GuestReady is observed the provider sets the instance's metadata endpoint to disabled, so user data (which may carry a join secret) is unreadable from inside the guest by any process; re-enabling is never automatic.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174 Decision 3; the machine e2e observed IMDS off after GuestReady): once GuestReady is observed the provider sets the instance's metadata endpoint to disabled, so user data (which may carry a join secret) is unreadable from inside the guest by any process; re-enabling is never automatic.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4601,7 +4601,7 @@
           ]
         },
         "ec2-ek-public-key-host-side": {
-          "description": "IMPLEMENTED, not run live end to end (ADR-0167 Decisions 1-2, Decision 1 amended 2026-11-28): both EK public keys are read from the EC2 API over SigV4-authenticated TLS for the provider's own tagged instance, never from the guest, into EC2Machine.status.tpmEndorsementPublicKeys and mirrored to the VirtualMachine and a bound claim; banlieue publishes them and never vouches for them (no banlieue-issued certificate), and ekTrustBundle is refused for an ec2 Provider. With no CA to chain to, the key is the anchor, so only an EC2 provider identity may set, change or clear it (deploy/admission/ec2machine-attestation-keys.yaml, on the status subresource). The role grants ec2:GetInstanceTpmEkPub scoped to tagged instances (deploy/provider-ec2/iam/runtime/provider-ec2.json).",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (make ec2-sealed-pool-e2e: two members from one AMI each with its own EK, and a replacement with its own; ADR-0167 Decisions 1-2, Decision 1 amended 2026-11-28): both EK public keys are read from the EC2 API over SigV4-authenticated TLS for the provider's own tagged instance, never from the guest, into EC2Machine.status.tpmEndorsementPublicKeys and mirrored to the VirtualMachine and a bound claim; banlieue publishes them and never vouches for them (no banlieue-issued certificate), and ekTrustBundle is refused for an ec2 Provider. With no CA to chain to, the key is the anchor, so only an EC2 provider identity may set, change or clear it (deploy/admission/ec2machine-attestation-keys.yaml, on the status subresource). The role grants ec2:GetInstanceTpmEkPub scoped to tagged instances (deploy/provider-ec2/iam/runtime/provider-ec2.json).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4618,7 +4618,7 @@
           ]
         },
         "ec2-pq-key-exchange": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 2, ADR-0170): the EC2 Query API negotiates X25519MLKEM768 with rustls and aws-lc-rs (ADR-0174 finding 2); every request is SigV4-signed on aws-lc-rs's HMAC-SHA-256, pinned by AWS's published SigV4 test vectors.",
+          "description": "IMPLEMENTED (ADR-0174 Decision 2, ADR-0170; crates/banlieue-aws/src/client.rs, sigv4.rs): the EC2 Query API negotiates X25519MLKEM768 with rustls and aws-lc-rs (ADR-0174 finding 2); every request is SigV4-signed on aws-lc-rs's HMAC-SHA-256, pinned by AWS's published SigV4 test vectors.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4637,7 +4637,7 @@
     },
     {
       "unique-id": "rel-ec2-image-publisher-sts",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 1, ADR-0159 Decision 3): the publish Job exchanges its own projected ServiceAccount token by AssumeRoleWithWebIdentity for a session of the publisher role, separate from the provider's.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 IN-CLUSTER (ADR-0162 Decision 1, ADR-0159 Decision 3): the publish Job exchanges its own projected ServiceAccount token by AssumeRoleWithWebIdentity for a session of the publisher role, separate from the provider's.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4654,7 +4654,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-federated-identity-binding": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0159): the publisher role's trust policy binds exactly one issuer, one subject (the publish Job's ServiceAccount) and one audience; no static access key exists.",
+          "description": "IMPLEMENTED as a setup document (deploy/provider-ec2/iam/setup/iam-role-trust.json), RUN LIVE 2026-11-30 (ADR-0159); Access Analyzer reported no finding on it, only its CONFIRM_AUDIENCE_CLAIM_TYPE suggestion: the publisher role's trust policy binds exactly one issuer, one subject (the publish Job's ServiceAccount) and one audience; no static access key exists.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4674,7 +4674,7 @@
     },
     {
       "unique-id": "rel-ec2-image-publisher-ec2",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9): ImportSnapshot (Encrypted=true, the account's default EBS key or a KMS key the Provider names, the admin's VM Import service role), DescribeImportSnapshotTasks, CreateTags on the resulting snapshot, RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when needed, ADR-0167), and DeregisterImage then DeleteSnapshot for a superseded or deleted VMImage; every task, snapshot and AMI tagged.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 9; crates/banlieue-aws/src/publish.rs) with the account's default EBS key (a customer managed KMS key is not yet verified live, and the delete mode is not recorded as run live): ImportSnapshot (Encrypted=true, the account's default EBS key or a KMS key the Provider names, the admin's VM Import service role), DescribeImportSnapshotTasks, CreateTags on the resulting snapshot, RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when needed, ADR-0167), and DeregisterImage then DeleteSnapshot for a superseded or deleted VMImage; every task, snapshot and AMI tagged.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4691,7 +4691,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-publisher-separate-identity": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 1, ADR-0159 Decision 3): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 1, ADR-0159 Decision 3; deploy/provider-ec2/iam/runtime/publisher-*.json): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4707,7 +4707,7 @@
           ]
         },
         "ec2-passrole-scoped": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-iam.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4722,7 +4722,7 @@
           ]
         },
         "ec2-published-digest": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 6): the source digest is verified before upload and recorded as a tag on the AMI and its snapshot; a provider boots only an AMI whose digest matches the VMImage.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decisions 6 and 9; crates/banlieue-provider-ec2/src/publish.rs, reconciler/ami.rs ami_source_digest, crates/banlieue-controller/src/reconciler/infra.rs published_image_ref): the source digest is verified before upload and recorded in the AMI's description (an account's tag policy may cap tag keys); a ready row's sourceDigest is that AMI's own, and the controller boots a Url source only when it equals the build's checksum. Live, the row's sourceDigest equalled the build checksum.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4740,7 +4740,7 @@
     },
     {
       "unique-id": "rel-ec2-image-publisher-s3-staging",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9): the stream-optimized VMDK is written by SigV4-signed multipart upload, 64 MiB parts in parallel, under a key derived from the source digest; a restarted Job resumes by ListParts; the object is deleted once the import completes.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 IN-CLUSTER (ADR-0162 Decision 9; crates/banlieue-aws/src/s3.rs, crates/banlieue-diskformat/src/vmdk.rs): a 1.2 GB raw disk went up as a 242 MB VMDK, the Job's object-size probe was refused by the no-read policy and handled as designed, and the object was deleted after the import. The stream-optimized VMDK is written by SigV4-signed multipart upload, 64 MiB parts in parallel, under a key derived from the source digest; a restarted Job resumes by ListParts; the object is deleted once the import completes.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4757,7 +4757,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-staging-write-only": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-s3.json, iam/setup/s3-staging-bucket-policy.json, s3-staging-bucket-lifecycle.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9; Access Analyzer reported no finding on the bucket policy): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4777,7 +4777,7 @@
     },
     {
       "unique-id": "rel-aws-vm-import-reads-s3-staging",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0162 Decision 9): AWS VM Import reads the staged VMDK under the admin's VM Import service role (trusted by vmie.amazonaws.com with sts:ExternalId=vmimport, reading only the staging bucket) and writes an encrypted EBS snapshot. No banlieue identity holds this read.",
+      "description": "IMPLEMENTED as setup documents, RUN LIVE 2026-11-30 (ADR-0162 Decision 9; deploy/provider-ec2/iam/setup/iam-vmimport-trust.json, iam-vmimport-s3.json, iam-vmimport-ec2.json): AWS VM Import reads the staged VMDK under the admin's VM Import service role (trusted by vmie.amazonaws.com with sts:ExternalId=vmimport, reading only the staging bucket, and granted ec2:CopySnapshot on the region's snapshots and ec2:DescribeSnapshots: with the S3 grant alone ImportSnapshot refuses the role, found live by adding grants one at a time) and writes an encrypted EBS snapshot. No banlieue identity holds this read.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4796,7 +4796,7 @@
     },
     {
       "unique-id": "rel-ec2-guest-imds-userdata",
-      "description": "DESIGNED, NOT IMPLEMENTED, NOT VERIFIED LIVE (ADR-0175 Decision 5): banlieue-ec2-guest userdata, in the initramfs stage of an active or passive boot, waits up to 60 s for a route to 169.254.169.254, PUTs /latest/api/token (TTL 60 s) and GETs /latest/user-data with that token, within 16 KiB and only a #cloud-config document; it also records the instance ID for the ready line. Plain HTTP on a link-local address, as AWS designs it; no TLS stack in the helper. After the first GuestReady the provider disables IMDS, and later boots apply the copy already on COS_OEM.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0175 Decision 5; crates/banlieue-guest-ec2/src/userdata.rs, imds.rs, http.rs): banlieue-ec2-guest userdata, in the initramfs stage of an active or passive boot, waits up to 60 s for a route to 169.254.169.254, PUTs /latest/api/token (TTL 60 s) and GETs /latest/user-data with that token, within 16 KiB and only a #cloud-config document; it also records the instance ID and the boot ID on COS_OEM (/oem/.banlieue-ec2-guest.state, 0600) for the ready line. A 403 or a refused connection is IMDS turned off and is not waited for; after the first boot an IMDS that does not answer is treated the same. Plain HTTP on a link-local address, as AWS designs it; no TLS stack in the helper. After the first GuestReady the provider disables IMDS, and later boots apply the copy already on COS_OEM.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4813,7 +4813,7 @@
       "protocol": "HTTP",
       "controls": {
         "ec2-imdsv2-hop-limit-one": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3): IMDSv2 is required and the response hop limit is 1 on every instance, enforced by the IAM policy's condition keys, so an IMDSv1 request or a request from a container behind another hop gets no token.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174 Decision 3; crates/banlieue-aws/src/instance.rs, deploy/provider-ec2/iam/runtime/provider-ec2.json): IMDSv2 is required and the response hop limit is 1 on every instance, enforced by the IAM policy's condition keys, so an IMDSv1 request or a request from a container behind another hop gets no token.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4829,7 +4829,7 @@
           ]
         },
         "ec2-guest-helper-local-only": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0175 Decisions 3 and 5): the helper is baked into the image at build time from a digest-pinned bundle (the build is refused when --ec2-guest-image is unset), fetches nothing but user data at boot, its IMDS address is a constant with no flags, it never logs user data, and it writes the file mode 0600 through a temporary file, fsync and rename. Off EC2 (DMI identity) it does nothing.",
+          "description": "IMPLEMENTED, BOOTED LIVE 2026-11-30 (ADR-0175 Decisions 3 and 5): the helper is baked into the image at build time from a digest-pinned bundle (crates/banlieue-imagebuilder/src/ec2_guest.rs validate_helper_image; the build is refused when --ec2-guest-image is unset; crates/banlieue-guest-ec2/src/cli.rs takes no flags), fetches nothing but user data at boot, its IMDS address is a constant with no flags, it never logs user data, and it writes the file mode 0600 through a temporary file, fsync and rename. Off EC2 (DMI identity) it does nothing.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4849,7 +4849,7 @@
     },
     {
       "unique-id": "rel-ec2-guest-console-ready",
-      "description": "DESIGNED, NOT IMPLEMENTED, NOT VERIFIED LIVE (ADR-0175 Decision 5, ADR-0174 Decision 3): banlieue-ec2-guest ready, run by banlieue-ec2-ready.service after cos-setup-network.service so user data has applied, only on an active or passive boot, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3; it reaches the serial console (console=ttyS0) even on a quiet boot, and EC2 captures it. The provider reads it through the EC2 API with GetConsoleOutput Latest (refreshed roughly every 30 s) and accepts it only with its own instance's ID. The guest only writes to its own console; it receives nothing back, and banlieue's side is read-only.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (the line appeared 20 s into the active boot; ADR-0175 Decision 5, ADR-0174 Decision 3; crates/banlieue-guest-ec2/src/ready.rs, crates/banlieue-aws/src/console.rs): banlieue-ec2-guest ready, run by banlieue-ec2-ready.service after cos-setup-network.service so user data has applied, only on an active or passive boot and only when userdata recorded this boot, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3; it reaches the serial console (console=ttyS0) even on a quiet boot, and EC2 captures it. The provider reads it through the EC2 API with GetConsoleOutput Latest (refreshed roughly every 30 s) and accepts it only with its own instance's ID. The guest only writes to its own console; it receives nothing back, and banlieue's side is read-only.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -4862,7 +4862,7 @@
       },
       "controls": {
         "ec2-guestready-read-only": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0163 Decision 1, ADR-0174 Decision 3): banlieue only reads the console buffer through the EC2 API; it opens no channel into the guest. GuestReady gates readiness, not identity, which is the EK from the API (ADR-0167): any root process in the guest could write the same line, the same trust as Azure's ready report.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0163 Decision 1, ADR-0174 Decision 3): banlieue only reads the console buffer through the EC2 API; it opens no channel into the guest. GuestReady gates readiness, not identity, which is the EK from the API (ADR-0167): any root process in the guest could write the same line, the same trust as Azure's ready report.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4878,7 +4878,7 @@
           ]
         },
         "ec2-guestready-instance-bound": {
-          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0175 Decision 5): the provider accepts the ready line only when it names the EC2Machine's own instance ID; GuestReady is sticky (ADR-0043 Decision 5), so a later line only confirms.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0175 Decision 5; crates/banlieue-aws/src/console.rs ready_state, read only from complete lines): the provider accepts the ready line only when it names the EC2Machine's own instance ID; GuestReady is sticky (ADR-0043 Decision 5), so a later line only confirms.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4896,7 +4896,7 @@
     },
     {
       "unique-id": "rel-controller-applies-ec2-machine",
-      "description": "IMPLEMENTED, unit tested, not run live (ADR-0174, roadmap 24 phase E): banlieue-controller schedules a VirtualMachine onto an ec2 Provider (a mapped instance type, InstanceSizeUnmapped otherwise; the class listed in the failure domain's vmClasses, InstanceTypeNotOffered; in the list for the image's architecture, amd64VmClasses or arm64VmClasses, ArchitectureMismatch; in tpmVmClasses when tpmEnabled, NitroTpmUnsupported, ADR-0167 Decision 5; no trustedBoot image, TrustedBootUnsupported) and applies an EC2Machine naming the zone, instance type, AMI (the ec2 Template ref, or a Url source's ready perProvider row for the current build), root volume size, volume type, IOPS and throughput from the storage class, subnet and security groups from the network class, the Provider's KMS key and the rendered user data (at most 16,384 bytes). installMode Deferred, trustedBoot on an image with an ec2 source, and an ekTrustBundle on the Provider are refused at admission. The VirtualMachine mirrors the EC2Machine's provisioned, addresses, conditions (GuestReady included), power state and tpmEndorsementPublicKeys, and a bound VirtualMachineClaim mirrors the keys onward. When the EC2Machine of the recorded placement reports VMCreated=False/ZoneUnavailable (InsufficientInstanceCapacity or Unsupported) and was never provisioned, the controller re-places it exactly as for Azure (ADR-0173). A hand-published AMI's own architecture, TpmSupport and root device name are not read (no DescribeImages).",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 through the machine, orphan, pool and sealed-pool e2e suites (ADR-0174, roadmap 24 phases E and F): banlieue-controller schedules a VirtualMachine onto an ec2 Provider (a mapped instance type, InstanceSizeUnmapped otherwise; the class listed in the failure domain's vmClasses, InstanceTypeNotOffered; in the list for the image's architecture, amd64VmClasses or arm64VmClasses, ArchitectureMismatch; in tpmVmClasses when tpmEnabled, NitroTpmUnsupported, ADR-0167 Decision 5; no trustedBoot image, TrustedBootUnsupported) and applies an EC2Machine naming the zone, instance type, AMI (the ec2 Template ref, or a Url source's ready perProvider row for the current build), root volume size, volume type, IOPS and throughput from the storage class, subnet and security groups from the network class, the Provider's KMS key and the rendered user data (at most 16,384 bytes). installMode Deferred, trustedBoot on an image with an ec2 source, and an ekTrustBundle on the Provider are refused at admission. The VirtualMachine mirrors the EC2Machine's provisioned, addresses, conditions (GuestReady included), power state and tpmEndorsementPublicKeys, and a bound VirtualMachineClaim mirrors the keys onward. When the EC2Machine of the recorded placement reports VMCreated=False/ZoneUnavailable (InsufficientInstanceCapacity or Unsupported) and was never provisioned, the controller re-places it exactly as for Azure (ADR-0173). The AMI's architecture, TpmSupport and root device name come from the provider's DescribeImages read on the image's row. A VM whose EC2Machine already exists but whose status.scheduled is not yet readable keeps that machine's Provider and failure domain (crates/banlieue-controller/src/reconciler/virtualmachine.rs, existing_machine_placement; ADR-0125 amended 2026-11-30), and the CRD refuses a change of spec.zone or spec.failureDomain, so a re-apply cannot move a launched machine's zone.",
       "relationship-type": {
         "interacts": {
           "actor": "service-banlieue-controller",
@@ -4962,7 +4962,7 @@
     },
     {
       "unique-id": "rel-entra-id-fetches-openbao-oidc-publication",
-      "description": "ACCEPTED, NOT IMPLEMENTED (ADR-0176): Entra ID fetches the static discovery document and JWKS to verify the OpenBao-signed assertion, and never calls OpenBao. Public by design: public keys only. That Entra ID accepts an issuer that is not OpenBao's own address is unproven until the ADR's spike.",
+      "description": "ACCEPTED, NOT IMPLEMENTED (ADR-0176): Entra ID fetches the static discovery document and JWKS to verify the OpenBao-signed assertion, and never calls OpenBao. Public by design: public keys only. That Entra ID accepts an issuer that is not OpenBao's own address is unproven until the ADR's trial.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -6172,7 +6172,7 @@
     {
       "unique-id": "flow-replace-ec2-machine-after-allocation-failure",
       "name": "An EC2 capacity failure re-places the machine in another zone (ADR-0173, ADR-0174)",
-      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0174 Decision 3, ADR-0173 unchanged). The provider reports a zone-specific create failure; the controller, the only placer, re-places a machine that never ran, excluding the failed zone for a bounded, exponential time. Nothing new crosses the CRD-only bus.",
+      "description": "IMPLEMENTED, unit tested, not run live (ADR-0174 Decision 3, ADR-0173 unchanged). The provider reports a zone-specific create failure; the controller, the only placer, re-places a machine that never ran, excluding the failed zone for a bounded, exponential time. Nothing new crosses the CRD-only bus.",
       "transitions": [
         {
           "relationship-unique-id": "rel-provider-ec2-ec2",

@@ -20,7 +20,7 @@
 > numbers sit next to Cloud Hypervisor's in the provider comparison.
 >
 > **Status (2026-11-19): in progress; the API and two libraries exist, nothing
-> runs a guest.** The phase 0 spike has been run on two bare-metal hosts and its
+> runs a guest.** The phase 0 investigation has been run on two bare-metal hosts and its
 > measurements are recorded in ADRs 0137, 0138, 0140, 0142 and 0143 (see "What
 > the ADRs decided" below); ADR-0139, the installer prerequisite for a host
 > without systemd userdb or cgroup v2, is implemented (phase 1, installer only).
@@ -57,9 +57,9 @@ is the original plan, kept for the record and annotated where superseded.
 
 | ADR | Decides | Replaces in this plan |
 | --- | --- | --- |
-| [0137](../../docs/adr/0137-firecracker-provider-class.md) | The `firecracker` class and its own `FirecrackerMachine` InfraMachine; host-resident and shared-capable from the first commit; the VMM starts configured; a guest is a kernel and a root filesystem; static `ip=` networking; readiness on vsock `_1024` and identity bootstrap on `_1025`, guest-initiated; declared absences refused at admission; hosts outside upstream's tested list allowed and recorded. Carries the spike's measurements. | planned ADR-0116, part of ADR-0117 |
+| [0137](../../docs/adr/0137-firecracker-provider-class.md) | The `firecracker` class and its own `FirecrackerMachine` InfraMachine; host-resident and shared-capable from the first commit; the VMM starts configured; a guest is a kernel and a root filesystem; static `ip=` networking; readiness on vsock `_1024` and identity bootstrap on `_1025`, guest-initiated; declared absences refused at admission; hosts outside upstream's tested list allowed and recorded. Carries the trial's measurements. | planned ADR-0116, part of ADR-0117 |
 | [0138](../../docs/adr/0138-a-host-may-run-both-vmms-with-split-budgets.md) | A host may run both VMMs, each its own Provider with its own sibling slice (`banlieue-firecracker.slice` beside `banlieue-guests.slice`, both under `banlieue.slice`) and a declared, disjoint, preflight-checked budget; capacity is each Provider's own slice. | withdraws "One VMM per host, in v1" |
-| [0139](../../docs/adr/0139-hosts-without-systemd-userdb-or-cgroup-v2.md) | Installer prerequisite, not a Firecracker decision: guest accounts in the files database on a host without systemd userdb, CPU budgets by quota on cgroup v1. Implemented (phase 1, installer only). | nothing; a prerequisite found by the spike's second host |
+| [0139](../../docs/adr/0139-hosts-without-systemd-userdb-or-cgroup-v2.md) | Installer prerequisite, not a Firecracker decision: guest accounts in the files database on a host without systemd userdb, CPU budgets by quota on cgroup v1. Implemented (phase 1, installer only). | nothing; a prerequisite found by the trial's second host |
 | [0140](../../docs/adr/0140-firecracker-guests-are-supervised-by-systemd-not-the-jailer.md) | systemd is the jailer (no Firecracker jailer in v1); the VMM starts from a config file with `--no-api`, no API socket; `Restart=no`; stop is `systemctl stop`; the template removes stale sockets and the provider prepares the tap and config; accounting on. The missing chroot is a recorded gap. | planned ADR-0118 and ADR-0120 |
 | [0141](../../docs/adr/0141-shared-host-provider-layer.md) | A `banlieue-provider-host` crate extracted first, as a pure move, from the Cloud Hypervisor provider, with the VMM behind a `Vmm` trait; two processes, one layer. | planned ADR-0121 |
 | [0142](../../docs/adr/0142-microvm-image-and-artifact-contract.md) | A microvm image is one OCI artifact of kernel, initramfs and root filesystem plus a config blob, pulled by digest into a directory cache; `VMImage` source kind `OciArtifact`; the root is shared read-only with a RAM overlay, so no per-guest disk; the provider composes the kernel command line; the pull fails closed. | planned ADR-0119 |
@@ -101,7 +101,7 @@ degraded.
 
 | Gap | Consequence in banlieue |
 | --- | --- |
-| **Direct kernel boot only.** No UEFI, no BIOS. | A `VMImage` for this class is a kernel plus a root filesystem (phase E), not a bootable disk. Kairos `cloudImage` and ISO images do not boot as-is: Kairos boot selection (active, passive, recovery) lives in GRUB. Spike result (ADR-0137): stock Kairos does boot but took 13 s, almost all boot orchestration (immucore, a 129 MB initrd), against 1.8 s to userspace for a purpose-built layout; A/B and recovery selection do not exist here. The sandbox image is purpose-built (ADR-0108: guest software is the consumer's image content). `trustedBoot` (UKI, ADR-0051) is meaningless here. |
+| **Direct kernel boot only.** No UEFI, no BIOS. | A `VMImage` for this class is a kernel plus a root filesystem (phase E), not a bootable disk. Kairos `cloudImage` and ISO images do not boot as-is: Kairos boot selection (active, passive, recovery) lives in GRUB. Trial result (ADR-0137): stock Kairos does boot but took 13 s, almost all boot orchestration (immucore, a 129 MB initrd), against 1.8 s to userspace for a purpose-built layout; A/B and recovery selection do not exist here. The sandbox image is purpose-built (ADR-0108: guest software is the consumer's image content). `trustedBoot` (UKI, ADR-0051) is meaningless here. |
 | **No vTPM.** | The class rejects `tpmEnabled: true`. That rules out first-boot sealing (ADR-0088, ADR-0112), `Deferred` installs sealed to a vTPM (ADR-0040, ADR-0065), and the EK certificate path (ADR-0045, ADR-0049 Decision 10). A Firecracker pool member is unsealed and ephemeral by design. ~~Its disk is a per-member copy deleted at release.~~ **Superseded by ADR-0142 Decision 4:** there is no per-member disk; the root is the image's read-only root filesystem, shared by every guest of the image, with writes in a RAM overlay that dies with the guest. ~~Whether a per-member encryption key is worth adding is an ADR-0118 question.~~ Moot with no per-member disk. ~~Sandbox identity comes from whatever attestation mediatore's broker uses that does not need a TPM.~~ **Decided:** `x509pop` node attestation with a certificate the host signs for the guest's own key (mediatore ADR-0049, banlieue ADR-0143); the join-token idea was built and tested over the same channel and rejected, because creating a join token needs the SPIRE admin identity that mediatore forbids itself (ADR-0137 Decision 6). |
 | **No hotplug.** CPU and memory are fixed at boot; only a balloon can take memory back. | A `VMClass` change is a `Recreate`, never an in-place resize. The balloon is not used to overcommit in v1: `MemoryMax` stays guest memory plus overhead, as on Cloud Hypervisor. |
 | **Limited devices.** Block, net, vsock, balloon, entropy. | No virtiofs, no VFIO, no GPU. `Provider.status` reports none; a class that needs one cannot be scheduled here. Cloud-init arrives on a second read-only block device (the NoCloud seed, ADR-0054), as it already does on Cloud Hypervisor. |
@@ -180,12 +180,12 @@ Cloud Hypervisor provider installed, and vice versa.~~
 
 ---
 
-## 0. Spike and decision gate
+## 0. Investigation and decision gate
 
 One bare-metal KVM host, a shell, no code in the tree. Pin one Firecracker
 release (VMM and jailer) and record its version and digest.
 
-> **Run, on two hosts (ADR-0137, ADR-0140).** The spike pinned Firecracker
+> **Run, on two hosts (ADR-0137, ADR-0140).** The trial pinned Firecracker
 > v1.18.0 (static binary; the ADRs record the version, not a digest). It ran on
 > a RHEL 9.8 host, since torn down, and on a RHEL 8.10 host (kernel 4.18,
 > systemd 239, cgroup v1, AMD EPYC Rome). Only what an ADR records as measured
@@ -208,7 +208,7 @@ release (VMM and jailer) and record its version and digest.
       userspace in 1.8 s and multi-user.target about 1 s later, with no
       network and no SPIRE agent. The layout was a monolithic kernel of about
       44 MB, a 2 MB initramfs and a read-only squashfs root with a tmpfs
-      overlay, not ext4. On the second host the spike's Ubuntu guest booted in
+      overlay, not ext4. On the second host the trial's Ubuntu guest booted in
       1.64 to 1.70 s with no NIC and 1.91 to 2.03 s with a NIC and a hardened
       unit (ADR-0140). Not recorded: the virtio-pci question and the serial
       console to a file. Not measured: time to `GuestReady`.*
@@ -283,7 +283,7 @@ release (VMM and jailer) and record its version and digest.
       331 ms) and is not used in v1.*
 
 **Gate.** ~~Write ADR-0116 with the answers.~~ The answers are written as
-ADR-0137 (the class and the spike's measurements) and ADR-0140 (jailer, config
+ADR-0137 (the class and the trial's measurements) and ADR-0140 (jailer, config
 file, supervision), not ADR-0116. **The gate itself is still open:** if the time
 to `GuestReady` is not materially below Cloud Hypervisor's 30 s for the same
 workload, stop here and record why: a second VMM is not free, and density alone

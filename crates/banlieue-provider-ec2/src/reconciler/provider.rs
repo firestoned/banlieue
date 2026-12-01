@@ -25,11 +25,28 @@
 //!   the network classes whose target names a `subnetId` and
 //!   `securityGroupIds`.
 //!
-//! **No capacity is published yet.** EC2's vCPU quota lives in Service
-//! Quotas (`L-1216C47A`, ADR-0174 finding 8), which `banlieue-aws` does not
-//! call yet; a failure domain without `capacity` is unbounded to the
-//! scheduler, and a create the quota refuses is reported on the machine
-//! (`QuotaExceeded`).
+//! - `capacity.cpus`: On-Demand vCPU quota **headroom** (ADR-0161 Decision
+//!   1, ADR-0128's `FailureDomainCapacity`): for each mapped type offered in
+//!   the zone, its family bucket's quota from Service Quotas
+//!   (`GetServiceQuota`, `L-1216C47A` for the standard families, ADR-0174
+//!   finding 8) less the vCPUs of every On-Demand instance in the region
+//!   counted in that bucket (`pending`, `running` or `stopping`, banlieue's
+//!   or not, sized by `DescribeInstanceTypes`); the smallest across the
+//!   zone's types. Quotas are regional, so every zone repeats the figure and
+//!   the scheduler counts it once per `Provider`. A type whose bucket has no
+//!   mapped quota code contributes nothing; a zone with none publishes no
+//!   `capacity` (unbounded to the scheduler), and a create the quota refuses
+//!   is still reported on the machine (`QuotaExceeded`). Memory and disk are
+//!   not quota-limited. A quota read that fails (other than throttling)
+//!   publishes no capacity and says why in `ProviderReachable`'s message.
+//!
+//! The `Throttled` condition reports sustained throttling: `True`
+//! (`SustainedThrottling`) while the client has seen at least
+//! `banlieue_aws::retry::SUSTAINED_THROTTLE_COUNT` throttled answers within
+//! `banlieue_aws::retry::SUSTAINED_THROTTLE_WINDOW`, across every call this
+//! `Provider`'s client makes (machine reconciles included), and `False`
+//! (`NotThrottled`) once it has recovered. While it is `True` the `Provider`
+//! is read again after [`THROTTLED_REQUEUE`], so recovery is seen soon.
 //!
 //! A zone EC2 reports `unavailable` or `impaired` publishes no failure
 //! domain. A mapped type offered in no zone, or a declared class usable in
@@ -46,12 +63,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use banlieue_api::banlieue::{
-    FailureDomain, FailureDomainAttributes, InstanceSizeMapping, Provider, ProviderStatus,
+    FailureDomain, FailureDomainAttributes, FailureDomainCapacity, InstanceSizeMapping, Provider,
+    ProviderStatus,
 };
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::Ec2Api;
 use banlieue_aws::instance::MAX_DESCRIBE_INSTANCE_TYPES;
-use banlieue_aws::types::{AvailabilityZone, InstanceTypeInfo, InstanceTypeOffering};
+use banlieue_aws::quotas::vcpu_quota_code;
+use banlieue_aws::retry::{SUSTAINED_THROTTLE_COUNT, SUSTAINED_THROTTLE_WINDOW};
+use banlieue_aws::types::{AvailabilityZone, Instance, InstanceTypeInfo, InstanceTypeOffering};
 use banlieue_provider_sdk::naming::truncate_with_hash;
 use banlieue_provider_sdk::reconciler::{requeue_long, requeue_on_error};
 use banlieue_provider_sdk::scope::ProviderScope;
@@ -60,6 +80,7 @@ use banlieue_provider_sdk::status::{
     condition_status, provider_condition_types as condition_types, set_condition,
     unreachable_provider_status,
 };
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use kube::api::ListParams;
 use kube::{ResourceExt, api::Api, runtime::controller::Action};
 use tracing::{info, warn};
@@ -113,8 +134,16 @@ const UNUSABLE_ZONE_STATES: [&str; 2] = ["unavailable", "impaired"];
 const NITRO_TPM_VERSION: &str = "2.0";
 const LIST_SEPARATOR: &str = ",";
 
+/// Condition type: AWS has throttled this `Provider`'s client persistently
+/// (ADR-0174 Decision 2).
+pub const THROTTLED_CONDITION: &str = "Throttled";
+
 /// Stable `reason` strings.
 pub mod reasons {
+    /// `Throttled=True`: sustained throttling.
+    pub const SUSTAINED_THROTTLING: &str = "SustainedThrottling";
+    /// `Throttled=False`: not throttled persistently.
+    pub const NOT_THROTTLED: &str = "NotThrottled";
     /// Everything declared is usable somewhere.
     pub const RECONCILED: &str = "Reconciled";
     /// A mapped type or declared class is usable in no zone.
@@ -211,6 +240,13 @@ pub struct RegionView {
     pub offerings: Vec<InstanceTypeOffering>,
     /// `DescribeInstanceTypes` for the mapped types offered somewhere.
     pub types: Vec<InstanceTypeInfo>,
+    /// On-Demand vCPU headroom per quota code, for the buckets of the
+    /// mapped types offered somewhere whose quota Service Quotas knows
+    /// ([`quota_headroom`]).
+    pub quota_headroom: BTreeMap<String, u32>,
+    /// Why the quota could not be read, when it could not: no `capacity` is
+    /// published then.
+    pub quota_error: Option<String>,
 }
 
 impl RegionView {
@@ -223,6 +259,82 @@ impl RegionView {
     fn info(&self, instance_type: &str) -> Option<&InstanceTypeInfo> {
         self.types.iter().find(|t| t.instance_type == instance_type)
     }
+
+    /// The headroom of the zone whose usable types are `types`: the
+    /// smallest headroom among their buckets, or `None` when no bucket has
+    /// a known quota.
+    fn zone_headroom(&self, types: &[&str]) -> Option<u32> {
+        types
+            .iter()
+            .filter_map(|t| vcpu_quota_code(t))
+            .filter_map(|code| self.quota_headroom.get(code).copied())
+            .min()
+    }
+}
+
+/// On-Demand vCPU headroom per quota code (ADR-0161 Decision 1): each
+/// code's `limits` value less the vCPUs (`vcpus`, by instance type) of the
+/// On-Demand instances in `active` counted in that bucket. Saturates at 0.
+/// An active instance of a type missing from `vcpus` counts its bucket's
+/// whole limit, so an unknown size never inflates the headroom. Pure.
+#[must_use]
+pub fn quota_headroom(
+    limits: &BTreeMap<String, u32>,
+    active: &[Instance],
+    vcpus: &BTreeMap<String, u32>,
+) -> BTreeMap<String, u32> {
+    let mut used: BTreeMap<&str, u64> = BTreeMap::new();
+    for instance in active.iter().filter(|i| i.is_on_demand()) {
+        let Some(code) = vcpu_quota_code(&instance.instance_type) else {
+            continue;
+        };
+        let Some(limit) = limits.get(code) else {
+            continue;
+        };
+        let cost = vcpus
+            .get(&instance.instance_type)
+            .copied()
+            .unwrap_or(*limit);
+        *used.entry(code).or_default() += u64::from(cost);
+    }
+    limits
+        .iter()
+        .map(|(code, limit)| {
+            let spent = used.get(code.as_str()).copied().unwrap_or(0);
+            let left = u64::from(*limit).saturating_sub(spent);
+            (code.clone(), u32::try_from(left).unwrap_or(u32::MAX))
+        })
+        .collect()
+}
+
+/// Sets the `Throttled` condition: `True` while `sustained`, `False` once
+/// recovered.
+pub fn set_throttling_condition(conditions: &mut Vec<Condition>, sustained: bool, generation: i64) {
+    if sustained {
+        set_condition(
+            conditions,
+            THROTTLED_CONDITION,
+            condition_status::TRUE,
+            reasons::SUSTAINED_THROTTLING,
+            format!(
+                "AWS throttled at least {SUSTAINED_THROTTLE_COUNT} calls within {}s; calls are retried with back-off and reconciles slow down",
+                SUSTAINED_THROTTLE_WINDOW.as_secs()
+            ),
+            generation,
+        );
+        return;
+    }
+    set_condition(
+        conditions,
+        THROTTLED_CONDITION,
+        condition_status::FALSE,
+        reasons::NOT_THROTTLED,
+        format!(
+            "fewer than {SUSTAINED_THROTTLE_COUNT} throttled calls within {}s",
+            SUSTAINED_THROTTLE_WINDOW.as_secs()
+        ),
+        generation,
+    );
 }
 
 /// The `Provider` status for what EC2 returned. Pure.
@@ -253,6 +365,13 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
             continue;
         }
         let vm_classes: Vec<&str> = usable.iter().map(|(class, _)| *class).collect();
+        let usable_types: Vec<&str> = usable.iter().map(|(_, t)| *t).collect();
+        let capacity = region
+            .zone_headroom(&usable_types)
+            .map(|cpus| FailureDomainCapacity {
+                cpus: Some(cpus),
+                ..FailureDomainCapacity::default()
+            });
         let tpm_classes: Vec<&str> = usable
             .iter()
             .filter(|(_, t)| region.info(t).is_some_and(supports_nitro_tpm))
@@ -311,7 +430,7 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
                 available_network_classes: network,
                 features: caps.features.clone(),
                 raw,
-                capacity: None,
+                capacity,
             },
         });
     }
@@ -352,11 +471,16 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         condition_status::TRUE,
         reasons::RECONCILED,
         format!(
-            "read {} zone(s) and {} offering(s) in {}; {} usable zone(s)",
+            "read {} zone(s) and {} offering(s) in {}; {} usable zone(s){}",
             region.zones.len(),
             region.offerings.len(),
             ec2.region,
-            domains.len()
+            domains.len(),
+            region
+                .quota_error
+                .as_deref()
+                .map(|e| format!("; vCPU quota not read, no capacity published: {e}"))
+                .unwrap_or_default()
         ),
         generation,
     );
@@ -439,11 +563,71 @@ pub async fn read_region(
     for chunk in offered.chunks(MAX_DESCRIBE_INSTANCE_TYPES) {
         infos.extend(api.instance_types(chunk).await?);
     }
+    let (quota_headroom, quota_error) = match read_quotas(api, &offered, &infos).await {
+        Ok(headroom) => (headroom, None),
+        Err(e) if e.is_throttled() => return Err(e),
+        Err(e) => {
+            warn!(error = %e, "vCPU quota not read; no capacity published");
+            (BTreeMap::new(), Some(e.to_string()))
+        }
+    };
     Ok(RegionView {
         zones,
         offerings,
         types: infos,
+        quota_headroom,
+        quota_error,
     })
+}
+
+/// The vCPU headroom per quota code for the buckets of `offered` (ADR-0161
+/// Decision 1): `GetServiceQuota` for each bucket's code, then the region's
+/// active instances, sized from `known` or, for types not among them,
+/// `DescribeInstanceTypes`. Codes Service Quotas does not know are left out.
+///
+/// # Errors
+/// The first AWS error.
+pub async fn read_quotas(
+    api: &dyn Ec2Api,
+    offered: &[String],
+    known: &[InstanceTypeInfo],
+) -> banlieue_aws::Result<BTreeMap<String, u32>> {
+    let codes: BTreeSet<&str> = offered.iter().filter_map(|t| vcpu_quota_code(t)).collect();
+    let mut limits: BTreeMap<String, u32> = BTreeMap::new();
+    for code in codes {
+        if let Some(quota) = api.ec2_service_quota(code).await? {
+            limits.insert(code.to_string(), quota.whole_units());
+        }
+    }
+    if limits.is_empty() {
+        return Ok(limits);
+    }
+    let active: Vec<Instance> = api
+        .find_active_instances()
+        .await?
+        .into_iter()
+        .filter(|i| {
+            i.is_on_demand()
+                && vcpu_quota_code(&i.instance_type).is_some_and(|c| limits.contains_key(c))
+        })
+        .collect();
+    let mut vcpus: BTreeMap<String, u32> = known
+        .iter()
+        .map(|t| (t.instance_type.clone(), t.default_vcpus))
+        .collect();
+    let unknown: Vec<String> = active
+        .iter()
+        .map(|i| i.instance_type.clone())
+        .filter(|t| !t.is_empty() && !vcpus.contains_key(t))
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    for chunk in unknown.chunks(MAX_DESCRIBE_INSTANCE_TYPES) {
+        for info in api.instance_types(chunk).await? {
+            vcpus.insert(info.instance_type, info.default_vcpus);
+        }
+    }
+    Ok(quota_headroom(&limits, &active, &vcpus))
 }
 
 /// Read the region for the `Provider` and compute its status.
@@ -487,16 +671,25 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
         }
     };
 
-    match probe(api.as_ref(), &provider, generation).await {
-        Ok(status) => patch_status(&ctx, &name, &namespace, status).await?,
+    let probed = probe(api.as_ref(), &provider, generation).await;
+    // Read after the probe, whose own calls count too.
+    let sustained = api.throttling_sustained();
+    match probed {
+        Ok(mut status) => {
+            set_throttling_condition(&mut status.conditions, sustained, generation);
+            patch_status(&ctx, &name, &namespace, status).await?;
+        }
         Err(Error::Aws(e)) if e.is_throttled() => {
-            let status = throttled_status(provider.status.as_ref(), generation);
+            let mut status = throttled_status(provider.status.as_ref(), generation);
+            set_throttling_condition(&mut status.conditions, sustained, generation);
             patch_status(&ctx, &name, &namespace, status).await?;
             return Ok(Action::requeue(THROTTLED_REQUEUE));
         }
         Err(e) => {
             warn!(error = %e, "ec2 Provider probe failed");
-            let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
+            let mut status =
+                unreachable_provider_status(generation, failure_reason(&e), e.to_string());
+            set_throttling_condition(&mut status.conditions, sustained, generation);
             patch_status(&ctx, &name, &namespace, status).await?;
             return Ok(requeue_on_error());
         }
@@ -506,7 +699,18 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     if ctx.sweep_clock.due(&key, Instant::now(), SWEEP_INTERVAL) {
         run_sweep(&ctx, api.as_ref(), &namespace, &key).await;
     }
-    Ok(Action::requeue(PROVIDER_REQUEUE))
+    Ok(Action::requeue(provider_requeue(sustained)))
+}
+
+/// When the `Provider` is read again: soon while throttling is sustained,
+/// so the `Throttled` condition clears soon after recovery, else on the
+/// slow cadence.
+#[must_use]
+pub fn provider_requeue(throttling_sustained: bool) -> Duration {
+    if throttling_sustained {
+        return THROTTLED_REQUEUE;
+    }
+    PROVIDER_REQUEUE
 }
 
 /// The namespace the sweep must stay inside: `None` when this provider lists

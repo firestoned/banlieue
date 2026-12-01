@@ -266,4 +266,50 @@ mod tests {
         assert_eq!((waiting.action, waiting.done), (JobAction::None, false));
         assert!(waiting.message.contains("failed"), "{}", waiting.message);
     }
+
+    // ----- the digest the row claims ----------------------------------------------
+
+    #[test]
+    fn the_row_claims_the_digest_of_the_ami_it_resolves_to_not_the_build() {
+        // A rebuild: the AMI of this name is still the previous build's. The row
+        // must say so, or the controller boots the old build as the current one.
+        let state = classify_ami(
+            Some(&image("available", Some(UID), Some(OTHER_HEX))),
+            UID,
+            Some(HEX),
+        );
+        assert_eq!(
+            ami_source_digest(&state),
+            Some(format!("{SHA256_PREFIX}{OTHER_HEX}"))
+        );
+        let current = classify_ami(
+            Some(&image("available", Some(UID), Some(HEX))),
+            UID,
+            Some(HEX),
+        );
+        assert_eq!(
+            ami_source_digest(&current),
+            Some(format!("{SHA256_PREFIX}{HEX}"))
+        );
+    }
+
+    #[test]
+    fn an_ami_banlieue_did_not_publish_claims_no_digest() {
+        // Same name, another owner: even a digest in its description is not
+        // banlieue's word for what it holds.
+        let state = classify_ami(
+            Some(&image("available", Some("someone-else"), Some(HEX))),
+            UID,
+            Some(HEX),
+        );
+        assert!(matches!(state, AmiState::Foreign { .. }));
+        assert_eq!(ami_source_digest(&state), None);
+    }
+
+    #[test]
+    fn an_ami_of_ours_without_a_digest_or_no_ami_claims_none() {
+        let undigested = classify_ami(Some(&image("available", Some(UID), None)), UID, Some(HEX));
+        assert_eq!(ami_source_digest(&undigested), None);
+        assert_eq!(ami_source_digest(&AmiState::Missing), None);
+    }
 }

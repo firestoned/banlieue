@@ -71,7 +71,7 @@ pub const OWNER_KIND_VMIMAGE: &str = "VMImage";
 /// Where Kubernetes reads a container's termination message.
 pub const DEFAULT_TERMINATION_LOG: &str = "/dev/termination-log";
 /// How long the version create may take before the Job fails loudly. The
-/// spike saw 7 to 22 minutes; the provider's retry adopts what still runs.
+/// trial saw 7 to 22 minutes; the provider's retry adopts what still runs.
 pub const VERSION_DEADLINE: Duration = Duration::from_secs(90 * 60);
 /// How long any other operation (disk, access, snapshot, delete) may take.
 pub const OPERATION_DEADLINE: Duration = Duration::from_secs(30 * 60);

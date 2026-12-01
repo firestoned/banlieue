@@ -1281,7 +1281,7 @@ pub async fn finalize(
     }
 
     // Confirm by tag that nothing is left (a refused VM create leaves its
-    // NIC behind, as the spike saw).
+    // NIC behind, as the trial saw).
     let resources = api.list_resources(rg).await?;
     for (kind, resource) in owned_by(&resources, m.uid) {
         info!(resource = %resource.id, "deleting a resource tagged with this machine");

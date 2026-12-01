@@ -146,6 +146,19 @@ pub struct Instance {
     pub launch_time: Option<Timestamp>,
     /// The instance's tags.
     pub tags: BTreeMap<String, String>,
+    /// `instanceType`, such as `m7i.large`; empty if EC2 left it out.
+    pub instance_type: String,
+    /// `instanceLifecycle`: `spot` or `scheduled`; `None` for an On-Demand
+    /// instance, the only kind the On-Demand vCPU quota counts.
+    pub lifecycle: Option<String>,
+}
+
+impl Instance {
+    /// Whether the instance is On-Demand (no `instanceLifecycle`).
+    #[must_use]
+    pub fn is_on_demand(&self) -> bool {
+        self.lifecycle.is_none()
+    }
 }
 
 /// An instance's state change from `TerminateInstances`, `StopInstances`
@@ -173,11 +186,11 @@ struct RawPlacement {
 }
 
 #[derive(Deserialize)]
-struct RawTag {
+pub(crate) struct RawTag {
     #[serde(default)]
-    key: String,
+    pub(crate) key: String,
     #[serde(default)]
-    value: String,
+    pub(crate) value: String,
 }
 
 #[derive(Deserialize)]
@@ -197,6 +210,10 @@ struct RawInstance {
     launch_time: Option<String>,
     #[serde(default)]
     tag_set: Items<RawTag>,
+    #[serde(default)]
+    instance_type: String,
+    #[serde(default)]
+    instance_lifecycle: Option<String>,
 }
 
 impl RawInstance {
@@ -223,6 +240,8 @@ impl RawInstance {
                 .into_iter()
                 .map(|t| (t.key, t.value))
                 .collect(),
+            instance_type: self.instance_type.trim().to_string(),
+            lifecycle: non_empty(self.instance_lifecycle),
         })
     }
 }
@@ -390,7 +409,7 @@ pub fn parse_tpm_ek_pub(body: &str) -> Result<TpmEkPub> {
 /// compatible with OpenSSL" (GetInstanceTpmEkPub, `KeyFormat`). OpenSSL's
 /// DER public key is the X.509 `SubjectPublicKeyInfo` (`i2d_PUBKEY`), which
 /// is exactly what a `PUBLIC KEY` PEM wraps; the reference does not name
-/// SPKI itself. The roadmap 24 spike found the API's DER equal, byte for
+/// SPKI itself. The roadmap 24 investigation found the API's DER equal, byte for
 /// byte, to the key the guest's TPM reports (ADR-0167 finding 2). The bytes
 /// are wrapped as given, not parsed.
 #[must_use]

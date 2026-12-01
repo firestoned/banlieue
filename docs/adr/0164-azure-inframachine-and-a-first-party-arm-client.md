@@ -31,7 +31,7 @@ in `infrastructure.banlieue.io` is legal but makes `kubectl get azuremachine`
 ambiguous on a cluster that runs both, which is exactly a cluster that uses
 CAPZ for Kubernetes nodes and banlieue for everything else.
 
-**The client.** The phase 0 spike (2026-11-22 to 2026-11-24) drove ARM by raw
+**The client.** The phase 0 investigation (2026-11-22 to 2026-11-24) drove ARM by raw
 REST (`az rest --method put`) to see the exact request and every failure.
 What a client must handle, from that:
 
@@ -103,7 +103,7 @@ create, look up by tag and name.
 
 ### 4. A fake that rejects what ARM rejects
 
-Unit tests run against an in-process fake ARM that **rejects** what the spike
+Unit tests run against an in-process fake ARM that **rejects** what the trial
 saw ARM reject (rules from `rules/testing.md`): a size restricted in a zone;
 an NVMe-only size against a SCSI-only image definition; a version from a
 snapshot without `diskControllerTypes`; tag names with `/`; a fourth delete

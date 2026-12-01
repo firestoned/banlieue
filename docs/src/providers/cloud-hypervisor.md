@@ -1433,7 +1433,7 @@ speaks only for its own guests.
 
 ## Gotchas
 
-Found in the roadmap 09 phase 0 spike, and handled by banlieue's provider so
+Found in the roadmap 09 phase 0 investigation, and handled by banlieue's provider so
 that a `VirtualMachine` never trips them. They matter when you run the VMM by
 hand.
 

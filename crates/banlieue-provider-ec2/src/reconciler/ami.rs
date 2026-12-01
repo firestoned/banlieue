@@ -21,6 +21,12 @@
 //! | none, or a rebuild | failed, retry due | delete Job, recreated next pass | `Publishing` |
 //! | none, or a rebuild | failed, not due | none | `PublishFailed` |
 //!
+//! A ready row's `sourceDigest` is the digest of the AMI it resolves to
+//! ([`ami_source_digest`]): the old build's during a rebuild, none for an AMI
+//! banlieue did not publish. The controller boots a `Url` image only when that
+//! digest is the current build's, so a rebuild's old AMI keeps running guests
+//! but launches nothing new, and a foreign AMI is never booted for a build.
+//!
 //! Nothing here talks to Kubernetes or AWS.
 
 use banlieue_api::banlieue::{BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus};
@@ -178,6 +184,23 @@ pub fn classify_ami(read: Option<&ImageSummary>, owner_uid: &str, hex: Option<&s
         image: image.clone(),
         digest_matches,
     }
+}
+
+/// The digest a row may claim for the AMI it resolves to: the one banlieue
+/// wrote into that AMI's description when it published it, as
+/// `sha256:<hex>`.
+///
+/// Never the current build's digest: during a rebuild the AMI of this name is
+/// still the previous build's, and the controller boots a `Url` image only
+/// when the row's digest is the build's, so claiming the build's digest would
+/// boot the old disk as the new one. An AMI banlieue did not publish
+/// ([`AmiState::Foreign`]) claims none, whatever its description says.
+#[must_use]
+pub fn ami_source_digest(state: &AmiState) -> Option<String> {
+    let AmiState::Ours { image, .. } = state else {
+        return None;
+    };
+    digest_from_description(&image.description).map(|hex| format!("{SHA256_PREFIX}{hex}"))
 }
 
 /// What to do with the publish Job.

@@ -1,9 +1,9 @@
 {
   "etag": "W/\"00000000-0000-0000-0000-000000000001\"",
-  "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/networkInterfaces/spike-ssh2-nic",
+  "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/networkInterfaces/demo-ssh2-nic",
   "kind": "Regular",
   "location": "eastus2",
-  "name": "spike-ssh2-nic",
+  "name": "demo-ssh2-nic",
   "properties": {
     "allowPort25Out": false,
     "auxiliaryMode": "None",
@@ -21,7 +21,7 @@
     "ipConfigurations": [
       {
         "etag": "W/\"00000000-0000-0000-0000-000000000001\"",
-        "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/networkInterfaces/spike-ssh2-nic/ipConfigurations/ipconfig1",
+        "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/networkInterfaces/demo-ssh2-nic/ipConfigurations/ipconfig1",
         "name": "ipconfig1",
         "properties": {
           "primary": true,
@@ -30,7 +30,7 @@
           "privateIPAllocationMethod": "Dynamic",
           "provisioningState": "Succeeded",
           "subnet": {
-            "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/virtualNetworks/spike-vnet/subnets/spike-subnet"
+            "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Network/virtualNetworks/demo-vnet/subnets/demo-subnet"
           }
         },
         "type": "Microsoft.Network/networkInterfaces/ipConfigurations"
@@ -43,13 +43,13 @@
     "resourceGuid": "00000000-0000-0000-0000-000000000003",
     "tapConfigurations": [],
     "virtualMachine": {
-      "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Compute/virtualMachines/spike-ssh2"
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000002/resourceGroups/banlieue-example/providers/Microsoft.Compute/virtualMachines/demo-ssh2"
     },
     "vnetEncryptionSupported": false
   },
   "tags": {
-    "banlieue-created-by": "claude-spike",
-    "banlieue-purpose": "roadmap22-23-spike"
+    "banlieue-created-by": "claude-trial",
+    "banlieue-purpose": "roadmap22-23-trial"
   },
   "type": "Microsoft.Network/networkInterfaces"
 }

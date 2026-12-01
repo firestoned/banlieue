@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -324,6 +324,12 @@ check-infra-identifiers: ## Fail if a tracked file names real infrastructure (ge
 
 check-infra-identifiers-test: ## Test scripts/check-infra-identifiers.sh against throwaway repositories
 	@scripts/check-infra-identifiers-test.sh
+
+azure-roles-check: ## Check deploy/provider-azure/ roles: parse, placeholder subscription, nothing a cloud team controls, base role = union of the assigned roles (ADR-0159 Decision 3)
+	@scripts/check-azure-roles.sh
+
+azure-roles-check-test: ## Test scripts/check-azure-roles.sh against broken copies of the roles (needs jq)
+	@scripts/check-azure-roles-test.sh
 
 ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
 	@scripts/render-ec2-iam.sh --check
@@ -791,6 +797,60 @@ ec2-governance-policy-test: ## Evaluate the ec2 Provider extra-tags admission po
 ec2-attestation-keys-policy-test: ## Evaluate the EC2Machine EK-public-key admission policy (ADR-0167) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-ec2machine-attestation-keys-policy.py
 
+# ----- EC2 live e2e (roadmap 24) ---------------------------------------------
+# Against a real cluster running banlieue AND a real AWS account; LOCAL ONLY,
+# never CI. The provider runs as production runs it (the operator's workload,
+# its projected token); the suites check the account from outside it with a
+# read-only observer whose credentials you supply (AWS_ACCESS_KEY_ID,
+# AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, or AWS_ROLE_ARN with
+# AWS_WEB_IDENTITY_TOKEN_FILE): ec2:DescribeInstances, ec2:DescribeVolumes,
+# ec2:GetConsoleOutput, ec2:GetInstanceTpmEkPub. Every setting is in the
+# tests' module docs (crates/banlieue-provider-ec2/tests/e2e_*.rs).
+#
+# $(call EC2_E2E_HELP,<class variable>,<target>,<test file>)
+EC2_E2E_HELP = \
+  echo "Set at least BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_IMAGE and $(1), plus the"; \
+  echo "observer's AWS credentials. Example:"; \
+  echo "  export KUBECONFIG=~/.kube/<cluster>.yaml"; \
+  echo "  BANLIEUE_E2E_PROVIDER=ec2-cc BANLIEUE_E2E_IMAGE=kairos-ec2 $(1)=<VMClass>"; \
+  echo "  BANLIEUE_E2E_ZONES=ca-central-1a,ca-central-1b"; \
+  echo "  AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=..."; \
+  echo "    make $(2)"; \
+  echo "See crates/banlieue-provider-ec2/tests/$(3).rs for the rest."; \
+  exit 1
+
+ec2-e2e: ## EC2: VM with userData -> one hardened instance, GuestReady, address, power off/on -> delete leaves no instance or volume (roadmap 24 stop condition; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-e2e,e2e_machine); }
+	cargo test -p banlieue-provider-ec2 --test e2e_machine -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-pool-e2e: ## EC2: GuestReady pool warms across two zones -> claim binds -> refill -> release terminates (roadmap 24 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-pool-e2e,e2e_pool); }
+	cargo test -p banlieue-provider-ec2 --test e2e_pool -- \
+	  --ignored --nocapture --test-threads=1 a_guest_ready_pool
+
+ec2-sealed-pool-e2e: ## EC2: tpmEnabled GuestReady pool on NitroTPM -> members from one AMI have distinct EK public keys, refills (roadmap 24 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_TPM_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_TPM_CLASS,ec2-sealed-pool-e2e,e2e_pool); }
+	cargo test -p banlieue-provider-ec2 --test e2e_pool -- \
+	  --ignored --nocapture --test-threads=1 a_sealed_pool
+
+ec2-orphan-e2e: ## EC2: kill the provider mid-create, restart it -> one instance per owner, none after delete (roadmap 24 definition of done; CHANGES the cluster: pauses and scales the Provider's workload; LOCAL ONLY)
+	@# The test stops and starts the provider with two shell lines. Unless
+	@# BANLIEUE_E2E_PROVIDER_STOP / _START are set, they are
+	@# scripts/ec2-e2e-provider.sh stop|start, which pause the Provider,
+	@# scale its Deployment to zero and kill the pod, then the reverse.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-orphan-e2e,e2e_orphan); }
+	BANLIEUE_E2E_PROVIDER_STOP="$${BANLIEUE_E2E_PROVIDER_STOP:-$(CURDIR)/scripts/ec2-e2e-provider.sh stop}" \
+	BANLIEUE_E2E_PROVIDER_START="$${BANLIEUE_E2E_PROVIDER_START:-$(CURDIR)/scripts/ec2-e2e-provider.sh start}" \
+	  cargo test -p banlieue-provider-ec2 --test e2e_orphan -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+
 provider-connection-policy-test: ## Evaluate the Provider connection admission policy's ec2 and azure token-destination rules offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-connection-policy.py
 
@@ -821,6 +881,21 @@ ch-pool-claim-e2e: ## Cloud Hypervisor: pool -> warm guests -> claim -> release 
 	  echo "BANLIEUE_E2E_STORAGE_DIR (see tests/e2e_pool_claim.rs)."; \
 	  exit 1; }
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+azure-pool-claim-e2e: ## Azure: pool -> VMs across zones -> claim -> release leaves nothing at ARM; prints warm-up, refill and release times (LOCAL ONLY, never CI)
+	@# Roadmap 23 phase F (ADR-0046/0047, ADR-0164). Assumes the controller and
+	@# the Provider's azure provider are running; ARM is read as the provider's
+	@# identity (tests/e2e_pool_claim.rs module docs). Creates a few VMs.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_IMAGE, BANLIEUE_E2E_CLASS and"; \
+	  echo "AZURE_FEDERATED_TOKEN_FILE or AZURE_ACCESS_TOKEN_FILE (see tests/e2e_pool_claim.rs)."; \
+	  exit 1; }
+	@test -n "$$AZURE_FEDERATED_TOKEN_FILE$$AZURE_ACCESS_TOKEN_FILE" || { \
+	  echo "Set AZURE_FEDERATED_TOKEN_FILE (a token for the provider's ServiceAccount,"; \
+	  echo "audience api://AzureADTokenExchange) or AZURE_ACCESS_TOKEN_FILE."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-azure --test e2e_pool_claim -- \
 	  --ignored --nocapture --test-threads=1
 
 ch-vtpm-e2e: ## Cloud Hypervisor: tpmEnabled machine -> own swtpm, host-minted EK -> delete leaves no TPM unit (ON THE HOST, never CI)
@@ -1085,6 +1160,53 @@ azure-guest-release-ref: ## Write AZURE_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to
 	  echo "The same reference is the \`$(notdir $(AZURE_GUEST_REF_FILE))\` asset."; \
 	} >> $(RELEASE_NOTES)
 	@echo "✓ $(AZURE_GUEST_IMAGE_REF) -> $(AZURE_GUEST_REF_FILE), $(RELEASE_NOTES)"
+
+# ----- EC2 guest helper (ADR-0175) ------------------------------------------
+#
+# `banlieue-ec2-guest` ships inside every EC2-bound Kairos image as a
+# kairos-operator bundle, exactly as the Azure helper does: a FROM-scratch OCI
+# image holding one static musl binary, built with the `guest` profile. The
+# image builder takes the published image by digest (--ec2-guest-image).
+
+EC2_GUEST_TRIPLE ?= x86_64-unknown-linux-musl
+EC2_GUEST_IMAGE  ?= $(REGISTRY)$(if $(strip $(ORG)),/$(ORG),)/banlieue-ec2-guest:$(IMAGE_TAG)
+EC2_GUEST_TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
+# The published image by digest, `<repository>@sha256:<64 hex>`, for the
+# release notes and EC2_GUEST_REF_FILE (as azure-guest-release-ref).
+EC2_GUEST_IMAGE_REF ?=
+EC2_GUEST_REF_FILE  ?= release/ec2-guest-image.txt
+
+.PHONY: ec2-guest-binary ec2-guest-image ec2-guest-release-ref
+ec2-guest-binary: ## Build the static EC2 guest helper and stage it at binaries/amd64/banlieue-ec2-guest (ADR-0175)
+	@rustup target add $(EC2_GUEST_TRIPLE) >/dev/null 2>&1 || true
+	RUSTFLAGS="$(RUSTFLAGS) $(REMAP_RUSTFLAGS)" cargo build -p banlieue-guest-ec2 --profile guest --target $(EC2_GUEST_TRIPLE)
+	@mkdir -p binaries/amd64
+	@cp $(EC2_GUEST_TARGET_DIR)/$(EC2_GUEST_TRIPLE)/guest/banlieue-ec2-guest binaries/amd64/
+	@ls -l binaries/amd64/banlieue-ec2-guest
+
+ec2-guest-image: ec2-guest-binary ## Build the FROM-scratch bundle image $(EC2_GUEST_IMAGE) (linux/amd64, loads to local docker)
+	docker buildx build --platform linux/amd64 --load \
+	  -f Dockerfile.ec2-guest -t $(EC2_GUEST_IMAGE) .
+
+ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to $(EC2_GUEST_REF_FILE) and the release notes (ADR-0175)
+	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
+	  echo "Set EC2_GUEST_IMAGE_REF=<registry>/banlieue-ec2-guest@sha256:<64 hex>"; exit 1; }
+	@mkdir -p $(dir $(EC2_GUEST_REF_FILE)) $(dir $(RELEASE_NOTES))
+	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" > $(EC2_GUEST_REF_FILE)
+	@{ \
+	  echo; \
+	  echo "### EC2 guest helper image (ADR-0175)"; \
+	  echo; \
+	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle,"; \
+	  echo "and the image builder takes it by digest only:"; \
+	  echo; \
+	  echo '```sh'; \
+	  echo "banlieue bootstrap imagebuilder --ec2-guest-image $(EC2_GUEST_IMAGE_REF)"; \
+	  echo '```'; \
+	  echo; \
+	  echo "The same reference is the \`$(notdir $(EC2_GUEST_REF_FILE))\` asset."; \
+	} >> $(RELEASE_NOTES)
+	@echo "✓ $(EC2_GUEST_IMAGE_REF) -> $(EC2_GUEST_REF_FILE), $(RELEASE_NOTES)"
 
 # ----- Docker images --------------------------------------------------------
 

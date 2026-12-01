@@ -16,8 +16,9 @@
 //! Decision 6).
 //!
 //! A third controller serves `VMImage`s with an `ec2` source: a `Template`
-//! (a hand-published AMI ID) becomes a ready row for this `Provider`.
-//! Publishing a `Url` source into an AMI is roadmap 24 phase D.
+//! (a hand-published AMI ID) is read with `DescribeImages` and becomes a row
+//! for this `Provider`; a `Url` source is published into an AMI by a Job in
+//! the build namespace when `--publish-image` is given (ADR-0162 Decision 9).
 
 use std::sync::Arc;
 
@@ -144,8 +145,15 @@ pub struct Cli {
     /// banlieue's own image, which the publish Job runs (`banlieue provider ec2
     /// image-publish`). Unset, a `VMImage` with an `ec2` `Url` source is not
     /// published (`PublishNotEnabled`); a `Template` source still works.
-    #[arg(long, env = "BANLIEUE_PUBLISH_IMAGE")]
+    /// `--import-image` is accepted for it: the operator passes every backend
+    /// the image the provider runs under that name, as Azure takes it.
+    #[arg(long, alias = "import-image", env = "BANLIEUE_PUBLISH_IMAGE")]
     pub publish_image: Option<String>,
+
+    /// Taints the publish Jobs may tolerate (`key[=value]:Effect`,
+    /// repeatable). Placement follows the artifacts PVC they mount.
+    #[arg(long = "build-toleration", value_name = "KEY[=VALUE]:EFFECT")]
+    pub build_toleration: Vec<String>,
 
     /// The namespace the image builder builds in and the publish Job runs in.
     #[arg(long, env = "BANLIEUE_BUILD_NAMESPACE", default_value = DEFAULT_BUILD_NAMESPACE)]
@@ -278,6 +286,10 @@ pub async fn run_with_factory(
     )
     .await?;
 
+    // Parsed once at startup: a malformed toleration must fail the process
+    // rather than surface later as an unschedulable Job.
+    let publish = publish_config(&cli)?;
+
     // The orphan sweep's counters (ADR-0158 Decision 5), served beside the
     // shared reconcile series.
     let sweep_metrics = SweepMetrics::default();
@@ -291,7 +303,7 @@ pub async fn run_with_factory(
         )
         .with_scope(scope.clone(), gate)
         .with_sweep_metrics(sweep_metrics)
-        .with_publish(publish_config(&cli)),
+        .with_publish(publish),
     );
 
     info!("starting Provider controller (class=ec2)");
@@ -356,24 +368,32 @@ pub async fn run_with_factory(
 
 /// The publish settings the flags describe, or `None` when no publish image
 /// is given: publishing stays off.
-#[must_use]
-pub fn publish_config(cli: &Cli) -> Option<PublishConfig> {
-    let image = cli
+///
+/// # Errors
+/// Returns an error if a `--build-toleration` is malformed: it fails the
+/// process at startup rather than surfacing as an unschedulable Job.
+pub fn publish_config(cli: &Cli) -> Result<Option<PublishConfig>> {
+    let tolerations = banlieue_provider_sdk::scheduling::parse_tolerations(&cli.build_toleration)
+        .map_err(|e| anyhow::anyhow!("--build-toleration: {e}"))?;
+    let Some(image) = cli
         .publish_image
         .as_deref()
-        .filter(|i| !i.trim().is_empty())?;
-    Some(PublishConfig {
+        .filter(|i| !i.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PublishConfig {
         image: image.to_string(),
         build_namespace: cli.build_namespace.clone(),
         service_account: cli.publisher_service_account.clone(),
-        tolerations: Vec::new(),
+        tolerations,
         credentials: match cli.publish_credentials_secret.as_deref() {
             Some(secret) if !secret.trim().is_empty() => JobCredentials::AccessKey {
                 secret_name: secret.to_string(),
             },
             _ => JobCredentials::WebIdentity,
         },
-    })
+    }))
 }
 
 /// The `VMImage` a publish or delete Job belongs to, from its

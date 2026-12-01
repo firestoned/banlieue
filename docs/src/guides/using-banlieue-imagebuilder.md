@@ -543,6 +543,38 @@ before. With the flag unset, the build is refused (`phase: Failed`, reason
 `AzureGuestImageUnset`). Adding or removing an `azure` source, or a new helper
 digest, rebuilds the artifact.
 
+## EC2 guest layer (ADR-0175)
+
+When any of a `VMImage`'s sources is `providerClass: ec2`, the builder adds
+the same two kinds of thing, after the sealing layer and any Azure layer:
+
+- the `banlieue-ec2-guest` helper, unpacked onto the image's root filesystem
+  at `/usr/bin/banlieue-ec2-guest` from the OCI image `--ec2-guest-image`
+  (`BANLIEUE_EC2_GUEST_IMAGE`, or `banlieue bootstrap imagebuilder
+  --ec2-guest-image`) names, through `spec.artifacts.bundles`. The reference
+  must be pinned by digest or the builder refuses to start. `make
+  ec2-guest-image` builds the bundle image from `Dockerfile.ec2-guest`;
+- a cloud-config layer that, in the initramfs stage, masks
+  `systemd-networkd-wait-online` for the boot and runs `banlieue-ec2-guest
+  userdata` (user data through IMDSv2 into `/oem/91_ec2_userdata.yaml`, so
+  the same boot applies it), runs `banlieue-ec2-guest grow` in the boot stage
+  (the persistent partition, its LUKS mapping and its filesystem grown to
+  fill the instance's volume), and installs `banlieue-ec2-ready.service`,
+  which writes the `GuestReady` line the provider reads from the serial
+  console once user data has applied. Every step is gated on EC2's DMI
+  identity (`sys_vendor` and `board_vendor` both `Amazon EC2`).
+
+Publish an EC2 image **pre-laid** (`spec.prelay`, ADR-0113) with a small
+`diskSizeGiB`: the upload stays small, the first boot is not a recovery
+boot, and `grow` fills the volume on first boot. An image without an `ec2`
+source is built exactly as before. With the flag unset, the build is refused
+(`phase: Failed`, reason `Ec2GuestImageUnset`).
+
+A site's base image must not, on EC2: run another IMDS consumer that applies
+user data or reports (cloud-init's EC2 datasource), ship its own
+`/usr/bin/banlieue-ec2-guest` or mask `banlieue-ec2-ready.service`, mount
+`COS_OEM` read-only, or drop `console=ttyS0` from the kernel command line.
+
 ## Rebuilding after a worker is replaced (ADR-0115)
 
 On `local-path` storage the artifacts PVC is a directory on one worker's disk.

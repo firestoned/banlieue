@@ -163,4 +163,25 @@ mod tests {
         assert_eq!(crd.spec.group, "infrastructure.banlieue.io");
         assert_eq!(crd.spec.names.short_names, Some(vec!["azvm".to_string()]));
     }
+
+    fn spec_schema() -> serde_json::Value {
+        use kube::CustomResourceExt;
+        let crd = AzureVirtualMachine::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        root["properties"]["spec"].clone()
+    }
+
+    /// Where the VM runs is decided once: Azure cannot move a zonal VM to
+    /// another zone, and the provider never re-reads the zone of one it
+    /// created, so an edit would make the machine name a zone its VM is not
+    /// in. The apiserver refuses the edit.
+    #[test]
+    fn the_placement_is_immutable_in_the_crd() {
+        let spec = spec_schema();
+        for field in ["zone", "failureDomain"] {
+            let rules = &spec["properties"][field]["x-kubernetes-validations"];
+            assert_eq!(rules[0]["rule"], "self == oldSelf", "{field}: got {spec}");
+        }
+    }
 }

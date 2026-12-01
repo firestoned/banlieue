@@ -135,7 +135,7 @@ rotates**, or federation stops for every workload that uses it.
 
 !!! warning "New and alpha"
     [ADR-0176](https://github.com/firestoned/banlieue/blob/main/docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md)
-    is accepted and its spike has passed against a real Entra tenant. The
+    is accepted and its trial has passed against a real Entra tenant. The
     client, the `Provider` field and the operator's rendering are implemented
     and tested; a whole run on a cluster with a real ServiceAccount token as
     the OpenBao login, and a republish after a real key rotation, are not yet
@@ -310,14 +310,28 @@ only, and writes neither token anywhere.
 
 [`deploy/provider-azure/role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/role-definition.json)
 is a custom role with exactly the actions the runtime provider calls: read,
-write, start, deallocate and delete VMs; read and delete their disks; write
-tags (to tag each VM's OS disk, which ARM leaves untagged, ADR-0173); create,
-join and delete NICs; join a subnet; read a gallery image version; read
-quota, SKUs and long-running operations. It holds **no** snapshot, image or
+write, start, deallocate and delete VMs; read and delete their disks (Azure
+tags each VM's OS disk with the VM's tags at create, so no tag write is
+needed, ADR-0173); create, join and delete NICs; join a subnet; read a
+gallery image version; read quota, SKUs and long-running operations. It holds **no** snapshot, image or
 gallery write, no resource-group create or delete, no role assignment and no
 Key Vault access. Its README,
 [`deploy/provider-azure/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/README.md),
-is the reference for the assignments; in short:
+is the reference for the assignments.
+
+**One role for the cloud team to approve.** Where a cloud team (a CCoE)
+approves every custom role, give it
+[`deploy/provider-azure/base-role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/base-role-definition.json):
+every action banlieue calls at runtime, for VMs and for publishing images,
+and nothing that shapes the subscription (no resource group, gallery,
+network, storage account, Key Vault, identity, role assignment or policy
+write). It is the ceiling, not an assignment: the provider, publisher and
+disk encryption set reader roles are what you assign, and CI
+(`make azure-roles-check`) proves they add up to exactly the base. Assigning
+the base itself would give the runtime identity the publisher's image
+writes (ADR-0159 Decision 3).
+
+In short:
 
 ```sh
 # Edit AssignableScopes in the file to your subscription and resource groups first.
@@ -953,6 +967,13 @@ machine; `banlieue-controller` does
    or every other zone excluded too), the machine stays and the provider
    retries it in place.
 
+**A machine's zone is immutable.** `AzureVirtualMachine.spec.zone` and
+`spec.failureDomain` carry `self == oldSelf` rules, so the API server refuses
+a change to an existing machine: a machine is placed once, and every move
+(step 3 above) deletes it and creates a new one. The controller also keeps an
+existing machine's `Provider` and failure domain while the `VirtualMachine`'s
+own placement is not yet readable (ADR-0125, amended 2026-11-30).
+
 **A refused create waits** before it is tried again in place: 5 minutes
 after the first failure, doubling with each consecutive failure
 (`status.createFailures`) to at most an hour. A change to the
@@ -1084,7 +1105,7 @@ gets none of this: it must carry the same pieces itself, or be rebuilt from a
 `Url` source.
 
 A first boot (recovery, layout, reset, reboot, user data, readiness) must
-finish inside Azure's provisioning window. In the roadmap 23 spike, create to
+finish inside Azure's provisioning window. In the roadmap 23 investigation, create to
 `Succeeded` took 177 to 330 s, nearly all of it the one-off first boot; an
 active boot reported ready in about 18 s.
 

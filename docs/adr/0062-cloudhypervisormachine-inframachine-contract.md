@@ -32,7 +32,7 @@ for libvirt; its shape carries over. What differs on Cloud Hypervisor:
   provider acts on them with host privileges (ADR-0063).
 - **Boot order is disk order.** With no persistent UEFI variables, the
   firmware boots the first bootable disk (roadmap 09, Gotchas).
-- **The phase 0 spike found three conditions for a working first boot:**
+- **The phase 0 investigation found three conditions for a working first boot:**
   the OS disk must be grown before first boot (Kairos's reset layout needs
   about 9 GiB beyond the image, and without it the guest stays in recovery
   with no user-data applied); every disk needs an explicit raw image type;
@@ -87,7 +87,7 @@ disk is `image_type=raw` (ADR-0061 Decision 4).
 
 `os_disk_size_gi_b` is required and must be at least the image's size.
 The provider grows the disk with `ftruncate` before first boot and never
-shrinks it. The spike showed this is required for a Kairos `cloudImage`,
+shrinks it. The trial showed this is required for a Kairos `cloudImage`,
 not an optimisation.
 
 ### 4. Host paths stay on the host
@@ -116,7 +116,7 @@ and nothing else.
 - `addressSource`: `Static` (known before boot from IPAM, ADR-0024 and
   ADR-0033) or `Neighbour` (the host's neighbour table for the NIC's MAC,
   read from `/proc/net/arp`, complete entries only, on the machine's
-  bridge). There is no guest agent source. The spike confirmed the
+  bridge). There is no guest agent source. The trial confirmed the
   neighbour table sees a DHCP guest on the bridge. *Amended 2026-09-26:*
   this said netlink. `/proc/net/arp` carries the same IPv4 entries,
   needs no privilege and no netlink dependency; an IPv6 source, when one is
@@ -167,7 +167,7 @@ skipped.
 - Same contract, same status vocabulary as libvirt. CAPI and banlieue's own
   controller consume it without special cases.
 - Disk order, image type, disk growth and the seed's place are the
-  provider's job. The spike's first-boot failures cannot be configured back
+  provider's job. The trial's first-boot failures cannot be configured back
   in.
 - Host paths never cross the cluster boundary.
 

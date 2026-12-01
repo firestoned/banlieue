@@ -19,7 +19,7 @@ SPDX-License-Identifier: Apache-2.0
 ADR-0128 has every provider publish measured capacity (free CPU, memory and
 disk on the hardware), and ADR-0107 schedules against it. A cloud has no
 hardware banlieue can measure. What limits how many VMs fit is the
-**subscription's quota**: on the roadmap 23 spike, a new subscription had 4
+**subscription's quota**: on the roadmap 23 investigation, a new subscription had 4
 vCPUs per region and 4 per size family, so a two-member pool of 2-vCPU VMs
 plus a router used every core, and a refill would have failed.
 
@@ -63,11 +63,11 @@ naming the quota, exactly as a full host would (ADR-0124); it is not
 - Pools and the scheduler see clouds and hosts through the same capacity
   field, so a pool can prefer a host and spill to a cloud.
 - Quota increases are an operator action outside banlieue; the provider makes
-  the ceiling visible, which is what the spike needed and lacked.
+  the ceiling visible, which is what the trial needed and lacked.
 - Capacity errors at create time remain possible and are handled per zone.
 
 ## Alternatives considered
 
-- **No capacity on clouds ("infinite").** Rejected: the spike hit the quota
+- **No capacity on clouds ("infinite").** Rejected: the trial hit the quota
   with three VMs.
 - **Probe by creating.** Rejected: billable, slow, and throttled.

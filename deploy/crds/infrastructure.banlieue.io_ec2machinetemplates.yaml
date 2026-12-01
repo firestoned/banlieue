@@ -53,8 +53,12 @@ spec:
                         description: |-
                           CAPI contract (optional): failure domain placement, the name of one of
                           the `Provider`'s failure domains (one per availability zone).
+                          Immutable: a machine is placed once.
                         nullable: true
                         type: string
+                        x-kubernetes-validations:
+                        - message: failureDomain is immutable
+                          rule: self == oldSelf
                       imageId:
                         description: |-
                           The AMI to launch (`ami-` and 8 or 17 hex digits), from the
@@ -182,10 +186,13 @@ spec:
                           Availability zone **name** the instance is launched in, as the account
                           names it (`ca-central-1a`). Resolved from the failure domain's
                           `labels.zone`; the zone ID is reported in status (ADR-0158
-                          Decision 3).
+                          Decision 3). Immutable: EC2 cannot move an instance to another zone.
                         minLength: 1
                         pattern: ^[a-z0-9-]+$
                         type: string
+                        x-kubernetes-validations:
+                        - message: zone is immutable
+                          rule: self == oldSelf
                     required:
                     - imageId
                     - instanceType

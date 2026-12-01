@@ -4,7 +4,7 @@
 //!
 //! `converge` and `finalize` take `&dyn ArmApi`, so these drive the real
 //! lifecycle against `FakeArm`, which refuses what ARM refused in the
-//! spike. [`ScriptedArm`] wraps it to answer writes with operation handles
+//! trial. [`ScriptedArm`] wraps it to answer writes with operation handles
 //! and to script what polling them returns, which the fake (synchronous by
 //! design) never does.
 
@@ -694,7 +694,7 @@ mod tests {
         );
     }
 
-    /// The spike: a refused VM create leaves its NIC behind; the
+    /// The trial: a refused VM create leaves its NIC behind; the
     /// finalizer then removes it by tag.
     #[tokio::test]
     async fn a_refused_create_leaves_its_nic_which_deletion_removes() {

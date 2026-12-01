@@ -879,6 +879,23 @@ mod tests {
         }
     }
 
+    /// The placement the controller made is read from the spec, never from
+    /// what the provider reports: a stale VM pass pins the VM to it.
+    #[test]
+    fn spec_failure_domain_reads_the_spec_not_the_status() {
+        let mut ec2 = ec2_machine();
+        ec2.spec.failure_domain = Some("aws1-placed".to_string());
+        if let Some(status) = ec2.status.as_mut() {
+            status.failure_domain = Some("aws1-reported".to_string());
+        }
+        assert_eq!(ec2.spec_failure_domain(), Some("aws1-placed"));
+        assert_eq!(ec2.failure_domain(), Some("aws1-reported"));
+
+        let mut azure = azure_machine();
+        azure.spec.failure_domain = None;
+        assert_eq!(azure.spec_failure_domain(), None);
+    }
+
     #[test]
     fn ec2_impl_reads_provider_id_from_spec_and_the_rest_from_status() {
         let m = ec2_machine();

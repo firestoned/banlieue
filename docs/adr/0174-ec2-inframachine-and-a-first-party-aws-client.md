@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-26
-- **Notes:** Partially implemented (2026-11-27). Built: the `banlieue-aws` client (SigV4, STS, EC2 Query, `FakeEc2`, live test; phase A); the `EC2Machine` and `EC2MachineTemplate` CRDs in `banlieue-api` and the `ec2` connection on `Provider` (phase B, mostly); and the `banlieue-provider-ec2` provider with its reconcilers and `banlieue provider ec2` subcommand, unit tested and not yet run live (phase C). Not built: controller dispatch to an `ec2` Provider, so nothing schedules onto one yet (phase E), and the live lifecycle test.
+- **Notes:** Implemented (2026-11-30), and run live 2026-11-30 (all four e2e suites). Built: the `banlieue-aws` client (SigV4, STS, EC2 Query, Service Quotas over JSON 1.1, `FakeEc2`, live test; phase A); the `EC2Machine` and `EC2MachineTemplate` CRDs and the `ec2` connection on `Provider` (phase B); the `banlieue-provider-ec2` provider with its reconcilers and `banlieue provider ec2` subcommand, including the leftover-volume check, vCPU quota as capacity and the `Throttled` condition (phase C; the `DescribeVolumes`, `DeleteVolume` and `GetServiceQuota` grants the 2026-11-28 amendment withheld are back with the code that calls them); controller dispatch, scheduling and the operator's workload (phase E); the live e2e suites. The client's live tier ran once (2026-11-27); on 2026-11-30 the provider ran in the production topology against a real account, under the shipped roles and boundary: `make ec2-e2e`, `make ec2-orphan-e2e`, `make ec2-pool-e2e` and `make ec2-sealed-pool-e2e` passed, run one at a time. 2 of about 20 first boots of banlieue-published Kairos AMIs failed in the guest that day; the cause is under investigation (roadmap 24). Threat-model passes 2026-11-28 and 2026-11-30.
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-28 (the shipped IAM of Decisions 3 and 6 is split into `deploy/provider-ec2/iam/setup/`, the account resources and trust a site's cloud team creates once, never held by banlieue, and `iam/runtime/`, each role's grant split by AWS resource (EC2, AMI, S3, IAM, KMS); runtime grants only what the code calls today, so `DescribeVolumes`, `DeleteVolume`, `GetServiceQuota` and `tag:GetResources` return with the code that calls them; the provider's launch-time `CreateTags` covers the network interface it tags, and KMS gains `DescribeKey` and re-encrypt per AWS's EBS encryption requirements)
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
@@ -31,7 +31,7 @@ Roadmap 24 adds EC2 instances as a backend. As for Azure, two choices come
 before code: what the InfraMachine kind is called, and how banlieue talks to
 AWS.
 
-The phase 0 spike (2026-11-24 to 2026-11-26, one account, `ca-central-1`)
+The phase 0 investigation (2026-11-24 to 2026-11-26, one account, `ca-central-1`)
 drove EC2, STS, S3 and VM Import from scripts and recorded every request and
 failure. What a client must handle, from that:
 
@@ -179,7 +179,7 @@ only what banlieue calls:
 
 ### 4. A fake that rejects what EC2 rejects
 
-Unit tests run against an in-process fake that **rejects** what the spike
+Unit tests run against an in-process fake that **rejects** what the trial
 saw AWS reject (`rules/testing.md` rule 1): a reused client token with
 different parameters (`IdempotentParameterMismatch`); an instance type not
 offered in the zone; user data over 16,384 bytes before encoding; a launch

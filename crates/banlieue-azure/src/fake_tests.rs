@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
-//! Unit tests for `fake.rs`: the fake refuses what ARM refused in the spike
+//! Unit tests for `fake.rs`: the fake refuses what ARM refused in the trial
 //! and allows what ARM allowed (rules/testing.md, rule 1).
 
 #[cfg(test)]
@@ -158,7 +158,7 @@ mod tests {
             matches!(err, Error::InvalidRequest { ref code, .. } if code == "InvalidParameter"),
             "{err}"
         );
-        // The spike's orphan: the VM never existed, its NIC did.
+        // The trial's orphan: the VM never existed, its NIC did.
         assert!(f.nic_private_ip(RG, &nic_name(UID)).await.is_ok());
         assert!(
             f.vm_instance_view(RG, &vm_name(UID))

@@ -47,7 +47,7 @@ mod tests {
 
     fn publisher() -> Ec2Publisher {
         serde_json::from_value(json!({
-            "roleArn": "arn:aws:iam::111122223333:role/banlieue-ec2-publisher",
+            "roleArn": "arn:aws:iam::111122223333:role/banlieue-publisher",
             "stagingBucket": "staging-bucket",
             "vmImportRoleName": "vmimport",
         }))
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(arg(&args, "--role-name"), Some("vmimport"));
         assert_eq!(
             arg(&args, "--role-arn"),
-            Some("arn:aws:iam::111122223333:role/banlieue-ec2-publisher")
+            Some("arn:aws:iam::111122223333:role/banlieue-publisher")
         );
         assert_eq!(
             arg(&args, "--disk"),

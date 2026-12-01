@@ -68,11 +68,13 @@ const OPERATOR_SPAWNED_BACKENDS: [&str; 5] = ["vsphere", "libvirt", "proxmox", "
 /// - `libvirt-import`: `crates/banlieue-provider-libvirt/src/reconciler/vmimage.rs`
 /// - `vsphere-import`: `crates/banlieue-provider-vsphere/src/reconciler/vmimage.rs`
 /// - `azure-publish`: `crates/banlieue-provider-azure/src/reconciler/publish_job.rs`
-const JOB_COMPONENTS: [&str; 4] = [
+/// - `ec2-publish`: `crates/banlieue-provider-ec2/src/reconciler/publish_job.rs`
+const JOB_COMPONENTS: [&str; 5] = [
     "registry-push",
     "libvirt-import",
     "vsphere-import",
     "azure-publish",
+    "ec2-publish",
 ];
 
 fn repo_root() -> PathBuf {
@@ -274,6 +276,12 @@ fn expected_egress() -> BTreeMap<String, BTreeSet<(String, u16)>> {
         // DNS, then Entra ID, ARM and the disk's blob endpoint over HTTPS.
         (
             "azure-publish".to_string(),
+            ports(&[(UDP, DNS), (TCP, DNS), (TCP, HTTPS)]),
+        ),
+        // The EC2 publish Job (ADR-0162 Decision 9) mounts no API server token:
+        // DNS, then STS, S3 and EC2 over HTTPS.
+        (
+            "ec2-publish".to_string(),
             ports(&[(UDP, DNS), (TCP, DNS), (TCP, HTTPS)]),
         ),
     ])

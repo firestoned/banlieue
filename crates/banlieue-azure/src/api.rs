@@ -214,7 +214,7 @@ pub trait PublishApi: ArmApi {
     ) -> Result<Vec<GalleryImageVersion>>;
 
     /// `PUT .../galleries/{g}/images/{def}/versions/{ver}`: a long-running
-    /// operation (7 to 22 minutes in the spike).
+    /// operation (7 to 22 minutes in the trial).
     async fn put_gallery_image_version(
         &self,
         resource_group: &str,

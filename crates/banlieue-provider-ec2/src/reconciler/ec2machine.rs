@@ -83,6 +83,19 @@
 //! When it cannot, this object stays and the create is retried here after
 //! the back-off.
 //!
+//! # Deletion and leftover volumes
+//!
+//! The finalizer terminates every instance tagged with the machine's UID
+//! and waits for each to be terminated or gone. Only then does it look for
+//! volumes tagged with the machine's UID (ADR-0174 Decision 3, ADR-0158
+//! Decision 6): the root volume normally goes with its instance
+//! (`DeleteOnTermination`), but anything left `available` (or `error`) is
+//! deleted, and one still `in-use`, `creating` or `deleting` is waited on
+//! by requeueing ([`DELETE_POLL`]), never by blocking a worker. A volume is touched only when
+//! **all** of banlieue's ownership tags name this machine: its UID, the
+//! `EC2Machine` kind and this `Provider`. A volume already gone when deleted
+//! is success. The finalizer is removed only once no such volume remains.
+//!
 //! # An instance that ends outside banlieue
 //!
 //! An instance terminated by someone else is reported (`Ready=False`,
@@ -104,8 +117,9 @@ use banlieue_api::infrastructure::{
 };
 use banlieue_aws::console::{ReadyState, ready_state};
 use banlieue_aws::instance::{EkKeyType, RunInstancesRequest, VolumeType, client_token_for};
-use banlieue_aws::tags::{OwnershipTags, TAG_OWNER_UID, owned_by};
+use banlieue_aws::tags::{OwnershipTags, TAG_OWNER_KIND, TAG_OWNER_UID, TAG_PROVIDER, owned_by};
 use banlieue_aws::types::{Instance, InstanceState, to_pem_spki};
+use banlieue_aws::volume::{Volume, VolumeState};
 use banlieue_aws::{Ec2Api, Error as AwsError};
 use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::ssa::{FIELD_MANAGER_PROVIDER_EC2, apply_provider_id, apply_status};
@@ -119,7 +133,8 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::reconciler::instances::{OWNER_KIND, owned_instances};
 
-/// Finalizer holding an `EC2Machine` until its instances are terminated.
+/// Finalizer holding an `EC2Machine` until its instances are terminated and
+/// its volumes deleted.
 pub const MACHINE_FINALIZER: &str = "banlieue.io/ec2machine";
 /// Condition type: the instance exists (or why creating it failed). The
 /// controller reads it (ADR-0173).
@@ -1071,8 +1086,8 @@ async fn read_guest(
 /// Where a deletion stands.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Finalized {
-    /// Every instance this machine owned is terminated: remove the
-    /// finalizer.
+    /// Every instance this machine owned is terminated and no volume tagged
+    /// as its remains: remove the finalizer.
     Done,
     /// Waiting on EC2; apply the status and come back after the interval.
     Waiting(Box<EC2MachineStatus>, Duration),
@@ -1103,22 +1118,77 @@ async fn terminate(api: &dyn Ec2Api, instance: &Instance) -> banlieue_aws::Resul
     Ok(after.is_some_and(|state| state != InstanceState::Terminated))
 }
 
+/// Whether `volume` carries every ownership tag naming this machine: its
+/// UID, the `EC2Machine` kind and `target`'s `Provider`. Anything less is
+/// never touched.
+#[must_use]
+pub fn volume_is_ours(volume: &Volume, target: &Target, m: &MachineRef<'_>) -> bool {
+    let expected = target.ownership(m.uid, m.namespace);
+    owned_by(&volume.tags, m.uid)
+        && volume.tags.get(TAG_OWNER_KIND) == Some(&expected.owner_kind)
+        && volume.tags.get(TAG_PROVIDER) == Some(&expected.provider)
+}
+
+/// The leftover-volume check, once every instance is terminated or gone:
+/// deletes each of this machine's volumes that is `available` (or `error`)
+/// and returns whether any is still there (`in-use`, `creating`,
+/// `deleting`, or just deleted). A volume `deleted`, no longer listed, or
+/// not found when deleted is gone.
+///
+/// # Errors
+/// EC2's error for the describe or a delete, not-found excepted.
+async fn sweep_volumes(
+    api: &dyn Ec2Api,
+    target: &Target,
+    m: &MachineRef<'_>,
+) -> banlieue_aws::Result<bool> {
+    let mut waiting = false;
+    for volume in api.find_volumes_by_tag(TAG_OWNER_UID, m.uid).await? {
+        if !volume_is_ours(&volume, target, m) {
+            warn!(
+                volume_id = %volume.volume_id,
+                "NOT deleting a volume tagged with this machine's UID: its other ownership tags do not name this machine"
+            );
+            continue;
+        }
+        if volume.state == VolumeState::Deleted {
+            continue;
+        }
+        if !volume.state.is_deletable() {
+            debug!(volume_id = %volume.volume_id, state = volume.state.as_str(), "waiting for a volume to detach or finish deleting");
+            waiting = true;
+            continue;
+        }
+        info!(volume_id = %volume.volume_id, state = volume.state.as_str(), "deleting a leftover volume");
+        match api.delete_volume(&volume.volume_id).await {
+            Ok(()) => waiting = true,
+            Err(e) if e.is_not_found() => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(waiting)
+}
+
 /// Terminates every instance tagged with this machine's UID (the stored one
-/// and any a lost create response left), and finishes once each is
-/// terminated or gone (ADR-0158 Decision 6). Already gone is success.
-/// Nothing untagged is ever terminated: a stored ID whose instance is not
-/// tagged as ours is left alone, with a warning.
+/// and any a lost create response left), and once each is terminated or
+/// gone, deletes the volumes left tagged as this machine's (ADR-0158
+/// Decision 6, ADR-0174 Decision 3). Finishes when neither remains. Already
+/// gone is success. Nothing untagged is ever terminated or deleted: a
+/// stored ID whose instance is not tagged as ours is left alone, with a
+/// warning, and so is a volume whose ownership tags do not all name this
+/// machine and `target`'s `Provider`.
 ///
 /// # Errors
 /// An EC2 error other than throttling (which waits); the finalizer must stay
-/// until the instances are really gone.
+/// until the instances and volumes are really gone.
 pub async fn finalize(
     api: &dyn Ec2Api,
+    target: &Target,
     m: &MachineRef<'_>,
     prior: Option<&EC2MachineStatus>,
     now: jiff::Timestamp,
 ) -> banlieue_aws::Result<Finalized> {
-    match finalize_pass(api, m, prior, now).await {
+    match finalize_pass(api, target, m, prior, now).await {
         Err(e) if e.is_throttled() => Ok(Finalized::Waiting(
             Box::new(prior.cloned().unwrap_or_default()),
             THROTTLED_REQUEUE,
@@ -1129,6 +1199,7 @@ pub async fn finalize(
 
 async fn finalize_pass(
     api: &dyn Ec2Api,
+    target: &Target,
     m: &MachineRef<'_>,
     prior: Option<&EC2MachineStatus>,
     now: jiff::Timestamp,
@@ -1173,6 +1244,11 @@ async fn finalize_pass(
     }
 
     if waiting {
+        return Ok(Finalized::Waiting(Box::new(status), DELETE_POLL));
+    }
+    // Only once every instance is gone: an attached volume cannot be
+    // deleted, and the root volume normally goes with its instance.
+    if sweep_volumes(api, target, m).await? {
         return Ok(Finalized::Waiting(Box::new(status), DELETE_POLL));
     }
     Ok(Finalized::Done)
@@ -1224,6 +1300,7 @@ pub async fn reconcile(machine: Arc<EC2Machine>, ctx: Arc<Context>) -> Result<Ac
         info!("finalizing EC2Machine");
         return match finalize(
             ec2.as_ref(),
+            &target,
             &m,
             machine.status.as_ref(),
             jiff::Timestamp::now(),

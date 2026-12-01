@@ -99,7 +99,7 @@ Publishing is roadmap 22's ADR-0162; this roadmap adds the MicroVM kind:
 - [ ] A hand-built MicroVM image by ARN works as `Template`.
 - [ ] Whether a Kairos-built root filesystem could be the Dockerfile's
       content (one image definition for roadmap 20 and this roadmap) is a
-      spike question, expected to be no: the service owns the base.
+      question for an early experiment, expected to be no: the service owns the base.
 
 ## Phase 0 (gates everything)
 

@@ -7,16 +7,24 @@
 mod tests {
     use banlieue_api::banlieue::{InstanceSizeMapping, ProviderCapabilities, ZonedInstanceSize};
     use banlieue_aws::FakeEc2;
-    use banlieue_aws::types::InstanceTypeInfo;
+    use banlieue_aws::quotas::{QUOTA_G_AND_VT, QUOTA_STANDARD};
+    use banlieue_aws::types::{InstanceState, InstanceTypeInfo};
     use banlieue_provider_sdk::status::find_condition;
 
     use super::super::*;
     use crate::test_support::{
         self, ENDPOINT, PROVIDER, REGION, TYPE_LARGE, TYPE_SMALL, ZONE_A, ZONE_A_ID, ZONE_B,
-        ZONE_D, network, size, storage,
+        ZONE_D, launch_owned, network, size, storage,
     };
 
     const NO_TPM_TYPE: &str = "t2.micro";
+    /// `FakeEc2::ca_central_1`'s standard vCPU quota.
+    const PRESET_QUOTA: u32 = 16;
+    /// A type in the G and VT bucket, and one in a bucket with no mapped
+    /// quota code.
+    const GPU_TYPE: &str = "g5.xlarge";
+    const UNMAPPED_TYPE: &str = "dl1.24xlarge";
+    const GPU_VCPUS: u32 = 4;
     const UNKNOWN_TYPE: &str = "x9.huge";
 
     fn caps(sizes: Vec<InstanceSizeMapping>) -> ProviderCapabilities {
@@ -85,7 +93,11 @@ mod tests {
         assert_eq!(fd.attributes.raw[RAW_KEY_TPM_VM_CLASSES], "small");
         assert_eq!(fd.attributes.available_storage_classes, ["ssd"]);
         assert_eq!(fd.attributes.available_network_classes, ["lan"]);
-        assert!(fd.attributes.capacity.is_none(), "no quota read yet");
+        // The fake's raised standard quota (16 vCPUs), with nothing running.
+        assert_eq!(
+            fd.attributes.capacity.as_ref().and_then(|c| c.cpus),
+            Some(PRESET_QUOTA)
+        );
     }
 
     #[test]
@@ -260,7 +272,7 @@ mod tests {
                     location: "cac1-az2".into(),
                 },
             ],
-            types: Vec::new(),
+            ..RegionView::default()
         };
         assert_eq!(zones(&compute_status(&provider, &region, 1)), [ZONE_A]);
     }
@@ -333,5 +345,223 @@ mod tests {
         let shared = ProviderScope::resolve(Some(home), home, Some("banlieue.io/tenant=true"))
             .expect("scope");
         assert_eq!(sweep_namespace(Some(&shared), home), None);
+    }
+
+    // ---- capacity: vCPU quota headroom (ADR-0161, ADR-0128) -------------
+
+    fn cpus(status: &ProviderStatus, zone: &str) -> Option<u32> {
+        status
+            .failure_domains
+            .iter()
+            .find(|fd| fd.attributes.raw[KEY_ZONE] == zone)
+            .and_then(|fd| fd.attributes.capacity.as_ref())
+            .and_then(|c| c.cpus)
+    }
+
+    fn typed(instance_type: &str, vcpus: u32) -> InstanceTypeInfo {
+        InstanceTypeInfo {
+            instance_type: instance_type.into(),
+            default_vcpus: vcpus,
+            ..no_tpm_type()
+        }
+    }
+
+    fn active(instance_type: &str, lifecycle: Option<&str>) -> Instance {
+        Instance {
+            instance_id: "i-0123456789abcdef0".into(),
+            state: InstanceState::Running,
+            private_ip: None,
+            private_dns_name: None,
+            zone_name: ZONE_A.into(),
+            launch_time: None,
+            tags: Default::default(),
+            instance_type: instance_type.into(),
+            lifecycle: lifecycle.map(Into::into),
+        }
+    }
+
+    /// Every running instance in the region counts, banlieue's or not, and
+    /// every zone repeats the regional figure.
+    #[tokio::test]
+    async fn capacity_is_the_quota_less_the_vcpus_running() {
+        let fake = FakeEc2::ca_central_1();
+        launch_owned(&fake, "0f3c9a1e-0000-4000-8000-0000000000a1", "team-a").await;
+        launch_owned(&fake, "0f3c9a1e-0000-4000-8000-0000000000a2", "team-b").await;
+        let status = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        let two_small = 2 * 2;
+        for zone in [ZONE_A, ZONE_B, ZONE_D] {
+            assert_eq!(
+                cpus(&status, zone),
+                Some(PRESET_QUOTA - two_small),
+                "{zone}"
+            );
+        }
+        assert!(status.failure_domains.iter().all(|fd| {
+            let c = fd.attributes.capacity.as_ref().expect("capacity");
+            c.memory_mi_b.is_none() && c.storage.is_empty()
+        }));
+    }
+
+    /// A zone offering types of two buckets publishes the smaller headroom.
+    #[tokio::test]
+    async fn a_zone_publishes_the_smallest_headroom_of_its_types() {
+        let fake = FakeEc2::ca_central_1();
+        fake.add_instance_type(typed(GPU_TYPE, GPU_VCPUS));
+        fake.set_offered(ZONE_A, GPU_TYPE, true);
+        fake.set_service_quota(QUOTA_G_AND_VT, f64::from(GPU_VCPUS * 2));
+        let status = status_for(
+            caps(vec![size("small", TYPE_SMALL), size("gpu", GPU_TYPE)]),
+            &fake,
+        )
+        .await;
+        assert_eq!(cpus(&status, ZONE_A), Some(GPU_VCPUS * 2));
+        assert_eq!(cpus(&status, ZONE_B), Some(PRESET_QUOTA));
+    }
+
+    /// No quota known for a zone's only type: no capacity (unbounded), never
+    /// a guessed one.
+    #[tokio::test]
+    async fn a_zone_with_no_known_quota_publishes_no_capacity() {
+        let fake = FakeEc2::ca_central_1();
+        for t in [GPU_TYPE, UNMAPPED_TYPE] {
+            fake.add_instance_type(typed(t, GPU_VCPUS));
+            fake.set_offered(ZONE_D, t, true);
+        }
+        // G and VT has no quota set in the fake: NoSuchResourceException.
+        let status = status_for(
+            caps(vec![size("gpu", GPU_TYPE), size("dl", UNMAPPED_TYPE)]),
+            &fake,
+        )
+        .await;
+        assert_eq!(zones(&status), [ZONE_D]);
+        assert_eq!(cpus(&status, ZONE_D), None);
+    }
+
+    #[test]
+    fn headroom_counts_on_demand_instances_of_each_bucket() {
+        let limits = std::collections::BTreeMap::from([
+            (QUOTA_STANDARD.to_string(), PRESET_QUOTA),
+            (QUOTA_G_AND_VT.to_string(), GPU_VCPUS),
+        ]);
+        let vcpus = std::collections::BTreeMap::from([
+            (TYPE_SMALL.to_string(), 2),
+            (TYPE_LARGE.to_string(), 2),
+            (GPU_TYPE.to_string(), GPU_VCPUS),
+        ]);
+        let running = [
+            active(TYPE_SMALL, None),
+            active(TYPE_LARGE, None),
+            // Spot has its own quota.
+            active(TYPE_LARGE, Some("spot")),
+            // Over the G limit: saturates at 0.
+            active(GPU_TYPE, None),
+            active(GPU_TYPE, None),
+            // A bucket with no quota read: ignored.
+            active(UNMAPPED_TYPE, None),
+        ];
+        let headroom = quota_headroom(&limits, &running, &vcpus);
+        assert_eq!(headroom[QUOTA_STANDARD], PRESET_QUOTA - 2 - 2);
+        assert_eq!(headroom[QUOTA_G_AND_VT], 0);
+        assert_eq!(headroom.len(), 2);
+    }
+
+    /// A running type whose size is unknown never inflates the headroom.
+    #[test]
+    fn an_instance_of_unknown_size_uses_up_its_bucket() {
+        let limits = std::collections::BTreeMap::from([(QUOTA_STANDARD.to_string(), PRESET_QUOTA)]);
+        let headroom = quota_headroom(
+            &limits,
+            &[active("m5.large", None)],
+            &std::collections::BTreeMap::new(),
+        );
+        assert_eq!(headroom[QUOTA_STANDARD], 0);
+    }
+
+    #[test]
+    fn a_quota_that_could_not_be_read_is_named_and_publishes_no_capacity() {
+        let provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
+        let region = RegionView {
+            zones: vec![AvailabilityZone {
+                name: ZONE_A.into(),
+                id: ZONE_A_ID.into(),
+                state: "available".into(),
+            }],
+            offerings: vec![InstanceTypeOffering {
+                instance_type: TYPE_SMALL.into(),
+                location: ZONE_A_ID.into(),
+            }],
+            quota_error: Some("forbidden: GetServiceQuota".into()),
+            ..RegionView::default()
+        };
+        let status = compute_status(&provider, &region, 1);
+        assert_eq!(cpus(&status, ZONE_A), None);
+        let reachable = find_condition(&status.conditions, condition_types::PROVIDER_REACHABLE)
+            .expect("ProviderReachable");
+        assert!(
+            reachable.message.contains("vCPU quota not read"),
+            "{}",
+            reachable.message
+        );
+        assert_eq!(
+            ready(&status).0,
+            condition_status::TRUE,
+            "not a Ready problem"
+        );
+    }
+
+    // ---- sustained throttling (ADR-0174 Decision 2) ----------------------
+
+    fn throttled(status: &[Condition]) -> (String, String) {
+        let c = find_condition(status, THROTTLED_CONDITION).expect("Throttled");
+        (c.status.clone(), c.reason.clone())
+    }
+
+    #[tokio::test]
+    async fn sustained_throttling_sets_the_condition_and_recovery_clears_it() {
+        let fake = FakeEc2::ca_central_1();
+        let provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
+        let count = u32::try_from(SUSTAINED_THROTTLE_COUNT).expect("small");
+        fake.throttle_next(count);
+        for _ in 0..count {
+            assert!(probe(&fake, &provider, 1).await.is_err());
+        }
+        let mut conditions = Vec::new();
+        set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
+        assert_eq!(
+            throttled(&conditions),
+            (
+                condition_status::TRUE.to_string(),
+                reasons::SUSTAINED_THROTTLING.to_string()
+            )
+        );
+        assert_eq!(provider_requeue(true), THROTTLED_REQUEUE);
+
+        // The window passes with no further throttling.
+        fake.reset_throttling();
+        assert!(probe(&fake, &provider, 1).await.is_ok());
+        set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
+        assert_eq!(
+            throttled(&conditions),
+            (
+                condition_status::FALSE.to_string(),
+                reasons::NOT_THROTTLED.to_string()
+            )
+        );
+        assert_eq!(provider_requeue(false), PROVIDER_REQUEUE);
+    }
+
+    /// Occasional throttling is retried, not reported.
+    #[tokio::test]
+    async fn a_few_throttled_calls_are_not_sustained() {
+        let fake = FakeEc2::ca_central_1();
+        fake.throttle_next(1);
+        assert!(
+            probe(&fake, &test_support::provider(Default::default()), 1)
+                .await
+                .is_err()
+        );
+        let mut conditions = Vec::new();
+        set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
+        assert_eq!(throttled(&conditions).0, condition_status::FALSE);
     }
 }

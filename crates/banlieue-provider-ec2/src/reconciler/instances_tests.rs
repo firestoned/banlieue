@@ -38,6 +38,8 @@ mod tests {
                 (TAG_PROVIDER.to_string(), KEY.to_string()),
                 (TAG_OWNER_NAMESPACE.to_string(), namespace.to_string()),
             ]),
+            instance_type: "t3.small".into(),
+            lifecycle: None,
         }
     }
 

@@ -94,7 +94,12 @@ pub struct AzureVirtualMachineSpec {
 
     /// CAPI contract (optional): failure domain placement, the name of one of
     /// the `Provider`'s failure domains (one per availability zone).
+    /// Immutable: a machine is placed once.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "failureDomain is immutable",
+    }]))]
     pub failure_domain: Option<String>,
 
     // ------------------------------------------------------------------
@@ -106,7 +111,12 @@ pub struct AzureVirtualMachineSpec {
 
     /// Availability zone the VM is created in, as the subscription names it
     /// (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`.
+    /// Immutable: Azure cannot move a zonal VM to another zone.
     #[schemars(length(min = 1))]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "zone is immutable",
+    }]))]
     pub zone: String,
 
     /// VM size (`Standard_D2s_v5`), resolved from the `Provider`'s

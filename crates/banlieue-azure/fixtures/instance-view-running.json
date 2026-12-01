@@ -1,9 +1,9 @@
 {
   "bootDiagnostics": {},
-  "computerName": "spike-router",
+  "computerName": "demo-router",
   "disks": [
     {
-      "name": "spike-router_OsDisk_1_8d3e0b36c11b4de4a092964662b7ba0f",
+      "name": "demo-router_OsDisk_1_8d3e0b36c11b4de4a092964662b7ba0f",
       "statuses": [
         {
           "code": "ProvisioningState/succeeded",

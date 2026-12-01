@@ -74,17 +74,58 @@ mod tests {
         assert_eq!(cli.publish_image, None);
         assert_eq!(cli.build_namespace, "banlieue-imagebuild");
         assert_eq!(cli.publisher_service_account, "banlieue-ec2-publisher");
-        assert!(publish_config(&cli).is_none());
+        assert!(publish_config(&cli).expect("valid").is_none());
     }
 
     #[test]
     fn a_publish_image_turns_it_on_with_web_identity_by_default() {
         let cli = parse(&["--publish-image", "registry.example.com/banlieue:dev"]);
-        let config = publish_config(&cli).expect("on");
+        let config = publish_config(&cli).expect("valid").expect("on");
         assert_eq!(config.image, "registry.example.com/banlieue:dev");
         assert_eq!(config.build_namespace, "banlieue-imagebuild");
         assert_eq!(config.service_account, "banlieue-ec2-publisher");
         assert_eq!(config.credentials, JobCredentials::WebIdentity);
+    }
+
+    /// The operator passes every backend the image the provider runs as
+    /// `--import-image`, as Azure takes it: for EC2 that is the publish Job's
+    /// image, so an operator-managed provider publishes on its own version.
+    #[test]
+    fn the_operators_import_image_flag_turns_publishing_on() {
+        let cli = parse(&["--import-image", "registry.example.com/banlieue:dev"]);
+        let config = publish_config(&cli).expect("valid").expect("on");
+        assert_eq!(config.image, "registry.example.com/banlieue:dev");
+        assert_eq!(config.service_account, "banlieue-ec2-publisher");
+    }
+
+    /// The operator's `--build-toleration` reaches the publish Job, whose
+    /// placement follows the artifacts volume it mounts.
+    #[test]
+    fn build_tolerations_reach_the_publish_job() {
+        let cli = parse(&[
+            "--import-image",
+            "registry.example.com/banlieue:dev",
+            "--build-toleration",
+            "dedicated=imagebuild:NoSchedule",
+        ]);
+        let config = publish_config(&cli).expect("valid").expect("on");
+        assert_eq!(config.tolerations.len(), 1);
+        assert_eq!(config.tolerations[0].key.as_deref(), Some("dedicated"));
+        assert_eq!(config.tolerations[0].value.as_deref(), Some("imagebuild"));
+        assert_eq!(config.tolerations[0].effect.as_deref(), Some("NoSchedule"));
+    }
+
+    /// A malformed toleration fails the process at startup, not later as an
+    /// unschedulable Job.
+    #[test]
+    fn a_malformed_build_toleration_is_refused() {
+        let cli = parse(&[
+            "--publish-image",
+            "registry.example.com/banlieue:dev",
+            "--build-toleration",
+            "no-effect-here",
+        ]);
+        assert!(publish_config(&cli).is_err());
     }
 
     #[test]
@@ -97,7 +138,7 @@ mod tests {
             "--build-namespace",
             "image-builds",
         ]);
-        let config = publish_config(&cli).expect("on");
+        let config = publish_config(&cli).expect("valid").expect("on");
         assert_eq!(
             config.credentials,
             JobCredentials::AccessKey {

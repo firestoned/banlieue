@@ -1,0 +1,44 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Allow list for the EC2 image publish Job (ADR-0094, ADR-0162 Decision 9). It
+# runs in the image-build namespace (banlieue-imagebuild by default), reads the
+# built disk from the artifacts PVC, and talks only to AWS over HTTPS: STS for
+# its session (AssumeRoleWithWebIdentity), S3 for the staged VMDK, and EC2 for
+# ImportSnapshot, RegisterImage and the reads around them. It never calls the
+# Kubernetes API server (it mounts no API token), so it has no rule for it, and
+# it serves nothing, so no ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: banlieue-ec2-publish
+  labels:
+    app.kubernetes.io/name: banlieue
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: banlieue
+      app.kubernetes.io/component: ec2-publish
+  policyTypes:
+    - Egress
+  egress:
+    # DNS: cluster DNS pods only.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # STS, S3 and EC2 (or their VPC endpoints). AWS publishes its public
+    # ranges as a JSON file that changes, which a NetworkPolicy cannot follow,
+    # so this rule allows any address on 443. Pin it with VPC endpoint
+    # addresses, an egress proxy or a CNI that matches FQDNs, if you have one.
+    - ports:
+        - protocol: TCP
+          port: 443

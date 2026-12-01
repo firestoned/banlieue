@@ -1690,14 +1690,14 @@ attestation:
     fn ec2_connection() -> Ec2Connection {
         Ec2Connection {
             region: "ca-central-1".to_string(),
-            role_arn: ec2_role("banlieue-ec2-provider"),
+            role_arn: ec2_role("banlieue-provider"),
             ..Ec2Connection::default()
         }
     }
 
     fn ec2_publisher() -> Ec2Publisher {
         Ec2Publisher {
-            role_arn: ec2_role("banlieue-ec2-publisher"),
+            role_arn: ec2_role("banlieue-publisher"),
             staging_bucket: "banlieue-image-staging".to_string(),
             vm_import_role_name: "vmimport".to_string(),
             kms_key_id: None,
@@ -1717,7 +1717,7 @@ attestation:
             json,
             serde_json::json!({
                 "region": "ca-central-1",
-                "roleArn": ec2_role("banlieue-ec2-provider"),
+                "roleArn": ec2_role("banlieue-provider"),
             })
         );
         let back: Ec2Connection = serde_json::from_value(json).unwrap();
@@ -1728,12 +1728,12 @@ attestation:
     fn ec2_connection_carries_every_optional_setting() {
         let json = serde_json::json!({
             "region": "ca-central-1",
-            "roleArn": ec2_role("banlieue-ec2-provider"),
+            "roleArn": ec2_role("banlieue-provider"),
             "stsEndpoint": "https://sts.ca-central-1.amazonaws.com",
             "kmsKeyId": "alias/banlieue-ebs",
             "tags": { "cost-centre": "1234" },
             "publisher": {
-                "roleArn": ec2_role("banlieue-ec2-publisher"),
+                "roleArn": ec2_role("banlieue-publisher"),
                 "stagingBucket": "banlieue-image-staging",
                 "vmImportRoleName": "vmimport",
                 "kmsKeyId": "alias/banlieue-snapshots",
@@ -1847,6 +1847,43 @@ attestation:
         );
     }
 
+    /// The Service Quotas endpoint receives the STS session token: the
+    /// region's Service Quotas or a VPC endpoint of it.
+    #[test]
+    fn ec2_service_quotas_endpoint_must_be_the_regions() {
+        let mut conn = ec2_connection();
+        for good in [
+            "https://servicequotas.ca-central-1.amazonaws.com",
+            "https://servicequotas.ca-central-1.amazonaws.com/",
+            "https://vpce-0123456789abcdef0-abcd1234.servicequotas.ca-central-1.vpce.amazonaws.com",
+        ] {
+            conn.service_quotas_endpoint = Some(good.to_string());
+            assert_eq!(conn.validate(EC2_ENDPOINT), Ok(()), "{good}");
+        }
+        for bad in [
+            "https://servicequotas.us-east-1.amazonaws.com",
+            "https://servicequotas.bar.foo.io",
+            "http://servicequotas.ca-central-1.amazonaws.com",
+            "https://sts.ca-central-1.amazonaws.com",
+            "https://vpce-0123456789abcdef0-abcd1234.sts.ca-central-1.vpce.amazonaws.com",
+        ] {
+            conn.service_quotas_endpoint = Some(bad.to_string());
+            ec2_refused(&conn, EC2_ENDPOINT, "serviceQuotasEndpoint");
+        }
+        assert_eq!(
+            ec2_connection().service_quotas_endpoint_or_default(),
+            "https://servicequotas.ca-central-1.amazonaws.com"
+        );
+        let china = Ec2Connection {
+            region: "cn-north-1".to_string(),
+            ..ec2_connection()
+        };
+        assert_eq!(
+            china.service_quotas_endpoint_or_default(),
+            "https://servicequotas.cn-north-1.amazonaws.com.cn"
+        );
+    }
+
     #[test]
     fn ec2_kms_key_must_name_a_key() {
         let mut conn = ec2_connection();
@@ -1902,7 +1939,7 @@ attestation:
     fn ec2_publisher_must_be_in_the_providers_account() {
         let mut conn = ec2_connection();
         let mut p = ec2_publisher();
-        p.role_arn = "arn:aws:iam::444455556666:role/banlieue-ec2-publisher".to_string();
+        p.role_arn = "arn:aws:iam::444455556666:role/banlieue-publisher".to_string();
         conn.publisher = Some(p);
         ec2_refused(&conn, EC2_ENDPOINT, "account");
     }

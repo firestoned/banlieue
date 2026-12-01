@@ -214,13 +214,13 @@ mod tests {
         let vm = resources
             .iter()
             .find(|r| {
-                r.resource_type == "Microsoft.Compute/virtualMachines" && r.name == "spike-router"
+                r.resource_type == "Microsoft.Compute/virtualMachines" && r.name == "demo-router"
             })
             .expect("router listed");
         assert!(vm.created_time.is_some());
         assert_eq!(
             vm.tags.get("banlieue-purpose").map(String::as_str),
-            Some("roadmap22-23-spike")
+            Some("roadmap22-23-trial")
         );
     }
 

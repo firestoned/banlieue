@@ -65,7 +65,7 @@ use tracing::{info, warn};
 pub const DEFAULT_PART_BYTES: usize = 64 * 1024 * 1024;
 /// Between reads of something in flight.
 pub const DEFAULT_POLL_INTERVAL: Duration = Duration::from_secs(15);
-/// How long an import may take: the spike's took about 680 s for 8 GiB.
+/// How long an import may take: the trial's took about 680 s for 8 GiB.
 pub const DEFAULT_IMPORT_DEADLINE: Duration = Duration::from_secs(90 * 60);
 /// How long an AMI may take to become `available` after it is registered.
 pub const DEFAULT_IMAGE_DEADLINE: Duration = Duration::from_secs(30 * 60);

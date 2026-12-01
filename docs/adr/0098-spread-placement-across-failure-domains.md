@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-10-13
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-30 (Decision 5: a pool member counts its earlier, not yet
+  placed siblings, so concurrent members no longer collide)
 - **Related:** Implements the placement half of D-023 ("spread evenly for
   availability", `.github/community/01-decisions.md`) and
   [roadmap 03](../../.github/community/03-availability-zones-and-datastore-tiering.md);
@@ -62,6 +64,16 @@ Two facts shape the fix:
 4. **Filters are unchanged.** Spread only orders what the filters let
    through; it never overrides a selector, a capability requirement or a
    required anti-affinity rule.
+5. **Pending siblings count too** (amended 2026-11-30). A pool member also
+   counts the members of its pool created before it (by creation time,
+   then name) that are not being deleted and have recorded no placement
+   yet: the scheduler places them first, one by one, with the same spread,
+   and adds where they land to the loads of Decision 1. Every member runs
+   the same simulation from the same listing, and a member that does see an
+   earlier sibling's recorded placement sees the domain the simulation gave
+   it, so the answer no longer depends on which status writes a listing
+   caught. Still a pure function (Decision 3), with no new field and no
+   reservation.
 
 ## Consequences
 
@@ -70,10 +82,15 @@ Two facts shape the fix:
 - A VM's placement now depends on where other VMs in its namespace already
   are. That is the point, and it uses only data the scheduler already
   received; no new API field, no cache, no I/O.
-- The race in Context 2 is mitigated, not eliminated: two concurrent members
-  can still hash to the same domain. The next members, which do see them,
-  correct the imbalance. Exact balance under concurrency would need a
-  placement reservation, which this ADR does not add.
+- The race in Context 2 is closed for members of one pool by Decision 5
+  (amended 2026-11-30). It was found live: an EC2 pool's two warm members,
+  created together, both landed in one zone once a separate bug that had
+  re-scheduled members on a second pass (and so hid this one) was fixed.
+  The simulation assumes the earlier siblings have the same candidates as
+  the member being placed, which holds for one pool template; a sibling
+  with its own placement-failure exclusions (ADR-0173), or a capacity view
+  that differs between two listings, falls back to the earlier best-effort
+  spread. VMs outside a pool keep the mitigation of Decision 2 only.
 - Load is counted in VMs, not in CPU, memory or storage. Capacity-aware
   placement remains an open roadmap 03 sub-question.
 - Placement is no longer predictable from names alone. Tests that relied on
