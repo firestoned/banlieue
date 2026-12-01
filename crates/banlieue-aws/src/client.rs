@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The HTTPS client for EC2 (ADR-0174 Decision 2).
 //!
-//! [`Ec2Client`] implements [`Ec2Api`] over `reqwest`. Every call is a
+//! [`Ec2Client`] implements [`Ec2Api`] over `reqwest`. Every EC2 call is a
 //! SigV4-signed `POST /` of a Query form ([`crate::query`]) to the
-//! regional endpoint. Throttling, and only throttling, is retried inside
+//! regional endpoint; the one Service Quotas call is a SigV4-signed AWS
+//! JSON 1.1 `POST /` ([`crate::quotas`]) to the regional Service Quotas
+//! endpoint, through the same signer, retry and throttling tracker. Throttling, and only throttling, is retried inside
 //! the client with capped exponential back-off and full jitter
 //! ([`crate::retry`]); every throttled answer is counted so the provider
 //! can report sustained throttling ([`Ec2Client::throttling_sustained`]).
@@ -24,13 +26,19 @@ use crate::api::Ec2Api;
 use crate::auth::CredentialSource;
 use crate::error::{Error, Result};
 use crate::instance::{
-    Ec2Request, EkKeyType, RunInstancesRequest, describe_availability_zones, describe_image,
-    describe_instance, describe_instance_type_offerings, describe_instance_types,
-    describe_instances_by_tag, disable_instance_metadata, get_console_output,
-    get_instance_tpm_ek_pub, start_instances, stop_instances, terminate_instances,
+    Ec2Request, EkKeyType, RunInstancesRequest, describe_active_instances,
+    describe_availability_zones, describe_image, describe_instance,
+    describe_instance_type_offerings, describe_instance_types, describe_instances_by_tag,
+    disable_instance_metadata, get_console_output, get_instance_tpm_ek_pub, start_instances,
+    stop_instances, terminate_instances,
 };
 use crate::publish::ImageSummary;
 use crate::query::{FORM_CONTENT_TYPE, QueryParams};
+use crate::quotas::{
+    EC2_SERVICE_CODE, JSON_CONTENT_TYPE, JsonRequest, SERVICE_QUOTAS_SERVICE, ServiceQuota,
+    X_AMZ_TARGET, get_service_quota, parse_get_service_quota, parse_json_error,
+    service_quotas_endpoint,
+};
 use crate::retry::{Draw, RetryPolicy, Throttling, system_draw};
 use crate::sigv4::{Payload, SigningOptions, SigningRequest, sign};
 use crate::types::{
@@ -40,6 +48,7 @@ use crate::types::{
     parse_instance_type_offerings, parse_instance_types, parse_next_token, parse_run_instances,
     parse_tpm_ek_pub,
 };
+use crate::volume::{Volume, delete_volume, describe_volumes_by_tag, parse_describe_volumes};
 
 /// EC2's SigV4 signing name.
 pub const EC2_SERVICE: &str = "ec2";
@@ -177,11 +186,22 @@ pub(crate) fn build_http(timeouts: bool) -> Result<reqwest::Client> {
         .map_err(|e| Error::Transport(e.without_url().to_string()))
 }
 
+/// One signed call: an EC2 Query form, or an AWS JSON 1.1 operation.
+#[derive(Clone, Copy, Debug)]
+enum Call<'a> {
+    Query(&'a Ec2Request),
+    Json(&'a JsonRequest),
+}
+
 /// An EC2 client for one region.
 pub struct Ec2Client {
     http: reqwest::Client,
     endpoint: reqwest::Url,
     host: String,
+    /// Service Quotas: the regional endpoint, or the one set by
+    /// [`Ec2Client::with_service_quotas_endpoint`].
+    quotas_endpoint: reqwest::Url,
+    quotas_host: String,
     region: String,
     credentials: Arc<dyn CredentialSource>,
     retry: RetryPolicy,
@@ -193,6 +213,7 @@ impl std::fmt::Debug for Ec2Client {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Ec2Client")
             .field("endpoint", &self.endpoint.as_str())
+            .field("quotas_endpoint", &self.quotas_endpoint.as_str())
             .field("region", &self.region)
             .finish_non_exhaustive()
     }
@@ -206,10 +227,13 @@ impl Ec2Client {
     /// [`Error::Transport`] if the HTTP client cannot be built.
     pub fn new(region: &str, credentials: Arc<dyn CredentialSource>) -> Result<Self> {
         let endpoint = check_endpoint(&ec2_endpoint(region)?)?;
+        let quotas_endpoint = check_endpoint(&service_quotas_endpoint(region)?)?;
         Ok(Self {
             http: build_http(true)?,
             host: host_header(&endpoint)?,
             endpoint,
+            quotas_host: host_header(&quotas_endpoint)?,
+            quotas_endpoint,
             region: region.to_string(),
             credentials,
             retry: RetryPolicy::default(),
@@ -232,6 +256,19 @@ impl Ec2Client {
         Ok(self)
     }
 
+    /// The same client sending Service Quotas calls to `url` instead of the
+    /// region's own endpoint: an interface VPC endpoint for Service Quotas,
+    /// or a local server in tests. The same rules as [`Self::with_endpoint`].
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] per [`check_endpoint`].
+    pub fn with_service_quotas_endpoint(mut self, url: &str) -> Result<Self> {
+        let endpoint = check_endpoint(url)?;
+        self.quotas_host = host_header(&endpoint)?;
+        self.quotas_endpoint = endpoint;
+        Ok(self)
+    }
+
     /// The same client with another retry budget.
     #[must_use]
     pub fn with_retry_policy(mut self, retry: RetryPolicy) -> Self {
@@ -251,6 +288,12 @@ impl Ec2Client {
     #[must_use]
     pub fn endpoint(&self) -> &str {
         self.endpoint.as_str()
+    }
+
+    /// The Service Quotas endpoint in use.
+    #[must_use]
+    pub fn service_quotas_endpoint(&self) -> &str {
+        self.quotas_endpoint.as_str()
     }
 
     /// The region requests are signed for.
@@ -280,9 +323,24 @@ impl Ec2Client {
     /// credential source's error, or [`Error::Transport`] (which carries
     /// neither the credentials nor the body).
     pub async fn send(&self, request: &Ec2Request) -> Result<String> {
+        self.send_call(Call::Query(request)).await
+    }
+
+    /// Sends an AWS JSON 1.1 `request` to Service Quotas and returns the
+    /// response body, with the same retry and throttling tracking as
+    /// [`Self::send`].
+    ///
+    /// # Errors
+    /// As [`Self::send`]; the error body is read as JSON 1.1's
+    /// ([`parse_json_error`]).
+    pub async fn send_json(&self, request: &JsonRequest) -> Result<String> {
+        self.send_call(Call::Json(request)).await
+    }
+
+    async fn send_call(&self, call: Call<'_>) -> Result<String> {
         let mut attempt: u32 = 0;
         loop {
-            let error = match self.send_once(request).await {
+            let error = match self.send_once(call).await {
                 Ok(body) => return Ok(body),
                 Err(e) => e,
             };
@@ -301,35 +359,54 @@ impl Ec2Client {
         }
     }
 
-    async fn send_once(&self, request: &Ec2Request) -> Result<String> {
-        let mut params = QueryParams::new(request.action);
-        params.extend(request.params.iter().cloned())?;
-        let body = params.encode();
+    async fn send_once(&self, call: Call<'_>) -> Result<String> {
+        let (url, host, service, body, headers) = match call {
+            Call::Query(request) => {
+                let mut params = QueryParams::new(request.action);
+                params.extend(request.params.iter().cloned())?;
+                (
+                    &self.endpoint,
+                    self.host.as_str(),
+                    EC2_SERVICE,
+                    params.encode(),
+                    vec![(
+                        CONTENT_TYPE_HEADER.to_string(),
+                        FORM_CONTENT_TYPE.to_string(),
+                    )],
+                )
+            }
+            Call::Json(request) => (
+                &self.quotas_endpoint,
+                self.quotas_host.as_str(),
+                SERVICE_QUOTAS_SERVICE,
+                request.body.clone(),
+                vec![
+                    (
+                        CONTENT_TYPE_HEADER.to_string(),
+                        JSON_CONTENT_TYPE.to_string(),
+                    ),
+                    (X_AMZ_TARGET.to_string(), request.target.to_string()),
+                ],
+            ),
+        };
         let credentials = self.credentials.credentials().await?;
-        let headers = [(
-            CONTENT_TYPE_HEADER.to_string(),
-            FORM_CONTENT_TYPE.to_string(),
-        )];
         let signed = sign(
             &SigningRequest {
                 method: POST,
-                host: &self.host,
+                host,
                 path: ROOT_PATH,
                 query: &[],
                 headers: &headers,
                 payload: Payload::Bytes(body.as_bytes()),
                 region: &self.region,
-                service: EC2_SERVICE,
+                service,
                 timestamp: Timestamp::now(),
             },
             &credentials,
             &SigningOptions::standard(),
         )?;
-        let mut builder = self
-            .http
-            .post(self.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, FORM_CONTENT_TYPE);
-        for (name, value) in &signed.headers {
+        let mut builder = self.http.post(url.clone());
+        for (name, value) in headers.iter().chain(signed.headers.iter()) {
             builder = builder.header(name.as_str(), value.as_str());
         }
         let response = builder
@@ -341,7 +418,10 @@ impl Ec2Client {
         let bytes = read_capped(response, MAX_RESPONSE_BYTES).await?;
         let text = String::from_utf8_lossy(&bytes).into_owned();
         if !status.is_success() {
-            return Err(parse_error(status.as_u16(), &text));
+            return Err(match call {
+                Call::Query(_) => parse_error(status.as_u16(), &text),
+                Call::Json(_) => parse_json_error(status.as_u16(), &text),
+            });
         }
         Ok(text)
     }
@@ -494,6 +574,37 @@ impl Ec2Api for Ec2Client {
         Ok(parse_describe_images(&body)?
             .into_iter()
             .find(|i| i.image_id == image_id))
+    }
+
+    async fn find_volumes_by_tag(&self, key: &str, value: &str) -> Result<Vec<Volume>> {
+        self.send_all_pages(
+            &describe_volumes_by_tag(key, value)?,
+            parse_describe_volumes,
+        )
+        .await
+    }
+
+    async fn delete_volume(&self, volume_id: &str) -> Result<()> {
+        self.send(&delete_volume(volume_id)?).await?;
+        Ok(())
+    }
+
+    async fn find_active_instances(&self) -> Result<Vec<Instance>> {
+        self.send_all_pages(&describe_active_instances(), parse_describe_instances)
+            .await
+    }
+
+    async fn ec2_service_quota(&self, quota_code: &str) -> Result<Option<ServiceQuota>> {
+        let request = get_service_quota(EC2_SERVICE_CODE, quota_code)?;
+        match self.send_json(&request).await {
+            Ok(body) => Ok(Some(parse_get_service_quota(&body)?)),
+            Err(e) if e.is_not_found() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn throttling_sustained(&self) -> bool {
+        Ec2Client::throttling_sustained(self)
     }
 }
 

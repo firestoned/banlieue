@@ -17,7 +17,7 @@ SPDX-License-Identifier: Apache-2.0
 
 A cloud does not take "2 vCPU, 8 GiB"; it takes `Standard_D2s_v7` or
 `m7i.large`. Hundreds of sizes exist per region, priced and offered
-differently. The roadmap 23 spike also showed that "offered" is not one fact:
+differently. The roadmap 23 investigation also showed that "offered" is not one fact:
 
 1. In one region a size family was offered in three zones and **restricted
    for this subscription in all three** (`NotAvailableForSubscription`, type

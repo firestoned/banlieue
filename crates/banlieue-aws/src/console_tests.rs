@@ -118,4 +118,21 @@ mod tests {
             ReadyState::OtherInstance(ID.to_string())
         );
     }
+
+    /// The guest helper's own record (ADR-0175 Decision 5), as the console
+    /// shows it: the kmsg priority consumed by the kernel, a timestamp
+    /// before it and CRLF after. The two crates must agree byte for byte.
+    #[test]
+    fn the_guest_helpers_own_record_is_ready() {
+        use banlieue_guest_ec2::kmsg::format_record;
+        use banlieue_guest_ec2::ready::{READY_LEVEL, ready_message};
+        let record = format_record(READY_LEVEL, &ready_message(ID));
+        let line = record
+            .strip_prefix("<3>")
+            .expect("level 3 reaches a quiet console")
+            .trim_end_matches('\n');
+        assert!(line.starts_with(READY_MARKER), "{line}");
+        let text = console(&format!("[   12.345678] {line}"));
+        assert_eq!(ready_state(&text, ID), ReadyState::Ready);
+    }
 }

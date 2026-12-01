@@ -436,4 +436,125 @@ mod tests {
         assert!(!declares_nvme("SCSI"));
         assert!(!declares_nvme(""));
     }
+
+    // ------------------------------------------------------------------
+    // The image definition's security type against tpmEnabled (ADR-0165
+    // Decision 5, amended 2026-11-30)
+    // ------------------------------------------------------------------
+
+    const VERSION_ID: &str = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-img/providers/Microsoft.Compute/galleries/gal/images/kairos/versions/1.0.0";
+
+    fn features(security_type: Option<&str>) -> BTreeMap<String, String> {
+        let mut f = BTreeMap::from([(
+            FEATURE_DISK_CONTROLLER_TYPES.to_string(),
+            DISK_CONTROLLER_TYPES.to_string(),
+        )]);
+        if let Some(value) = security_type {
+            f.insert(FEATURE_SECURITY_TYPE.to_string(), value.to_string());
+        }
+        f
+    }
+
+    #[test]
+    fn a_trusted_launch_vm_needs_a_definition_that_declares_trusted_launch() {
+        for accepted in [
+            "TrustedLaunch",
+            "TrustedLaunchSupported",
+            "TrustedLaunchAndConfidentialVmSupported",
+            "trustedlaunchsupported",
+        ] {
+            assert!(
+                check_security_type(&features(Some(accepted)), true).is_ok(),
+                "{accepted}"
+            );
+        }
+        for refused in [
+            None,
+            Some("ConfidentialVM"),
+            Some("ConfidentialVmSupported"),
+        ] {
+            let err = check_security_type(&features(refused), true).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRequest { code, .. } if code == CODE_SECURITY_TYPE_MISMATCH),
+                "{refused:?}: {err}"
+            );
+            assert!(err.to_string().contains("Trusted Launch"), "{err}");
+        }
+    }
+
+    #[test]
+    fn a_standard_vm_is_refused_only_by_a_definition_that_allows_nothing_else() {
+        for accepted in [
+            None,
+            Some("TrustedLaunchSupported"),
+            Some("TrustedLaunchAndConfidentialVmSupported"),
+            Some("ConfidentialVmSupported"),
+        ] {
+            assert!(
+                check_security_type(&features(accepted), false).is_ok(),
+                "{accepted:?}"
+            );
+        }
+        for refused in ["TrustedLaunch", "trustedLaunch", "ConfidentialVM"] {
+            let err = check_security_type(&features(Some(refused)), false).unwrap_err();
+            assert!(
+                matches!(&err, Error::InvalidRequest { code, .. } if code == CODE_SECURITY_TYPE_MISMATCH),
+                "{refused}: {err}"
+            );
+            assert!(err.to_string().contains(refused), "{err}");
+        }
+    }
+
+    #[test]
+    fn the_security_type_feature_name_is_matched_without_case() {
+        let f = BTreeMap::from([("securitytype".to_string(), "TrustedLaunch".to_string())]);
+        assert_eq!(definition_security_type(&f), Some("TrustedLaunch"));
+        assert!(check_security_type(&f, true).is_ok());
+        assert!(check_security_type(&f, false).is_err());
+        assert_eq!(definition_security_type(&features(None)), None);
+    }
+
+    #[test]
+    fn what_banlieue_publishes_is_checked_by_the_same_rule() {
+        let request = |trusted_launch| ImageDefinitionRequest {
+            location: "eastus2".into(),
+            offer: "kairos".into(),
+            trusted_launch,
+            tags: tags(),
+        };
+        // A sealed image's definition is Trusted Launch only.
+        let sealed = request(true).features();
+        assert!(check_security_type(&sealed, true).is_ok());
+        assert!(check_security_type(&sealed, false).is_err());
+        // Any other image's definition declares no security type: Standard.
+        let standard = request(false).features();
+        assert!(check_security_type(&standard, false).is_ok());
+        assert!(check_security_type(&standard, true).is_err());
+    }
+
+    #[test]
+    fn a_version_id_is_split_into_its_definition() {
+        let path = parse_gallery_image_version_id(VERSION_ID).expect("parses");
+        assert_eq!(path.subscription_id, "00000000-0000-0000-0000-000000000000");
+        assert_eq!(path.resource_group, "rg-img");
+        assert_eq!(path.gallery, "gal");
+        assert_eq!(path.image, "kairos");
+        assert_eq!(path.version, "1.0.0");
+        let lower = VERSION_ID.to_ascii_lowercase();
+        assert_eq!(
+            parse_gallery_image_version_id(&lower).expect("case").image,
+            "kairos"
+        );
+        for bad in [
+            "",
+            "kairos",
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/galleries/gal/images/kairos",
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Network/galleries/gal/images/i/versions/1.0.0",
+            "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/galleries/gal/images/i/versions/1.0.0/extra",
+            "/subscriptions//resourceGroups/rg/providers/Microsoft.Compute/galleries/gal/images/i/versions/1.0.0",
+            "/communityGalleries/g/images/i/versions/1.0.0",
+        ] {
+            assert!(parse_gallery_image_version_id(bad).is_none(), "{bad}");
+        }
+    }
 }

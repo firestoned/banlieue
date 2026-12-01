@@ -789,7 +789,9 @@ spec:
                           vmImportRoleName:
                             description: |-
                               Name of the admin's VM Import service role (trusted by
-                              `vmie.amazonaws.com`, reading only `stagingBucket`), passed to
+                              `vmie.amazonaws.com`; it reads only `stagingBucket` and may only copy
+                              and describe snapshots, which VM Import needs to write the encrypted
+                              snapshot), passed to
                               `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s
                               account.
                             pattern: ^[A-Za-z0-9+=,.@_-]{1,64}$
@@ -814,6 +816,18 @@ spec:
                           `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the
                           region's.
                         pattern: ^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/([!-~]{0,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$
+                        type: string
+                      serviceQuotasEndpoint:
+                        description: |-
+                          Service Quotas endpoint the provider reads the On-Demand vCPU quota
+                          from (`GetServiceQuota`, ADR-0161), signed with the same session as
+                          EC2. Unset: the region's own
+                          (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS
+                          name of an interface VPC endpoint for Service Quotas in the same
+                          region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`)
+                          or the regional name itself; admission refuses any other host, since
+                          the session token goes there.
+                        nullable: true
                         type: string
                       stsEndpoint:
                         description: |-

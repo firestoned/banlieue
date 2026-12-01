@@ -233,6 +233,14 @@ pub struct Cli {
     /// with `AzureGuestImageUnset`. Read it through [`azure_guest_image`].
     #[arg(long, env = "BANLIEUE_AZURE_GUEST_IMAGE", default_value = "")]
     pub azure_guest_image: String,
+
+    /// OCI image carrying the EC2 guest helper, `banlieue-ec2-guest`,
+    /// unpacked into every build of a `VMImage` with an `ec2` source
+    /// (ADR-0175): `<repository>@sha256:<digest>`, pinned by digest or the
+    /// imagebuilder refuses to start. Empty (the default): such a build fails
+    /// with `Ec2GuestImageUnset`. Read it through [`ec2_guest_image`].
+    #[arg(long, env = "BANLIEUE_EC2_GUEST_IMAGE", default_value = "")]
+    pub ec2_guest_image: String,
 }
 
 /// Subcommands of `banlieue imagebuilder`.
@@ -277,6 +285,21 @@ pub fn azure_guest_image(cli: &Cli) -> Result<Option<String>> {
     }
     crate::azure_guest::validate_helper_image(image)
         .map_err(|e| anyhow::anyhow!("--azure-guest-image: {e}"))?;
+    Ok(Some(image.to_string()))
+}
+
+/// The EC2 guest helper image, or `None` when `--ec2-guest-image` is empty
+/// (ADR-0175).
+///
+/// # Errors
+/// A reference that is not pinned by digest.
+pub fn ec2_guest_image(cli: &Cli) -> Result<Option<String>> {
+    let image = cli.ec2_guest_image.trim();
+    if image.is_empty() {
+        return Ok(None);
+    }
+    crate::ec2_guest::validate_helper_image(image)
+        .map_err(|e| anyhow::anyhow!("--ec2-guest-image: {e}"))?;
     Ok(Some(image.to_string()))
 }
 
@@ -405,6 +428,11 @@ pub async fn run(cli: Cli) -> Result<()> {
         Some(image) => info!(%image, "Azure guest helper image set (ADR-0171)"),
         None => info!("--azure-guest-image is empty: VMImages with an azure source cannot build"),
     }
+    let ec2_guest_image = ec2_guest_image(&cli)?;
+    match &ec2_guest_image {
+        Some(image) => info!(%image, "EC2 guest helper image set (ADR-0175)"),
+        None => info!("--ec2-guest-image is empty: VMImages with an ec2 source cannot build"),
+    }
     let ctx = Arc::new(Context::new(
         client.clone(),
         cli.build_namespace.clone(),
@@ -414,6 +442,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         prelay_image,
         cli.push_image.clone(),
         azure_guest_image,
+        ec2_guest_image,
     ));
 
     // VMImage is cluster-scoped — always watch every namespace.

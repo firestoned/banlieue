@@ -9,6 +9,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Proposed:** 2026-11-09
 - **Accepted:** 2026-11-10
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-30 (Decision 5: an existing infra machine is the placement until
+  the VM's own is readable; Decision 6: a cloud machine's zone is immutable)
 - **Related:** Restores the intent of D-009 (`.github/community/01-decisions.md`, "if the
   current placement no longer satisfies the spec"); [ADR-0098](0098-spread-placement-across-failure-domains.md)
   (the spread ordering it narrows to new placements); [ADR-0124](0124-unschedulable-providers.md)
@@ -63,6 +65,22 @@ provider), not for the ranking.
 4. **Rebalancing is not automatic.** Moving VMs to use new capacity is an explicit act: recreate
    or redeploy them, or a later ADR for a rebalancer that works within `migrationPolicy` and
    live migration.
+5. **An existing infra machine is the placement until the VM's own is readable** (amended
+   2026-11-30). The controller applies the infra machine before it writes `status.scheduled`,
+   and that apply wakes the VM again; a pass that lists the VM before its status write lands
+   sees no placement. Such a pass keeps the machine's Provider **and** its `spec.failureDomain`
+   (while the Provider still publishes that domain), instead of only its Provider. Found live:
+   an EC2 pool member was re-scheduled to the other zone on its second pass and its
+   `EC2Machine` re-applied with the new zone and subnet, while its instance kept running in
+   the first zone. The same race applied to every Provider with several failure domains
+   (Azure, EC2, vSphere, Proxmox).
+6. **A cloud machine's zone and failure domain are immutable** (amended 2026-11-30).
+   `EC2Machine` and `AzureVirtualMachine` carry `self == oldSelf` on `spec.zone` and
+   `spec.failureDomain`, as `CloudHypervisorMachine.spec.identity` does. A placement change is
+   a recreate (delete, then apply), which these rules do not touch; a controller bug that tries
+   to move a zone in place now fails the apply loudly instead of leaving an instance where its
+   object says it is not. `subnetId` stays mutable: it follows the Provider's per-zone network
+   class, and the providers ignore it after launch.
 
 ## Alternatives considered
 

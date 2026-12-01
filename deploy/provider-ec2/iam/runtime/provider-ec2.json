@@ -158,7 +158,8 @@
         "ec2:DescribeInstances",
         "ec2:DescribeAvailabilityZones",
         "ec2:DescribeInstanceTypeOfferings",
-        "ec2:DescribeInstanceTypes"
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeVolumes"
       ],
       "Resource": "*",
       "Condition": {
@@ -166,6 +167,24 @@
           "aws:RequestedRegion": "REGION"
         }
       }
+    },
+    {
+      "Sid": "DeleteOwnLeftoverVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:DeleteVolume",
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE",
+          "aws:ResourceTag/banlieue-owner-kind": "EC2Machine"
+        }
+      }
+    },
+    {
+      "Sid": "ReadEc2ServiceQuotas",
+      "Effect": "Allow",
+      "Action": "servicequotas:GetServiceQuota",
+      "Resource": "arn:aws:servicequotas:REGION:ACCOUNT_ID:ec2/*"
     }
   ]
 }

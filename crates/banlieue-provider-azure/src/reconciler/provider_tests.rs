@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for the `Provider` reconciler, against the SKUs and quota
-//! captured in the roadmap 23 spike (`FakeArm::from_fixtures`).
+//! captured in the roadmap 23 investigation (`FakeArm::from_fixtures`).
 
 #[cfg(test)]
 mod tests {

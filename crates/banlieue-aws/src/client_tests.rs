@@ -607,4 +607,227 @@ mod tests {
         let err = c.describe_image("not-an-ami").await.unwrap_err();
         assert!(matches!(err, Error::Invalid(_)), "{err}");
     }
+
+    // ----- volumes --------------------------------------------------------
+
+    const VOLUMES: &str = include_str!("../tests/fixtures/ec2/describe-volumes.xml");
+    const DELETE_VOLUME: &str = include_str!("../tests/fixtures/ec2/delete-volume.xml");
+    const VOLUME: &str = "vol-1234567890abcdef0";
+    const OWNER_UID: &str = "0b9c5f0e-7a40-4d27-9e2c-1c3a8f5d2b11";
+
+    #[tokio::test]
+    async fn volumes_are_found_by_tag() {
+        let (endpoint, server) = serve(vec![ok(VOLUMES)]).await;
+        let volumes = client(&endpoint)
+            .find_volumes_by_tag("banlieue-owner-uid", OWNER_UID)
+            .await
+            .unwrap();
+        assert_eq!(volumes.len(), 2);
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "Action").as_deref(),
+            Some("DescribeVolumes")
+        );
+        assert_eq!(
+            form_value(&body, "Filter.1.Name").as_deref(),
+            Some("tag%3Abanlieue-owner-uid")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_volume_is_deleted_by_id() {
+        let (endpoint, server) = serve(vec![ok(DELETE_VOLUME)]).await;
+        client(&endpoint).delete_volume(VOLUME).await.unwrap();
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(form_value(&body, "Action").as_deref(), Some("DeleteVolume"));
+        assert_eq!(form_value(&body, "VolumeId").as_deref(), Some(VOLUME));
+    }
+
+    /// Gone is returned as not found; the caller decides it is success.
+    #[tokio::test]
+    async fn deleting_a_missing_volume_is_not_found() {
+        let (endpoint, _server) = serve(vec![respond(
+            400,
+            &[],
+            &ec2_error("InvalidVolume.NotFound"),
+        )])
+        .await;
+        let err = client(&endpoint).delete_volume(VOLUME).await.unwrap_err();
+        assert!(err.is_not_found(), "{err}");
+    }
+
+    #[tokio::test]
+    async fn deleting_an_attached_volume_is_an_invalid_request() {
+        let (endpoint, _server) = serve(vec![respond(400, &[], &ec2_error("VolumeInUse"))]).await;
+        let err = client(&endpoint).delete_volume(VOLUME).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn active_instances_are_filtered_by_state() {
+        let (endpoint, server) = serve(vec![ok(DESCRIBE)]).await;
+        let instances = client(&endpoint).find_active_instances().await.unwrap();
+        assert_eq!(instances.len(), 1);
+        assert_eq!(instances[0].instance_type, "t2.micro");
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "Filter.1.Name").as_deref(),
+            Some("instance-state-name")
+        );
+        for (n, state) in crate::instance::ACTIVE_INSTANCE_STATES.iter().enumerate() {
+            assert_eq!(
+                form_value(&body, &format!("Filter.1.Value.{}", n + 1)).as_deref(),
+                Some(*state)
+            );
+        }
+    }
+
+    // ----- Service Quotas (AWS JSON 1.1) ------------------------------------
+
+    const QUOTA: &str = include_str!("../tests/fixtures/quotas/get-service-quota.json");
+    const NO_SUCH_QUOTA: &str =
+        include_str!("../tests/fixtures/quotas/error-no-such-resource.json");
+
+    fn quotas_client(endpoint: &str) -> Ec2Client {
+        client(endpoint)
+            .with_service_quotas_endpoint(endpoint)
+            .expect("quotas endpoint")
+    }
+
+    #[test]
+    fn the_service_quotas_endpoint_is_regional() {
+        install_provider();
+        let c = Ec2Client::new(
+            "ca-central-1",
+            Arc::new(StaticSource::new(credentials(None))),
+        )
+        .unwrap();
+        assert_eq!(
+            c.service_quotas_endpoint(),
+            "https://servicequotas.ca-central-1.amazonaws.com/"
+        );
+        assert!(
+            c.with_service_quotas_endpoint("http://servicequotas.bar.foo.io/")
+                .is_err(),
+            "plain http off loopback"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_quota_is_a_signed_json_post() {
+        let (endpoint, server) = serve(vec![ok(QUOTA)]).await;
+        let quota = quotas_client(&endpoint)
+            .ec2_service_quota(crate::quotas::QUOTA_STANDARD)
+            .await
+            .unwrap()
+            .expect("found");
+        assert_eq!(quota.whole_units(), 16);
+
+        let seen = server.await.unwrap();
+        let req = &seen[0];
+        assert_eq!(req.target(), "POST /");
+        assert_eq!(
+            req.header("content-type").as_deref(),
+            Some("application/x-amz-json-1.1")
+        );
+        assert_eq!(
+            req.header("x-amz-target").as_deref(),
+            Some("ServiceQuotasV20190624.GetServiceQuota")
+        );
+        let auth = req.header("authorization").expect("authorization");
+        assert!(
+            auth.contains("/us-east-1/servicequotas/aws4_request"),
+            "{auth}"
+        );
+        assert!(
+            auth.contains(
+                "SignedHeaders=content-type;host;x-amz-date;x-amz-security-token;x-amz-target"
+            ),
+            "{auth}"
+        );
+        let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({"ServiceCode": "ec2", "QuotaCode": "L-1216C47A"})
+        );
+
+        // The signature covers exactly what was sent.
+        let date = req.header(X_AMZ_DATE).expect("x-amz-date");
+        let timestamp = DateTime::strptime(AMZ_DATE_FORMAT, &date)
+            .unwrap()
+            .to_zoned(TimeZone::UTC)
+            .unwrap()
+            .timestamp();
+        let headers = [
+            (
+                "content-type".to_string(),
+                "application/x-amz-json-1.1".to_string(),
+            ),
+            (
+                "x-amz-target".to_string(),
+                "ServiceQuotasV20190624.GetServiceQuota".to_string(),
+            ),
+        ];
+        let signed = sign(
+            &SigningRequest {
+                method: "POST",
+                host: &host_of(&endpoint),
+                path: "/",
+                query: &[],
+                headers: &headers,
+                payload: Payload::Bytes(&req.body),
+                region: REGION,
+                service: "servicequotas",
+                timestamp,
+            },
+            &credentials(Some(SESSION_TOKEN)),
+            &SigningOptions::standard(),
+        )
+        .unwrap();
+        let expected = signed
+            .headers
+            .into_iter()
+            .find(|(k, _)| k == crate::sigv4::AUTHORIZATION)
+            .unwrap()
+            .1;
+        assert_eq!(auth, expected);
+    }
+
+    #[tokio::test]
+    async fn an_unknown_quota_is_none() {
+        let (endpoint, _server) = serve(vec![respond(400, &[], NO_SUCH_QUOTA)]).await;
+        assert!(
+            quotas_client(&endpoint)
+                .ec2_service_quota(crate::quotas::QUOTA_P)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throttled_quota_read_is_retried_and_counted() {
+        let throttled = r#"{"__type":"TooManyRequestsException","Message":"Rate exceeded"}"#;
+        let (endpoint, server) = serve(vec![respond(400, &[], throttled), ok(QUOTA)]).await;
+        let c = quotas_client(&endpoint).without_timeouts().unwrap();
+        assert!(
+            c.ec2_service_quota(crate::quotas::QUOTA_STANDARD)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(server.await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_quota_read_refuses_a_bad_code_before_sending() {
+        install_provider();
+        let c = Ec2Client::new(
+            REGION,
+            Arc::new(StaticSource::new(credentials(Some(SESSION_TOKEN)))),
+        )
+        .expect("client");
+        let err = c.ec2_service_quota("L-12").await.unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
 }

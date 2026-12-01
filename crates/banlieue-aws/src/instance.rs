@@ -31,7 +31,7 @@ use crate::error::{Error, Result};
 use crate::tags::{TagResourceType, tag_filter_name, tag_specification_params};
 
 /// EC2's limit on user data, counted on the raw bytes **before** base64
-/// (seen live in the roadmap 24 spike).
+/// (seen live in the roadmap 24 investigation).
 pub const MAX_USER_DATA_BYTES: usize = 16_384;
 /// EC2's limit on a `ClientToken`: 64 ASCII characters.
 pub const MAX_CLIENT_TOKEN_LEN: usize = 64;
@@ -90,6 +90,11 @@ const KEY_FORMAT_DER: &str = "der";
 const LOCATION_TYPE_ZONE_ID: &str = "availability-zone-id";
 const FILTER_INSTANCE_TYPE: &str = "instance-type";
 const FILTER_1_NAME: &str = "Filter.1.Name";
+const FILTER_INSTANCE_STATE_NAME: &str = "instance-state-name";
+/// The states in which an instance holds On-Demand vCPUs: what
+/// [`describe_active_instances`] lists. `stopping` is counted, so the
+/// headroom published errs low rather than high.
+pub const ACTIVE_INSTANCE_STATES: [&str; 3] = ["pending", "running", "stopping"];
 
 const P_INSTANCE_ID: &str = "InstanceId";
 const P_INSTANCE_ID_1: &str = "InstanceId.1";
@@ -505,6 +510,24 @@ pub fn describe_instances_by_tag(key: &str, value: &str) -> Result<Ec2Request> {
     Ok(Ec2Request::new(ACTION_DESCRIBE_INSTANCES)
         .with(FILTER_1_NAME, tag_filter_name(key))
         .with("Filter.1.Value.1", value))
+}
+
+/// `DescribeInstances` for every instance in the region that holds vCPUs
+/// ([`ACTIVE_INSTANCE_STATES`]), banlieue's or not: the usage side of the
+/// vCPU quota (ADR-0161 Decision 1). Only the type, lifecycle and state of
+/// each are used.
+#[must_use]
+pub fn describe_active_instances() -> Ec2Request {
+    let mut call =
+        Ec2Request::new(ACTION_DESCRIBE_INSTANCES).with(FILTER_1_NAME, FILTER_INSTANCE_STATE_NAME);
+    for (i, state) in ACTIVE_INSTANCE_STATES.iter().enumerate() {
+        push(
+            &mut call.params,
+            format!("Filter.1.Value.{}", i + 1),
+            *state,
+        );
+    }
+    call
 }
 
 /// `GetConsoleOutput` with `Latest=true`: the serial console the guest's

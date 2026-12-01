@@ -454,6 +454,17 @@ pub struct Ec2Connection {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sts_endpoint: Option<String>,
 
+    /// Service Quotas endpoint the provider reads the On-Demand vCPU quota
+    /// from (`GetServiceQuota`, ADR-0161), signed with the same session as
+    /// EC2. Unset: the region's own
+    /// (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS
+    /// name of an interface VPC endpoint for Service Quotas in the same
+    /// region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`)
+    /// or the regional name itself; admission refuses any other host, since
+    /// the session token goes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_quotas_endpoint: Option<String>,
+
     /// KMS key that encrypts every root volume this `Provider` creates: a
     /// key ID, key ARN, alias name or alias ARN. Unset: the account's default
     /// EBS key. Volumes are encrypted either way (ADR-0174 Decision 3). The
@@ -509,7 +520,9 @@ pub struct Ec2Publisher {
     pub staging_bucket: String,
 
     /// Name of the admin's VM Import service role (trusted by
-    /// `vmie.amazonaws.com`, reading only `stagingBucket`), passed to
+    /// `vmie.amazonaws.com`; it reads only `stagingBucket` and may only copy
+    /// and describe snapshots, which VM Import needs to write the encrypted
+    /// snapshot), passed to
     /// `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s
     /// account.
     #[schemars(pattern(aws::IAM_ROLE_NAME_PATTERN))]
@@ -522,6 +535,9 @@ pub struct Ec2Publisher {
     pub kms_key_id: Option<String>,
 }
 
+/// Service Quotas' endpoint name (`servicequotas.<region>.amazonaws.com`).
+const SERVICE_QUOTAS: &str = "servicequotas";
+
 impl Ec2Connection {
     /// `stsEndpoint`, or the region's own STS endpoint when unset.
     #[must_use]
@@ -531,10 +547,20 @@ impl Ec2Connection {
             .unwrap_or_else(|| aws::regional_endpoint("sts", &self.region))
     }
 
+    /// `serviceQuotasEndpoint`, or the region's own Service Quotas endpoint
+    /// when unset.
+    #[must_use]
+    pub fn service_quotas_endpoint_or_default(&self) -> String {
+        self.service_quotas_endpoint
+            .clone()
+            .unwrap_or_else(|| aws::regional_endpoint(SERVICE_QUOTAS, &self.region))
+    }
+
     /// Checks the connection the provider is about to use: the region's
     /// shape, a role ARN in the region's partition, `endpoint` (the
-    /// `Provider`'s `connection.endpoint`) and `stsEndpoint` pinned to the
-    /// region's own EC2 and STS (or VPC endpoints of them), KMS keys of the
+    /// `Provider`'s `connection.endpoint`), `stsEndpoint` and
+    /// `serviceQuotasEndpoint` pinned to the region's own EC2, STS and
+    /// Service Quotas (or VPC endpoints of them), KMS keys of the
     /// right shape, the extra tags ([`aws::validate_extra_tags`]), and a
     /// publisher in the same account under a separate role.
     ///
@@ -561,6 +587,14 @@ impl Ec2Connection {
             return Err(format!(
                 "stsEndpoint {sts:?} must be {} or a VPC endpoint of it",
                 aws::regional_endpoint("sts", &self.region)
+            ));
+        }
+        if let Some(quotas) = &self.service_quotas_endpoint
+            && !aws::is_service_endpoint(quotas, SERVICE_QUOTAS, &self.region)
+        {
+            return Err(format!(
+                "serviceQuotasEndpoint {quotas:?} must be {} or a VPC endpoint of it",
+                aws::regional_endpoint(SERVICE_QUOTAS, &self.region)
             ));
         }
         check_kms_key("kmsKeyId", self.kms_key_id.as_deref())?;

@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+# Snapshot of ec2_guest_layer() (ADR-0175), checked by ec2_guest_tests.rs.
+# The test compares everything after these comment lines byte for byte.
+stages:
+  boot:
+  - commands:
+    - /usr/bin/banlieue-ec2-guest grow
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null
+    name: banlieue-ec2-grow
+  initramfs:
+  - commands:
+    - systemctl mask --runtime systemd-networkd-wait-online.service 2>/dev/null || true
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null
+    name: banlieue-ec2-no-wait-online
+  - commands:
+    - /usr/bin/banlieue-ec2-guest userdata
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null
+    name: banlieue-ec2-userdata
+  - commands:
+    - mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf /etc/systemd/system/banlieue-ec2-ready.service /etc/systemd/system/multi-user.target.wants/banlieue-ec2-ready.service
+    files:
+    - content: |
+        [Unit]
+        Description=banlieue: report GuestReady on the EC2 serial console (ADR-0163, ADR-0175)
+        After=cos-setup-network.service
+        ConditionPathExists=|/run/cos/active_mode
+        ConditionPathExists=|/run/cos/passive_mode
+        ConditionPathExists=!/run/cos/recovery_mode
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/bin/banlieue-ec2-guest ready
+
+        [Install]
+        WantedBy=multi-user.target
+      group: 0
+      owner: 0
+      path: /etc/systemd/system/banlieue-ec2-ready.service
+      permissions: 420
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null
+    name: banlieue-ec2-ready-unit

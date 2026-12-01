@@ -93,7 +93,7 @@ on the host: a guest-initiated connection to port P arrives on the socket
 and the port from the `Vmm` implementation. Both are verified: the Cloud
 Hypervisor provider's `report` module states and implements it (a guest
 connecting to host port `REPORT_PORT` reaches `<vsock socket>_<port>`), and the
-Firecracker spike observed a guest connection to port 1025 arriving on
+Firecracker trial observed a guest connection to port 1025 arriving on
 `<uds_path>_1025`.
 
 ### 5. The extraction is behaviour-preserving, and comes first

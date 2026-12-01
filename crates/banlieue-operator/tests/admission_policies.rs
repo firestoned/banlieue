@@ -4,8 +4,9 @@
 //! and ec2 rules (ADR-0159, ADR-0162, ADR-0167, ADR-0174) in
 //! `provider-connection.yaml`, `provider-ec2-governance.yaml`,
 //! `provider-attestation-ektrustbundle.yaml`,
-//! `ec2machine-attestation-keys.yaml` and
-//! `vmimage-cloud-install-mode.yaml`, offline. What the ec2 rules decide is
+//! `ec2machine-attestation-keys.yaml`,
+//! `vmimage-cloud-install-mode.yaml` and
+//! `azurevirtualmachine-custom-data.yaml` (ADR-0164 Decision 5), offline. What the ec2 rules decide is
 //! evaluated as CEL by `make provider-connection-policy-test` and
 //! `make ec2-governance-policy-test` and
 //! `make ec2-attestation-keys-policy-test`.
@@ -38,6 +39,8 @@ const PROVIDER_EK_TRUST_BUNDLE: &str =
     include_str!("../../../deploy/admission/provider-attestation-ektrustbundle.yaml");
 const EC2_ATTESTATION_KEYS: &str =
     include_str!("../../../deploy/admission/ec2machine-attestation-keys.yaml");
+const AZURE_CUSTOM_DATA: &str =
+    include_str!("../../../deploy/admission/azurevirtualmachine-custom-data.yaml");
 const EC2MACHINE_CRD: &str =
     include_str!("../../../deploy/crds/infrastructure.banlieue.io_ec2machines.yaml");
 /// The provider binary's cloud table, which the admission allowlist must
@@ -94,6 +97,7 @@ fn every_binding_names_a_policy_in_the_same_file_and_denies() {
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
+        AZURE_CUSTOM_DATA,
     ] {
         let all = docs(yaml);
         let policies: Vec<&str> = of_kind(&all, "ValidatingAdmissionPolicy")
@@ -130,6 +134,7 @@ fn the_policies_fail_closed() {
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
+        AZURE_CUSTOM_DATA,
     ] {
         for p in of_kind(&docs(yaml), "ValidatingAdmissionPolicy") {
             assert_eq!(p["spec"]["failurePolicy"], "Fail", "{}", name(p));
@@ -721,10 +726,18 @@ fn the_ec2_variables_read_the_right_fields() {
         get("sts"),
         "has(object.spec.connection.ec2) && has(object.spec.connection.ec2.stsEndpoint) ? object.spec.connection.ec2.stsEndpoint : ''"
     );
+    assert_eq!(
+        get("quotas"),
+        "has(object.spec.connection.ec2) && has(object.spec.connection.ec2.serviceQuotasEndpoint) ? object.spec.connection.ec2.serviceQuotasEndpoint : ''"
+    );
     let crd = squash(PROVIDER_CRD);
     assert!(
         crd.contains("stsEndpoint:"),
         "the Provider CRD has no stsEndpoint"
+    );
+    assert!(
+        crd.contains("serviceQuotasEndpoint:"),
+        "the Provider CRD has no serviceQuotasEndpoint"
     );
     assert!(
         crd.contains(banlieue_api::aws::REGION_PATTERN),
@@ -732,9 +745,9 @@ fn the_ec2_variables_read_the_right_fields() {
     );
 }
 
-/// The session token goes only to the region's EC2 (or a VPC endpoint of
-/// it), and the ServiceAccount token only to the region's STS (or a VPC
-/// endpoint of it): anchored, with the service named.
+/// The session token goes only to the region's EC2 and Service Quotas (or
+/// VPC endpoints of them), and the ServiceAccount token only to the region's
+/// STS (or a VPC endpoint of it): anchored, with the service named.
 #[test]
 fn ec2_token_destinations_are_pinned_to_the_regions_names() {
     let policy = only_policy(PROVIDER_CONNECTION);
@@ -748,6 +761,11 @@ fn ec2_token_destinations_are_pinned_to_the_regions_names() {
             "variables.sts.matches(",
             "sts",
             "spec.connection.ec2.stsEndpoint",
+        ),
+        (
+            "variables.quotas.matches(",
+            "servicequotas",
+            "spec.connection.ec2.serviceQuotasEndpoint",
         ),
     ] {
         let expression = rule_with(&policy, &["!variables.isEc2", fragment], field);
@@ -1027,4 +1045,34 @@ fn only_an_ec2_provider_identity_may_change_the_ek_keys() {
     // Another backend's provider shares the prefix only up to the class.
     let azure = banlieue_provider_sdk::naming::workload_name("azure", "ec2");
     assert!(!azure.starts_with("banlieue-provider-ec2"), "{azure}");
+}
+
+/// The admission limit on an Azure machine's user data is the one
+/// `AzureVirtualMachineSpec::validate` enforces (ADR-0164 Decision 5),
+/// counted in bytes, on both kinds that carry it inline.
+#[test]
+fn the_azure_custom_data_limit_matches_the_spec_validation() {
+    use banlieue_api::infrastructure::azure_virtual_machine::MAX_USER_DATA_BYTES;
+    let all = docs(AZURE_CUSTOM_DATA);
+    let policies = of_kind(&all, "ValidatingAdmissionPolicy");
+    assert_eq!(policies.len(), 1);
+    let policy = policies[0];
+    let resources = &policy["spec"]["matchConstraints"]["resourceRules"][0]["resources"];
+    assert_eq!(
+        resources,
+        &serde_json::json!(["azurevirtualmachines", "azurevirtualmachinetemplates"])
+    );
+    let validations = policy["spec"]["validations"]
+        .as_array()
+        .expect("validations");
+    let limit = format!("<= {MAX_USER_DATA_BYTES}");
+    for path in ["object.spec.userData", "object.spec.template.spec.userData"] {
+        let sized = format!("bytes({path}).size() {limit}");
+        assert!(
+            validations
+                .iter()
+                .any(|v| v["expression"].as_str().is_some_and(|e| e.contains(&sized))),
+            "no rule `{sized}`"
+        );
+    }
 }

@@ -4,7 +4,7 @@
 //!
 //! - [`ResourceSku::usable_zones`]: the zones a size can actually be created
 //!   in by *this* subscription: offered minus restricted (ADR-0160). On the
-//!   spike subscription one size was offered in three zones and restricted
+//!   trial subscription one size was offered in three zones and restricted
 //!   in all three.
 //! - [`vcpu_headroom`]: quota as capacity, the smaller of regional and family
 //!   headroom (ADR-0161).

@@ -490,6 +490,63 @@ fn ec2_example_matches_the_types() {
     }
 }
 
+/// `34-virtualmachinepool-ec2-sealed.yaml` (roadmap 24 phase F): a
+/// `tpmEnabled` class that the Provider in `33-virtualmachine-ec2.yaml`
+/// sizes, and a `GuestReady` pool of it. Every key must be a field.
+#[test]
+fn ec2_sealed_pool_example_matches_the_types() {
+    use banlieue_api::banlieue::{PoolReadiness, VMClass, VirtualMachinePool};
+
+    let provider_text = std::fs::read_to_string(format!("{EXAMPLES}/33-virtualmachine-ec2.yaml"))
+        .expect("33-virtualmachine-ec2.yaml");
+    let sized: Vec<String> = yaml_documents(&provider_text)
+        .into_iter()
+        .map(|t| serde_saphyr::from_str::<serde_json::Value>(&t).expect("valid YAML"))
+        .filter(|d| d["kind"] == "Provider")
+        .flat_map(|d| {
+            let p: Provider = serde_json::from_value(d).expect("Provider");
+            p.spec
+                .capabilities
+                .instance_sizes
+                .into_iter()
+                .map(|s| s.vm_class)
+        })
+        .collect();
+
+    let path = format!("{EXAMPLES}/34-virtualmachinepool-ec2-sealed.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut seen = Vec::new();
+    for text in yaml_documents(&text) {
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).expect("valid YAML");
+        let kind = doc["kind"].as_str().expect("kind").to_string();
+        let spec = doc.get("spec").cloned().expect("spec");
+        match kind.as_str() {
+            "VMClass" => {
+                let c: VMClass = serde_json::from_value(doc.clone()).expect("VMClass");
+                assert_no_dropped_keys(&spec, &c.spec);
+                assert!(c.spec.tpm_enabled, "the sealed pool's class is tpmEnabled");
+                let name = c.metadata.name.clone().unwrap_or_default();
+                assert!(
+                    sized.contains(&name),
+                    "the ec2 Provider does not size {name}"
+                );
+            }
+            "VirtualMachinePool" => {
+                let p: VirtualMachinePool =
+                    serde_json::from_value(doc.clone()).expect("VirtualMachinePool");
+                assert_no_dropped_keys(&spec, &p.spec);
+                assert_eq!(p.spec.readiness, PoolReadiness::GuestReady);
+                assert!(p.spec.max_replicas > p.spec.warm_replicas, "room to refill");
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+        seen.push(kind);
+    }
+    for kind in ["VMClass", "VirtualMachinePool"] {
+        assert!(seen.iter().any(|k| k == kind), "example lacks a {kind}");
+    }
+}
+
 /// The Cloud Hypervisor Provider example (ADR-0060, ADR-0107): it must parse
 /// with no dropped key, carry no credential (an External provider reads no
 /// Secret), map every class to a `hostClass`, and show the scheduling knob

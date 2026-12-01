@@ -3,7 +3,7 @@
 //! Unit tests for the `EC2Machine` reconciler.
 //!
 //! `converge` and `finalize` take `&dyn Ec2Api`, so these drive the real
-//! lifecycle against `FakeEc2`, which refuses what EC2 refused in the spike
+//! lifecycle against `FakeEc2`, which refuses what EC2 refused in the trial
 //! and hides a fresh instance from its first describe, as EC2 does.
 //! [`ScriptedEc2`] wraps it to put another instance's ready line on the
 //! console, which the fake (honest by design) never does.
@@ -18,7 +18,7 @@ mod tests {
     use banlieue_aws::FakeEc2;
     use banlieue_aws::fake::DEFAULT_VISIBILITY_DELAY;
     use banlieue_aws::tags::{
-        TAG_NAME, TAG_OWNER_KIND, TAG_OWNER_NAMESPACE, TAG_PROVIDER, TagResourceType,
+        TAG_NAME, TAG_OWNER_KIND, TAG_OWNER_NAMESPACE, TAG_OWNER_UID, TAG_PROVIDER, TagResourceType,
     };
     use banlieue_aws::types::{AvailabilityZone, InstanceTypeInfo, InstanceTypeOffering, TpmEkPub};
     use banlieue_provider_sdk::status::find_condition;
@@ -436,6 +436,8 @@ mod tests {
     struct ScriptedEc2 {
         inner: FakeEc2,
         console: Mutex<Option<String>>,
+        /// When set, what `DescribeVolumes` lists instead of the fake's.
+        volumes: Mutex<Option<Vec<banlieue_aws::volume::Volume>>>,
     }
 
     #[async_trait]
@@ -506,6 +508,36 @@ mod tests {
         ) -> banlieue_aws::Result<Option<banlieue_aws::publish::ImageSummary>> {
             self.inner.find_image_by_name(n).await
         }
+        async fn find_volumes_by_tag(
+            &self,
+            k: &str,
+            v: &str,
+        ) -> banlieue_aws::Result<Vec<banlieue_aws::volume::Volume>> {
+            let scripted = self
+                .volumes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            match scripted {
+                Some(listed) => Ok(listed),
+                None => self.inner.find_volumes_by_tag(k, v).await,
+            }
+        }
+        async fn delete_volume(&self, v: &str) -> banlieue_aws::Result<()> {
+            self.inner.delete_volume(v).await
+        }
+        async fn find_active_instances(&self) -> banlieue_aws::Result<Vec<Instance>> {
+            self.inner.find_active_instances().await
+        }
+        async fn ec2_service_quota(
+            &self,
+            q: &str,
+        ) -> banlieue_aws::Result<Option<banlieue_aws::quotas::ServiceQuota>> {
+            self.inner.ec2_service_quota(q).await
+        }
+        fn throttling_sustained(&self) -> bool {
+            self.inner.throttling_sustained()
+        }
     }
 
     #[tokio::test]
@@ -515,6 +547,7 @@ mod tests {
             console: Mutex::new(Some(
                 "[   12.3] banlieue-ec2-guest: GuestReady instance=i-0aaaaaaaaaaaaaaaa\r\n".into(),
             )),
+            volumes: Mutex::new(None),
         };
         let p = until_observed(&api, &spec()).await;
         assert!(!p.status.guest_installed);
@@ -691,13 +724,37 @@ mod tests {
     }
 
     async fn finalize_now(api: &dyn Ec2Api, prior: Option<&EC2MachineStatus>) -> Finalized {
-        finalize(api, &machine(), prior, now())
+        finalize(api, &target(), &machine(), prior, now())
             .await
             .expect("finalize")
     }
 
+    /// Finalizer passes from `prior` until done; panics past `max` passes.
+    async fn finalize_until_done(
+        api: &dyn Ec2Api,
+        prior: Option<&EC2MachineStatus>,
+        max: usize,
+    ) -> usize {
+        let mut status = prior.cloned();
+        for n in 1..=max {
+            match finalize_now(api, status.as_ref()).await {
+                Finalized::Done => return n,
+                Finalized::Waiting(next, after) => {
+                    assert_eq!(after, DELETE_POLL);
+                    status = Some(*next);
+                }
+            }
+        }
+        panic!("not done after {max} passes");
+    }
+
+    /// The ownership tags `target()` puts on this machine's resources.
+    fn our_tags() -> std::collections::BTreeMap<String, String> {
+        target().ownership(UID, MACHINE_NAMESPACE).to_map()
+    }
+
     #[tokio::test]
-    async fn deletion_terminates_the_instance_then_finishes() {
+    async fn deletion_terminates_the_instance_then_waits_for_its_volume() {
         let fake = FakeEc2::ca_central_1();
         let p = until_observed(&fake, &spec()).await;
         let id = id(&p);
@@ -706,7 +763,123 @@ mod tests {
         };
         assert_eq!(after, DELETE_POLL);
         assert!(terminating(&fake, &id));
+        // Terminated now; the root volume is still deleting with it.
+        let Finalized::Waiting(status, _) = finalize_now(&fake, Some(&status)).await else {
+            panic!("waits for the root volume");
+        };
         assert_eq!(finalize_now(&fake, Some(&status)).await, Finalized::Done);
+        assert!(fake.volume_ids().is_empty());
+    }
+
+    /// A volume kept after the terminate (`DeleteOnTermination` off) turns
+    /// `available` and is deleted; the finalizer stays until it is gone.
+    #[tokio::test]
+    async fn deletion_deletes_a_leftover_available_volume() {
+        let fake = FakeEc2::ca_central_1();
+        let p = until_observed(&fake, &spec()).await;
+        let data = fake
+            .attach_volume(&id(&p), our_tags(), false)
+            .expect("attached");
+        let passes = finalize_until_done(&fake, Some(&p.status), 6).await;
+        assert!(passes >= 3, "terminate, then delete, then gone: {passes}");
+        assert_eq!(fake.peek_volume_state(&data), None);
+    }
+
+    /// While a volume is still attached the finalizer requeues; it never
+    /// deletes an in-use volume (EC2 would refuse it) and never finishes.
+    #[tokio::test]
+    async fn deletion_waits_while_a_volume_is_in_use() {
+        let fake = FakeEc2::ca_central_1();
+        let elsewhere = launch_owned(&fake, OTHER_UID, MACHINE_NAMESPACE).await;
+        let attached = fake
+            .attach_volume(&elsewhere, our_tags(), false)
+            .expect("attached");
+        for _ in 0..3 {
+            assert!(matches!(
+                finalize_now(&fake, None).await,
+                Finalized::Waiting(_, DELETE_POLL)
+            ));
+        }
+        assert_eq!(
+            fake.peek_volume_state(&attached),
+            Some(banlieue_aws::volume::VolumeState::InUse)
+        );
+        assert_eq!(fake.peek_state(&elsewhere), Some(InstanceState::Running));
+    }
+
+    /// A volume carrying this machine's UID but another Provider's or
+    /// kind's tag is not ours: never deleted, and it does not hold the
+    /// finalizer.
+    #[tokio::test]
+    async fn deletion_never_touches_a_volume_not_fully_tagged_as_ours() {
+        let fake = FakeEc2::ca_central_1();
+        let mut other_provider = our_tags();
+        other_provider.insert(TAG_PROVIDER.into(), "banlieue-system.ec2-other".into());
+        let mut other_kind = our_tags();
+        other_kind.insert(TAG_OWNER_KIND.into(), "VMImage".into());
+        let a = fake.add_volume(ZONE_A, other_provider);
+        let b = fake.add_volume(ZONE_A, other_kind);
+        assert_eq!(finalize_now(&fake, None).await, Finalized::Done);
+        for v in [a, b] {
+            assert_eq!(
+                fake.peek_volume_state(&v),
+                Some(banlieue_aws::volume::VolumeState::Available)
+            );
+        }
+    }
+
+    /// A describe that still lists a volume EC2 has already deleted (a
+    /// stale read): the delete answers not found, which is success.
+    #[tokio::test]
+    async fn a_volume_already_gone_when_deleted_is_success() {
+        let fake = FakeEc2::ca_central_1();
+        fake.add_volume(ZONE_A, our_tags());
+        let stale = fake
+            .find_volumes_by_tag(TAG_OWNER_UID, UID)
+            .await
+            .expect("lists");
+        let api = ScriptedEc2 {
+            inner: fake,
+            console: Mutex::new(None),
+            volumes: Mutex::new(Some(stale.clone())),
+        };
+        api.inner
+            .delete_volume(&stale[0].volume_id)
+            .await
+            .expect("deletes");
+        // Shown deleting once, then gone from the fake.
+        api.inner
+            .find_volumes_by_tag(TAG_OWNER_UID, UID)
+            .await
+            .expect("lists");
+        api.inner
+            .find_volumes_by_tag(TAG_OWNER_UID, UID)
+            .await
+            .expect("lists");
+        assert!(api.inner.volume_ids().is_empty());
+        // The stale list still names it as available: the delete answers
+        // not found, which is gone, so the pass is done.
+        assert_eq!(finalize_now(&api, None).await, Finalized::Done);
+    }
+
+    #[test]
+    fn a_volume_is_ours_only_with_every_ownership_tag() {
+        let volume = |tags| banlieue_aws::volume::Volume {
+            volume_id: "vol-0123456789abcdef0".into(),
+            state: banlieue_aws::volume::VolumeState::Available,
+            zone_name: ZONE_A.into(),
+            attachments: Vec::new(),
+            tags,
+        };
+        assert!(volume_is_ours(&volume(our_tags()), &target(), &machine()));
+        for key in [TAG_OWNER_UID, TAG_OWNER_KIND, TAG_PROVIDER] {
+            let mut tags = our_tags();
+            tags.remove(key);
+            assert!(
+                !volume_is_ours(&volume(tags), &target(), &machine()),
+                "without {key}"
+            );
+        }
     }
 
     /// A machine deleted right after its create: the instance that is not
@@ -726,7 +899,7 @@ mod tests {
             panic!("terminating");
         };
         assert!(terminating(&fake, &id));
-        assert_eq!(finalize_now(&fake, Some(&status)).await, Finalized::Done);
+        finalize_until_done(&fake, Some(&status), 3).await;
     }
 
     /// Past the visibility grace, an instance never seen is gone.

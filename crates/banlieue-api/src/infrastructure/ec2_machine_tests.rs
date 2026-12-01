@@ -438,4 +438,17 @@ mod tests {
         assert!(rules.iter().any(|r| r.contains("'io1'")), "{rules:?}");
         assert!(rules.iter().any(|r| r.contains("'gp2'")), "{rules:?}");
     }
+
+    /// Where the instance runs is decided once: EC2 cannot move an instance
+    /// to another zone, and the provider never re-reads the zone of one it
+    /// launched, so an edit would make the machine name a zone its instance
+    /// is not in. The apiserver refuses the edit.
+    #[test]
+    fn the_placement_is_immutable_in_the_crd() {
+        let spec = spec_schema();
+        for field in ["zone", "failureDomain"] {
+            let rules = &spec["properties"][field]["x-kubernetes-validations"];
+            assert_eq!(rules[0]["rule"], "self == oldSelf", "{field}: got {spec}");
+        }
+    }
 }

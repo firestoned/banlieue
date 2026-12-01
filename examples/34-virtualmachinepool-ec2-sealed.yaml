@@ -1,0 +1,76 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A sealed warm pool on Amazon EC2: every member gets its own NitroTPM
+# (ADR-0167), reports GuestReady from the serial console (ADR-0175), and the
+# pool spreads its members across the Provider's zones (roadmap 24 phase F).
+#
+# Pairs with examples/33-virtualmachine-ec2.yaml: the same Provider (whose
+# instanceSizes map this class), VMImage and storage and network classes.
+# What it needs from them:
+#
+#   - the Provider maps `ec2-small-tpm` to an instance type that supports
+#     NitroTPM (m7i.large does) in at least two zones; the provider publishes
+#     the class in each zone's `tpmVmClasses` only when it does;
+#   - the VMImage's AMI is registered with BootMode=uefi and
+#     TpmSupport=v2.0, or scheduling refuses the class (AmiTpmUnsupported).
+#
+# This is the shape the live e2e runs
+# (crates/banlieue-provider-ec2/tests/e2e_pool.rs, `make
+# ec2-sealed-pool-e2e`): two warm members land in two zones, each publishes
+# its own EK public keys on status.tpmEndorsementPublicKeys, a claim binds
+# one, and the pool builds a replacement.
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: ec2-small-tpm
+spec:
+  hardware:
+    # m7i.large: 2 vCPUs, 8 GiB.
+    cpus: 2
+    memoryMiB: 8192
+    disks:
+      - name: os
+        sizeGiB: 10
+        storageClass: ssd
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}
+  # NitroTPM on EC2: the scheduler places this class only in a zone whose
+  # failure domain lists it in tpmVmClasses (NitroTpmUnsupported otherwise).
+  tpmEnabled: true
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachinePool
+metadata:
+  name: ec2-sealed-pool
+  namespace: banlieue-system
+spec:
+  warmReplicas: 2
+  # Room for a replacement while a claimed member is still alive.
+  maxReplicas: 4
+  maxSurge: 2
+  # EC2 members report from the installed guest's console line, so a member
+  # is claimable only once the guest has booted (ADR-0175). The only correct
+  # choice here.
+  readiness: GuestReady
+  # A member still provisioning after 15 minutes is replaced. A sealed first
+  # boot from a pre-laid AMI took about 50 s in the trial, a raw one about
+  # 7 minutes.
+  provisioningTimeoutSeconds: 900
+  template:
+    spec:
+      classRef:
+        name: ec2-small-tpm
+      imageRef:
+        name: kairos-ec2
+      placement:
+        providerSelector:
+          matchLabels:
+            env: aws
+      desiredPowerState: PoweredOn
+      # Members are cattle: replace, never move.
+      migrationPolicy: never

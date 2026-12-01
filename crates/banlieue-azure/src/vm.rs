@@ -3,7 +3,7 @@
 //! The VM and NIC request bodies (ADR-0164 Decision 3).
 //!
 //! The VM body is the one that booted a banlieue Kairos image as a Trusted
-//! Launch VM in the roadmap 23 phase 0 spike. Each field earned its place:
+//! Launch VM in the roadmap 23 phase 0 investigation. Each field earned its place:
 //!
 //! - `storageProfile.diskControllerType: NVMe`: the usable 2-vCPU sizes were
 //!   NVMe-only (ADR-0160).
@@ -36,7 +36,8 @@ use crate::encryption::parse_disk_encryption_set_id;
 use crate::error::{Error, Result};
 use crate::tags::validate_tags;
 
-/// Azure's limit on decoded `customData`.
+/// Azure's limit on decoded `customData`: ARM refuses a base64 string over
+/// 87,380 characters, which is 65,535 bytes encoded (ADR-0164 Decision 5).
 pub const MAX_CUSTOM_DATA_BYTES: usize = 65_535;
 /// The admin user name in `osProfile`; the image never lets it log in.
 pub const DEFAULT_ADMIN_USERNAME: &str = "banlieue";

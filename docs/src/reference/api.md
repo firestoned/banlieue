@@ -443,6 +443,7 @@ its only credential.
 | `publisher` | object |  | The image publisher's own identity and staging (ADR-0162 Decision 9, ADR-0159 Decision 3), separate from `roleArn`: the publish Job assumes it, and only it can import, register and delete images. Unset: no `Url` source is published to this `Provider` (`PublisherNotConfigured`); `Template` AMIs need none. |
 | `region` | string | Yes | The region, such as `ca-central-1`. Its availability zones are the failure domains (ADR-0158 Decisions 1 and 3). Only the `aws`, `aws-cn` and `aws-us-gov` partitions. |
 | `roleArn` | string | Yes | ARN of the IAM role the provider assumes with `AssumeRoleWithWebIdentity`, whose trust policy names this provider's ServiceAccount as the subject (ADR-0159): `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the region's. |
+| `serviceQuotasEndpoint` | string |  | Service Quotas endpoint the provider reads the On-Demand vCPU quota from (`GetServiceQuota`, ADR-0161), signed with the same session as EC2. Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for Service Quotas in the same region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since the session token goes there. |
 | `stsEndpoint` | string |  | STS endpoint the ServiceAccount token is exchanged at. Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for STS in the same region (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since this is where the token goes. |
 | `tags` | map[string]string |  | Extra tags put on every resource this `Provider` and its publisher create (instances and their volumes, import tasks, snapshots and AMIs), in the create call itself, for an account whose service control or tag policies require them (the EC2 counterpart of ADR-0172 Decision 1). |
 
@@ -459,7 +460,7 @@ Unset: no `Url` source is published to this `Provider`
 | `kmsKeyId` | string |  | KMS key that encrypts the imported snapshot (and so the AMI's). Unset: the account's default EBS key. |
 | `roleArn` | string | Yes | ARN of the publisher's IAM role, in the `Provider`'s account and not the provider's own role. It may write to `stagingBucket`, pass `vmImportRoleName` to VM Import, and import, register, tag and delete images; it has no S3 read. |
 | `stagingBucket` | string | Yes | The admin-owned S3 bucket the disk is staged in, in the `Provider`'s region, with block public access on and a lifecycle rule expiring objects after a day. banlieue never creates or deletes it; it deletes each object once its import completes. Dots are refused: they break virtual-hosted-style HTTPS. |
-| `vmImportRoleName` | string | Yes | Name of the admin's VM Import service role (trusted by `vmie.amazonaws.com`, reading only `stagingBucket`), passed to `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s account. |
+| `vmImportRoleName` | string | Yes | Name of the admin's VM Import service role (trusted by `vmie.amazonaws.com`; it reads only `stagingBucket` and may only copy and describe snapshots, which VM Import needs to write the encrypted snapshot), passed to `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s account. |
 
 #### `.spec.failureDomainNameOverrides[]`
 
@@ -2389,7 +2390,7 @@ provider creates the NIC and VM and reports CAPI-shaped status.
 | --- | --- | --- | --- |
 | `acceleratedNetworking` | boolean |  | Enable accelerated networking on the NIC. The image must not configure the VF itself (ADR-0163 Decision 3). |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` deallocates the VM, which stops compute billing (ADR-0164 Decision 3). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
-| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageVersionId` | string | Yes | Resource ID of the Compute Gallery image version to boot, from the `VMImage`'s `azure` source (a hand-published `Template`, ADR-0162 Decision 4). |
 | `osDiskSizeGiB` | integer | Yes | OS disk size in GiB, from the `VMClass` (ADR-0160 Decision 4). |
 | `osDiskSku` | string | Yes | Managed-disk SKU of the OS disk (`Premium_LRS`, `StandardSSD_LRS`), from the storage class's `sku` target. |
@@ -2397,9 +2398,9 @@ provider creates the NIC and VM and reports CAPI-shaped status.
 | `providerRef` | object | Yes | The `Provider` whose connection names the subscription, region and resource group. |
 | `size` | string | Yes | VM size (`Standard_D2s_v5`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `subnetId` | string | Yes | Resource ID of the subnet the NIC is created in, from the network class's `subnetId` target for this zone. |
-| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`; the image definition must declare Trusted Launch support. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 64 KiB. The provider reads no Secret or ConfigMap. |
-| `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. |
+| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`. The image definition's `SecurityType` must allow it (`TrustedLaunch`, `TrustedLaunchSupported` or `TrustedLaunchAndConfidentialVmSupported`), and a definition that is `TrustedLaunch` only refuses `false`; the provider checks this before creating anything (ADR-0165 Decision 5). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 65,535 bytes before base64 encoding, refused at admission beyond that (ADR-0164 Decision 5). The provider reads no Secret or ConfigMap. |
+| `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. Immutable: Azure cannot move a zonal VM to another zone. |
 
 #### `.spec.providerRef`
 
@@ -2507,7 +2508,7 @@ The AzureVirtualMachine spec for machines created from this template.
 | --- | --- | --- | --- |
 | `acceleratedNetworking` | boolean |  | Enable accelerated networking on the NIC. The image must not configure the VF itself (ADR-0163 Decision 3). |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` deallocates the VM, which stops compute billing (ADR-0164 Decision 3). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
-| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageVersionId` | string | Yes | Resource ID of the Compute Gallery image version to boot, from the `VMImage`'s `azure` source (a hand-published `Template`, ADR-0162 Decision 4). |
 | `osDiskSizeGiB` | integer | Yes | OS disk size in GiB, from the `VMClass` (ADR-0160 Decision 4). |
 | `osDiskSku` | string | Yes | Managed-disk SKU of the OS disk (`Premium_LRS`, `StandardSSD_LRS`), from the storage class's `sku` target. |
@@ -2515,9 +2516,9 @@ The AzureVirtualMachine spec for machines created from this template.
 | `providerRef` | object | Yes | The `Provider` whose connection names the subscription, region and resource group. |
 | `size` | string | Yes | VM size (`Standard_D2s_v5`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `subnetId` | string | Yes | Resource ID of the subnet the NIC is created in, from the network class's `subnetId` target for this zone. |
-| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`; the image definition must declare Trusted Launch support. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 64 KiB. The provider reads no Secret or ConfigMap. |
-| `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. |
+| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`. The image definition's `SecurityType` must allow it (`TrustedLaunch`, `TrustedLaunchSupported` or `TrustedLaunchAndConfidentialVmSupported`), and a definition that is `TrustedLaunch` only refuses `false`; the provider checks this before creating anything (ADR-0165 Decision 5). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 65,535 bytes before base64 encoding, refused at admission beyond that (ADR-0164 Decision 5). The provider reads no Secret or ConfigMap. |
+| `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. Immutable: Azure cannot move a zonal VM to another zone. |
 
 ###### `.spec.template.spec.providerRef`
 
@@ -3056,7 +3057,7 @@ launches the instance and reports CAPI-shaped status.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` stops the instance, which stops compute billing (volumes are still billed). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
-| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageId` | string | Yes | The AMI to launch (`ami-` and 8 or 17 hex digits), from the `VMImage`'s `ec2` source: published by banlieue (ADR-0162 Decision 9) or a hand-published `Template`. When `tpmEnabled` is set, the AMI must be registered with `TpmSupport=v2.0` and `BootMode=uefi` (ADR-0167 Decision 5). |
 | `instanceType` | string | Yes | Instance type (`m7i.large`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `iops` | integer |  | Provisioned IOPS: required for `io1` and `io2`, optional for `gp3` (above its baseline), refused for `gp2`. From the storage class's `iops` target. EC2 refuses a value outside the type's range. |
@@ -3071,7 +3072,7 @@ launches the instance and reports CAPI-shaped status.
 | `tpmEnabled` | boolean |  | NitroTPM: the instance gets a TPM 2.0 (ADR-0167). Set from the `VMClass`'s `tpmEnabled`; the AMI must be registered with `TpmSupport=v2.0` and the instance type must support NitroTPM. |
 | `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
 | `volumeType` | string |  | EBS volume type of the root volume, from the storage class's `volumeType` target. Defaults to `gp3`. Allowed: `gp3`, `gp2`, `io1`, `io2`. |
-| `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). |
+| `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). Immutable: EC2 cannot move an instance to another zone. |
 
 #### `.spec.providerRef`
 
@@ -3170,7 +3171,7 @@ The EC2Machine spec for machines created from this template.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` stops the instance, which stops compute billing (volumes are still billed). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
-| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageId` | string | Yes | The AMI to launch (`ami-` and 8 or 17 hex digits), from the `VMImage`'s `ec2` source: published by banlieue (ADR-0162 Decision 9) or a hand-published `Template`. When `tpmEnabled` is set, the AMI must be registered with `TpmSupport=v2.0` and `BootMode=uefi` (ADR-0167 Decision 5). |
 | `instanceType` | string | Yes | Instance type (`m7i.large`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `iops` | integer |  | Provisioned IOPS: required for `io1` and `io2`, optional for `gp3` (above its baseline), refused for `gp2`. From the storage class's `iops` target. EC2 refuses a value outside the type's range. |
@@ -3185,7 +3186,7 @@ The EC2Machine spec for machines created from this template.
 | `tpmEnabled` | boolean |  | NitroTPM: the instance gets a TPM 2.0 (ADR-0167). Set from the `VMClass`'s `tpmEnabled`; the AMI must be registered with `TpmSupport=v2.0` and the instance type must support NitroTPM. |
 | `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
 | `volumeType` | string |  | EBS volume type of the root volume, from the storage class's `volumeType` target. Defaults to `gp3`. Allowed: `gp3`, `gp2`, `io1`, `io2`. |
-| `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). |
+| `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). Immutable: EC2 cannot move an instance to another zone. |
 
 ###### `.spec.template.spec.providerRef`
 

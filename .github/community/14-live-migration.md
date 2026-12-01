@@ -222,7 +222,7 @@ would undo a move.
       settling which machine a moved VM uses (`status.infrastructureRef`),
       the destination ranking (most free memory after the move), pool
       members (moved like any VM) and the API-first milestone.
-- [ ] Spikes before Stage 1 code: reflink delta on XFS (`FIEMAP_EXTENT_SHARED`
+- [ ] Experiments before Stage 1 code: reflink delta on XFS (`FIEMAP_EXTENT_SHARED`
       after guest writes and discards, against a running Cloud Hypervisor
       guest); a paused-to-paused `send-migration` over a relayed UNIX socket
       on the pinned VMM; the pause cost of `fsync` plus `FICLONE` on a busy

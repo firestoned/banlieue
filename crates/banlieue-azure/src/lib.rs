@@ -6,7 +6,7 @@
 //! Kubernetes ServiceAccount token exchanged at Entra ID (ADR-0159).
 //!
 //! This first increment holds the pure pieces, each tested against what ARM
-//! did in the roadmap 23 phase 0 spike:
+//! did in the roadmap 23 phase 0 investigation:
 //!
 //! - [`tags`]: ownership tags under the names Azure accepts (ADR-0158).
 //! - [`encryption`]: the disk encryption set a `Provider` names (ADR-0172).

@@ -29,12 +29,12 @@ and a bound claim, and a verifier checks it against the `Provider`'s
 `ekTrustBundle` (ADR-0049). Azure has no EK certificate and publishes a
 certified AK instead (ADR-0165).
 
-EC2's NitroTPM has neither. What the roadmap 24 spike found (2026-11-24 to
+EC2's NitroTPM has neither. What the roadmap 24 investigation found (2026-11-24 to
 2026-11-26):
 
 1. **No EK certificate is offered.** AWS documents NitroTPM's EK only as a
    public key through the API below; no certificate or issuing CA is
-   published. The spike did not read the TCG NV indices from a guest, so an
+   published. The trial did not read the TCG NV indices from a guest, so an
    unpublished certificate there is not ruled out (open, a `tpm2_nvread`
    away; it would not change this decision, which needs no certificate).
 2. **The EK public key comes from the EC2 API.** `GetInstanceTpmEkPub`

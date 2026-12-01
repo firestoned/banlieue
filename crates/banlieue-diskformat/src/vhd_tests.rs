@@ -10,12 +10,12 @@ mod tests {
 
     /// The first 96 bytes of the footer `qemu-img convert -O vpc -o
     /// subformat=fixed,force_size` (QEMU 9 on Debian 13) wrote for a raw
-    /// disk of 2,503,999,488 bytes, the size of the spike's auroraboot
+    /// disk of 2,503,999,488 bytes, the size of the trial's auroraboot
     /// image. The remaining 416 bytes were zero. Captured once on the build
     /// host, 2026-11-26.
     const QEMU_FOOTER_HEAD_HEX: &str = "636f6e65637469780000000200010000ffffffffffffffff329a7e9d71656d32000500035769326b00000000954000000000000095400000ffff10ff00000002ffffe1b3ca8a5370239645f88b50e1f8d0eb4eb0000000000000000000000000";
-    const SPIKE_RAW_LEN: u64 = 2_503_999_488;
-    const SPIKE_VHD_LEN: u64 = 2_504_000_000;
+    const SAMPLE_RAW_LEN: u64 = 2_503_999_488;
+    const SAMPLE_VHD_LEN: u64 = 2_504_000_000;
     const ID: [u8; 16] = [7u8; 16];
 
     fn qemu_footer() -> [u8; FOOTER_LEN] {
@@ -36,13 +36,13 @@ mod tests {
         assert_eq!(parsed.data_offset, FIXED_DATA_OFFSET);
         assert_eq!(parsed.disk_type, DISK_TYPE_FIXED);
         assert_eq!(&parsed.creator_host_os, CREATOR_HOST_OS_WI2K);
-        assert_eq!(parsed.current_size, SPIKE_RAW_LEN);
-        assert_eq!(parsed.original_size, SPIKE_RAW_LEN);
+        assert_eq!(parsed.current_size, SAMPLE_RAW_LEN);
+        assert_eq!(parsed.original_size, SAMPLE_RAW_LEN);
     }
 
     #[test]
     fn our_footer_matches_qemu_in_every_field_azure_reads() {
-        let ours = parse_footer(&fixed_footer(SPIKE_RAW_LEN, 0, ID)).unwrap();
+        let ours = parse_footer(&fixed_footer(SAMPLE_RAW_LEN, 0, ID)).unwrap();
         let qemu = parse_footer(&qemu_footer()).unwrap();
         assert_eq!(ours.features, qemu.features);
         assert_eq!(ours.format_version, qemu.format_version);
@@ -59,26 +59,26 @@ mod tests {
 
     #[test]
     fn footer_has_cookie_type_creator_and_a_valid_checksum() {
-        let f = fixed_footer(SPIKE_RAW_LEN, 12_345, ID);
+        let f = fixed_footer(SAMPLE_RAW_LEN, 12_345, ID);
         assert_eq!(&f[..8], b"conectix");
         let parsed = parse_footer(&f).unwrap();
         assert_eq!(&parsed.creator_app, CREATOR_APP);
         assert_eq!(parsed.timestamp, 12_345);
         assert_eq!(parsed.unique_id, ID);
         assert_eq!(parsed.checksum, footer_checksum(&f));
-        assert_eq!(parsed.geometry, chs_geometry(SPIKE_RAW_LEN));
+        assert_eq!(parsed.geometry, chs_geometry(SAMPLE_RAW_LEN));
     }
 
     #[test]
     fn a_flipped_byte_fails_the_checksum() {
-        let mut f = fixed_footer(SPIKE_RAW_LEN, 0, ID);
+        let mut f = fixed_footer(SAMPLE_RAW_LEN, 0, ID);
         f[100] ^= 1;
         assert!(matches!(parse_footer(&f), Err(VhdError::InvalidFooter(_))));
     }
 
     #[test]
     fn a_wrong_cookie_is_refused() {
-        let mut f = fixed_footer(SPIKE_RAW_LEN, 0, ID);
+        let mut f = fixed_footer(SAMPLE_RAW_LEN, 0, ID);
         f[0] = b'x';
         assert!(matches!(parse_footer(&f), Err(VhdError::InvalidFooter(_))));
     }
@@ -100,7 +100,7 @@ mod tests {
         let cases: [(u64, (u16, u8, u8)); 5] = [
             (20 * MIB, (602, 4, 17)),
             (GIB, (2080, 16, 63)),
-            (SPIKE_RAW_LEN, (4851, 16, 63)),
+            (SAMPLE_RAW_LEN, (4851, 16, 63)),
             (127 * GIB, (65_278, 16, 255)),
             (200 * GIB, (65_535, 16, 255)),
         ];
@@ -119,7 +119,7 @@ mod tests {
 
     #[test]
     fn geometry_never_addresses_more_than_the_disk() {
-        for size in [MIB, 20 * MIB, 3 * GIB, 31 * GIB, SPIKE_RAW_LEN] {
+        for size in [MIB, 20 * MIB, 3 * GIB, 31 * GIB, SAMPLE_RAW_LEN] {
             assert!(chs_geometry(size).sectors() <= size / SECTOR_SIZE);
         }
     }
@@ -133,10 +133,10 @@ mod tests {
 
     #[test]
     fn layout_of_an_aligned_disk_has_no_padding() {
-        let l = FixedVhdLayout::for_raw_len(SPIKE_RAW_LEN).unwrap();
-        assert_eq!(l.virtual_size, SPIKE_RAW_LEN);
+        let l = FixedVhdLayout::for_raw_len(SAMPLE_RAW_LEN).unwrap();
+        assert_eq!(l.virtual_size, SAMPLE_RAW_LEN);
         assert_eq!(l.padding, 0);
-        assert_eq!(l.total_len, SPIKE_VHD_LEN);
+        assert_eq!(l.total_len, SAMPLE_VHD_LEN);
         assert_eq!(l.min_disk_gib(), 3);
     }
 

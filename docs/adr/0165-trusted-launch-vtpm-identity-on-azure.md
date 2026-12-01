@@ -8,6 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-24
 - **Proposed:** 2026-11-24
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-30 (Decision 5: the provider reads the gallery image
+  definition and refuses a security-type mismatch, in both directions,
+  before any ARM write)
 - **Related:** Roadmap 23 (Azure), roadmap 17 (pools), roadmap 18 (sealing
   isolation). Amends, for Azure only, [ADR-0045](0045-vtpm-endorsement-key-certificate.md)
   (the EK certificate read path) and [ADR-0049](0049-attestation-trust-anchors.md)
@@ -26,7 +29,7 @@ writes an EK certificate at the TCG index `0x01c00002`; on vSphere it is read
 host-side.
 
 Azure Trusted Launch gives every VM a vTPM. Roadmap 23 assumed it would look
-the same. The phase 0 spike read it from inside real guests with `tpm2-tools`
+the same. The phase 0 investigation read it from inside real guests with `tpm2-tools`
 (2026-11-24):
 
 1. The vTPM is Microsoft's (manufacturer `MSFT`), present as `/dev/tpm0` and
@@ -101,6 +104,51 @@ declares `SecurityType=TrustedLaunch` (ADR-0162). `trustedBoot` (a UKI under
 Secure Boot, ADR-0051) is accepted only with an image signed under a key the
 Trusted Launch firmware trusts (the Microsoft UEFI CA); unsigned UKIs are
 refused at admission. `installMode: Deferred` is refused (ADR-0162).
+
+*Amended 2026-11-30.* Which definitions a VM may boot from is decided by the
+definition's `SecurityType` feature, and ARM refuses a mismatch only at the
+VM create, after the NIC exists, with a message that does not name the
+definition. Admission cannot read ARM, so the provider checks it: before the
+NIC `PUT` of a create, it reads the definition behind
+`spec.imageVersionId` (`GET .../galleries/{g}/images/{def}`, which needs
+`Microsoft.Compute/galleries/images/read` on the gallery, now in
+`deploy/provider-azure/role-definition.json`) and refuses, with
+`VMCreated=False` and `Ready=False`, reason `ImageSecurityTypeMismatch`,
+retried on ADR-0173's back-off:
+
+| `SecurityType` on the definition | `tpmEnabled: true` (Trusted Launch VM) | `tpmEnabled: false` (Standard VM) |
+| --- | --- | --- |
+| none (a Standard Gen2 definition) | refused | accepted |
+| `TrustedLaunchSupported` | accepted | accepted |
+| `TrustedLaunchAndConfidentialVmSupported` | accepted | accepted |
+| `TrustedLaunch` | accepted | refused |
+| `ConfidentialVM` | refused | refused |
+| `ConfidentialVmSupported` | refused | accepted |
+
+Values compare without regard to case. The reverse direction holds because
+Microsoft documents a `TrustedLaunch` image as one that "can be used to create
+only Trusted Launch VMs", and because banlieue pins the Compute
+`api-version` (`2024-07-01`) below `2025-11-01`, from which Azure makes a VM
+without a `securityProfile` Trusted Launch by default ("Trusted launch as
+default"). Moving the pin past that version changes what `tpmEnabled: false`
+means on Azure and must revisit this table.
+
+The check is a usability guard, not a security control: ARM enforces the
+same rule. So the provider does not fail closed on what it cannot read: an
+image version in another subscription than the `Provider`'s (its client is
+scoped to that subscription), a definition that is absent (ARM then refuses
+the create with `GalleryImageNotFound`) or a read refused (an identity
+without `images/read`) is logged and the create goes ahead for ARM to
+decide. A throttled or failed read is retried like any ARM error.
+
+A `Url` image banlieue publishes (ADR-0162 Decision 3) gets a `TrustedLaunch`
+definition when it declares `firstBootSealing` and a definition without a
+`SecurityType` otherwise. Under this table neither boots under both values of
+`tpmEnabled`: a sealed image needs a `tpmEnabled` class (as sealing does
+everywhere, ADR-0088) and an unsealed one a class without it. Publishing
+`TrustedLaunchSupported` definitions instead would lift that, but features
+are immutable and the definition name does not encode the change, so it is
+a decision for ADR-0162, not made here.
 
 ## Consequences
 

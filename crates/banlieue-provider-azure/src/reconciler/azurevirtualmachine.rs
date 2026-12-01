@@ -102,6 +102,7 @@ use banlieue_api::infrastructure::{
     AzureVirtualMachineStatus, azure_provider_id,
 };
 use banlieue_azure::error::operation_failure;
+use banlieue_azure::gallery::{check_security_type, parse_gallery_image_version_id};
 use banlieue_azure::tags::TAG_OWNER_UID;
 use banlieue_azure::types::{InstanceView, Power, Provisioning};
 use banlieue_azure::vm::{DEFAULT_ADMIN_USERNAME, nic_name, os_disk_name, vm_name};
@@ -173,6 +174,11 @@ pub mod reasons {
     pub const QUOTA_EXCEEDED: &str = "QuotaExceeded";
     /// ARM refused the create for another reason (image, identity, ...).
     pub const CREATE_REFUSED: &str = "CreateRefused";
+    /// The gallery image definition's `SecurityType` does not allow the
+    /// VM's (`tpmEnabled` against a definition without Trusted Launch, or
+    /// the reverse); nothing was created (ADR-0165 Decision 5, amended
+    /// 2026-11-30).
+    pub const IMAGE_SECURITY_TYPE_MISMATCH: &str = "ImageSecurityTypeMismatch";
     /// A VM or NIC with this machine's name carries another owner's tag,
     /// or none.
     pub const FOREIGN_RESOURCE: &str = "ForeignResource";
@@ -193,10 +199,11 @@ pub mod reasons {
 }
 
 /// Reasons after which a create waits for [`create_backoff`].
-const BACKOFF_REASONS: [&str; 5] = [
+const BACKOFF_REASONS: [&str; 6] = [
     reasons::ZONE_UNAVAILABLE,
     reasons::QUOTA_EXCEEDED,
     reasons::CREATE_REFUSED,
+    reasons::IMAGE_SECURITY_TYPE_MISMATCH,
     reasons::FOREIGN_RESOURCE,
     reasons::OPERATION_FAILED,
 ];
@@ -609,6 +616,61 @@ fn refused_or_error(error: banlieue_azure::Error) -> Created {
     }
 }
 
+/// Refuses a create whose image definition does not allow the VM's security
+/// type, before anything is written (ADR-0165 Decision 5, amended
+/// 2026-11-30). ARM applies the same rule at the VM create, after the NIC
+/// exists, so what cannot be read here is left to ARM: a version in another
+/// subscription than the `Provider`'s (the client is scoped to it), an ID
+/// that is not a gallery version, a definition that is absent or a read the
+/// identity may not make. `Some` stops the create: a refusal, or an error
+/// worth retrying.
+async fn check_image_security_type(
+    api: &dyn ArmApi,
+    target: &Target,
+    spec: &AzureVirtualMachineSpec,
+) -> Option<Created> {
+    let Some(path) = parse_gallery_image_version_id(&spec.image_version_id) else {
+        debug!(image = %spec.image_version_id, "not a gallery version ID; ARM decides its security type");
+        return None;
+    };
+    if !path
+        .subscription_id
+        .eq_ignore_ascii_case(&target.subscription_id)
+    {
+        debug!(image = %spec.image_version_id, "image in another subscription; ARM decides its security type");
+        return None;
+    }
+    let definition = match api
+        .get_gallery_image_definition(&path.resource_group, &path.gallery, &path.image)
+        .await
+    {
+        Ok(Some(definition)) => definition,
+        Ok(None) => {
+            debug!(definition = %path.image, "image definition not found; ARM reports it");
+            return None;
+        }
+        Err(e) if e.is_retryable() => return Some(Created::Error(e)),
+        Err(e) => {
+            warn!(
+                definition = %path.image,
+                error = %e,
+                "cannot read the image definition (does the identity hold Microsoft.Compute/galleries/images/read?); ARM decides its security type"
+            );
+            return None;
+        }
+    };
+    let Err(e) = check_security_type(&definition.features, spec.trusted_launch) else {
+        return None;
+    };
+    Some(Created::Refused {
+        reason: reasons::IMAGE_SECURITY_TYPE_MISMATCH,
+        message: format!(
+            "image definition {}/{} cannot boot this machine: {e}",
+            path.gallery, path.image
+        ),
+    })
+}
+
 /// Creates (or adopts) the NIC, then creates the VM. Called only when the
 /// VM does not exist.
 async fn create(
@@ -631,6 +693,9 @@ async fn create(
             };
         }
     };
+    if let Some(refused) = check_image_security_type(api, target, spec).await {
+        return refused;
+    }
     let resources = match api.list_resources(&target.resource_group).await {
         Ok(r) => r,
         Err(e) => return Created::Error(e),
@@ -1222,7 +1287,7 @@ pub async fn finalize(
     }
 
     // Confirm by tag that nothing is left (a refused VM create leaves its
-    // NIC behind, as the spike saw).
+    // NIC behind, as the trial saw).
     let resources = api.list_resources(rg).await?;
     for (kind, resource) in owned_by(&resources, m.uid) {
         info!(resource = %resource.id, "deleting a resource tagged with this machine");

@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-24
 - **Proposed:** 2026-11-24
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-11-30 (Decision 5 added: the `customData` limit, exact
+  and checked at admission where it is knowable)
 - **Related:** Roadmap 23 (Azure provider). Follows
   [ADR-0011](0011-libvirt-provider-own-client.md) (banlieue writes its own
   backend clients), [ADR-0050](0050-libvirtmachine-domain-lifecycle.md) and
@@ -29,7 +31,7 @@ in `infrastructure.banlieue.io` is legal but makes `kubectl get azuremachine`
 ambiguous on a cluster that runs both, which is exactly a cluster that uses
 CAPZ for Kubernetes nodes and banlieue for everything else.
 
-**The client.** The phase 0 spike (2026-11-22 to 2026-11-24) drove ARM by raw
+**The client.** The phase 0 investigation (2026-11-22 to 2026-11-24) drove ARM by raw
 REST (`az rest --method put`) to see the exact request and every failure.
 What a client must handle, from that:
 
@@ -101,13 +103,40 @@ create, look up by tag and name.
 
 ### 4. A fake that rejects what ARM rejects
 
-Unit tests run against an in-process fake ARM that **rejects** what the spike
+Unit tests run against an in-process fake ARM that **rejects** what the trial
 saw ARM reject (rules from `rules/testing.md`): a size restricted in a zone;
 an NVMe-only size against a SCSI-only image definition; a version from a
 snapshot without `diskControllerTypes`; tag names with `/`; a fourth delete
 in a burst (429 with `Retry-After`); a NIC left behind by a rejected VM
 create. A live tier (`#[ignore]`) runs against a real subscription from the
 environment and fails loudly without one.
+
+### 5. The `customData` limit, and where it is checked
+
+*Added 2026-11-30.* ARM refuses `osProfile.customData` whose base64 string is
+longer than 87,380 characters, which is exactly 65,535 bytes before
+encoding (Compute REST reference: the decoded binary array is at most 65,535
+bytes; Azure's how-to rounds it to "64 KB"). banlieue states the rule once, as
+65,535 bytes of `spec.userData` before encoding
+(`MAX_USER_DATA_BYTES` in `banlieue-api`, `MAX_CUSTOM_DATA_BYTES` in
+`banlieue-azure`); the earlier `64 * 1024` in `banlieue-api` admitted one
+byte that the request body then refused after the NIC had been created.
+
+It is checked where the size is knowable:
+
+- **At admission**, `deploy/admission/azurevirtualmachine-custom-data.yaml`
+  refuses an `AzureVirtualMachine` whose `spec.userData`, or an
+  `AzureVirtualMachineTemplate` whose `spec.template.spec.userData`, is over
+  65,535 bytes (CEL `bytes(...).size()`, so multi-byte UTF-8 counts as ARM
+  counts it). That covers what the controller, Cluster API or a person
+  writes.
+- **In the controller**, not at admission, for a `VirtualMachine`: its
+  `spec.userData` may be a `configMapRef` or `secretRef` that admission cannot
+  read, placeholders are substituted after admission (ADR-0038), and which
+  backend serves it, with which limit, is decided by scheduling after
+  admission. The controller runs `AzureVirtualMachineSpec::validate` on the
+  resolved spec before creating the machine and reports it on the
+  `VirtualMachine`; the provider runs it again before any ARM write.
 
 ## Consequences
 

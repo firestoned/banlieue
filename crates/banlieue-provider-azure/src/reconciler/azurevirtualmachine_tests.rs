@@ -4,7 +4,7 @@
 //!
 //! `converge` and `finalize` take `&dyn ArmApi`, so these drive the real
 //! lifecycle against `FakeArm`, which refuses what ARM refused in the
-//! spike. [`ScriptedArm`] wraps it to answer writes with operation handles
+//! trial. [`ScriptedArm`] wraps it to answer writes with operation handles
 //! and to script what polling them returns, which the fake (synchronous by
 //! design) never does.
 
@@ -33,6 +33,7 @@ mod tests {
     const UID: &str = "0f3c9a1e-0000-4000-8000-000000000001";
     const OTHER_UID: &str = "0f3c9a1e-0000-4000-8000-000000000002";
     const IMAGE_FLOOR_GB: u32 = 30;
+    const TRUSTED_LAUNCH_SUPPORTED: &str = "TrustedLaunchSupported";
     const OP_URL: &str = "https://management.azure.com/subscriptions/s/providers/Microsoft.Compute/locations/eastus2/operations/op-1";
 
     fn machine() -> MachineRef<'static> {
@@ -70,7 +71,19 @@ mod tests {
 
     fn world() -> FakeArm {
         let fake = FakeArm::from_fixtures(LOCATION).expect("fixtures");
-        fake.register_image(IMAGE_ID, IMAGE_FLOOR_GB, &["NVMe"]);
+        fake.register_image(
+            IMAGE_ID,
+            IMAGE_FLOOR_GB,
+            &["NVMe"],
+            Some(TRUSTED_LAUNCH_SUPPORTED),
+        );
+        fake
+    }
+
+    /// A world whose one image definition declares `security_type`.
+    fn world_with(security_type: Option<&str>) -> FakeArm {
+        let fake = FakeArm::from_fixtures(LOCATION).expect("fixtures");
+        fake.register_image(IMAGE_ID, IMAGE_FLOOR_GB, &["NVMe"], security_type);
         fake
     }
 
@@ -121,6 +134,18 @@ mod tests {
         async_writes: bool,
         status: Mutex<OperationStatus>,
         polls: Mutex<u32>,
+        definition_read: DefinitionRead,
+    }
+
+    /// How [`ScriptedArm`] answers an image definition read.
+    #[derive(Clone, Copy)]
+    enum DefinitionRead {
+        /// As the fake does.
+        Delegate,
+        /// 403: the identity lacks `galleries/images/read`.
+        Forbidden,
+        /// 429 with a hint.
+        Throttled,
     }
 
     impl ScriptedArm {
@@ -130,6 +155,7 @@ mod tests {
                 async_writes,
                 status: Mutex::new(status),
                 polls: Mutex::new(0),
+                definition_read: DefinitionRead::Delegate,
             }
         }
 
@@ -241,6 +267,27 @@ mod tests {
         }
         async fn list_resources(&self, rg: &str) -> banlieue_azure::Result<Vec<TaggedResource>> {
             self.inner.list_resources(rg).await
+        }
+        async fn get_gallery_image_definition(
+            &self,
+            rg: &str,
+            gallery: &str,
+            image: &str,
+        ) -> banlieue_azure::Result<Option<banlieue_azure::GalleryImageDefinition>> {
+            match self.definition_read {
+                DefinitionRead::Delegate => {
+                    self.inner
+                        .get_gallery_image_definition(rg, gallery, image)
+                        .await
+                }
+                DefinitionRead::Forbidden => Err(banlieue_azure::Error::Forbidden {
+                    code: "AuthorizationFailed".into(),
+                    message: "does not have authorization to perform action 'Microsoft.Compute/galleries/images/read'".into(),
+                }),
+                DefinitionRead::Throttled => Err(banlieue_azure::Error::Throttled {
+                    retry_after: Duration::from_secs(3),
+                }),
+            }
         }
     }
 
@@ -647,7 +694,7 @@ mod tests {
         );
     }
 
-    /// The spike: a refused VM create leaves its NIC behind; the
+    /// The trial: a refused VM create leaves its NIC behind; the
     /// finalizer then removes it by tag.
     #[tokio::test]
     async fn a_refused_create_leaves_its_nic_which_deletion_removes() {
@@ -1231,5 +1278,171 @@ mod tests {
                 .expect("read")
                 .is_none()
         );
+    }
+
+    // ---- the image definition's security type (ADR-0165 Decision 5) ---
+
+    /// `banlieue-api`'s limit and the request body's are the same rule
+    /// (ADR-0164 Decision 5): a spec that validates is never refused by
+    /// the body after the NIC exists.
+    #[test]
+    fn the_user_data_limit_is_the_request_bodys() {
+        assert_eq!(
+            banlieue_api::infrastructure::azure_virtual_machine::MAX_USER_DATA_BYTES,
+            banlieue_azure::vm::MAX_CUSTOM_DATA_BYTES
+        );
+    }
+
+    #[tokio::test]
+    async fn a_tpm_machine_on_a_standard_definition_is_refused_before_any_nic() {
+        let fake = world_with(None);
+        let p = pass(&fake, &spec(), None).await;
+        let c = find_condition(&p.status.conditions, VM_CREATED).expect("VMCreated");
+        assert_eq!(c.status, condition_status::FALSE);
+        assert_eq!(c.reason, reasons::IMAGE_SECURITY_TYPE_MISMATCH);
+        assert!(c.message.contains("kairos"), "{}", c.message);
+        assert!(c.message.contains("Trusted Launch"), "{}", c.message);
+        assert_eq!(
+            reason(&p.status, condition_types::READY).1,
+            reasons::IMAGE_SECURITY_TYPE_MISMATCH
+        );
+        assert!(listed(&fake).await.is_empty(), "no NIC, no VM");
+        assert_eq!(p.status.create_failures, 1);
+        assert_eq!(p.requeue, create_backoff(1));
+        assert_eq!(p.provider_id, None);
+    }
+
+    #[tokio::test]
+    async fn a_mismatch_waits_out_the_back_off_like_any_refused_create() {
+        let fake = world_with(None);
+        let first = pass(&fake, &spec(), None).await;
+        let again = pass(&fake, &spec(), Some(&first.status)).await;
+        assert_eq!(again.status.create_failures, 1, "no second attempt yet");
+        assert!(again.requeue <= create_backoff(1));
+    }
+
+    #[tokio::test]
+    async fn a_standard_machine_on_a_trusted_launch_only_definition_is_refused() {
+        let fake = world_with(Some("TrustedLaunch"));
+        let mut standard = spec();
+        standard.trusted_launch = false;
+        let p = pass(&fake, &standard, None).await;
+        let c = find_condition(&p.status.conditions, VM_CREATED).expect("VMCreated");
+        assert_eq!(c.reason, reasons::IMAGE_SECURITY_TYPE_MISMATCH);
+        assert!(c.message.contains("TrustedLaunch"), "{}", c.message);
+        assert!(listed(&fake).await.is_empty());
+
+        // The same definition boots a tpmEnabled machine.
+        let p = pass(&fake, &spec(), None).await;
+        assert_eq!(reason(&p.status, VM_CREATED).0, condition_status::TRUE);
+    }
+
+    #[tokio::test]
+    async fn a_trusted_launch_supported_definition_boots_both() {
+        for trusted_launch in [true, false] {
+            let fake = world();
+            let mut s = spec();
+            s.trusted_launch = trusted_launch;
+            let p = pass(&fake, &s, None).await;
+            assert_eq!(
+                reason(&p.status, VM_CREATED).0,
+                condition_status::TRUE,
+                "trusted_launch={trusted_launch}"
+            );
+        }
+    }
+
+    /// What banlieue publishes for a `Url` image (ADR-0162 Decision 3): a
+    /// sealed image's definition is Trusted Launch only, any other declares
+    /// no security type. The check reads the published definition itself.
+    #[tokio::test]
+    async fn a_definition_banlieue_published_is_checked_too() {
+        use banlieue_azure::PublishApi;
+        use banlieue_azure::gallery::ImageDefinitionRequest;
+        for published_tl in [true, false] {
+            let fake = FakeArm::from_fixtures(LOCATION).expect("fixtures");
+            fake.put_gallery_image_definition(
+                "rg-img",
+                "banlieue",
+                "kairos",
+                &ImageDefinitionRequest {
+                    location: LOCATION.into(),
+                    offer: "kairos".into(),
+                    trusted_launch: published_tl,
+                    tags: BTreeMap::new(),
+                },
+            )
+            .await
+            .expect("definition");
+            fake.register_image(IMAGE_ID, IMAGE_FLOOR_GB, &["NVMe"], None);
+            for tpm in [true, false] {
+                let mut s = spec();
+                s.trusted_launch = tpm;
+                let p = pass(&fake, &s, None).await;
+                let want = if published_tl == tpm {
+                    condition_status::TRUE
+                } else {
+                    condition_status::FALSE
+                };
+                assert_eq!(
+                    reason(&p.status, VM_CREATED).0,
+                    want,
+                    "published_tl={published_tl} tpm={tpm}"
+                );
+                if published_tl != tpm {
+                    assert_eq!(
+                        reason(&p.status, VM_CREATED).1,
+                        reasons::IMAGE_SECURITY_TYPE_MISMATCH
+                    );
+                }
+                let _ = finalize(&fake, &target(), &machine(), Some(&p.status)).await;
+            }
+        }
+    }
+
+    /// The provider's client is scoped to the `Provider`'s subscription, so
+    /// a version elsewhere is left to ARM, which refuses the same way.
+    #[tokio::test]
+    async fn a_definition_in_another_subscription_is_left_to_arm() {
+        let other = IMAGE_ID.replace(
+            "00000000-0000-0000-0000-000000000000",
+            "00000000-0000-0000-0000-0000000000ff",
+        );
+        let fake = FakeArm::from_fixtures(LOCATION).expect("fixtures");
+        fake.register_image(&other, IMAGE_FLOOR_GB, &["NVMe"], None);
+        let mut s = spec();
+        s.image_version_id = other;
+        let p = pass(&fake, &s, None).await;
+        assert_eq!(reason(&p.status, VM_CREATED).1, reasons::CREATE_REFUSED);
+        assert_eq!(
+            count(&listed(&fake).await, RESOURCE_TYPE_NIC),
+            1,
+            "ARM refused it at the VM create, after the NIC"
+        );
+    }
+
+    /// A usability guard, not a control: an identity that may not read the
+    /// definition still creates, and ARM decides.
+    #[tokio::test]
+    async fn a_definition_the_identity_cannot_read_is_left_to_arm() {
+        let mut arm = ScriptedArm::new(world(), false, OperationStatus::Succeeded);
+        arm.definition_read = DefinitionRead::Forbidden;
+        let p = pass(&arm, &spec(), None).await;
+        assert_eq!(reason(&p.status, VM_CREATED).0, condition_status::TRUE);
+    }
+
+    #[tokio::test]
+    async fn a_throttled_definition_read_is_retried_without_a_create() {
+        let fake = world();
+        let mut arm = ScriptedArm::new(fake, false, OperationStatus::Succeeded);
+        arm.definition_read = DefinitionRead::Throttled;
+        let p = pass(&arm, &spec(), None).await;
+        assert_eq!(
+            reason(&p.status, condition_types::READY).1,
+            reasons::THROTTLED
+        );
+        assert_eq!(p.requeue, Duration::from_secs(3));
+        assert_eq!(p.status.create_failures, 0);
+        assert!(listed(&arm.inner).await.is_empty());
     }
 }

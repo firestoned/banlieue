@@ -359,7 +359,7 @@ inactive and the process has gone.
 
 **Follow-ups**
 
-- The spike checks the whole hardened property set against a real Kairos
+- The trial checks the whole hardened property set against a real Kairos
   boot, since some of it may be too strict for the VMM.
 - The threat model: the host trust boundary (ADR-0060), the polkit rule,
   and uid-per-guest isolation.

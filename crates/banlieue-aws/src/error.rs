@@ -45,13 +45,15 @@ const IDEMPOTENT_MISMATCH_CODE: &str = "IdempotentParameterMismatch";
 /// EC2's not-found codes all end with this (`InvalidInstanceID.NotFound`,
 /// `InvalidAMIID.NotFound`, `InvalidSnapshot.NotFound`, ...).
 const NOT_FOUND_SUFFIX: &str = ".NotFound";
-/// Not-found codes that do not follow EC2's suffix.
-const NOT_FOUND_CODES: [&str; 5] = [
+/// Not-found codes that do not follow EC2's suffix. `NoSuchResourceException`
+/// is Service Quotas' answer for a quota code the service does not have.
+const NOT_FOUND_CODES: [&str; 6] = [
     "NoSuchKey",
     "NoSuchUpload",
     "NoSuchBucket",
     "NoSuchEntity",
     "ResourceNotFoundException",
+    "NoSuchResourceException",
 ];
 /// The identity is known, but policy does not allow the action.
 const FORBIDDEN_CODES: [&str; 3] = [

@@ -14,7 +14,7 @@ SPDX-License-Identifier: Apache-2.0
   Decision 3's long-running version create is resumed by adoption);
   2026-11-26 again (Decision 2's EC2 row and Decision 9: EC2 publishes a
   pre-laid disk through VM Import, not the EBS direct APIs, after roadmap
-  24's spike)
+  24's investigation)
 - **Related:** Roadmap 22 (the centre of it), roadmap 23 (Azure), roadmap 24
   (EC2). [ADR-0010](0010-vmimage-build-pipeline-imagebuilder.md) (the image
   builder produces a raw disk), [ADR-0016](0016-imagebuild-namespace-isolation.md)
@@ -34,7 +34,7 @@ boots only images registered in its own catalogue: an Azure Compute Gallery
 image version, an AMI. Registering one is a separate, slower, billable act
 with rights the runtime provider should not hold.
 
-The roadmap 23 phase 0 spike published a banlieue-built Kairos image into an
+The roadmap 23 phase 0 investigation published a banlieue-built Kairos image into an
 Azure Compute Gallery eight times by hand (2026-11-23 to 2026-11-24) and
 booted it as a Trusted Launch VM. What it found:
 
@@ -81,7 +81,7 @@ cannot create, register or delete images.
 The VHD footer writer and roadmap 15's VMDK writer share one disk-format
 module.
 
-### 3. Azure specifics, from the spike
+### 3. Azure specifics, from the trial
 
 - The image definition is created once per `(VMImage name, security type)`
   with `HyperVGeneration=V2` and features `SecurityType=TrustedLaunch` (when
@@ -164,21 +164,21 @@ it. For each `Provider` serving a `VMImage` with a cloud `Url` source:
 The check reads the version by name on the provider's slow cadence; it is a
 reconcile over what was read, never a poll in the create path.
 
-### 9. EC2 specifics, from the roadmap 24 spike (added 2026-11-26)
+### 9. EC2 specifics, from the roadmap 24 investigation (added 2026-11-26)
 
-The spike (2026-11-24 to 2026-11-26) published through both the EBS direct
+The trial (2026-11-24 to 2026-11-26) published through both the EBS direct
 APIs and VM Import, and booted both. VM Import is the path:
 
 - **Why not EBS direct.** It writes a snapshot block by block
   (`StartSnapshot`, `PutSnapshotBlock`, `CompleteSnapshot`) and worked, but
   its `ebs:` actions are a separate grant that governed accounts commonly
-  withhold; the environment the spike targets does. VM Import needs only S3
+  withhold; the environment the trial targets does. VM Import needs only S3
   and EC2 Query actions, which the same accounts grant. The EBS direct path
   is not implemented.
 - **What is uploaded.** The pre-laid disk (ADR-0113), never a raw image
   that boots into recovery: that first boot took 413 s to ready on EC2,
   the pre-laid one 49.9 s (ADR-0175 finding 4). Its persistent partition is
-  laid out small (8 GiB in all in the spike) and grows on first boot. The
+  laid out small (8 GiB in all in the trial) and grows on first boot. The
   Job writes it as a **stream-optimized VMDK** in `banlieue-diskformat`
   (the module roadmap 15 planned, `flate2` for the grains, already in the
   tree): all-zero grains are omitted and the rest compressed, so the
@@ -191,11 +191,14 @@ APIs and VM Import, and booted both. VM Import is the path:
 - **Import.** `ImportSnapshot` with `Encrypted=true` (the account's default
   EBS key, or a KMS key the `Provider` names) and the **admin's VM Import
   service role** (trusted by `vmie.amazonaws.com` with
-  `sts:ExternalId=vmimport`, reading only the staging bucket). The
+  `sts:ExternalId=vmimport`, reading only the staging bucket; found live
+  on 2026-11-30, VM Import also needs `ec2:CopySnapshot` in the region and
+  `ec2:DescribeSnapshots` on that role to write the encrypted snapshot,
+  and refuses the role without them). The
   publisher's identity holds `iam:PassRole` for that one role, to that one
   service, and no S3 read: VM Import reads the object, the publisher only
   writes it. The task is tagged at creation; the resulting snapshot is
-  tagged by `CreateTags` as soon as it exists (in the spike, the task's
+  tagged by `CreateTags` as soon as it exists (in the trial, the task's
   tags did not reach it).
 - **Register.** `RegisterImage` with `BootMode=uefi`, `EnaSupport=true`,
   `TpmSupport=v2.0` when the `VMImage` declares `tpmEnabled` or
@@ -233,6 +236,6 @@ APIs and VM Import, and booted both. VM Import is the path:
   storage account and its access; direct upload to a managed disk needs
   neither.
 - **`azcopy` in the Job.** A large third-party binary to do what Put Page
-  does in a few hundred lines; the spike used Put Page directly.
+  does in a few hundred lines; the trial used Put Page directly.
 - **The runtime provider publishes on first use.** Rejected: it would need
   image-registration rights, and the first VM would wait for the publish.

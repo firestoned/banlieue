@@ -1103,6 +1103,92 @@ mod tests {
         );
     }
 
+    // --- Concurrent members of one pool spread deterministically -------------
+    //
+    // A pool creates its members together and the controller reconciles them
+    // concurrently: each is scheduled from a listing in which no sibling has
+    // recorded a placement yet. Counting recorded placements alone saw every
+    // domain empty for every member, and the rendezvous hash sent two members
+    // to the same domain about as often as chance (found live: both warm
+    // members of a two-zone EC2 pool in one zone). An unplaced sibling that
+    // comes before the VM (creation time, then name) counts where it will be
+    // placed, so every member computes the same assignment.
+
+    /// Where each member of `names` goes when every one of them is scheduled
+    /// from a listing in which all of them exist and none is placed yet.
+    fn concurrent_hosts(names: &[String]) -> Vec<String> {
+        let listing: Vec<VirtualMachine> = names.iter().map(|n| member(n, "a")).collect();
+        listing.iter().map(|v| host_of(v, &listing)).collect()
+    }
+
+    #[test]
+    fn members_scheduled_together_never_share_a_domain_while_one_is_free() {
+        for round in 0..30 {
+            let names: Vec<String> = (0..HOSTS.len())
+                .map(|i| format!("pool-{round}-{i}"))
+                .collect();
+            let hosts = concurrent_hosts(&names);
+            let distinct: std::collections::BTreeSet<&String> = hosts.iter().collect();
+            assert_eq!(distinct.len(), HOSTS.len(), "round {round}: {hosts:?}");
+        }
+    }
+
+    #[test]
+    fn members_scheduled_together_spread_evenly_past_one_per_domain() {
+        let names: Vec<String> = (0..HOSTS.len() * 2).map(|i| format!("m-{i}")).collect();
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for host in concurrent_hosts(&names) {
+            *counts.entry(host).or_default() += 1;
+        }
+        assert!(counts.values().all(|&n| n == 2), "two per host: {counts:?}");
+    }
+
+    /// A member that does see an earlier sibling's recorded placement makes
+    /// the choice it would have made without seeing it: the assignment does
+    /// not depend on which status write the listing caught.
+    #[test]
+    fn a_recorded_sibling_and_a_pending_one_give_the_same_answer() {
+        for round in 0..30 {
+            let first = format!("pool-{round}-0");
+            let second = format!("pool-{round}-1");
+            let pending = vec![member(&first, "a"), member(&second, "a")];
+            let first_host = host_of(&pending[0], &pending);
+            let recorded = vec![
+                placed_member(&first, "a", &first_host),
+                member(&second, "a"),
+            ];
+            assert_eq!(
+                host_of(&pending[1], &pending),
+                host_of(&recorded[1], &recorded),
+                "round {round}"
+            );
+        }
+    }
+
+    /// Only an earlier member is counted: the first one is placed as if alone.
+    #[test]
+    fn the_first_member_is_placed_as_if_alone() {
+        let listing = vec![member("m-0", "a"), member("m-1", "a")];
+        assert_eq!(
+            host_of(&listing[0], &listing),
+            host_of(&listing[0], &listing[..1])
+        );
+    }
+
+    /// A sibling being deleted will never be placed, and another pool's
+    /// pending members are not this pool's spread group.
+    #[test]
+    fn a_deleting_sibling_or_another_pools_member_is_not_pending() {
+        let alone = host_of(&member("m-1", "a"), &[]);
+        let mut deleting = member("m-0", "a");
+        deleting.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::UNIX_EPOCH,
+            ));
+        assert_eq!(host_of(&member("m-1", "a"), &[deleting]), alone);
+        assert_eq!(host_of(&member("m-1", "a"), &[member("m-0", "b")]), alone);
+    }
+
     #[test]
     fn a_vm_does_not_count_against_itself() {
         let existing = vec![
