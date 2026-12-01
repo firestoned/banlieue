@@ -11,26 +11,26 @@
 //! live in memory only and are never logged: every `Debug` here redacts
 //! them, and no error message carries them.
 //!
-//! [`StaticSource`] holds explicit credentials: ADR-0159 Decision 4's
-//! documented fallback, and what the live tier uses with an operator's own
-//! session.
+//! [`StaticSource`] holds explicit credentials: what the live tier and the
+//! local e2e harness use with an operator's own short-lived session. No
+//! production path builds one from a long-lived key: the EC2 provider has no
+//! access key mode (ADR-0174 as amended 2026-12-01).
 
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::Mutex;
 
-use crate::client::{check_endpoint, host_header, read_capped, validate_region};
+use crate::client::{check_endpoint, read_capped, validate_region};
 use crate::error::{Error, Result};
 use crate::query::FORM_CONTENT_TYPE;
-use crate::sigv4::{Credentials, Payload, SigningOptions, SigningRequest, sign};
+use crate::sigv4::Credentials;
 use crate::sts::{
-    AssumeRole, AssumeRoleWithWebIdentity, SESSION_DURATION, SessionCredentials,
-    parse_assume_role_response, sts_endpoint, validate_role_session_name,
+    AssumeRoleWithWebIdentity, SESSION_DURATION, SessionCredentials, parse_assume_role_response,
+    sts_endpoint, validate_role_session_name,
 };
 use crate::types::parse_error;
 
@@ -42,11 +42,11 @@ pub const ENV_ROLE_ARN: &str = "AWS_ROLE_ARN";
 pub const ENV_WEB_IDENTITY_TOKEN_FILE: &str = "AWS_WEB_IDENTITY_TOKEN_FILE";
 /// Optional: the role session name.
 pub const ENV_ROLE_SESSION_NAME: &str = "AWS_ROLE_SESSION_NAME";
-/// A static access key ID (fallback only, ADR-0159 Decision 4).
+/// The access key ID of an operator's session ([`StaticSource`]).
 pub const ENV_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
-/// A static secret access key (fallback only).
+/// The secret access key of an operator's session.
 pub const ENV_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
-/// The session token of static temporary credentials (fallback only).
+/// The session token of an operator's session.
 pub const ENV_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
 
 /// Exchange again when the cached session has this little left: at ten
@@ -58,10 +58,6 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// STS's answers are a few KiB; anything far larger is not one.
 const MAX_STS_RESPONSE_BYTES: usize = 64 * 1024;
 const REDACTED: &str = "<redacted>";
-const STS_SERVICE: &str = "sts";
-const POST: &str = "POST";
-const ROOT_PATH: &str = "/";
-const CONTENT_TYPE_HEADER: &str = "content-type";
 
 /// Supplies the credentials every request is signed with.
 #[async_trait]
@@ -279,192 +275,9 @@ impl CredentialSource for WebIdentitySource {
     }
 }
 
-/// What the `AssumeRole` exchange needs. **EXPERIMENTAL, ADR pending.**
-#[derive(Clone)]
-pub struct AssumeRoleConfig {
-    /// The region; STS is called at its regional endpoint.
-    pub region: String,
-    /// The role to assume.
-    pub role_arn: String,
-    /// The role session name ([`crate::sts::role_session_name`]).
-    pub role_session_name: String,
-    /// Whoever signs the `AssumeRole` call: the long-lived access key.
-    pub base: Arc<dyn CredentialSource>,
-    /// The role's `sts:ExternalId` condition, if its trust policy has one.
-    pub external_id: Option<String>,
-    /// The session length asked for; [`SESSION_DURATION`] by default.
-    pub session_duration: Duration,
-    /// Tests only: an STS endpoint other than the region's.
-    pub sts_endpoint: Option<String>,
-}
-
-impl fmt::Debug for AssumeRoleConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AssumeRoleConfig")
-            .field("region", &self.region)
-            .field("role_session_name", &self.role_session_name)
-            .field("session_duration", &self.session_duration)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AssumeRoleConfig {
-    /// A configuration with [`SESSION_DURATION`], no external ID and the
-    /// region's STS.
-    #[must_use]
-    pub fn new(
-        region: &str,
-        role_arn: &str,
-        role_session_name: &str,
-        base: Arc<dyn CredentialSource>,
-    ) -> Self {
-        Self {
-            region: region.to_string(),
-            role_arn: role_arn.to_string(),
-            role_session_name: role_session_name.to_string(),
-            base,
-            external_id: None,
-            session_duration: SESSION_DURATION,
-            sts_endpoint: None,
-        }
-    }
-}
-
-/// Assumes a role with a long-lived access key, with a cache. **EXPERIMENTAL,
-/// ADR pending.** It extends ADR-0159 Decision 4's documented fallback (a
-/// static key, used only where federation is unworkable): the key signs one
-/// `AssumeRole` call, and every other call is signed with the role session.
-pub struct AssumeRoleSource {
-    http: reqwest::Client,
-    endpoint: reqwest::Url,
-    host: String,
-    config: AssumeRoleConfig,
-    cached: Mutex<Option<SessionCredentials>>,
-}
-
-impl fmt::Debug for AssumeRoleSource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AssumeRoleSource")
-            .field("endpoint", &self.endpoint.as_str())
-            .field("config", &self.config)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AssumeRoleSource {
-    /// Builds the source. Makes no request.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for a region that is not one, a session name STS
-    /// would refuse, a session shorter than [`SESSION_DURATION`], or an STS
-    /// endpoint that is neither `https://` nor loopback `http://`;
-    /// [`Error::Transport`] if the HTTP client cannot be built.
-    pub fn new(config: AssumeRoleConfig) -> Result<Self> {
-        validate_region(&config.region)?;
-        validate_role_session_name(&config.role_session_name)?;
-        AssumeRole {
-            role_arn: &config.role_arn,
-            role_session_name: &config.role_session_name,
-            external_id: config.external_id.as_deref(),
-            duration: config.session_duration,
-        }
-        .validate()?;
-        let endpoint = match &config.sts_endpoint {
-            Some(url) => check_endpoint(url)?,
-            None => check_endpoint(&sts_endpoint(&config.region)?)?,
-        };
-        let http = reqwest::Client::builder()
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
-        Ok(Self {
-            http,
-            host: host_header(&endpoint)?,
-            endpoint,
-            config,
-            cached: Mutex::new(None),
-        })
-    }
-
-    /// The STS endpoint in use.
-    #[must_use]
-    pub fn endpoint(&self) -> &str {
-        self.endpoint.as_str()
-    }
-
-    async fn exchange(&self) -> Result<SessionCredentials> {
-        let body = AssumeRole {
-            role_arn: &self.config.role_arn,
-            role_session_name: &self.config.role_session_name,
-            external_id: self.config.external_id.as_deref(),
-            duration: self.config.session_duration,
-        }
-        .form()?;
-        let base = self.config.base.credentials().await?;
-        let headers = [(
-            CONTENT_TYPE_HEADER.to_string(),
-            FORM_CONTENT_TYPE.to_string(),
-        )];
-        let signed = sign(
-            &SigningRequest {
-                method: POST,
-                host: &self.host,
-                path: ROOT_PATH,
-                query: &[],
-                headers: &headers,
-                payload: Payload::Bytes(body.as_bytes()),
-                region: &self.config.region,
-                service: STS_SERVICE,
-                timestamp: Timestamp::now(),
-            },
-            &base,
-            &SigningOptions::standard(),
-        )?;
-        let mut builder = self
-            .http
-            .post(self.endpoint.clone())
-            .header(reqwest::header::CONTENT_TYPE, FORM_CONTENT_TYPE);
-        for (name, value) in &signed.headers {
-            builder = builder.header(name.as_str(), value.as_str());
-        }
-        let response = builder
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
-        let status = response.status();
-        let bytes = read_capped(response, MAX_STS_RESPONSE_BYTES).await?;
-        let text = String::from_utf8_lossy(&bytes);
-        if !status.is_success() {
-            return Err(parse_error(status.as_u16(), &text));
-        }
-        parse_assume_role_response(&text)
-    }
-}
-
-#[async_trait]
-impl CredentialSource for AssumeRoleSource {
-    async fn credentials(&self) -> Result<Credentials> {
-        // Held across the exchange so concurrent callers wait for one
-        // exchange instead of each making their own.
-        let mut cached = self.cached.lock().await;
-        if let Some(session) = cached.as_ref()
-            && !needs_refresh(session.expiration, Timestamp::now())
-        {
-            return Ok(session.credentials.clone());
-        }
-        let session = self.exchange().await?;
-        let credentials = session.credentials.clone();
-        *cached = Some(session);
-        Ok(credentials)
-    }
-}
-
-/// Explicit credentials, never refreshed: ADR-0159 Decision 4's documented
-/// fallback, and the live tier's operator session. `Debug` shows nothing
-/// of them.
+/// Explicit credentials, never refreshed: the live tier's and the local
+/// harness's operator session, and the publish command run by hand without a
+/// role. `Debug` shows nothing of them.
 #[derive(Clone)]
 pub struct StaticSource {
     credentials: Credentials,

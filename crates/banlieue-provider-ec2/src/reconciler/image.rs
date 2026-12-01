@@ -548,7 +548,6 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
         artifact: Some(build.artifact),
         checksum: digest.as_deref(),
         tpm: build.tpm,
-        credentials: &config.credentials,
         tolerations: &config.tolerations,
     };
     let mut message = decision.message.clone();
@@ -714,7 +713,6 @@ async fn finalize(api: &Api<VMImage>, image: &VMImage, ctx: &Context) -> Result<
             artifact: None,
             checksum: None,
             tpm: false,
-            credentials: &config.credentials,
             tolerations: &config.tolerations,
         };
         apply_job_action(&jobs, decision.action, &inputs).await?;

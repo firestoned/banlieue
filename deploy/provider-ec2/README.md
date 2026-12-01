@@ -333,7 +333,13 @@ exchanges it with `AssumeRoleWithWebIdentity` for a session of
 `Provider.spec.connection.ec2`, and refreshes the session at ten minutes.
 Token and session live in memory only: never logged, never written to a
 file, an environment variable or a Kubernetes object. An `ec2` `Provider`
-sets no `credentialsRef`; admission refuses one.
+sets no `credentialsRef`; admission refuses one, and so does the provider.
+There is no static access key mode, and no flag that turns one on (ADR-0174
+as amended 2026-12-01). The publish Job is the same: its own projected token,
+exchanged for the publisher role, and nothing from a Secret. Run by hand,
+`banlieue provider ec2 image-publish` either assumes `--role-arn` with the
+token `AWS_WEB_IDENTITY_TOKEN_FILE` names, or, without `--role-arn`, uses the
+operator's own session from the environment as it is.
 `AssumeRoleWithWebIdentity` needs no permission on the role: only its
 trust policy governs it.
 

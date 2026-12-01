@@ -4443,7 +4443,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-provider-no-secret-reads": {
-          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0159 Decision 1, ADR-0174 Decision 5; deploy/provider-ec2/rbac/clusterrole.yaml): the per-Provider Role grants no get on any Secret; credentialsRef is refused at admission for an ec2 Provider. The only credential is the projected ServiceAccount token the operator mounts with the audience sts.amazonaws.com.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0159 Decision 1, ADR-0174 Decision 5; deploy/provider-ec2/rbac/clusterrole.yaml): the per-Provider Role grants no get on any Secret; credentialsRef is refused at admission for an ec2 Provider, and by the provider itself (crates/banlieue-provider-ec2/src/client.rs::checked_ec2_connection). There is no static access key mode and no flag that selects one (ADR-0174 as amended 2026-12-01). The only credential is the projected ServiceAccount token the operator mounts with the audience sts.amazonaws.com.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",

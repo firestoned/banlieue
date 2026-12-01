@@ -74,9 +74,6 @@ pub const PUBLISH_RETRY_AFTER_SECS: i64 = 600;
 const NONROOT_UID: i64 = 65532;
 /// Kubernetes `Job` condition type of a Job that has given up.
 const JOB_CONDITION_FAILED: &str = "Failed";
-/// Keys the access-key Secret holds, as the provider reads them.
-const SECRET_KEY_ACCESS_KEY_ID: &str = "accessKeyId";
-const SECRET_KEY_SECRET_ACCESS_KEY: &str = "secretAccessKey";
 
 /// What the Job does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,19 +93,6 @@ impl Mode {
             Self::Delete => "delete",
         }
     }
-}
-
-/// How the Job authenticates to AWS.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum JobCredentials {
-    /// A projected ServiceAccount token exchanged at STS (ADR-0159).
-    WebIdentity,
-    /// An IAM user's access key from a Secret in the Job's namespace, used to
-    /// assume the publisher role (the experimental fallback).
-    AccessKey {
-        /// The Secret holding `accessKeyId` and `secretAccessKey`.
-        secret_name: String,
-    },
 }
 
 /// Deterministic Job name for one `(mode, Provider, VMImage, build)`. The
@@ -150,8 +134,6 @@ pub struct JobInputs<'a> {
     pub checksum: Option<&'a str>,
     /// Declare NitroTPM support (a `tpmEnabled` or `firstBootSealing` image).
     pub tpm: bool,
-    /// How the Job authenticates.
-    pub credentials: &'a JobCredentials,
     /// Taints the Job may tolerate (placement follows the artifacts volume).
     pub tolerations: &'a [Toleration],
 }
@@ -247,32 +229,17 @@ fn owner_references(inputs: &JobInputs<'_>) -> Option<Value> {
     }]))
 }
 
-fn secret_env(name: &str, secret: &str, key: &str) -> Value {
-    json!({ "name": name, "valueFrom": { "secretKeyRef": { "name": secret, "key": key } } })
-}
-
-/// The container's environment: the region, and the credentials' source.
+/// The container's environment: the region, and the projected token the
+/// Job exchanges at STS (ADR-0159). Nothing comes from a Secret: there is no
+/// access key mode (ADR-0174 as amended 2026-12-01).
 fn env(inputs: &JobInputs<'_>) -> Vec<Value> {
-    let mut env = vec![json!({ "name": "AWS_REGION", "value": inputs.ec2.region })];
-    match inputs.credentials {
-        JobCredentials::WebIdentity => env.push(json!({
+    vec![
+        json!({ "name": "AWS_REGION", "value": inputs.ec2.region }),
+        json!({
             "name": "AWS_WEB_IDENTITY_TOKEN_FILE",
             "value": format!("{TOKEN_MOUNT_PATH}/{TOKEN_FILE}"),
-        })),
-        JobCredentials::AccessKey { secret_name } => {
-            env.push(secret_env(
-                "AWS_ACCESS_KEY_ID",
-                secret_name,
-                SECRET_KEY_ACCESS_KEY_ID,
-            ));
-            env.push(secret_env(
-                "AWS_SECRET_ACCESS_KEY",
-                secret_name,
-                SECRET_KEY_SECRET_ACCESS_KEY,
-            ));
-        }
-    }
-    env
+        }),
+    ]
 }
 
 /// The projected ServiceAccount token, audience [`TOKEN_AUDIENCE`].
@@ -289,18 +256,16 @@ fn token_volume() -> Value {
 
 /// Build the Job manifest. The pod runs non-root with no privilege, a
 /// read-only root filesystem and no API server token (it never calls the API
-/// server); a publish Job mounts the build volume read-only; a web identity
-/// Job mounts only a projected token, an access-key Job reads its key from a
-/// Secret through the environment.
+/// server); a publish Job mounts the build volume read-only; every Job
+/// mounts a projected token and reads no Secret.
 #[must_use]
 pub fn build_job(inputs: &JobInputs<'_>) -> Value {
     let labels = labels(inputs);
-    let mut mounts = vec![json!({ "name": "tmp", "mountPath": TMP_MOUNT_PATH })];
-    let mut volumes = vec![json!({ "name": "tmp", "emptyDir": {} })];
-    if inputs.credentials == &JobCredentials::WebIdentity {
-        mounts.push(json!({ "name": TOKEN_FILE, "mountPath": TOKEN_MOUNT_PATH, "readOnly": true }));
-        volumes.push(token_volume());
-    }
+    let mut mounts = vec![
+        json!({ "name": "tmp", "mountPath": TMP_MOUNT_PATH }),
+        json!({ "name": TOKEN_FILE, "mountPath": TOKEN_MOUNT_PATH, "readOnly": true }),
+    ];
+    let mut volumes = vec![json!({ "name": "tmp", "emptyDir": {} }), token_volume()];
     if inputs.mode == Mode::Publish {
         let pvc = inputs
             .artifact
