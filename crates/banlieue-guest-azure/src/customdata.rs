@@ -32,7 +32,7 @@ use crate::ovf::{self, OVF_ENV_MAX_BYTES, OvfError};
 pub const OEM_DIR: &str = "/oem";
 
 /// The file customData is written to. Sorts after the image's
-/// `90_custom.yaml`; the same name the spike used.
+/// `90_custom.yaml`; the same name the trial used.
 pub const CUSTOM_DATA_FILE_NAME: &str = "91_azure_customdata.yaml";
 
 /// customData may carry secrets (a join token): owner read/write only.

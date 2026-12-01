@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Logging to the kernel log.
 //!
-//! The spike lost every line written to `/dev/ttyS0` once `agetty` started
+//! The trial lost every line written to `/dev/ttyS0` once `agetty` started
 //! (its `vhangup` silences handles opened earlier); `/dev/kmsg` survived and
 //! the console prints it (ADR-0163 finding 6). Each record is one `write`,
 //! prefixed with a syslog priority and the program name.

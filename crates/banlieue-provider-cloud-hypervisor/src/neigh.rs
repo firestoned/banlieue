@@ -4,7 +4,7 @@
 //!
 //! A DHCP guest's address is not known in advance, and there is no guest
 //! agent to ask. The host learns it anyway: once the guest transmits, the
-//! kernel records its MAC against its IP on the bridge. The roadmap 09 spike
+//! kernel records its MAC against its IP on the bridge. The roadmap 09 investigation
 //! confirmed this for a Cloud Hypervisor guest on a libvirt NAT bridge.
 //!
 //! `/proc/net/arp` is that table as text, so no netlink dependency is needed

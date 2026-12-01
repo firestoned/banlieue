@@ -8,7 +8,7 @@
 //! restarted Job, or a second Job for the same digest, finds the step in
 //! flight by name instead of starting another.
 //!
-//! What the roadmap 23 spike found, and this module encodes:
+//! What the roadmap 23 investigation found, and this module encodes:
 //!
 //! - NVMe must be declared twice: on the image definition
 //!   (`DiskControllerTypes`) and on the source (the upload disk's
@@ -357,7 +357,7 @@ pub struct UploadDiskRequest {
 impl UploadDiskRequest {
     /// The request body. The disk declares both controllers so the
     /// snapshot inherits them (ADR-0162 finding 3). No `securityProfile`:
-    /// the spike published Trusted Launch versions from upload disks
+    /// the trial published Trusted Launch versions from upload disks
     /// without one; Trusted Launch is the definition's feature.
     ///
     /// # Errors

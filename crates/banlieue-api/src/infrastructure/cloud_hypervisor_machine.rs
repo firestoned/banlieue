@@ -23,7 +23,7 @@
 //!   disk order is boot order: OS disk, installer (Deferred only), seed. A
 //!   user-supplied order is a way to get that wrong.
 //! - **The OS disk size is required.** It is grown before first boot. The
-//!   roadmap 09 spike showed a Kairos image left at its payload size never
+//!   roadmap 09 investigation showed a Kairos image left at its payload size never
 //!   leaves recovery, so this is not an optimisation.
 //!
 //! The CAPI contract label is emitted by `crdgen`, as for every

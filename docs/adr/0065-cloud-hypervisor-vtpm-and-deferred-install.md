@@ -8,8 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-09-27
 - **Proposed:** 2026-09-25
 - **Deciders:** Erick Bourgeois
-- **Amended:** 2026-09-25 (phase 0 spike results folded in; the four
-  spike-gated points are verified); Decision 1 moves TPM manufacture out of
+- **Amended:** 2026-09-25 (phase 0 investigation results folded in; the four
+  trial-gated points are verified); Decision 1 moves TPM manufacture out of
   the guest uid, into a one-shot unit run as the provider user, so the EK CA
   key is never readable by a guest uid; 2026-09-27 (Decisions 1, 2, 5 and
   6 as implemented: the EK certificate is read host-side at manufacture,
@@ -51,7 +51,7 @@ Cloud Hypervisor has none of those pieces:
   own reboot (roadmap 09, Gotchas).
 
 The decisions below that depended on behaviour nobody had yet seen on this
-VMM were first marked **spike-gated**. Roadmap 09's phase 0 spike
+VMM were first marked **trial-gated**. Roadmap 09's phase 0 investigation
 (2026-09-25, Cloud Hypervisor v53.0, edk2 `ch-97eeb7b09`, swtpm 0.7.1, Kairos
 Hadron v0.4.0 core) ran all of them. Each is now marked **verified** with
 what was observed.
@@ -370,7 +370,7 @@ before its machine records an EK, or this check will (correctly) refuse it.
   and example 21's export stage to match, so the libvirt export does not
   miss the P-384 certificate either.
 - Guest images for this class need `tpm2-tools`: Kairos Hadron *core* has
-  no `tpm2_nvread`, so example 21's stage failed in the spike. Same
+  no `tpm2_nvread`, so example 21's stage failed in the trial. Same
   requirement example 21 already states for libvirt.
 - Roadmap 17: add phase G for this backend (roadmap 09 phase 7).
 - The threat model: the vsock channel as a guest → host input path.

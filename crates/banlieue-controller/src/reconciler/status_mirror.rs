@@ -76,6 +76,13 @@ pub trait InfraMachineRead {
     fn provider_name(&self) -> Option<&str> {
         None
     }
+    /// The failure domain this infra CR names in `spec.failureDomain`: where
+    /// the controller placed it, as opposed to [`Self::failure_domain`], what
+    /// its provider reports. `None` only for a test double, or a CR that
+    /// records none.
+    fn spec_failure_domain(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Implements [`InfraMachineRead`] for one infra CR kind. Every kind shares
@@ -143,6 +150,10 @@ macro_rules! impl_infra_machine_read {
 
             fn provider_name(&self) -> Option<&str> {
                 Some(self.spec.provider_ref.name.as_str())
+            }
+
+            fn spec_failure_domain(&self) -> Option<&str> {
+                self.spec.failure_domain.as_deref()
             }
         }
     };

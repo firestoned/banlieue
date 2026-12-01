@@ -21,7 +21,7 @@
 //! - it is a VM, NIC or managed disk.
 //!
 //! At most [`MAX_SWEEP_DELETES_PER_PASS`] deletes per pass, and a throttled
-//! pass stops: ARM throttled the fourth delete of a burst in the spike.
+//! pass stops: ARM throttled the fourth delete of a burst in the trial.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -44,7 +44,7 @@ pub const RESOURCE_TYPE_DISK: &str = "Microsoft.Compute/disks";
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
 /// How old an orphan must be before it is swept: longer than any create.
 pub const SWEEP_GRACE: Duration = Duration::from_secs(900);
-/// Deletes per sweep pass; ARM throttled the fourth of a burst in the spike.
+/// Deletes per sweep pass; ARM throttled the fourth of a burst in the trial.
 pub const MAX_SWEEP_DELETES_PER_PASS: usize = 3;
 
 /// The resource types banlieue creates for a machine, in delete order: the

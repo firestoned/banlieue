@@ -86,7 +86,7 @@ sandboxes keep using the ISO.
 
 ---
 
-## 0. Spike (scripts and `govc` only, nothing lands in the tree)
+## 0. Investigation (scripts and `govc` only, nothing lands in the tree)
 
 One or two days against one nonprod zone. Each answer goes into an ADR in
 phase 1, so the ADRs are an hour each and not a day.
@@ -315,7 +315,7 @@ Two consequences need writing down rather than implementing:
 
 ## Tasks
 
-- [ ] Spike, Q1 to Q5 answered in writing.
+- [ ] Investigation, Q1 to Q5 answered in writing.
 - [ ] ADR-0057, ADR-0058, ADR-0059 accepted. CALM updated.
 - [ ] `VMImageTemplate.importMethod`, `ZoneImageStatus.importMethod`,
       `Provider.spec.diskImageTransport` in `banlieue-api`. `make crds`.
@@ -351,7 +351,7 @@ Two consequences need writing down rather than implementing:
 - **EFI must be on the import `ConfigSpec`.** A UEFI image imported as BIOS
   fails silently at a blank console.
 - **Descriptor adapter type.** `pvscsi` controllers still use
-  `ddb.adapterType = "lsilogic"` in the descriptor. Confirm in the spike.
+  `ddb.adapterType = "lsilogic"` in the descriptor. Confirm in the investigation.
 - **vSAN and flat files.** Method B on vSAN produces a file that looks right
   in the datastore browser and cannot be attached.
 - **Thick flat uploads.** Method B transfers and stores the full virtual size,

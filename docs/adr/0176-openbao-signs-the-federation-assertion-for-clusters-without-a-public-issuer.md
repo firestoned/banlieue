@@ -161,7 +161,7 @@ own JWKS; it is recorded as an accepted risk in the threat model with a
 
 ### 6. Prove it before building it
 
-The decision was **Accepted but not implemented** until a spike showed, against a real Entra
+The decision was **Accepted but not implemented** until a trial showed, against a real Entra
 tenant, that:
 
 - a token whose `iss` is the static public URL (not an OpenBao address) is
@@ -172,7 +172,7 @@ tenant, that:
   inconsistent about the path prefix), or the helper rewrites it;
 - the policy capability and alias naming the documentation leaves open.
 
-**Spike findings so far (2026-11-26, OpenBao 2.7.2, a scratch namespace).**
+**Trial findings so far (2026-11-26, OpenBao 2.7.2, a scratch namespace).**
 The OpenBao half is proven; the Entra half is not yet.
 
 - A role's `client_id` of `api://AzureADTokenExchange` is accepted and becomes
@@ -208,7 +208,7 @@ took a short while to propagate, and the first exchange attempts can answer
 `AADSTS70025` (no federated credentials) until it does.
 
 Not proven: a real cluster ServiceAccount token as the OpenBao login (the
-spike used a stand-in signed with a throwaway key; the cluster's JWT mount
+trial used a stand-in signed with a throwaway key; the cluster's JWT mount
 already pins the cluster key, see the OpenBao repository's playbook), and
 republishing after a real key rotation.
 
@@ -272,7 +272,7 @@ documents in `deploy/provider-azure/openbao/`, an example
 (`examples/33-provider-azure-openbao.yaml`), the user guide and the threat-model
 pass (TB-24, A-33, section 7.37 and three accepted risks). The live
 `live_arm` OpenBao test passes against a real Entra tenant. Not yet verified
-live: a real cluster ServiceAccount token as the OpenBao login (the spike used a
+live: a real cluster ServiceAccount token as the OpenBao login (the trial used a
 stand-in signed with a throwaway key), the operator-rendered pod running on a
 cluster, and a republish after a real key rotation. The image publisher keeps
 the file source: it is a separate identity (ADR-0162) outside this decision.
@@ -296,7 +296,7 @@ the file source: it is a separate identity (ADR-0162) outside this decision.
   the long rotation period and bounded by `verification_ttl`.
 - The entity UUID as subject is stable but opaque; the guide must say how to
   read it and what recreating the entity does.
-- Entra ID accepts an issuer that is not the signer's own address (spike,
+- Entra ID accepts an issuer that is not the signer's own address (trial,
   Decision 6). The issuer is a bare host that OpenBao extends with its own
   path, which constrains where the two documents can be served (Decision 3).
 
@@ -316,4 +316,4 @@ the file source: it is a separate identity (ADR-0162) outside this decision.
 - **Make OpenBao's own address the public issuer.** Matches the
   documentation most literally, but puts a secrets manager on the public
   internet to serve two static documents. The static copy keeps OpenBao
-  internal; this is the fallback only if the spike fails.
+  internal; this is the fallback only if the trial fails.

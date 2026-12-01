@@ -68,7 +68,7 @@ const DEFAULT_VM_SIZE: &str = "Standard_D2s_v7";
 const DEFAULT_ZONE: &str = "1";
 const DEFAULT_OS_DISK_GB: u32 = 32;
 const OS_DISK_SKU: &str = "StandardSSD_LRS";
-/// The spike's slowest create to `Succeeded` was 330 s.
+/// The trial's slowest create to `Succeeded` was 330 s.
 const OPERATION_TIMEOUT: Duration = Duration::from_secs(900);
 const POLL_FLOOR: Duration = Duration::from_secs(5);
 const LIVE_KIND: &str = "AzureVirtualMachine";

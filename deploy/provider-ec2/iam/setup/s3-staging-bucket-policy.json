@@ -27,7 +27,7 @@
       "Resource": "arn:aws:s3:::STAGING_BUCKET/*",
       "Condition": {
         "ArnNotEquals": {
-          "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/PUBLISHER_ROLE_NAME"
+          "aws:PrincipalArn": "arn:aws:iam::ACCOUNT_ID:role/banlieue-publisher"
         }
       }
     },

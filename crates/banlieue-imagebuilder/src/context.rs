@@ -48,6 +48,12 @@ pub struct Context {
     /// `spec.artifacts.bundles` (ADR-0171, `--azure-guest-image`). `None`:
     /// such a build is refused (`AzureGuestImageUnset`).
     pub azure_guest_image: Option<String>,
+
+    /// Digest-pinned OCI image carrying `banlieue-ec2-guest`, unpacked
+    /// into every build of a `VMImage` with an `ec2` source through
+    /// `spec.artifacts.bundles` (ADR-0175, `--ec2-guest-image`). `None`:
+    /// such a build is refused (`Ec2GuestImageUnset`).
+    pub ec2_guest_image: Option<String>,
 }
 
 impl Context {
@@ -63,6 +69,7 @@ impl Context {
         prelay_image: Option<String>,
         helper_image: String,
         azure_guest_image: Option<String>,
+        ec2_guest_image: Option<String>,
     ) -> Self {
         Self {
             client,
@@ -73,6 +80,7 @@ impl Context {
             prelay_image,
             helper_image,
             azure_guest_image,
+            ec2_guest_image,
         }
     }
 }

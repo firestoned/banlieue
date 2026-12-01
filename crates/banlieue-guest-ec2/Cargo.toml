@@ -1,0 +1,36 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "banlieue-guest-ec2"
+# Internal to the workspace: only banlieue-api is published (ADR-0100).
+publish = false
+description = "In-guest helper for Kairos images on EC2: reads user data through IMDSv2, grows the persistent partition online and reports ready on the serial console (ADR-0163, ADR-0175)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Shipped into every EC2-bound Kairos image as one static binary
+# (ADR-0175): built for x86_64-unknown-linux-musl with the workspace's
+# `guest` profile (opt-level z, fat LTO, strip, panic=abort):
+#
+#     cargo build -p banlieue-guest-ec2 --profile guest \
+#       --target x86_64-unknown-linux-musl
+#
+# Deliberately tiny, as banlieue-guest-azure: std's TcpStream for IMDS
+# (plain HTTP on a link-local address, so no TLS stack and no reqwest),
+# `libc` for the partition-resize ioctl, GPT and CRC-32 in the crate. No
+# async runtime, no logging framework, no CLI parser.
+
+[[bin]]
+name = "banlieue-ec2-guest"
+path = "src/main.rs"
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

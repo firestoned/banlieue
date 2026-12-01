@@ -28,8 +28,8 @@ SPDX-License-Identifier: Apache-2.0
 
 Roadmap 20 proposes Firecracker as the backend for ephemeral, homogeneous
 sandbox pools, where time to ready, density and a small device model matter
-more than device coverage. Its phase 0 is a spike that gates the rest. The
-spike has now been run on two bare-metal hosts (a RHEL 9.8 host, since torn
+more than device coverage. Its phase 0 is a trial that gates the rest. The
+trial has now been run on two bare-metal hosts (a RHEL 9.8 host, since torn
 down, and a RHEL 8.10 host) and answers most of the questions that gate
 the design. What it measured, as facts and not intentions:
 
@@ -76,7 +76,7 @@ vsock, machine) and the unit starts the VMM from it, so a crash can never
 leave a half-configured VMM. A runtime API socket, if kept, is for stop,
 metrics and balloon only. The jailer question (jailer, or systemd as the
 jailer, with seccomp always Firecracker's own) is a phase 0 item and is
-decided in its own ADR with the spike's measurements; cgroups stay
+decided in its own ADR with the trial's measurements; cgroups stay
 systemd's either way (two writers in one subtree is the failure mode).
 
 ### 4. A guest is a kernel and a root filesystem, not a bootable disk
@@ -137,7 +137,7 @@ ADR-0052 for this class.
 ### 8. Hosts outside upstream's support are allowed, and say so
 
 Upstream supports host kernels 5.10 and 6.1 on listed CPUs. Hosts here run
-older enterprise kernels, and the spike shows the VMM works on one. banlieue
+older enterprise kernels, and the trial shows the VMM works on one. banlieue
 does not refuse such a host: it records the host kernel and CPU in
 `Provider.status` and treats "outside upstream's tested list" as a fact an
 operator can see, not as a block. A defect on such a host is not an upstream
@@ -161,7 +161,7 @@ bug until reproduced on a supported one.
   number was 0137. The jailer, the shared host layer extracted from the Cloud
   Hypervisor provider, and the image/artifact contract each need their own
   ADR, numbered at the time they are written.
-- The second spike host (RHEL 8, systemd 239, cgroup v1) has no systemd userdb,
+- The second trial host (RHEL 8, systemd 239, cgroup v1) has no systemd userdb,
   so the per-guest uid scheme of Decision 2 needs the files-database mode, and
   its CPU budget is a quota, not pinned cores: both are
   [ADR-0139](0139-hosts-without-systemd-userdb-or-cgroup-v2.md), a prerequisite

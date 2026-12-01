@@ -357,12 +357,12 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     // `status.scheduled` is not yet readable: a pass that read the VM before
     // the previous pass's status write landed must not place it elsewhere.
     let recorded = vm.status.as_ref().and_then(|s| s.scheduled.as_ref());
-    let existing_provider = if recorded.is_none() {
-        existing_machine_provider(&infra_apis, &machine_name(&vm)).await?
+    let existing_machine = if recorded.is_none() {
+        existing_machine_placement(&infra_apis, &machine_name(&vm)).await?
     } else {
         None
     };
-    let providers = placement_candidates(providers, recorded, existing_provider.as_deref());
+    let providers = placement_candidates(providers, recorded, existing_machine.as_ref());
     // Failure domains that refused this VM lately are avoided (ADR-0173),
     // except its own recorded placement, which its infra CR speaks for.
     let now = k8s_openapi::jiff::Timestamp::now();
@@ -699,34 +699,71 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     Ok(requeue_default())
 }
 
+/// Where an existing infra CR says its machine was placed: the Provider in
+/// its `spec.providerRef` and the failure domain in its `spec.failureDomain`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MachinePlacement {
+    /// The Provider the machine names.
+    pub provider: String,
+    /// The failure domain the machine names, when it records one.
+    pub failure_domain: Option<String>,
+}
+
 /// The Providers this pass may place the VM on. Every candidate, unless the
 /// VM's infra CR already exists while its placement is not yet recorded on the
-/// VM: then only the Provider that CR names, when it is still a candidate.
+/// VM: then only the Provider that CR names, when it is still a candidate,
+/// and of that Provider's failure domains only the one the CR names, when the
+/// Provider still publishes it.
 ///
 /// The reconciler applies the infra CR first and writes `status.scheduled`
 /// after it, and the apply wakes the VM again. A pass that reads the VM from a
 /// cache the status write has not reached sees no placement; scheduled afresh,
-/// anti-affinity can choose another Provider, and re-applying the infra CR
-/// moved its `providerRef` from under a guest the first host had already
-/// started. A recorded placement is left to the migration policy, as before.
+/// anti-affinity or the spread can choose another Provider, or another failure
+/// domain of the same Provider, and re-applying the infra CR moved its
+/// `providerRef` (or, on a cloud, its `zone` and `subnetId`) from under a
+/// guest the backend had already started. A recorded placement is left to the
+/// migration policy, as before.
 #[must_use]
 pub(crate) fn placement_candidates(
     providers: Vec<Provider>,
     recorded: Option<&ScheduledPlacement>,
-    existing_provider: Option<&str>,
+    existing: Option<&MachinePlacement>,
 ) -> Vec<Provider> {
-    match (recorded, existing_provider) {
-        (None, Some(existing)) if providers.iter().any(|p| p.name_any() == existing) => providers
-            .into_iter()
-            .filter(|p| p.name_any() == existing)
-            .collect(),
+    match (recorded, existing) {
+        (None, Some(existing)) if providers.iter().any(|p| p.name_any() == existing.provider) => {
+            providers
+                .into_iter()
+                .filter(|p| p.name_any() == existing.provider)
+                .map(|p| pin_failure_domain(p, existing.failure_domain.as_deref()))
+                .collect()
+        }
         _ => providers,
     }
 }
 
-/// The Provider named by the infra CR this VM owns, of whichever kind, if it
-/// exists. One GET per kind, made only while the VM records no placement.
-async fn existing_machine_provider(apis: &InfraApis, name: &str) -> Result<Option<String>> {
+/// `provider` with its published failure domains narrowed to `pinned`, when
+/// it names one the Provider still publishes; otherwise unchanged, so a
+/// domain that has gone is left to the scheduler as a gone Provider is.
+fn pin_failure_domain(mut provider: Provider, pinned: Option<&str>) -> Provider {
+    let Some(pinned) = pinned else {
+        return provider;
+    };
+    let Some(status) = provider.status.as_mut() else {
+        return provider;
+    };
+    if status.failure_domains.iter().any(|fd| fd.name == pinned) {
+        status.failure_domains.retain(|fd| fd.name == pinned);
+    }
+    provider
+}
+
+/// Where the infra CR this VM owns, of whichever kind, says its machine was
+/// placed, if it exists. One GET per kind, made only while the VM records no
+/// placement.
+async fn existing_machine_placement(
+    apis: &InfraApis,
+    name: &str,
+) -> Result<Option<MachinePlacement>> {
     for kind in [
         InfraKind::CloudHypervisor,
         InfraKind::Libvirt,
@@ -738,7 +775,10 @@ async fn existing_machine_provider(apis: &InfraApis, name: &str) -> Result<Optio
         if let Some(m) = get_infra(apis, kind, name).await?
             && let Some(p) = m.provider_name()
         {
-            return Ok(Some(p.to_string()));
+            return Ok(Some(MachinePlacement {
+                provider: p.to_string(),
+                failure_domain: m.spec_failure_domain().map(str::to_string),
+            }));
         }
     }
     Ok(None)

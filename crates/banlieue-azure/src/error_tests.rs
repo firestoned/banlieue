@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for `error.rs`. Every body below is the shape ARM returned to
-//! the roadmap 23 phase 0 spike.
+//! the roadmap 23 phase 0 investigation.
 
 #[cfg(test)]
 mod tests {

@@ -89,7 +89,7 @@ pub fn parse_goal_state(document: &[u8]) -> Result<GoalState, GoalStateError> {
 }
 
 /// The `Health` document reporting the role instance `Ready`, in the shape
-/// the spike posted and WireServer answered 200 to.
+/// the trial posted and WireServer answered 200 to.
 #[must_use]
 pub fn health_ready_document(gs: &GoalState) -> String {
     format!(

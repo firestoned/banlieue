@@ -16,9 +16,11 @@
 //! stay in memory in `banlieue-aws`; nothing here logs or stores them.
 //!
 //! Every host a token goes to is checked first: `connection.endpoint` must be
-//! the region's EC2 endpoint (or a VPC endpoint of it) and `stsEndpoint` the
-//! region's STS (or a VPC endpoint of it), the rules admission applies too
-//! ([`banlieue_api::banlieue::Ec2Connection::validate`]).
+//! the region's EC2 endpoint (or a VPC endpoint of it), `stsEndpoint` the
+//! region's STS and `serviceQuotasEndpoint` the region's Service Quotas (or
+//! VPC endpoints of them), the rules admission applies too
+//! ([`banlieue_api::banlieue::Ec2Connection::validate`]). The vCPU quota is
+//! read from the Service Quotas endpoint with the same session as EC2.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -239,7 +241,8 @@ pub fn assume_role_config(
 pub use banlieue_tls::install_default_crypto_provider;
 
 /// What identifies one client: two `Provider`s with the same values share
-/// one client and so one cached session.
+/// one client and so one cached session. The first value is the EC2 and the
+/// Service Quotas endpoints together.
 type ClientKey = (String, String, String, String, String, String);
 
 /// The real factory: signed HTTPS to EC2 with a web identity session.
@@ -297,7 +300,8 @@ impl HttpClientFactory {
         provider: &Provider,
         secret_ref: &SecretRef,
     ) -> Result<Arc<dyn Ec2Api>> {
-        checked_ec2_connection(&provider.spec.connection)?;
+        let quotas_endpoint =
+            checked_ec2_connection(&provider.spec.connection)?.service_quotas_endpoint_or_default();
         let name = secret_ref.name.as_str();
         let kube = self.kube.clone().ok_or_else(|| Error::Invalid {
             what: "Provider.spec.connection.credentialsRef",
@@ -314,7 +318,7 @@ impl HttpClientFactory {
         let config = assume_role_config(provider, Arc::new(source), external_id)?;
         let endpoint = provider.spec.connection.endpoint.clone();
         let key = (
-            endpoint.clone(),
+            format!("{endpoint} {quotas_endpoint}"),
             config.region.clone(),
             config.role_arn.clone(),
             config.sts_endpoint.clone().unwrap_or_default(),
@@ -330,8 +334,11 @@ impl HttpClientFactory {
         }
         let region = config.region.clone();
         let source = Arc::new(AssumeRoleSource::new(config)?);
-        let client: Arc<dyn Ec2Api> =
-            Arc::new(Ec2Client::new(&region, source)?.with_endpoint(&endpoint)?);
+        let client: Arc<dyn Ec2Api> = Arc::new(
+            Ec2Client::new(&region, source)?
+                .with_endpoint(&endpoint)?
+                .with_service_quotas_endpoint(&quotas_endpoint)?,
+        );
         clients.insert(key, client.clone());
         Ok(client)
     }
@@ -344,9 +351,11 @@ impl Ec2ClientFactory for HttpClientFactory {
             return self.build_with_key(provider, &secret_ref).await;
         }
         let config = web_identity_config(provider, self.token_file.clone())?;
+        let quotas_endpoint =
+            checked_ec2_connection(&provider.spec.connection)?.service_quotas_endpoint_or_default();
         let endpoint = provider.spec.connection.endpoint.clone();
         let key = (
-            endpoint.clone(),
+            format!("{endpoint} {quotas_endpoint}"),
             config.region.clone(),
             config.role_arn.clone(),
             config.sts_endpoint.clone().unwrap_or_default(),
@@ -365,8 +374,11 @@ impl Ec2ClientFactory for HttpClientFactory {
         // The endpoint was pinned to the region's EC2 (or a VPC endpoint of
         // it) by `checked_ec2_connection`, which also covers the `aws-cn`
         // suffix the client's default would miss.
-        let client: Arc<dyn Ec2Api> =
-            Arc::new(Ec2Client::new(&region, source)?.with_endpoint(&endpoint)?);
+        let client: Arc<dyn Ec2Api> = Arc::new(
+            Ec2Client::new(&region, source)?
+                .with_endpoint(&endpoint)?
+                .with_service_quotas_endpoint(&quotas_endpoint)?,
+        );
         clients.insert(key, client.clone());
         Ok(client)
     }

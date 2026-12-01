@@ -90,7 +90,7 @@ The phases below are written for A.
 
 ---
 
-## 0. Spike and decision gate
+## 0. Investigation and decision gate
 
 One bare-metal KVM host, a shell, no code in the tree.
 
@@ -552,7 +552,7 @@ revisit A when a consumer needs what the driver cannot do.
 
 ## Tasks
 
-- [x] Spike native checks (gate decision written down: ADR-0060, A).
+- [x] Native checks investigated (gate decision written down: ADR-0060, A).
       *2026-09-25/26:* seed, swtpm, `Deferred`, UEFI variables, and the
       QEMU comparison; see phase 0 above.
 - [x] ADR-0060 to ADR-0065 accepted. CALM updated. *All six drafted as
@@ -732,7 +732,7 @@ revisit A when a consumer needs what the driver cannot do.
   own capacity figure or the scheduler will overcommit a host that looks half
   empty.
 - **Reflinks tie image eviction to machine lifetime.** See phase 4.
-- **Always pass `image_type=raw`.** Found in the phase 0 spike: v53 otherwise
+- **Always pass `image_type=raw`.** Found in the phase 0 investigation: v53 otherwise
   auto-detects, warns that auto-detection is deprecated, and **disables
   sector-0 writes** on the disk, which breaks anything that rewrites the
   partition table.

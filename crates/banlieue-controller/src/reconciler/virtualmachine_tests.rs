@@ -511,6 +511,15 @@ mod tests {
         ]
     }
 
+    /// The placement an existing infra CR names: its Provider and, when it
+    /// records one, its failure domain.
+    fn machine_on(provider: &str, failure_domain: Option<&str>) -> MachinePlacement {
+        MachinePlacement {
+            provider: provider.into(),
+            failure_domain: failure_domain.map(str::to_string),
+        }
+    }
+
     #[test]
     fn a_vm_with_no_machine_is_scheduled_over_every_candidate() {
         assert_eq!(
@@ -521,8 +530,9 @@ mod tests {
 
     #[test]
     fn a_vm_whose_machine_exists_but_whose_placement_is_unread_keeps_that_provider() {
+        let machine = machine_on("bar", None);
         assert_eq!(
-            names(&placement_candidates(three(), None, Some("bar"))),
+            names(&placement_candidates(three(), None, Some(&machine))),
             ["bar"]
         );
     }
@@ -530,17 +540,112 @@ mod tests {
     #[test]
     fn a_recorded_placement_leaves_the_candidates_to_the_migration_policy() {
         let placed = recorded("foo");
+        let machine = machine_on("bar", None);
         assert_eq!(
-            names(&placement_candidates(three(), Some(&placed), Some("bar"))),
+            names(&placement_candidates(
+                three(),
+                Some(&placed),
+                Some(&machine)
+            )),
             ["bar", "baz", "foo"]
         );
     }
 
     #[test]
     fn a_machine_on_a_provider_no_longer_a_candidate_does_not_pin_the_vm() {
+        let machine = machine_on("gone", None);
         assert_eq!(
-            names(&placement_candidates(three(), None, Some("gone"))),
+            names(&placement_candidates(three(), None, Some(&machine))),
             ["bar", "baz", "foo"]
+        );
+    }
+
+    // ---- ... and its failure domain, on a Provider with several -------------
+    //
+    // One cloud Provider is one region with a failure domain per availability
+    // zone, so pinning the Provider alone left the zone open: a stale pass
+    // re-spread the VM against siblings placed since, chose the other zone,
+    // and re-applied the EC2Machine with that zone's `zone` and `subnetId`
+    // after the provider had already launched the instance in the first zone
+    // (found live: an EC2 pool member whose machine said one zone while its
+    // instance ran in the other). The machine's failure domain is the
+    // placement too.
+
+    const ZONE_A: &str = "ec2-zone-a";
+    const ZONE_B: &str = "ec2-zone-b";
+
+    fn two_zone_provider(name: &str) -> Provider {
+        let mut provider = named_provider(name);
+        provider.status = Some(
+            serde_json::from_value(serde_json::json!({
+                "failureDomains": [{ "name": ZONE_A }, { "name": ZONE_B }]
+            }))
+            .expect("a Provider status with two failure domains"),
+        );
+        provider
+    }
+
+    fn domains(providers: &[Provider]) -> Vec<(String, String)> {
+        providers
+            .iter()
+            .flat_map(|p| {
+                p.status
+                    .iter()
+                    .flat_map(|s| s.failure_domains.iter())
+                    .map(|fd| (p.name_any(), fd.name.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn pair(provider: &str, fd: &str) -> (String, String) {
+        (provider.to_string(), fd.to_string())
+    }
+
+    #[test]
+    fn a_vm_whose_machine_exists_but_whose_placement_is_unread_keeps_its_failure_domain() {
+        let providers = vec![two_zone_provider("cloud"), two_zone_provider("other")];
+        let machine = machine_on("cloud", Some(ZONE_A));
+        assert_eq!(
+            domains(&placement_candidates(providers, None, Some(&machine))),
+            [pair("cloud", ZONE_A)],
+            "only the machine's own (provider, failure domain) may be chosen"
+        );
+    }
+
+    #[test]
+    fn a_machine_recording_no_failure_domain_pins_only_its_provider() {
+        let providers = vec![two_zone_provider("cloud"), two_zone_provider("other")];
+        let machine = machine_on("cloud", None);
+        assert_eq!(
+            domains(&placement_candidates(providers, None, Some(&machine))),
+            [pair("cloud", ZONE_A), pair("cloud", ZONE_B)]
+        );
+    }
+
+    #[test]
+    fn a_machine_in_a_failure_domain_its_provider_no_longer_publishes_pins_only_its_provider() {
+        let providers = vec![two_zone_provider("cloud")];
+        let machine = machine_on("cloud", Some("ec2-zone-gone"));
+        assert_eq!(
+            domains(&placement_candidates(providers, None, Some(&machine))),
+            [pair("cloud", ZONE_A), pair("cloud", ZONE_B)],
+            "a vanished domain is left to the scheduler, as a vanished Provider is"
+        );
+    }
+
+    #[test]
+    fn a_recorded_placement_leaves_every_failure_domain_to_the_migration_policy() {
+        let providers = vec![two_zone_provider("cloud")];
+        let placed = recorded("cloud");
+        let machine = machine_on("cloud", Some(ZONE_A));
+        assert_eq!(
+            domains(&placement_candidates(
+                providers,
+                Some(&placed),
+                Some(&machine)
+            )),
+            [pair("cloud", ZONE_A), pair("cloud", ZONE_B)]
         );
     }
 

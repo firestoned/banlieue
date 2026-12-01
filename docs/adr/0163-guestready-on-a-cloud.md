@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Related:** Roadmap 22 phase E, roadmap 23. Extends
   [ADR-0043](0043-guestready-installed-guest-signal.md) (one `GuestReady`
   condition, a per-backend transport) with a transport for Azure; EC2's is
-  decided by roadmap 24's spike. [ADR-0054](0054-nocloud-seed-iso-first-party.md)
+  decided by roadmap 24's investigation. [ADR-0054](0054-nocloud-seed-iso-first-party.md)
   (user-data delivery is per backend), [ADR-0158](0158-shape-of-a-cloud-provider-class.md),
   [ADR-0162](0162-publishing-a-vmimage-into-a-cloud.md).
 - **Implemented by:** [ADR-0171](0171-azure-guest-layer.md) (2026-11-26): Decision 3's
@@ -25,7 +25,7 @@ on Cloud Hypervisor. A cloud VM has no host channel banlieue controls.
 Roadmap 22 listed three candidates: the serial console read by API, a cloud
 guest agent, or a guest that calls out.
 
-The roadmap 23 spike found a fourth, already built into Azure, and proved it
+The roadmap 23 investigation found a fourth, already built into Azure, and proved it
 on real VMs:
 
 1. **Azure requires the guest to report ready.** A VM from a *generalized*
@@ -129,7 +129,7 @@ offered on Azure.
 
 ## Alternatives considered
 
-- **Serial console read by API.** Works (the spike read it constantly) but is
+- **Serial console read by API.** Works (the trial read it constantly) but is
   a log, not a signal: parsing it is fragile and its refresh is slow.
 - **The Azure guest agent.** Brings a large agent and extension handling into
   a sandbox image for one status bit.

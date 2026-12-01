@@ -35,6 +35,9 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "sync", "time"] }
 
 [dev-dependencies]
+# The guest helper's ready record is tested against the console matcher
+# (ADR-0175); test-only, so the provider never links the guest crate.
+banlieue-guest-ec2.workspace = true
 # reqwest's `rustls-no-provider` panics at client build without a process
 # default provider; the binary installs it, tests do it themselves.
 banlieue-tls.workspace = true

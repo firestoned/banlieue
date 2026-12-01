@@ -18,10 +18,12 @@ use async_trait::async_trait;
 use crate::error::Result;
 use crate::instance::{EkKeyType, RunInstancesRequest};
 use crate::publish::ImageSummary;
+use crate::quotas::ServiceQuota;
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceTypeInfo, InstanceTypeOffering,
     TpmEkPub,
 };
+use crate::volume::Volume;
 
 /// Everything banlieue's EC2 provider asks of EC2 (ADR-0174 Decision 3).
 #[async_trait]
@@ -131,4 +133,45 @@ pub trait Ec2Api: Send + Sync {
     /// [`crate::Error::Invalid`] for an empty name or one with a wildcard,
     /// before anything is sent; any EC2 error.
     async fn find_image_by_name(&self, name: &str) -> Result<Option<ImageSummary>>;
+
+    /// `DescribeVolumes` filtered by `tag:<key>=<value>`: the leftover check
+    /// after a terminate (ADR-0174 Decision 3, ADR-0158 Decision 6).
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an empty key or value, before anything
+    /// is sent; any EC2 error.
+    async fn find_volumes_by_tag(&self, key: &str, value: &str) -> Result<Vec<Volume>>;
+
+    /// `DeleteVolume`. EC2 refuses an attached volume (`VolumeInUse`) and
+    /// answers `InvalidVolume.NotFound` for one already gone, which is
+    /// returned as [`crate::Error::NotFound`]: the caller decides that gone
+    /// is success.
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an ID that is not `vol-<hex>`, before
+    /// anything is sent; any EC2 error, not-found included.
+    async fn delete_volume(&self, volume_id: &str) -> Result<()>;
+
+    /// `DescribeInstances` for every instance in the region that holds
+    /// vCPUs (`pending`, `running`, `stopping`), banlieue's or not: the usage
+    /// side of the vCPU quota (ADR-0161 Decision 1).
+    ///
+    /// # Errors
+    /// Any EC2 error.
+    async fn find_active_instances(&self) -> Result<Vec<Instance>>;
+
+    /// Service Quotas `GetServiceQuota` for EC2's quota `quota_code` (such
+    /// as [`crate::quotas::QUOTA_STANDARD`]): the applied limit. `Ok(None)`
+    /// when Service Quotas has no such quota (`NoSuchResourceException`).
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for a code that is not `L-<8 hex>`, before
+    /// anything is sent; any Service Quotas error but not-found.
+    async fn ec2_service_quota(&self, quota_code: &str) -> Result<Option<ServiceQuota>>;
+
+    /// Whether AWS has throttled this client persistently: at least
+    /// [`crate::retry::SUSTAINED_THROTTLE_COUNT`] throttled answers within
+    /// [`crate::retry::SUSTAINED_THROTTLE_WINDOW`], for the `Provider`'s
+    /// condition (ADR-0174 Decision 2). Reads no network.
+    fn throttling_sustained(&self) -> bool;
 }

@@ -16,7 +16,7 @@ SPDX-License-Identifier: Apache-2.0
   binary), [ADR-0011](0011-libvirt-provider-own-client.md) (libvirt client,
   mTLS-only transport), [ADR-0013](0013-banlieue-bootstrap-cli.md) (bootstrap CLI),
   [ADR-0050](0050-libvirtmachine-domain-lifecycle.md) (InfraMachine on a KVM
-  host); roadmap 09 (Cloud Hypervisor provider) and its phase 0 spike;
+  host); roadmap 09 (Cloud Hypervisor provider) and its phase 0 investigation;
   roadmap 17 (first consumer).
 - **Amended by:** [ADR-0127](0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md) (2026-11-11): a host provider opens a
   listening socket for one move at a time.
@@ -34,7 +34,7 @@ Roadmap 09 opened with a gate between two shapes for Cloud Hypervisor:
 - **B** — libvirt's `ch` driver, reached through the existing
   `banlieue-libvirt` client and `LibvirtMachine`.
 
-B was framed as "nearly free, test it first". The phase 0 spike
+B was framed as "nearly free, test it first". The phase 0 investigation
 (2026-09-25) and a closer look at what B buys argue against it:
 
 - **It is not packaged where it would run.** Debian 13's libvirt (11.3.0)

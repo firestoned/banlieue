@@ -120,6 +120,28 @@ mod tests {
         assert!(factory.build(&bad).await.is_err());
     }
 
+    /// A Service Quotas VPC endpoint is its own client (its own cache key);
+    /// one outside the region is refused before any token is sent.
+    #[tokio::test]
+    async fn the_service_quotas_endpoint_is_part_of_the_connection() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE));
+        let regional = factory.build(&provider()).await.expect("client");
+        let mut vpce = provider();
+        let mut ec2 = test_support::ec2();
+        ec2.service_quotas_endpoint = Some(
+            "https://vpce-0123456789abcdef0-abcd1234.servicequotas.ca-central-1.vpce.amazonaws.com"
+                .into(),
+        );
+        vpce.spec.connection.ec2 = Some(ec2.clone());
+        let private = factory.build(&vpce).await.expect("client");
+        assert!(!Arc::ptr_eq(&regional, &private));
+        ec2.service_quotas_endpoint = Some("https://servicequotas.us-east-1.amazonaws.com".into());
+        vpce.spec.connection.ec2 = Some(ec2);
+        let err = factory.build(&vpce).await.err().expect("refused");
+        assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
+    }
+
     #[tokio::test]
     async fn the_static_factory_still_checks_the_connection() {
         let factory = StaticClientFactory::new(Arc::new(FakeEc2::ca_central_1()));

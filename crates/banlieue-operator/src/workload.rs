@@ -376,7 +376,7 @@ pub fn build_workload(inputs: &WorkloadInputs<'_>, build_namespace: &str) -> Wor
 /// Suffix of the per-Provider Job Role and RoleBinding in the build namespace.
 const JOBS_ROLE_SUFFIX: &str = "jobs";
 
-/// Every verb the vSphere and Azure providers use on their Jobs.
+/// Every verb the vSphere, Azure and EC2 providers use on their Jobs.
 const JOB_RUNNER_VERBS: &[&str] = &["get", "list", "watch", "create", "patch", "delete"];
 
 /// The rules a provider of `backend` needs on the Jobs it runs in the build
@@ -394,6 +394,9 @@ const JOB_RUNNER_VERBS: &[&str] = &["get", "list", "watch", "create", "patch", "
 ///   a finished Job's only output is its pod's termination message, read by
 ///   the `batch.kubernetes.io/job-name` label. No `get`, `watch` or write on
 ///   pods, and no `pods/log`.
+/// - **ec2** (ADR-0162 Decision 9): the Azure set, for the same reasons. Its
+///   publish and delete Jobs run as `banlieue-ec2-publisher`, which holds no
+///   Kubernetes RBAC; these rules are the provider's, to run them.
 ///
 /// None of them uses `update`. These rules sit in a Role in the build
 /// namespace, never in the backend's cluster-wide ClusterRole: bound
@@ -404,7 +407,7 @@ pub fn job_rules(backend: &str) -> Option<Vec<PolicyRule>> {
     match backend {
         "libvirt" => Some(vec![rule("batch", "jobs", &["get", "create", "patch"])]),
         "vsphere" => Some(vec![rule("batch", "jobs", JOB_RUNNER_VERBS)]),
-        AZURE_BACKEND => Some(vec![
+        AZURE_BACKEND | EC2_BACKEND => Some(vec![
             rule("batch", "jobs", JOB_RUNNER_VERBS),
             rule("", "pods", &["list"]),
         ]),

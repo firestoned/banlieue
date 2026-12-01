@@ -28,14 +28,15 @@ set -euo pipefail
 IAM_DIR="$(cd "$(dirname "$0")/.." && pwd)/deploy/provider-ec2/iam"
 readonly IAM_DIR
 
-# Longest first, so a name that contains another (PROVIDER_TAG_VALUE,
-# PROVIDER_ROLE_NAME) is replaced before any shorter one could match inside it.
+# IAM's limit on a customer managed policy, whitespace not counted.
+readonly MANAGED_POLICY_MAX_CHARS=6144
+
+# Longest first, so a name that contains another (SERVICEACCOUNT_NAMESPACE,
+# SERVICEACCOUNT_NAME) is replaced before any shorter one could match inside it.
 readonly PLACEHOLDERS=(
   SERVICEACCOUNT_NAMESPACE
   SERVICEACCOUNT_NAME
   PROVIDER_TAG_VALUE
-  PROVIDER_ROLE_NAME
-  PUBLISHER_ROLE_NAME
   VMIMPORT_ROLE_NAME
   ISSUER_HOST_PATH
   SITE_EGRESS_CIDR
@@ -118,7 +119,46 @@ check() {
     echo "a template uses a placeholder this script does not list" >&2
     return 1
   fi
-  echo "ec2 IAM templates: all parse, every placeholder known"
+  check_base
+  echo "ec2 IAM templates: all parse, every placeholder known, runtime-base.json covers runtime/"
+}
+
+# check_base: runtime-base.json is the one runtime document a cloud team
+# reviews and attaches as a permissions boundary. A boundary that lacks an
+# action silently refuses it, so every action runtime/*.json allows must be in
+# it. It must also fit a managed policy (a boundary is always one).
+check_base() {
+  python3 -I - "$IAM_DIR" "$MANAGED_POLICY_MAX_CHARS" <<'PY'
+import glob, json, re, sys
+
+iam_dir, limit = sys.argv[1], int(sys.argv[2])
+base_path = f"{iam_dir}/runtime-base.json"
+
+
+def allowed(path):
+    actions = set()
+    for st in json.load(open(path))["Statement"]:
+        if st["Effect"] != "Allow":
+            continue
+        a = st["Action"]
+        actions |= {a} if isinstance(a, str) else set(a)
+    return actions
+
+
+base = allowed(base_path)
+failed = False
+for f in sorted(glob.glob(f"{iam_dir}/runtime/*.json")):
+    missing = allowed(f) - base
+    if missing:
+        name = f.rsplit("/", 1)[1]
+        print(f"runtime-base.json lacks {sorted(missing)}, allowed by runtime/{name}", file=sys.stderr)
+        failed = True
+size = len(re.sub(r"\s", "", open(base_path).read()))
+if size > limit:
+    print(f"runtime-base.json is {size} characters; a managed policy allows {limit}", file=sys.stderr)
+    failed = True
+sys.exit(1 if failed else 0)
+PY
 }
 
 [[ $# -ge 1 ]] || usage

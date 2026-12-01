@@ -3,7 +3,7 @@
 //! `Retry-After` (ADR-0164 Decision 2).
 //!
 //! ARM sends it on 429 and on long-running operations, as a number of
-//! seconds. On a new subscription the spike saw a one-second hint on the
+//! seconds. On a new subscription the trial saw a one-second hint on the
 //! fourth consecutive delete. An HTTP-date form is not used by ARM; it is
 //! ignored and the default applies.
 

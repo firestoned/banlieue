@@ -26,7 +26,7 @@ ADR-0163 Decision 3 lists what a Kairos image needs before it can run on
 Azure: read `customData` from the local provisioning disk, leave the
 accelerated-networking VF unmanaged, start no QEMU guest agent on Hyper-V,
 log to `/dev/kmsg`, and report ready to WireServer only from an installed
-boot, after user data has been applied. The roadmap 23 spike met them with a
+boot, after user data has been applied. The roadmap 23 investigation met them with a
 hand-written cloud-config (`curl`, `grep`, `sed`, `base64` in shell) baked
 into one image.
 
@@ -119,7 +119,7 @@ Alternatives, and why not:
   internal detail, not its API.
 - **Fetching the helper at boot.** Breaks the local-only rule and puts a
   download in the provisioning window.
-- **Shell with `curl`.** What the spike did; ruled out by the in-guest Rust
+- **Shell with `curl`.** What the trial did; ruled out by the in-guest Rust
   rule, and `curl` is not in every Kairos flavour.
 
 ### 3. The layer
@@ -227,7 +227,7 @@ The layer works for any Kairos image that does not undo it:
   first active boot applies it and `banlieue-azure-ready.service` starts
   after `cos-setup-network.service` and gets HTTP 200; the VF stays
   unmanaged on an accelerated-networking size; create to `Succeeded` stays
-  near the spike's 189 s.
+  near the trial's 189 s.
 
 ## Amendment: the release workflow publishes the helper image (2026-11-26)
 

@@ -7,7 +7,33 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-26
-- **Notes:** Partially implemented (2026-11-27). Built: the host side of the report channel, the `GuestReady` console-line matcher in `banlieue-aws` (`console.rs`), which `banlieue-provider-ec2` uses to publish `GuestReady`. Not built: the Rust guest helper, its digest-pinned bundle and the guest layer itself (decisions 3 to 5), so no image carries the `/dev/kmsg` report yet.
+- **Notes:** Implemented (2026-11-30), and booted live on EC2 2026-11-30 (Consequences). Built:
+  the host side, the `GuestReady` console-line matcher in `banlieue-aws`
+  (`console.rs`), which `banlieue-provider-ec2` uses to publish
+  `GuestReady`; the helper, `crates/banlieue-guest-ec2` (Decision 5:
+  `userdata`, `grow` with GPT and CRC-32 in Rust and the kernel told by
+  `BLKPG_RESIZE_PARTITION`, `ready`; IMDS, block devices, programs and time
+  behind traits, unit tested offline; a test in `banlieue-aws` checks the
+  helper's ready record against the matcher byte for byte); its bundle,
+  `Dockerfile.ec2-guest` and `make ec2-guest-binary`, `ec2-guest-image`,
+  `ec2-guest-release-ref` (Decision 3); the layer,
+  `crates/banlieue-imagebuilder/src/ec2_guest.rs`, merged after the sealing
+  and Azure layers for every `VMImage` with an `ec2` source, with the bundle
+  in `spec.artifacts.bundles` and the build refused (`Ec2GuestImageUnset`)
+  without `--ec2-guest-image` (Decisions 1 and 4); the flag on `banlieue
+  bootstrap imagebuilder`. Decision 6's "after user data applied" is two
+  checks: the unit's ordering, and a record `userdata` leaves on `COS_OEM`
+  (`/oem/.banlieue-ec2-guest.state`: the instance ID and the boot ID on
+  which user data was applied), which `ready` requires to name the current
+  boot; the instance ID is kept there because IMDS is off on later boots
+  (a Nitro instance's DMI `board_asset_tag` is the fallback). After the
+  first boot, an IMDS that does not answer at all is treated as turned off.
+  Decision 2 is the existing `spec.prelay` (ADR-0113) with a small
+  `diskSizeGiB`, which the site sets; neither the builder nor the publisher
+  yet refuses an `ec2` source without it. Decision 7 is documentation
+  (`docs/src/guides/using-banlieue-imagebuilder.md`); nothing checks a base
+  image for it. Not built: CI publishing of the bundle image (Azure's
+  `docker-azure-guest` job has no EC2 twin yet) and the `aarch64` build.
 - **Deciders:** Erick Bourgeois
 - **Related:** Implements [ADR-0163](0163-guestready-on-a-cloud.md) for EC2,
   with the transport [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md)
@@ -20,7 +46,7 @@ SPDX-License-Identifier: Apache-2.0
 
 ## Context
 
-A Kairos image does not know EC2. The roadmap 24 spike (2026-11-24 to
+A Kairos image does not know EC2. The roadmap 24 investigation (2026-11-24 to
 2026-11-26) made one boot, seal and report on EC2 with a cloud-config layer
 of shell steps; what it took:
 
@@ -28,7 +54,7 @@ of shell steps; what it took:
    metadata service with a session token, and banlieue requires IMDSv2 on
    every instance (ADR-0174). A small reader did: `PUT /latest/api/token`,
    then `GET /latest/user-data` with the token.
-2. **Fetching in the `network` stage is one boot too late.** The spike's
+2. **Fetching in the `network` stage is one boot too late.** The trial's
    reader ran in `network`, wrote the document to `/oem`, and Kairos applied
    it on the **next** boot: user data had not run when the first boot
    reported ready, which ADR-0163 Decision 2 forbids.
@@ -68,7 +94,7 @@ without an `ec2` source builds byte for byte as before.
 The publisher (ADR-0162, amended) publishes the **pre-laid** disk
 (ADR-0113): installed once at build time, never a raw image that boots into
 recovery (finding 4). Its persistent partition is laid out small, so the
-upload carries little more than the image (8 GiB in the spike); the
+upload carries little more than the image (8 GiB in the trial); the
 `EC2Machine`'s volume is sized by the storage class (ADR-0160) and the
 layer grows `COS_PERSISTENT` to fill it on first boot. A sealed image's
 policy (`kcrypt.encrypt_on_boot`, ADR-0088) is the image's own layer,
@@ -155,10 +181,12 @@ not reach the console).
 - User data persists on `COS_OEM`, which is not part of the sealed
   partition. It is protected at rest by EBS encryption (ADR-0174), and in
   the guest by mode 0600. A join secret in it should be single-use.
-- **Not verified live.** A live run must confirm that IMDS is reachable from
-  the `initramfs` stage on EC2 (finding 2 is the reason to move it there),
-  that the Rust `grow` matches finding 5, and that the bundle unpacks as
-  ADR-0171's does.
+- **Booted live 2026-11-30, in part verified.** On EC2 the helper ran from
+  its unpacked bundle: on the recovery boot `userdata` logged that it had
+  nothing to do, Kairos reset and rebooted, and on the active boot user data
+  was applied (read from IMDS in the `initramfs` stage) and the `GuestReady`
+  line appeared 20 s into the boot; the provider then turned IMDS off. That
+  the Rust `grow` matches finding 5 is not recorded by that run.
 
 ## Alternatives considered
 
@@ -167,7 +195,7 @@ not reach the console).
   `userdata` can go when it lands.
 - **Fetch user data in `network` and reboot once.** Costs a whole boot on
   every first boot (finding 4's numbers), to work around ordering.
-- **`growpart` from `cloud-guest-utils`.** It worked in the spike, but it is
+- **`growpart` from `cloud-guest-utils`.** It worked in the trial, but it is
   a shell script, and in-guest helpers are Rust.
 - **A larger template instead of growing.** Uploads and imports scale with
   the template's size; growing costs about a second (finding 5).

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for `client.rs`, against a one-shot local server that answers
-//! with what ARM answered in the roadmap 23 spike (`fixtures/`).
+//! with what ARM answered in the roadmap 23 investigation (`fixtures/`).
 
 #[cfg(test)]
 mod tests {
