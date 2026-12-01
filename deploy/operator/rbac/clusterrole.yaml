@@ -172,13 +172,6 @@ rules:
     resources:
       - vmimages/status
     verbs: ["get", "update", "patch"]
-  # The EC2 provider holds its banlieue.io/vmimage-ec2 finalizer through the
-  # finalizers subresource (ADR-0162 Decision 9), so the operator must hold
-  # it too before it can bind deploy/provider-ec2/rbac/clusterrole.yaml.
-  - apiGroups: ["banlieue.io"]
-    resources:
-      - vmimages/finalizers
-    verbs: ["update"]
   # Infrastructure CRs each provider reconciles.
   - apiGroups: ["infrastructure.banlieue.io"]
     resources:
