@@ -85,10 +85,8 @@ and point a CAPI `Cluster` at banlieue's `VSphereCluster`:
 
 So **"spread a control plane across all six (datacenter, cluster) pairs" is just
 `replicas: 6`** over a `VSphereCluster` that advertises six failure domains.
-There is no banlieue-native "tier" or "cluster" CRD — see
-[ADR-0001](https://github.com/firestoned/banlieue/blob/main/docs/adr/0001-capi-native-cluster-provisioning.md)
-and
-[ADR-0002](https://github.com/firestoned/banlieue/blob/main/docs/adr/0002-infracluster-failure-domain-aggregation.md).
+There is no banlieue-native "tier" or "cluster" CRD (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0001-capi-native-cluster-provisioning.md)).
 
 ## What banlieue does **not** do
 
@@ -141,8 +139,7 @@ tracks v1beta2 because:
 
 CAPI discovers which CRD versions conform via the CRD-level label
 `cluster.x-k8s.io/v1beta2: v1alpha1`, emitted onto every
-`infrastructure.banlieue.io` CRD by `crdgen` (see
-[ADR-0005](https://github.com/firestoned/banlieue/blob/main/docs/adr/0005-capi-contract-label-codegen.md)).
+`infrastructure.banlieue.io` CRD by `crdgen`.
 When CAPI moves to `v1`, banlieue moves with it — but only after the
 status-mirror accessor is extended to translate any new fields.
 

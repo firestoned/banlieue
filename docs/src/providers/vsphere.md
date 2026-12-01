@@ -78,7 +78,7 @@ and CA bundles are read by name through a **namespaced** Role in
 `banlieue-system` (`rbac/role.yaml`) — no provider identity holds cluster-wide
 Secret access (security review 2026-07-31 CHAIN-002). Leader election reaches
 only its own Lease, through `rbac/role-leader-election.yaml`; no Lease rule is
-granted cluster-wide (ADR-0102). Wait for it:
+granted cluster-wide. Wait for it:
 
 ```sh
 kubectl -n banlieue-system rollout status deploy/banlieue-provider-vsphere --timeout=120s
@@ -124,8 +124,8 @@ spec:
     credentialsRef:
       name: vsphere-creds
     # insecureSkipTLSVerify: true     # self-signed only; prefer caBundle below
-    # Validate against a private CA — set EXACTLY ONE of inline/configMapRef/secretRef
-    # (key defaults to ca.crt). See ADR-0008.
+    # Validate against a private CA: set EXACTLY ONE of inline/configMapRef/secretRef
+    # (key defaults to ca.crt).
     # caBundle:
     #   configMapRef:
     #     name: corp-ca-bundle
@@ -160,7 +160,7 @@ kubectl -n banlieue-system get providers.banlieue.io prod-vsphere -o yaml | yq '
 
 If `READY` is not `True`, jump to [Troubleshooting](#troubleshooting).
 
-!!! info "Simpler failure-domain names (ADR-0023)"
+!!! info "Simpler failure-domain names"
     The auto-computed name is `<provider>-<datacenter>-<cluster>`, hashed
     when too long — real enterprise cluster names routinely produce
     something like `prod-vsphere-dc-east-compute-cluster-a1b2c3d4`. If you
@@ -178,7 +178,7 @@ If `READY` is not `True`, jump to [Troubleshooting](#troubleshooting).
     Opt-in only — any `(datacenter, cluster)` pair not listed here still
     gets the auto-computed name. Two overrides resolving to the same `name`
     fail the whole Provider reconcile (`Ready=False`), since that name is
-    now also a vCenter template folder segment (ADR-0020) and a Job name.
+    now also a vCenter template folder segment and a Job name.
 
     The resolved name (override or auto-computed) is also mirrored into
     `status.failureDomains[].labels.name`, so a `VirtualMachine` can target
@@ -226,7 +226,7 @@ kubectl apply -f vmclass.yaml
 ### More than one network adapter
 
 A class may declare several interfaces. A VM created from it gets **one NIC per
-declared interface** (ADR-0111): the template's own NIC is moved onto the first
+declared interface**: the template's own NIC is moved onto the first
 interface's port group, and each further interface is added as a new NIC of the
 same adapter type, in declared order. Every interface's network class must resolve
 from the VM's cluster, or the VM is not created and the error names the
@@ -324,7 +324,7 @@ working. If everything stays `false`, check the `reason` (`TemplateNotFound`,
 vCenter template: banlieue only destroys templates it imported itself (`Url`).
 
 !!! note "Upgrading a `Template`-kind image"
-    Before ADR-0104 the template was looked up anywhere in the datacenter. It
+    Older releases looked the template up anywhere in the datacenter. It
     is now per zone, so a template that does not sit under
     `<rootFolder>/<failure-domain-name>` becomes `TemplateNotFound` in that
     zone until you move or copy it there.
@@ -374,7 +374,8 @@ resolved storage/network) and creates a `VSphereMachine` in the same namespace.
 If your vCenter has a KMS (Key Management Server) registered under
 Configure → Key Providers, banlieue can attach a virtual TPM (vTPM) to a VM
 so Kairos's `kcrypt` seals its LUKS encryption key to that VM's own TPM at
-install time — no remote unlock server needed (ADR-0039). This needs three
+install time, with no remote unlock server needed (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0039-vsphere-vtpm-support.md)). This needs three
 things wired together; get any one wrong and encryption silently doesn't
 happen:
 
@@ -407,7 +408,7 @@ happen:
    `deferred` mode leaves the template un-installed (ISO still attached, no
    power-on at build time); each clone then runs Kairos's installer itself,
    at its own first boot, with its own freshly-attached vTPM already
-   present (ADR-0040):
+   present:
 
    ```yaml
    spec:
@@ -432,8 +433,7 @@ Full worked examples:
 !!! danger "Getting step 3 wrong is now an error, not a silent no-op"
     Pairing `tpmEnabled: true` with an `immediate` image used to clone
     successfully, attach a vTPM, and encrypt **nothing**, reporting `Ready`
-    the whole time. Since **ADR-0048** (superseded by ADR-0088, which adds
-    the third option below) the controller rejects the pairing before
+    the whole time. The controller now rejects the pairing before
     scheduling: `Ready=False`, `reason=ImageClassMismatch`, and no
     infrastructure CR is created, so the VM never reaches a provider.
 
@@ -446,7 +446,8 @@ Full worked examples:
     documented escape hatch for a build that is not Kairos-driven.
 
     The third option keeps `immediate`: declare `firstBootSealing: {}` on
-    the `VMImage`, built from Kairos v4.4.0 or later (ADR-0088; on unless
+    the `VMImage`, built from Kairos v4.4.0 or later (more details
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0088-first-boot-sealing-for-immediate-images.md); on unless
     `banlieue-controller` runs with `--enable-first-boot-sealing=false`).
     Every clone then seals
     `COS_PERSISTENT` to its own vTPM on its first boot, and the template is
@@ -464,10 +465,10 @@ Full worked examples:
     A `deferred`-mode VM's `VirtualMachine`/`VSphereMachine` reports
     `provisioned=true`/`Ready` the instant the clone powers on, which for
     this mode means "the unattended install just started," not "the VM is
-    ready" (ADR-0034/ADR-0040). The installed guest announces itself
-    separately: wait on the `GuestReady` condition (ADR-0043), which turns
+    ready". The installed guest announces itself
+    separately: wait on the `GuestReady` condition, which turns
     `True` only once the installed system writes its marker and the install
-    ISO is ejected (ADR-0044). Expect the full
+    ISO is ejected. Expect the full
     unattended-install window (typically 8-12 minutes) before the VM is
     actually usable, every time, for every VM, not just once at
     template-build time like a normal `immediate`-mode image.
@@ -480,8 +481,7 @@ Full worked examples:
 ## Capacity
 
 Each failure domain (one per datacenter and cluster) publishes what the
-cluster can still take, and the scheduler places a new VM only where it fits
-([ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)):
+cluster can still take, and the scheduler places a new VM only where it fits:
 
 - `cpus` and `memoryMiB` from the cluster summary (CPU threads, effective
   memory), capped by the cluster's root resource pool limit;
@@ -508,8 +508,7 @@ banlieue never watches the Secret. Each reconcile reads it by name and builds
 a fresh connection from it, so the new credential is in use within one
 requeue interval (about 30 seconds), with no restart. Watching would need
 read access to every Secret in the namespace, which the provider
-deliberately does not have
-([ADR-0095](https://github.com/firestoned/banlieue/blob/main/docs/adr/0095-credential-rotation-without-secret-watches.md)).
+deliberately does not have.
 To cut a credential off immediately, revoke it on the backend: that stops it
 everywhere at once.
 
@@ -538,7 +537,7 @@ handled with an annotation of its own (`force-reimport-handled.banlieue.io/…`)
 the last `Provider` to handle it removes the request and every marker. With
 several `Provider`s the annotation therefore stays until all of them have
 acted, and a `Provider` whose workload is not running yet re-imports as soon as
-it is (ADR-0087, amendment 2026-11-03). One cause has its own message: with
+it is. One cause has its own message: with
 `forceUpload`, `cannot replace [<datastore>] banlieue-images/<image>.iso: it is
 connected to the CD-ROM of running VM(s) …`. vCenter will not delete an ISO
 that a running VM has open, so the Job stops before destroying the zone's
@@ -563,8 +562,8 @@ template name that is not in the zone's folder.
 - Read `spec.template` and `spec.templateFolder` on the `VSphereMachine`; the
   template must exist in exactly that folder, in that machine's datacenter.
   `spec.template` is a bare name. If it looks like `[dc1] name`, the
-  `VMImage` row was written by a provider older than ADR-0104: upgrade the
-  provider and controller.
+  `VMImage` row was written by a provider from an older release: upgrade
+  the provider and controller.
 - Compare with `kubectl get vmimage <name> -o yaml | yq '.status.perProvider[].zones'`
   and confirm the machine's zone is `ready: true`. A zone that is not ready
   receives no VMs, so a machine in one means the zone's template went missing
@@ -576,8 +575,8 @@ kubectl -n banlieue-system get vspheremachine <name> -o jsonpath='{.spec.templat
 ```
 
 A `VirtualMachine` that keeps starting again after you stopped it in vCenter:
-the provider drives every VM to `spec.desiredPowerState` (ADR-0034, amended
-2026-10-23), so a vCenter-side power-off is reverted within a few minutes. Set
+the provider drives every VM to `spec.desiredPowerState`, so a vCenter-side
+power-off is reverted within a few minutes. Set
 `desiredPowerState: PoweredOff` on the `VirtualMachine` to hold it off. A VM
 that is off while `desiredPowerState` is `PoweredOn` and does not start: look
 at the provider log for `power state change failed`, and at the provider's
@@ -588,10 +587,10 @@ vCenter role (`VirtualMachine.Interact.PowerOn`).
 - `reason=ImageNotReady` — the `VMImage` isn't `ready` on any candidate provider
   (step 5).
 - `reason=ProviderUnschedulable`: only `Provider`s labelled
-  `banlieue.io/unschedulable: "true"` (cordoned, ADR-0124) could take the VM, and the
+  `banlieue.io/unschedulable: "true"` (cordoned) could take the VM, and the
   message names them. Uncordon one, or widen the selector.
 - `reason=ProviderNotAlive`: every `Provider` the VM could use has a
-  `Stale` heartbeat, so its provider is not running (ADR-0102). Check
+  `Stale` heartbeat, so its provider is not running. Check
   `kubectl get providers.banlieue.io` and the provider pod; see
   [Provider liveness](../guides/observability.md#provider-liveness).
 - `reason=NoProviderMatched` — no `Provider` matches `placement.providerSelector`, or
@@ -602,17 +601,17 @@ vCenter role (`VirtualMachine.Interact.PowerOn`).
 - `reason=ImageClassMismatch` — `VMClass.spec.tpmEnabled: true` paired with a
   `VMImage` whose `installMode` is `immediate` (or which has no `template`
   block at all). The vTPM would have nothing to seal against, so the VM is
-  refused rather than built unencrypted (ADR-0048). This one never reaches
+  refused rather than built unencrypted. This one never reaches
   the scheduler, so `Scheduled` is deliberately left untouched. Also raised
-  for `firstBootSealing` on an image whose class has no vTPM (ADR-0088).
+  for `firstBootSealing` on an image whose class has no vTPM.
 - `reason=FirstBootSealingDisabled` — the `VMImage` declares
   `firstBootSealing` but `banlieue-controller` runs with
   `--enable-first-boot-sealing=false`. The VM is refused rather than built as if
   the field were absent.
 
 `GuestReady=False`, `reason=InstallMediaAttached`: the installed guest
-announced itself, but the provider could not eject its install ISO yet
-(ADR-0044). It retries every few minutes. If the guest holds the CD-ROM tray
+announced itself, but the provider could not eject its install ISO yet.
+It retries every few minutes. If the guest holds the CD-ROM tray
 locked (installed Kairos guests do), vCenter asks "Disconnect anyway and
 override the lock?" and the provider answers Yes itself; it answers no other
 question, so a different pending question on the VM needs a human. The
@@ -644,7 +643,7 @@ a system partition.
 machine's name already sits in the clone's target folder (`spec.folder`, or
 the datacenter's VM folder) and it is **not** this machine's. Every VM
 banlieue clones carries the machine's UID in the `extraConfig` key
-`banlieue.machine.uid` (ADR-0101), and the provider never touches a VM
+`banlieue.machine.uid`, and the provider never touches a VM
 without a matching one, so it refuses to clone beside it rather than
 failing on vCenter's `DuplicateName` forever. Compare the two:
 
@@ -654,7 +653,7 @@ govc vm.info -e -vm.ipath '/dc1/vm/db-prod-01' | grep banlieue.machine.uid
 ```
 
 - No `banlieue.machine.uid` at all: somebody else's VM, or a clone left
-  behind by a banlieue release before ADR-0101 (those clones were never
+  behind by an older banlieue release (those clones were never
   marked). Delete or rename it in vCenter once; the next pass clones.
 - A different UID: another machine of the same name, typically from another
   namespace placed in the same folder. Give them different folders or names.
@@ -666,8 +665,7 @@ and the provider destroys it and clones again, or destroys it on deletion.
 `VSphereMachine` not `Ready` with `reason=BackendMissing` ("backend VM
 `vm-…` no longer exists in vCenter"): the VM in `status.vmRef` is gone. The
 provider first looks for a VM of the machine's name, in its folder, carrying
-**this machine's** UID in `banlieue.machine.uid` (ADR-0101, amended
-2026-11-04). If there is exactly one it **adopts** it: `status.vmRef` is
+**this machine's** UID in `banlieue.machine.uid`. If there is exactly one it **adopts** it: `status.vmRef` is
 rewritten to that VM and the machine recovers on the next pass, so a machine
 left in this state by an older provider repairs itself once the fixed
 provider runs. Nothing is recreated and the guest is not touched.

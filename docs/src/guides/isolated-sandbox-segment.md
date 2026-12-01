@@ -8,7 +8,7 @@ Sandboxes that run untrusted code (an AI agent, a build from a stranger's
 repository) should reach exactly two things: each other, and a small set of
 gateways that decide what leaves. This guide sets that up with fields
 banlieue already has: no new kind, no controller, no Rust
-([ADR-0109](https://github.com/firestoned/banlieue/blob/main/docs/adr/0109-isolated-sandbox-network-with-proxy-egress.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0109-isolated-sandbox-network-with-proxy-egress.md)).
 
 The complete manifests are in
 [`examples/25-isolated-sandbox-segment.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/25-isolated-sandbox-segment.yaml).
@@ -51,7 +51,7 @@ will). Create it once per host:
 - **vSphere:** a port group on a VLAN with no SVI and no gateway, trunked
   on every host a member can land on. List the zone in `perZone` only after
   a two-host test passes: banlieue sees that a port group of that name
-  exists, not that its VLAN is trunked (ADR-0109 Decision 3).
+  exists, not that its VLAN is trunked.
 
 Then offer it as a network class on the Provider:
 
@@ -68,26 +68,25 @@ networkClasses:
 A gateway is an ordinary `VirtualMachine`. Its class lists `egress` first,
 static with a gateway (the default route), and `sandbox` second, on the
 segment. Order matters: the first static interface is the one the
-user-data placeholders and vSphere's `guestinfo.network.*` describe
-(ADR-0109 Decision 6).
+user-data placeholders and vSphere's `guestinfo.network.*` describe.
 
 - The `egress` address comes from the `VirtualMachine`'s
   `networkOverrides`.
 - The `sandbox` address is fixed in the gateway image, three gateways
   being three per-image constants. On vSphere banlieue can set it too
-  (ADR-0111 publishes every static NIC).
+  (it publishes every static NIC).
 - The software (Envoy, its SPIFFE identity, the allowlist, IP forwarding
-  off, a listener on the `sandbox` interface only) is image content
-  (ADR-0108, ADR-0109 Decision 5). mediatore builds one
-  ([its ADR-0028](https://github.com/firestoned/mediatore/blob/main/docs/adr/0028-egress-gateway-envoy-with-spiffe-identity.md)).
+  off, a listener on the `sandbox` interface only) is image content.
+  mediatore builds one
+  (more details [here](https://github.com/firestoned/mediatore/blob/main/docs/adr/0028-egress-gateway-envoy-with-spiffe-identity.md)).
 
-Run three per environment (Decision 4). A sandbox gets the ordered list of
+Run three per environment. A sandbox gets the ordered list of
 gateway addresses from its broker and fails over per connection.
 
 ### 3. The sandboxes (one NIC, no gateway)
 
 A pool on the segment, each member drawing a static address with **no
-`gateway`**, so it has no default route (Decision 7):
+`gateway`**, so it has no default route:
 
 ```yaml
 addressing:
@@ -113,7 +112,7 @@ first live run:
   boot; on a segment without DHCP that request goes unanswered.
 
 A cloud-init image needs neither stage: it gets its addresses from the
-seed's `network-config` ([ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
+seed's `network-config`.
 
 ## Checking it is isolated
 
@@ -151,5 +150,4 @@ above.
 - Inspect images to check that forwarding is off or that only the
   `sandbox` interface listens: that is the image author's test.
 - Offer any inbound path to a sandbox. There is no SSH and no jump host;
-  the hypervisor console, behind RBAC, is the only way in
-  ([ADR-0082](https://github.com/firestoned/banlieue/blob/main/docs/adr/0082-no-inbound-to-sandboxes.md)).
+  the hypervisor console, behind RBAC, is the only way in.

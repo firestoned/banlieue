@@ -110,7 +110,7 @@ it. The only way to hand such a VM over quickly is to have built it already.
 This is what makes banlieue usable as a sandbox substrate for CI jobs and AI
 agents. Pools are validated end to end on Cloud Hypervisor, libvirt and
 vSphere hosts, and claims on Cloud Hypervisor and libvirt. The claim is the top of banlieue's API
-([ADR-0097](docs/adr/0097-api-ends-at-virtualmachineclaim.md)): agent-specific
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0097-api-ends-at-virtualmachineclaim.md)): agent-specific
 layers such as `AgentSandbox` live in [mediatore](https://github.com/firestoned/mediatore).
 
 > **Guides:** [VirtualMachine Pools](https://firestoned.github.io/banlieue/guides/virtualmachine-pools/)
@@ -146,7 +146,7 @@ main controller mirrors that status onto the `VirtualMachine`.
 | `Provider` | `banlieue.io/v1alpha1` | One registered backend instance (a Cloud Hypervisor host, a vCenter, a libvirt host, a Proxmox node). |
 | `VirtualMachinePool` | `banlieue.io/v1alpha1` | A self-refilling set of warm, already-provisioned `VirtualMachine`s. |
 | `VirtualMachineClaim` | `banlieue.io/v1alpha1` | One subject's exclusive, time-boxed hold on one pool member. |
-| `VirtualMachineMove` | `banlieue.io/v1alpha1` | A request to move one Cloud Hypervisor VM to another host in its zone (ADR-0127). The API is in place; no controller acts on it yet. |
+| `VirtualMachineMove` | `banlieue.io/v1alpha1` | A request to move one Cloud Hypervisor VM to another host in its zone. The API is in place; no controller acts on it yet. |
 | `ProviderClass` | `banlieue.io/v1alpha1` | Cluster-scoped install metadata for a backend class (image, resources, RBAC). |
 | `CloudHypervisorMachine` / `CloudHypervisorMachineTemplate` | `infrastructure.banlieue.io/v1alpha1` | Concrete, CAPI-contract infra CRs the Cloud Hypervisor provider reconciles. |
 | `VSphereMachine` / `VSphereMachineTemplate` / `VSphereCluster` | `infrastructure.banlieue.io/v1alpha1` | The same for vSphere, plus its InfraCluster. |
@@ -232,7 +232,7 @@ BANLIEUE_ENV_FILE=~/.k0s/banlieue.env BACKEND=vsphere \
 
 Creates Kairos "Hadron" VMs on a KVM host and lets Kairos install itself
 from its ISO. Run on the hypervisor host. Each node is a Cloud Hypervisor VM
-run by systemd units by default (ADR-0099), which needs a `CLOUDHV.fd` and
+run by systemd units by default, which needs a `CLOUDHV.fd` and
 passwordless `sudo`:
 
 ```sh
@@ -251,8 +251,8 @@ installing k0s onto the resulting VMs; an opt-in `flux` step
 (`FLUX_ENABLED=true`) can push `flux-operator`/`flux-core` next.
 
 **Output:** a running k0s management cluster with nothing banlieue-specific
-on it yet — install banlieue itself with `banlieue bootstrap operator`
-(ADR-0013). Full walkthrough, phase by phase:
+on it yet: install banlieue itself with `banlieue bootstrap operator`.
+Full walkthrough, phase by phase:
 [End-to-End Setup](docs/src/guides/end-to-end-setup.md)
 (rendered: [docs](https://firestoned.github.io/banlieue/guides/end-to-end-setup/)).
 
@@ -290,7 +290,7 @@ banlieue is **early, and runs real VMs on all four backends**:
 
 The controller, `banlieue-operator`, `banlieue-imagebuilder`, warm pools and
 claims are in place. Snapshots are not started, and live migration has only
-its API so far (`VirtualMachineMove`, ADR-0127, with no controller acting on
+its API so far (`VirtualMachineMove`, with no controller acting on
 it); see [`ROADMAPS.md`](ROADMAPS.md). The CRD surface is `v1alpha1` and **will break
 before `v1`**: don't run production workloads against it yet.
 

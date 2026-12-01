@@ -2,8 +2,8 @@
 
 banlieue's claim subject policy binds `VirtualMachineClaim.spec.subject.id` to
 the identity the API server authenticated
-([ADR-0047](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)
-Decision 10). To exercise that against a real person rather than a
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0047-virtualmachineclaim.md)).
+To exercise that against a real person rather than a
 certificate CN, the cluster needs an identity provider.
 
 This page is the provider-side setup for **GitHub**, **Google** and **Auth0**:
@@ -590,7 +590,7 @@ https://accounts.google.com` and `subject.id: you@example.com`. Because each
 issuer's prefix is distinct, the policy also refuses a claim whose issuer is
 not the one that authenticated its author: a GitHub user cannot record a
 sandbox as Google's. An issuer with no `issuerPrefixes` line falls back to
-`usernamePrefix` (ADR-0047 Decision 9, amended 2026-10-13).
+`usernamePrefix`.
 
 `grant` keeps this in step: for `PROVIDER=google` or `auth0` it adds that
 issuer to `issuers` and its line to `issuerPrefixes`, leaving the others as

@@ -47,7 +47,7 @@ condition vocabulary:
 | `PlacementValid` | The requested `VMClass`/`VMImage`/placement combination is resolvable. |
 | `InfrastructureReady` | The backend infrastructure CR reports Ready. |
 | `Migrating` | (optional) A recreate-based migration to a new `Provider`/failure domain is in progress. |
-| `GuestReady` | (optional) The installed guest has announced itself, mirrored from the infra CR (ADR-0043). `Ready` does not depend on it; a `GuestReady` pool does. |
+| `GuestReady` | (optional) The installed guest has announced itself, mirrored from the infra CR. `Ready` does not depend on it; a `GuestReady` pool does. |
 | `Paused` | Present while `spec.paused` holds reconciliation. |
 
 `status.initialization.provisioned` (a boolean, not a condition) tracks
@@ -60,7 +60,7 @@ one fits, avoiding each refusing domain for 5 minutes, doubling with every
 further refusal up to an hour, and clears the list once the VM has
 provisioned. A VM that ran is never moved this way, whatever its
 `migrationPolicy`
-([ADR-0173](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md)).
 
 Status is **mirrored** from the underlying infrastructure CR; the main
 controller never sets `provisioned=true` on its own. See
@@ -96,30 +96,28 @@ stateDiagram-v2
   memory plus the per-VM overhead strictly, and its vCPUs within the
   published CPUs times the Provider's `spec.scheduling.cpuOvercommitRatio`
   (default 4)
-  ([ADR-0107](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)).
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)).
   A new placement must also fit the measured figures: `memoryAvailableMiB`,
   and each storage class's `freeGiB` less the Provider's
   `storageReservePercent` (default 10%), both less what VMs scheduled there
   but not yet provisioned will take. Every VM counts at its class's size
   with its `hardwareOverride` (CPUs, memory, disk sizes) applied; disks
   count at full size. A VM already placed is never
-  moved by a measured figure, since its own use is part of it
-  ([ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)). A domain without a figure is not checked on it.
+  moved by a measured figure, since its own use is part of it. A domain without a figure is not checked on it.
   A VM that fits nowhere reports `Scheduled=False` with
   `NoFailureDomainMatched` and an `insufficient capacity` reason per domain.
   Among the failure domains that qualify, it picks the one
   with the fewest VMs already scheduled: the fewest of the same pool for a
   pool member, the fewest overall otherwise. Equal loads are broken per VM,
   by hashing, so VMs created together spread rather than queue on one
-  domain
-  ([ADR-0098](https://github.com/firestoned/banlieue/blob/main/docs/adr/0098-spread-placement-across-failure-domains.md)).
+  domain.
   That ranking is for new placements only. A VM already placed keeps its
   failure domain for as long as it still passes the filters above (its image
   being ready there aside, since its disk already exists), so a host joining
   or a neighbour leaving moves nothing. Only a placement that no longer fits
   (a changed selector or class, a capability or capacity gone) is drift, and
   `migrationPolicy` decides what happens to it
-  ([ADR-0125](https://github.com/firestoned/banlieue/blob/main/docs/adr/0125-a-placed-vm-keeps-a-placement-that-still-fits.md)).
+  (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0125-a-placed-vm-keeps-a-placement-that-still-fits.md)).
   Under `Automatic` (the default), or `Manual` with the
   `banlieue.io/migrate: "true"` annotation, the VM is recreated: the
   controller records the new placement in `status.scheduled` (with
@@ -135,9 +133,7 @@ stateDiagram-v2
   `PoweredOff`.
 - `userData` *(object, optional)* — references a Secret (`secretRef`) or
   ConfigMap (`configMapRef`) carrying the cloud-init / ignition / sysprep
-  payload (exactly one must be set). See
-  [ADR-0025](https://github.com/firestoned/banlieue/blob/main/docs/adr/0025-vspheremachine-userdata-secret-rbac.md)
-  and [ADR-0038](https://github.com/firestoned/banlieue/blob/main/docs/adr/0038-userdata-configmap-support.md).
+  payload (exactly one must be set; more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0038-userdata-configmap-support.md)).
 
 ## Per-VM overrides (deltas, not primary definitions)
 
@@ -191,9 +187,7 @@ address. It does not check the network itself.** The check runs in
 `banlieue-controller` against the Kubernetes API and never asks the hypervisor,
 an IPAM or the network. A VM created directly in vCenter, a machine managed by
 another tool, or a physical host on the same subnet is invisible to it. A
-provider-side lookup that would catch those is deferred; see *Not decided
-here* in
-[ADR-0083](https://github.com/firestoned/banlieue/blob/main/docs/adr/0083-block-duplicate-static-address.md).
+provider-side lookup that would catch those is deferred (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0083-block-duplicate-static-address.md)).
 
 A VM whose `networkOverrides` address is already claimed by another
 `VirtualMachine` on the **same `networkClass`** reports:

@@ -7,12 +7,12 @@ out to the guide that covers each step in depth.
 
 ```mermaid
 flowchart TB
-    subgraph P0["0️⃣ Bootstrap the MANAGEMENT cluster<br/>(scripts/bootstrap-k0s-cluster.sh, ADR-0017)"]
+    subgraph P0["0️⃣ Bootstrap the MANAGEMENT cluster<br/>(scripts/bootstrap-k0s-cluster.sh)"]
       direction LR
       script["Bootstrap script<br/>(backend: libvirt or vsphere)"] -->|"govc / virt-install<br/>+ k0sctl"| mgmt[("k0s management<br/>cluster")]
     end
 
-    subgraph P1["1️⃣ Install banlieue itself<br/>(banlieue bootstrap operator, ADR-0013)"]
+    subgraph P1["1️⃣ Install banlieue itself<br/>(banlieue bootstrap operator)"]
       direction LR
       crds[(CRDs)]
       mc["banlieue-controller"]
@@ -20,14 +20,14 @@ flowchart TB
       pc[("ProviderClass<br/>× N backends, seeded")]
     end
 
-    subgraph P2["2️⃣ Register a backend<br/>(ADR-0003, ADR-0012)"]
+    subgraph P2["2️⃣ Register a backend"]
       direction LR
       prov[("Provider")] -->|"operator mints an identity\n(and a workload, in-cluster)"| provpod["banlieue-provider-cloud-hypervisor (on the host)\n/ -vsphere / -libvirt / -proxmox"]
       provpod -->|introspects| backend[("KVM host / vCenter /\nlibvirt host / Proxmox node")]
       provpod -->|publishes| fds["status.failureDomains[]"]
     end
 
-    subgraph P3["3️⃣ Build / register an image<br/>(ADR-0010, ADR-0020)"]
+    subgraph P3["3️⃣ Build / register an image"]
       direction LR
       vmi[("VMImage\n(Url source)")] --> ib["banlieue-imagebuilder"]
       ib --> osa[("OSArtifact")]
@@ -46,7 +46,7 @@ flowchart TB
       infra -->|"provider clones\nfrom template"| runningvm["VM running"]
     end
 
-    subgraph P6["6️⃣ Optional: grow a k0s WORKLOAD cluster via CAPI<br/>(ADR-0001, ADR-0002)"]
+    subgraph P6["6️⃣ Optional: grow a k0s WORKLOAD cluster via CAPI"]
       direction LR
       capi["Cluster + VSphereCluster +\nVSphereMachineTemplate +\nMachineDeployment"] -->|"k0smotron mints\nMachines"| infra2["VSphereMachine\nper replica"]
       infra2 --> k0swl[("k0s workload\ncluster")]
@@ -89,9 +89,9 @@ banlieue doesn't exist in this cluster yet:
   a registry credential from HashiCorp Vault and pushes
   `flux-operator`/`flux-core` manifests onto the first controller node.
 
-No environment-specific identifier is ever committed — every value comes
+No environment-specific identifier is ever committed: every value comes
 from the `GOVC_*` environment, `govc` discovery, or an untracked operator
-config (ADR-0017, ADR-0018).
+config.
 
 ```sh
 ./scripts/bootstrap-k0s-cluster.sh --help
@@ -125,7 +125,7 @@ VM_COUNT=4 VCPUS=2 MEM_MB=8192 DISK_GB=25 \
 ```
 
 Run on the KVM host itself, with passwordless `sudo`. Each node is a Cloud
-Hypervisor VM by default ([below](#nodes-on-cloud-hypervisor-adr-0099)),
+Hypervisor VM by default ([below](#nodes-on-cloud-hypervisor)),
 on the bridge of libvirt's `default` network unless you name one. Kairos
 installs itself from `IMAGE_URL`'s ISO onto an empty disk before `k0sctl`
 takes over.
@@ -143,9 +143,8 @@ VM_COUNT=4 VCPUS=2 MEM_MB=8192 DISK_GB=25 \
 #### libvirt: a long-lived cluster (kine, bridge, Kairos on Debian)
 
 For a management cluster you keep, three options change what the defaults
-give you (ADR-0085), and a fourth puts the control plane behind a virtual IP
-(ADR-0086). Put them in an untracked env file
-(`BANLIEUE_ENV_FILE`), since one holds a password:
+give you, and a fourth puts the control plane behind a virtual IP. Put them
+in an untracked env file (`BANLIEUE_ENV_FILE`), since one holds a password:
 
 ```sh
 # Kairos v4 ships ISOs only for Hadron; build one on Debian 13 instead.
@@ -200,7 +199,7 @@ whichever node is up.
 
 ##### Converting an existing cluster to a VIP
 
-A cluster built before ADR-0086 has its first controller as
+A cluster built before the virtual IP option has its first controller as
 `externalAddress` and konnectivity running. Setting `API_VIP` and rerunning
 `config` then `apply` rewrites each controller's `k0s.yaml` and, through
 k0sctl's reinstall phase, its install flags. Two steps remain by hand:
@@ -225,7 +224,7 @@ kubernetes.io/service-name=kubernetes`, which should list every controller,
 and `kubectl get apiservice v1beta1.metrics.k8s.io`, which should stay
 `True`.
 
-##### Nodes on Cloud Hypervisor (ADR-0099)
+##### Nodes on Cloud Hypervisor
 
 Cloud Hypervisor is the default VMM. `DEFAULT_VMM` sets it for every node,
 and `NODE_VMMS` overrides it per node: one entry per VM, in order, beside
@@ -248,7 +247,7 @@ off, and the script detaches the ISO and enables the unit. A
 
 The VMM and vTPM units run in `banlieue-nodes.slice`, which the script writes
 beside them: a child of `banlieue.slice`, next to banlieue's own guests in
-`banlieue-guests.slice` (ADR-0105, ADR-0106). `systemd-cgtop banlieue.slice` shows every VM on the host, and
+`banlieue-guests.slice`. `systemd-cgtop banlieue.slice` shows every VM on the host, and
 `systemctl set-property banlieue.slice CPUWeight=… MemoryMax=…` bounds them
 together. For a node built before this, rerunning `vms` adds a `Slice=`
 drop-in (`k0s-vm-<name>.service.d/50-slice.conf`) rather than rewriting its
@@ -310,7 +309,7 @@ Requirements and differences from a libvirt node:
   redone by the next `vms`: a node with units but no `.installed` marker is
   removed on its own and installed again. Only that node is touched.
 
-##### Adding a node to a running cluster (ADR-0099)
+##### Adding a node to a running cluster
 
 `config` regenerates the whole k0sctl configuration from the script's
 settings, and `apply` pushes it to every node, controllers included. A
@@ -442,8 +441,8 @@ banlieue-specific on it yet.
 
 ### 1. Install banlieue
 
-`banlieue bootstrap operator` (ADR-0013) — same binary, `bootstrap`
-subcommand — applies, in order: namespace → CRDs (built at runtime from the
+`banlieue bootstrap operator` (the same binary's `bootstrap` subcommand)
+applies, in order: namespace → CRDs (built at runtime from the
 binary's own Rust types, so schema and binary can never disagree) →
 `banlieue-controller` → `banlieue-operator` → one `ProviderClass` per
 backend compiled into the binary. `--dry-run` prints the exact YAML instead
@@ -465,7 +464,7 @@ kubectl apply --server-side -f $URL/install.yaml
 | `install.yaml` | `banlieue bootstrap operator --version <tag> --image-digest <digest> --dry-run` |
 | `crds.yaml` | every CRD (also inside `install.yaml`) |
 | `admission-policies.yaml` | every policy in `deploy/admission/`; opt-in, and **edit its two parameter ConfigMaps first** (see `deploy/admission/README.md`) |
-| `network-policies.yaml` | every policy in `deploy/network-policies/` (ADR-0094); opt-in, applied per namespace |
+| `network-policies.yaml` | every policy in `deploy/network-policies/`; opt-in, applied per namespace |
 | `deploy-manifests.tar.gz` | the whole `deploy/` tree, READMEs and host units included |
 | `banlieue-linux-amd64.tar.gz`, `banlieue-linux-arm64.tar.gz`, `banlieue-linux-amd64-el8.tar.gz` | the `banlieue` binary, each with a cosign bundle. The `-el8` build is for RHEL 8 hosts (glibc 2.28; [Cloud Hypervisor](../providers/cloud-hypervisor.md)); every other host takes the plain one |
 | `infrastructure-components.yaml`, `metadata.yaml` | the clusterctl provider ([Cluster API](cluster-api.md)) |
@@ -474,8 +473,8 @@ All of them are listed in `checksums.sha256` and covered by the release's
 SLSA provenance (`banlieue-<version>.intoto.jsonl`).
 
 `install.yaml` and `infrastructure-components.yaml` pin every banlieue image
-by the release image's digest (`ghcr.io/firestoned/banlieue:<tag>@sha256:…`,
-ADR-0103), so a moved tag cannot change what a fresh install runs. Do the same
+by the release image's digest (`ghcr.io/firestoned/banlieue:<tag>@sha256:…`),
+so a moved tag cannot change what a fresh install runs. Do the same
 for a bootstrap install with `--image-digest`; it pins the controller,
 operator and imagebuilder Deployments and every seeded `ProviderClass`:
 
@@ -494,10 +493,10 @@ Apply a `Provider` (declared storage/network classes and, for the in-cluster
 backends, an endpoint and credentials). `banlieue-operator` gives each one
 its own identity: for the in-cluster backends a dedicated Deployment,
 ServiceAccount, Role and RoleBinding (one per `Provider`, so a hung backend
-never stalls another, ADR-0003); for a Cloud Hypervisor host only the
-identity, since its provider runs on the host itself (ADR-0060). The
-provider introspects its backend and publishes `status.failureDomains[]`,
-with capacity where it can measure it (ADR-0107).
+never stalls another); for a Cloud Hypervisor host only the identity, since
+its provider runs on the host itself. The provider introspects its backend
+and publishes `status.failureDomains[]`, with capacity where it can measure
+it.
 
 **Output:** one or more reachable failure domains, ready for scheduling.
 See **[Cloud Hypervisor Provider](../providers/cloud-hypervisor.md)** (the reference
@@ -528,7 +527,6 @@ matching `VMClass` could schedule onto. See
 A `VMClass` names a hardware tier (CPU/memory/disks) plus the *abstract*
 storage/network classes a `Provider` must satisfy — no backend-specific
 field. It's shared by every `VirtualMachine` that wants this shape, and
-(since [ADR-0030](https://github.com/firestoned/banlieue/blob/main/docs/adr/0030-per-zone-capability-targets.md))
 portable across every cluster of a `Provider`, and across multiple
 `Provider`s, without being rewritten per zone.
 
@@ -554,8 +552,8 @@ replication — "N replicas spread across failure domains" — apply a CAPI
 `MachineDeployment`, and a control-plane provider (k0smotron for k0s).
 CAPI mints one `Machine` per replica; banlieue's `VSphereMachine`
 reconciler realizes each exactly as it would for a hand-applied one.
-banlieue ships **no native replica/tier controller of its own** — that's a
-deliberate non-negotiable (ADR-0001): cluster-level replica management is
+banlieue ships **no native replica/tier controller of its own**, a
+deliberate non-negotiable: cluster-level replica management is
 CAPI's job, not banlieue's, so the same provider can serve *any* CAPI
 consumer (kubeadm, RKE2, k0smotron), not just banlieue's own
 `VirtualMachine`.
@@ -578,7 +576,7 @@ cluster in phase 6 — goes through banlieue's own CRD-only contract.
 
 | Phase | Guide |
 | --- | --- |
-| 0: Bootstrap | `scripts/bootstrap-k0s-cluster.sh --help`; ADR-0017, ADR-0018 |
+| 0: Bootstrap | `scripts/bootstrap-k0s-cluster.sh --help` |
 | 1: Install banlieue | [Core Controller](core-controller.md) |
 | 2: Register a backend | [Cloud Hypervisor Provider](../providers/cloud-hypervisor.md), [vSphere Provider](../providers/vsphere.md), [libvirt Provider](../providers/libvirt.md), [Proxmox VE Provider](../providers/proxmox.md), [Provider Lifecycle & Install](../providers/lifecycle.md), [Environment / Provider Isolation](environment-provider-isolation.md) |
 | 3: Build an image | [Using banlieue-imagebuilder](using-banlieue-imagebuilder.md), [Setting up the Kairos Operator](kairos-operator-setup.md), [Building an Alpine VM Template](../providers/alpine-vsphere-template.md), [Building a Kairos Hadron VM Template](building-kairos-hadron-template.md) |

@@ -110,11 +110,12 @@ one table that obviously changed. Map every new or changed threat to a control
 that actually exists in `deploy/` or `crates/`, or record it as an accepted
 risk with a *Revisit when*.
 
-Then bump the document's header stamp — the date **and** the ADR range
-(`Last full pass YYYY-MM-DD, against … ADR-0001 … ADR-NNNN`). That stamp is the
-deliverable: an unchanged stamp means the pass did not happen. "No change" is a
-valid conclusion, but it is still a pass — bump the stamp and say so in the
-CHANGELOG.
+Then bump the document's `Last full pass` header line, the date **and** the
+ADR range (`2026-12-01, against [ADR-0001](…) to [ADR-NNNN](…)`), and nothing
+else in the header: what the pass changed goes in the commit message and the
+CHANGELOG, never in the header. An unchanged date means the pass did not
+happen. "No change" is a valid conclusion, but it is still a pass: bump the
+line and say so in the CHANGELOG.
 
 **An ADR is not implemented until this pass is done.**
 
@@ -148,4 +149,4 @@ CHANGELOG.
 - [ ] CHANGELOG + docs updated
 - [ ] Roadmap detail doc **and** `ROADMAPS.md` both updated for anything that
       completed (and the rest of the detail doc audited against the tree)
-- [ ] Full threat-model pass done; header stamp bumped (`rules/threat-modeling.md`)
+- [ ] Full threat-model pass done; `Last full pass` line bumped, nothing else in the header (`rules/threat-modeling.md`)

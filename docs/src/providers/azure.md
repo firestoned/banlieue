@@ -21,25 +21,25 @@ The `azure` class runs a `VirtualMachine` as an Azure virtual machine. It
 differs from every other banlieue backend in one way that shapes this whole
 page: **there is no credential to store.** The provider authenticates with
 its own Kubernetes ServiceAccount token, which Entra ID trusts through a
-federated identity credential
-([ADR-0159](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
+federated identity credential (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
 No client secret, no key, no `Secret` read anywhere in the cluster.
 
 ## How Azure maps onto banlieue
 
 | banlieue | Azure |
 | --- | --- |
-| `Provider` | One subscription, one region (`location`), and one resource group you created, that banlieue creates VMs into ([ADR-0158](https://github.com/firestoned/banlieue/blob/main/docs/adr/0158-shape-of-a-cloud-provider-class.md)) |
+| `Provider` | One subscription, one region (`location`), and one resource group you created, that banlieue creates VMs into |
 | Failure domain | An availability zone of the region (`1`, `2`, `3`) that the subscription can actually use for at least one mapped size: offered there, and not restricted for this subscription. Named `<provider>-<zone>` (for example `az-prod-1`). Zone numbers are **per subscription**: two `Provider`s on different subscriptions must not assume their zone `1` is the same place |
-| `VMClass` | A VM size, mapped explicitly per `Provider` in `capabilities.instanceSizes` ([ADR-0160](https://github.com/firestoned/banlieue/blob/main/docs/adr/0160-a-vmclass-becomes-an-instance-size-by-explicit-mapping.md)); never guessed from vCPUs and memory |
+| `VMClass` | A VM size, mapped explicitly per `Provider` in `capabilities.instanceSizes`; never guessed from vCPUs and memory |
 | Storage class | A managed-disk SKU: `target: {sku: Premium_LRS}` |
 | Network class | A subnet, by resource ID: `target: {subnetId: ...}`, per zone if needed |
 | `VMImage` | An Azure Compute Gallery image version, by resource ID (`kind: Template`) |
 | `spec.userData` | `osProfile.customData`, at most 65,535 bytes before base64 (an `AzureVirtualMachine` over that is refused at admission, a `VirtualMachine` when the controller resolves it) |
-| `tpmEnabled` | Trusted Launch: Secure Boot and a vTPM ([ADR-0165](https://github.com/firestoned/banlieue/blob/main/docs/adr/0165-trusted-launch-vtpm-identity-on-azure.md)) |
+| `tpmEnabled` | Trusted Launch: Secure Boot and a vTPM (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0165-trusted-launch-vtpm-identity-on-azure.md)) |
 | `desiredPowerState: PoweredOff` | **Deallocate**, which stops compute billing |
 | Address | The NIC's private IP; no public IP |
-| Infrastructure CR | `AzureVirtualMachine` (short name `azvm`) in `infrastructure.banlieue.io`, deliberately not `AzureMachine`, which Cluster API's Azure provider (CAPZ) already owns ([ADR-0164](https://github.com/firestoned/banlieue/blob/main/docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)) |
+| Infrastructure CR | `AzureVirtualMachine` (short name `azvm`) in `infrastructure.banlieue.io`, deliberately not `AzureMachine`, which Cluster API's Azure provider (CAPZ) already owns |
 
 ## 1. Prerequisites in Azure
 
@@ -68,7 +68,7 @@ resource group, network, security group or image. Have these first
       changed after creation, and the disk or snapshot the version is made
       from must declare the same controller types
       (`supportedCapabilities.diskControllerTypes`), or the version create
-      fails ([ADR-0162](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md)).
+      fails.
 
     ```sh
     az sig image-definition create \
@@ -81,8 +81,7 @@ resource group, network, security group or image. Have these first
 - **Quota** for the sizes you will map, in the region and in each size's
   family. A new subscription often has only a few vCPUs per region; the
   provider publishes quota headroom as each zone's vCPU capacity
-  ([ADR-0161](https://github.com/firestoned/banlieue/blob/main/docs/adr/0161-capacity-on-a-cloud-is-quota.md);
-  see [Failure domains and capacity](#failure-domains-and-capacity) for
+  (see [Failure domains and capacity](#failure-domains-and-capacity) for
   how far the scheduler honours it today), and ARM refuses a create over
   quota. Check what a size offers where:
 
@@ -96,7 +95,7 @@ resource group, network, security group or image. Have these first
 Entra ID must be able to fetch your cluster's OIDC discovery document and
 signing keys over HTTPS, from the URL in the tokens' `iss` claim. A cluster
 whose issuer is `https://kubernetes.default.svc` cannot federate. **banlieue
-does not publish the issuer** (ADR-0159 Decision 2): it is a cluster-level
+does not publish the issuer**: it is a cluster-level
 decision that every other federated workload shares.
 
 A generic recipe, for any static HTTPS host (an object-storage container
@@ -134,8 +133,9 @@ rotates**, or federation stops for every workload that uses it.
 ## 2a. Alternative: OpenBao signs the assertion
 
 !!! warning "New and alpha"
-    [ADR-0176](https://github.com/firestoned/banlieue/blob/main/docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md)
-    is accepted and its trial has passed against a real Entra tenant. The
+    This path (more details
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md))
+    has passed a trial against a real Entra tenant. The
     client, the `Provider` field and the operator's rendering are implemented
     and tested; a whole run on a cluster with a real ServiceAccount token as
     the OpenBao login, and a republish after a real key rotation, are not yet
@@ -312,7 +312,7 @@ only, and writes neither token anywhere.
 is a custom role with exactly the actions the runtime provider calls: read,
 write, start, deallocate and delete VMs; read and delete their disks (Azure
 tags each VM's OS disk with the VM's tags at create, so no tag write is
-needed, ADR-0173); create, join and delete NICs; join a subnet; read a
+needed); create, join and delete NICs; join a subnet; read a
 gallery image version; read quota, SKUs and long-running operations. It holds **no** snapshot, image or
 gallery write, no resource-group create or delete, no role assignment and no
 Key Vault access. Its README,
@@ -329,7 +329,7 @@ write). It is the ceiling, not an assignment: the provider, publisher and
 disk encryption set reader roles are what you assign, and CI
 (`make azure-roles-check`) proves they add up to exactly the base. Assigning
 the base itself would give the runtime identity the publisher's image
-writes (ADR-0159 Decision 3).
+writes.
 
 In short:
 
@@ -444,7 +444,7 @@ cloud `Provider`, not by `datacenter` and `cluster`.
 Enterprise subscriptions often carry Azure Policy assignments with effect
 `deny` that refuse a resource banlieue would otherwise create. Three are
 handled by the `Provider` itself
-([ADR-0172](https://github.com/firestoned/banlieue/blob/main/docs/adr/0172-azure-policy-governed-subscriptions.md)); all three
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0172-azure-policy-governed-subscriptions.md)); all three
 live under `connection.azure` and apply to every resource the `Provider`
 creates, including the [publish Job](#publishing-images)'s:
 
@@ -462,7 +462,7 @@ spec:
 
 | Policy | Setting | What banlieue does |
 | --- | --- | --- |
-| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too, but only once the VM exists (merged through the Tags API, ADR-0173): enough for audit and `modify` policies and cost reports, but a `deny` policy covering `Microsoft.Compute/disks` sees the disk created untagged with the VM and refuses the create (see below). |
+| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too, but only once the VM exists (merged through the Tags API): enough for audit and `modify` policies and cost reports, but a `deny` policy covering `Microsoft.Compute/disks` sees the disk created untagged with the VM and refuses the create (see below). |
 | Customer-managed keys | `diskEncryptionSetId` | Names the disk encryption set on the OS disk (`storageProfile.osDisk.managedDisk.diskEncryptionSet`), the upload disk and snapshot (`encryption`), and the image version's replica. |
 | Encryption at host | `encryptionAtHost` | Sets `securityProfile.encryptionAtHost` on every VM, beside Trusted Launch when the class asks for it. |
 
@@ -588,15 +588,14 @@ Notes on each:
   Boot and a vTPM). The image definition must allow it (below). The vTPM has
   **no EK certificate**: Azure provides an attestation key (AK) certificate
   instead, chaining to Microsoft's `Azure Virtual TPM Root Certificate
-  Authority 2023` (ADR-0165).
+  Authority 2023`.
 
 ### Trusted Launch and the image definition
 
 A gallery image definition's `SecurityType` feature decides which VMs its
 versions boot, and ARM refuses a mismatch only at the VM create, after the
 NIC exists. So before creating anything, the provider reads the definition
-behind the machine's `imageVersionId` and refuses a mismatch itself
-(ADR-0165 Decision 5, amended 2026-11-30):
+behind the machine's `imageVersionId` and refuses a mismatch itself:
 
 | Definition's `SecurityType` | `tpmEnabled: true` | `tpmEnabled: false` |
 | --- | --- | --- |
@@ -629,8 +628,8 @@ the refusal then arrives as `CreateRefused`.
 
 A `VMImage` can also ask banlieue to build the image and publish it into
 Azure, the way a vSphere `Url` source is built and imported
-([ADR-0162](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md) Decisions 4
-and 8). banlieue's `VMImage`s are the declared state; the gallery follows
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0162-publishing-a-vmimage-into-a-cloud.md)).
+banlieue's `VMImage`s are the declared state; the gallery follows
 them.
 
 ```yaml
@@ -652,7 +651,7 @@ spec:
 
 The published version is named after the SHA-256 of the **built** disk,
 which the image builder measures once the build finishes and records as
-`status.buildArtifact.checksum` (ADR-0010, amendment 2026-11-26); the
+`status.buildArtifact.checksum`; the
 publish Job verifies the file against it before uploading. No `checksum` is
 needed on the source: an OCI-built disk's hash cannot be known in advance.
 If you do declare one (`sha256:` or `sha512:` of the built disk), the build
@@ -679,8 +678,7 @@ Azure row reports `BuildPending`.
 
 2. **A separate publisher identity** (`publisher.clientId`, same tenant). The
    runtime provider's identity can only read image versions; only the
-   publisher can create or delete them (ADR-0162 Decision 1, ADR-0159
-   Decision 3). Give it a federated credential with issuer your cluster's
+   publisher can create or delete them. Give it a federated credential with issuer your cluster's
    ServiceAccount issuer (section 2), audience `api://AzureADTokenExchange`
    and subject:
 
@@ -755,7 +753,7 @@ gallery itself are never touched.
 | `PublisherNotConfigured` | The `Provider` declares no `connection.azure.publisher` |
 | `BuildPending` / `BuildFailed` | The image builder has not built the source yet, or failed |
 | `BuildKindUnsupported` | The shared build is an ISO |
-| `ChecksumMissing` | A `Ready` build has no `sha256:` checksum to name and verify the version by: its status was written by an image builder older than ADR-0010's 2026-11-26 amendment, which measures every build; it clears once the upgraded image builder has measured it |
+| `ChecksumMissing` | A `Ready` build has no `sha256:` checksum to name and verify the version by: its status was written by an older image builder that did not measure every build; it clears once the upgraded image builder has measured it |
 | `LookupFailed` | The version could not be read from Azure (the runtime identity lacks `versions/read` on the gallery, or ARM is unreachable) |
 | `Publishing` | A publish Job is running, or was just created or replaced |
 | `PublishFailed` | The publish Job failed; it is retried 10 minutes after the failure. The message carries its last error |
@@ -774,7 +772,7 @@ publisher's federated credential does not match the subject above.
 
 ## What happens when you apply it
 
-The lifecycle ADR-0158, ADR-0161 and ADR-0164 define:
+The lifecycle:
 
 1. The operator starts one provider pod for the `Provider`, with its own
    ServiceAccount, Role and the projected token, and no Secret access.
@@ -806,9 +804,8 @@ The lifecycle ADR-0158, ADR-0161 and ADR-0164 define:
 
     The OS disk is named from the UID (`banlieue-<uid>-osdisk`), and ARM
     creates it with the VM's tags in the same write, so it carries the
-    ownership tags (and the `Provider`'s extra tags) from the start
-    (ADR-0173 as amended 2026-11-27). The provider sends no tag write of its
-    own and its role holds no `Microsoft.Resources/tags/write`. A VM created
+    ownership tags (and the `Provider`'s extra tags) from the start. The
+    provider sends no tag write of its own and its role holds no `Microsoft.Resources/tags/write`. A VM created
     before v0.6.1 has an ARM-named disk, tagged the same way; it goes with
     the VM by `deleteOption: Delete`. banlieue deletes only a resource whose `banlieue-owner-uid` names the
     object it is deleting for, and adopts its own tagged NIC or VM rather
@@ -947,7 +944,7 @@ A create that Azure refuses for the zone (`ZonalAllocationFailed`,
 `AllocationFailed`, `SkuNotAvailable`, the `Overconstrained` codes) is
 `VMCreated=False`, reason `ZoneUnavailable`. The provider never moves a
 machine; `banlieue-controller` does
-([ADR-0173](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md)):
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0173-an-allocation-failure-re-places-the-machine-in-another-zone.md)):
 
 1. It records the failure on the `VirtualMachine`'s
    `status.placementFailures` (`providerName`, `failureDomain`, `reason`,
@@ -972,7 +969,7 @@ machine; `banlieue-controller` does
 a change to an existing machine: a machine is placed once, and every move
 (step 3 above) deletes it and creates a new one. The controller also keeps an
 existing machine's `Provider` and failure domain while the `VirtualMachine`'s
-own placement is not yet readable (ADR-0125, amended 2026-11-30).
+own placement is not yet readable.
 
 **A refused create waits** before it is tried again in place: 5 minutes
 after the first failure, doubling with each consecutive failure
@@ -986,7 +983,7 @@ keep their short retry and ARM's `Retry-After`.
 ## `GuestReady` on Azure, and what the image must do
 
 On Azure, `GuestReady` is the VM's **provisioning state**
-([ADR-0163](https://github.com/firestoned/banlieue/blob/main/docs/adr/0163-guestready-on-a-cloud.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0163-guestready-on-a-cloud.md)).
 A VM from a generalized image stays `Creating` until something in the guest
 tells Azure's host-local WireServer it is ready; Azure then moves it to
 `Succeeded`, and banlieue sets `GuestReady=True` from that, reading through
@@ -998,13 +995,12 @@ with that reason.
 ### What the image must do, and what banlieue adds for you
 
 The provider sets `provisionVMAgent: false` and runs no Azure agent, so the
-image itself must (ADR-0163 Decision 3) read `customData` locally, apply it
+image itself must read `customData` locally, apply it
 before reporting, report ready to WireServer only from an installed boot,
 leave the accelerated-networking VF unmanaged, start no QEMU guest agent on
 Hyper-V and log to `/dev/kmsg`.
 
-**An image banlieue builds gets all of it automatically**
-([ADR-0171](https://github.com/firestoned/banlieue/blob/main/docs/adr/0171-azure-guest-layer.md)).
+**An image banlieue builds gets all of it automatically**.
 When a `VMImage` has any `azure` source, the image builder adds two things to
 its build, whatever the Kairos source image (a stock flavour, your own base
 image, a gateway image):
@@ -1035,8 +1031,7 @@ waits for Kairos's last boot stage.
 
 The image builder needs the helper image's reference, pinned by digest.
 banlieue publishes the image, `ghcr.io/firestoned/banlieue-azure-guest`
-(linux/amd64, Cosign-signed, with build provenance and an SBOM; ADR-0171,
-*Amendment: the release workflow publishes the helper image*), and every
+(linux/amd64, Cosign-signed, with build provenance and an SBOM), and every
 release states the digest it pushed: in the release notes and in the
 `azure-guest-image.txt` asset. Take it from there:
 
@@ -1118,7 +1113,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | --- | --- |
 | `GuestReady=False`, reason `OSProvisioningTimedOut`, after about 20 minutes | The image never reported ready: it has no ready step, it could not reach WireServer (no route, often the VF took the default route on an accelerated-networking size), or first boot took longer than the window. Read the boot log. After this failure Azure refuses every update to the VM; delete and recreate it. |
 | The VM boots but ignores its user data | The image reads `customData` from a metadata address, or applies it on the next boot (after the report). For a banlieue-built image, the boot log (`banlieue-azure-guest:` lines) says why: no provisioning disk, no customData, or customData refused (not a `#cloud-config` document, over 64 KiB). See [What the image must do](#what-the-image-must-do-and-what-banlieue-adds-for-you). |
-| A `VMImage` with an `azure` source fails to build, reason `AzureGuestImageUnset` | The image builder has no `BANLIEUE_AZURE_GUEST_IMAGE`. Set it to the `banlieue-azure-guest` image, pinned by digest (ADR-0171; the release's `azure-guest-image.txt` asset names it): in the ConfigMap for a kustomize install, with `bootstrap imagebuilder --azure-guest-image` for a bootstrap install. |
+| A `VMImage` with an `azure` source fails to build, reason `AzureGuestImageUnset` | The image builder has no `BANLIEUE_AZURE_GUEST_IMAGE`. Set it to the `banlieue-azure-guest` image, pinned by digest (the release's `azure-guest-image.txt` asset names it): in the ConfigMap for a kustomize install, with `bootstrap imagebuilder --azure-guest-image` for a bootstrap install. |
 | A zone missing from the `Provider`'s failure domains, or `NotAvailableForSubscription` | The size is offered in that zone but restricted for this subscription. `az vm list-skus --location <region> --size <size>` shows the restrictions. Map another size for that zone with `instanceSizes[].perZone`, or request access. |
 | A `VirtualMachine` stays unscheduled on Azure, reason `insufficient quota: vCPUs ...` | The published quota headroom (`capacity.cpus`) does not fit the VM. Raise the region's or the size family's vCPU quota (`az vm list-usage` shows usage and limit); quota is an action outside banlieue. |
 | `VMCreated=False`, reason `QuotaExceeded` | The scheduler admitted the VM but ARM refused it over quota (see [Failure domains and capacity](#failure-domains-and-capacity)). The create is retried after 5 minutes, then 10, 20, 40 and every hour (`status.createFailures` counts); raise the quota or delete the `VirtualMachine`. |
@@ -1127,7 +1122,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | `VirtualMachine` `Ready=False`, reason `ReplacingAfterAllocationFailure` | The pass that moved a refused machine; its `AzureVirtualMachine` is being deleted and a new one created in the zone `status.scheduled` names. Transient. |
 | `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/role-definition.json` to drop it. |
 | `VMCreated=False`, reason `ImageSecurityTypeMismatch` | The image definition's `SecurityType` does not allow the class's `tpmEnabled` setting: a Trusted Launch VM from a definition without Trusted Launch, or a VM without `tpmEnabled` from a `TrustedLaunch`-only one. Nothing was created. Use an image whose definition fits (see [Trusted Launch and the image definition](#trusted-launch-and-the-image-definition)), or the other class. |
-| An `AzureVirtualMachine` or `AzureVirtualMachineTemplate` is refused at admission, `spec.userData is N bytes` | Azure's `customData` holds at most 65,535 bytes before base64 (`deploy/admission/azurevirtualmachine-custom-data.yaml`, ADR-0164 Decision 5). For a `VirtualMachine`, the same limit is reported by the controller once its user data is resolved. Move bulk content out of user data. |
+| An `AzureVirtualMachine` or `AzureVirtualMachineTemplate` is refused at admission, `spec.userData is N bytes` | Azure's `customData` holds at most 65,535 bytes before base64 (`deploy/admission/azurevirtualmachine-custom-data.yaml`). For a `VirtualMachine`, the same limit is reported by the controller once its user data is resolved. Move bulk content out of user data. |
 | `VMCreated=False`, reason `CreateRefused` | ARM refused the create for another reason: a wrong image version ID, the identity lacking a role, a disk below the image's size. The message carries ARM's error. |
 | A create fails naming disk controller types | The size is NVMe-only (or SCSI-only) and the image definition does not declare `DiskControllerTypes=SCSI,NVMe`. Image definition features are immutable: create a new definition. |
 | `Ready=False`, reason `Throttled`, on the `Provider` or a machine | ARM throttles per subscription, deletes early. The provider waits as `Retry-After` says; a throttled `Provider` keeps its last failure domains. Spread bursts (mass deletes) or split across subscriptions. |
@@ -1149,8 +1144,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
   already holds. Revoke by removing the federated credential or the role
   assignment.
 - The provider offers the post-quantum hybrid X25519MLKEM768 first on every
-  connection (ADR-0170). Neither Azure Resource Manager nor Entra ID accepts
+  connection. Neither Azure Resource Manager nor Entra ID accepts
   it yet (measured 2026-11-26), so those handshakes fall back to a classical
-  group; they upgrade with no change to banlieue when Azure does
-  (ADR-0159 Decision 5).
+  group; they upgrade with no change to banlieue when Azure does.
 - The full analysis is in the [Threat Model](../security/threat-model.md).

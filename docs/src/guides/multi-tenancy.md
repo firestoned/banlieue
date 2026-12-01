@@ -1,7 +1,7 @@
 # Guide: giving each team its own namespace
 
 `banlieue controller` serves only the namespaces you choose
-([ADR-0130](https://github.com/firestoned/banlieue/blob/main/docs/adr/0130-namespace-selector-multi-tenancy.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0130-namespace-selector-multi-tenancy.md)).
 A team gets a namespace, you label it, and the controller starts reconciling
 that team's `VirtualMachinePool`, `VirtualMachineClaim` and `VirtualMachine`
 objects. Nothing is served until it is chosen.
@@ -59,7 +59,7 @@ error.
    `metadata.namespace`, keep the subject `banlieue-controller` in
    `banlieue-system`). Without it, such a VM reports a `userData` resolution
    failure; a VM with inline `userData`, or none, needs nothing here. The
-   `virtualmachine-userdata-authorization` admission policy (ADR-0042) still
+   `virtualmachine-userdata-authorization` admission policy still
    decides which Secrets a team may name.
 
 The controller notices the label at once: no restart, and everything already
@@ -94,7 +94,7 @@ that grant is missing the controller fails at startup and never reports ready.
 ## The operator and the providers
 
 The controller is one of three binaries that read a namespace scope
-([ADR-0131](https://github.com/firestoned/banlieue/blob/main/docs/adr/0131-operator-and-provider-namespace-scope.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0131-operator-and-provider-namespace-scope.md)).
 A team's `Provider`s live in the team's namespace, so the operator has to
 serve that namespace too, or its `Provider`s get no workload.
 
@@ -141,7 +141,7 @@ credentials. See the next section.
 Putting a `Provider` and its credentials in each team's namespace would hand
 the team's Secret readers the vCenter login. Instead keep one `Provider` in the
 platform namespace and let it declare the namespaces it serves
-([ADR-0133](https://github.com/firestoned/banlieue/blob/main/docs/adr/0133-shared-provider-serves-tenant-namespaces.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0133-shared-provider-serves-tenant-namespaces.md)).
 Everything else stays in the team's namespace: the pool, its VMs, the claims,
 the `AgentSandbox`es and the infrastructure machine CRs. Only the **reference**
 to the provider crosses a namespace.
@@ -208,7 +208,7 @@ namespace is ever a fallback.
 !!! note "Cloud Hypervisor hosts are opt-in and read the selector at startup"
     A Cloud Hypervisor provider runs on the KVM host with a bound
     ServiceAccount token, not as a pod
-    ([ADR-0134](https://github.com/firestoned/banlieue/blob/main/docs/adr/0134-cloud-hypervisor-serves-tenant-namespaces.md)).
+    (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0134-cloud-hypervisor-serves-tenant-namespaces.md)).
     It reads its `namespaceSelector` from its own `Provider` **once, at
     startup**, so changing the selector needs a provider restart. A host with
     no selector keeps a token that reaches machines in its own namespace only.

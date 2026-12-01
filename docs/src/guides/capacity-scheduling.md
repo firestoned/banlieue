@@ -3,8 +3,7 @@
 Every provider publishes what its failure domains can still take: CPUs,
 memory, measured free memory, and free disk per storage class. The
 scheduler places a new `VirtualMachine` only where it fits
-([ADR-0107](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md),
-[ADR-0128](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)).
 This guide covers three things:
 
 1. how to read what a Provider publishes and why a VM was refused;
@@ -71,10 +70,10 @@ Every VM, the new one and those already scheduled, counts at its
 `VMClass`'s size with its `hardwareOverride` applied (CPUs, memory, disk
 sizes): the size it is provisioned with.
 
-1. **Reservation (ADR-0107), always.** The memory of the VMs banlieue has
+1. **Reservation, always.** The memory of the VMs banlieue has
    scheduled there (plus overhead), plus this VM's, must fit `memoryMiB`.
    Their vCPUs must fit `cpus` times `spec.scheduling.cpuOvercommitRatio`.
-2. **Measured (ADR-0128), new placements only.** This VM's memory plus
+2. **Measured, new placements only.** This VM's memory plus
    overhead must fit `memoryAvailableMiB`, less the memory of *in-flight*
    VMs. For each storage class its disks use, the sum of its disk sizes in
    that class (`hardwareOverride.diskOverrides` applied) must fit:
@@ -90,7 +89,7 @@ every failure domain of the same Provider count.
 
 A **placed VM is never moved or flagged by a measured figure**: its own use
 is already part of the measurement. A placed VM is moved only when its
-placement fails ADR-0125's checks (selectors, classes, reservation).
+placement fails its checks (selectors, classes, reservation).
 
 !!! warning "Known gaps"
     - **Thin disks count at full size only while in flight.** Once a VM is
@@ -298,7 +297,5 @@ The same scenarios apply. What differs:
 
 ## Reference
 
-- [ADR-0107: capacity-aware scheduling](https://github.com/firestoned/banlieue/blob/main/docs/adr/0107-capacity-aware-scheduling.md)
-- [ADR-0125: a placed VM keeps a placement that still fits](https://github.com/firestoned/banlieue/blob/main/docs/adr/0125-a-placed-vm-keeps-a-placement-that-still-fits.md)
-- [ADR-0128: every provider publishes measured capacity](https://github.com/firestoned/banlieue/blob/main/docs/adr/0128-every-provider-publishes-measured-capacity.md)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 - [API reference: `FailureDomainCapacity`](../reference/api.md)

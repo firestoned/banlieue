@@ -46,6 +46,38 @@ Past entries in `.claude/CHANGELOG.md` keep the numbers that were true when
 they were written — they are a historical record, not an index. A renumbering
 commit records the old → new mapping there instead.
 
+## User-facing docs do not cite ADRs (hard rule)
+
+User-facing pages (`README.md`, everything under `docs/src/` except the
+threat model and the generated pages) are read by operators and users, not by
+the people who made the decisions. They say **what is true and how to use
+it**; the *why* lives in the ADR.
+
+- **Never write `ADR-NNNN`** (or `ADR NNNN`, `ADR-NNNN Decision 4`, "per the
+  ADR") in a user-facing page. Drop a bare parenthetical citation, and
+  rewrite prose that leans on an ADR as a noun to name the thing itself
+  ("first-boot sealing", not "ADR-0088's sealing").
+- Where the record genuinely gives the reader more depth, link it as
+  `(more details [here](URL))`, at most once per feature per page. The ADRs
+  are not part of the mkdocs site, so the URL is always absolute:
+  `https://github.com/firestoned/banlieue/blob/main/docs/adr/NNNN-slug.md`.
+- A "Read next" list of ADRs becomes one line: `Why it is built this way:
+  the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).`
+- **Exempt:** `docs/adr/`, `docs/src/security/threat-model.md` (whose
+  controls and risks cite decisions by design), `.github/community/`
+  roadmaps, `ROADMAPS.md`, `.claude/CHANGELOG.md`, `docs/src/changelog.md`,
+  CALM, the generated `docs/src/architecture/{flows,system}.md` and
+  `docs/src/reference/api.md`, and verbatim log, error or condition text the
+  software emits.
+
+Check with:
+
+```sh
+rg -n 'ADR[- ]?[0-9]{3,4}' README.md docs/src \
+  -g '!**/security/threat-model.md' -g '!**/reference/api.md' -g '!**/changelog.md' \
+  -g '!**/architecture/flows.md' -g '!**/architecture/system.md'
+```
+
 ## Documentation Update Workflow
 
 1. **Analyze the change**: user-facing impact? architectural implications? new APIs/config?

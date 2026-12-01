@@ -20,7 +20,7 @@ FINOS's current requirements when it starts rather than assumed.
 | Code of Conduct (Contributor Covenant 2.1) | `CODE_OF_CONDUCT.md` | Done |
 | Governance and maintainer criteria | `GOVERNANCE.md`, `MAINTAINERS.md` | Done |
 | Security policy and threat model | `SECURITY.md`, [threat model](../security/threat-model.md) | Done |
-| Signed releases, SBOMs, SLSA provenance | release workflow (ADR-0006) | Done |
+| Signed releases, SBOMs, SLSA provenance | release workflow | Done |
 | DCO enforced on every pull request | `dco` job in `.github/workflows/build.yaml` (`make dco-check`) | Done |
 | OpenSSF Best Practices badge | bestpractices.dev registration | To do (roadmap 16) |
 | Charter | [charter](charter.md) | Draft |

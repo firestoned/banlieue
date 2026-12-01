@@ -120,7 +120,7 @@ are in place, and so is each provider:
 | Firecracker | In progress: API only, nothing runs a guest yet |
 
 Snapshots are not started. Moving a Cloud Hypervisor VM between hosts has its
-API (`VirtualMachineMove`, ADR-0127) but no controller acting on it yet. Phase
+API (`VirtualMachineMove`) but no controller acting on it yet. Phase
 plans and their status
 are in [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md).
 

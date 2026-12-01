@@ -9,17 +9,15 @@ nobody reviewed) must not let one sandbox reach another, must not let a
 sandbox reach the host, and must give sandboxes exactly one way out: two
 egress gateway VMs. This page is the operator recipe for that: two internal
 bridges, host firewall rules, and the host config that tells the provider to
-isolate each sandbox's port. The decision and its reasons are
-[ADR-0144](https://github.com/firestoned/banlieue/blob/main/docs/adr/0144-sandbox-segment-and-egress-gateways-on-a-cloud-hypervisor-host.md);
-the binary creates none of this (ADR-0067 Decision 7: it never makes a bridge
-and installs no package), so every step here is yours.
+isolate each sandbox's port (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0144-sandbox-segment-and-egress-gateways-on-a-cloud-hypervisor-host.md)).
+The binary creates none of this (it never makes a bridge and installs no
+package), so every step here is yours.
 
 !!! info "Status"
-    ADR-0144 is **Accepted**. The `isolate_ports` class attribute, the
-    installer flag, the `preflight` kernel check and the provider's port
-    isolation are implemented. **Not implemented yet:** a `preflight` check of
-    the host firewall rules (ADR-0144 Decision 6 plans it), gateway-side
-    neighbour pinning, and failover of the gateway address. Until the firewall
+    The `isolate_ports` class attribute, the installer flag, the `preflight`
+    kernel check and the provider's port isolation are implemented. **Not
+    implemented yet:** a `preflight` check of the host firewall rules
+    (planned), gateway-side neighbour pinning, and failover of the gateway address. Until the firewall
     check lands, you verify the rules yourself with the commands in
     [Step 4](#step-4-verify-isolation).
 
@@ -64,7 +62,7 @@ flowchart LR
 | Sandbox bridge `br-sbx` | An internal bridge with no physical port and no uplink. Sandboxes have one NIC on it, a static address, and a default route to the gateway address, never to the host. |
 | Port isolation | The provider sets `isolated on` on each sandbox's tap, so a sandbox reaches only non-isolated ports: the gateways. |
 | Uplink bridge `br-up` | An internal bridge carrying the gateways' second NIC and the host's address `198.51.100.1`, which is the gateways' next hop. |
-| Two gateway VMs | Ordinary VMs with two NICs (`br-sbx` and `br-up`), placed on this host. Their ports are not isolated. They enforce what a sandbox may reach (mediatore ADR-0028, ADR-0030). |
+| Two gateway VMs | Ordinary VMs with two NICs (`br-sbx` and `br-up`), placed on this host. Their ports are not isolated. They enforce what a sandbox may reach. |
 | Host NAT | The host masquerades the uplink range out of every interface except `br-up`. Beyond the host the source is the host's existing address; no routable address is added. |
 | Host rules | INPUT and FORWARD drops so a sandbox cannot use the host as a service or a router. |
 
@@ -73,9 +71,9 @@ gateways' uplink leg is.
 
 ## Addressing: sandbox addresses are unique across the fleet
 
-Sandbox addresses are private and **unique across the fleet** (ADR-0144
-Decision 2): no two sandboxes anywhere hold the same address, and no host
-reuses another host's sandbox range. So a host's sandbox range is **not**
+Sandbox addresses are private and **unique across the fleet**: no two
+sandboxes anywhere hold the same address, and no host reuses another host's
+sandbox range. So a host's sandbox range is **not**
 chosen per host and has no default. It is carved from one fleet-wide private
 supernet, recorded in the fleet's allocation, and only then written into the
 host's bridge configuration and the pool that hands out addresses. The
@@ -163,7 +161,7 @@ in the uplink range, because the gateways use it as their next hop.
     `/etc/network/interfaces`, ...) and check it as above.
 
 The provider joins each guest's tap to the bridge its network class names; it
-never creates the bridge (ADR-0063).
+never creates the bridge.
 
 ## Step 2: the host rules
 
@@ -224,8 +222,8 @@ UP_RANGE=198.51.100.0/24
 #!/bin/bash
 # /usr/local/sbin/banlieue-sandbox-segment   (root:root, 0755)
 #
-# Host rules for a Cloud Hypervisor host that serves sandboxes (ADR-0144
-# Decisions 5 and 6). Usage: banlieue-sandbox-segment apply | remove
+# Host rules for a Cloud Hypervisor host that serves sandboxes.
+# Usage: banlieue-sandbox-segment apply | remove
 #
 # It owns three chains and nothing else:
 #   filter  BANLIEUE_SBX_INPUT, BANLIEUE_SBX_FORWARD
@@ -339,7 +337,7 @@ esac
 ```ini
 # /etc/systemd/system/banlieue-sandbox-segment.service
 [Unit]
-Description=banlieue sandbox segment host rules (ADR-0144)
+Description=banlieue sandbox segment host rules
 Documentation=https://github.com/firestoned/banlieue/blob/main/docs/adr/0144-sandbox-segment-and-egress-gateways-on-a-cloud-hypervisor-host.md
 # After the network is up, so the bridges exist. If another tenant manages
 # the firewall (container runtime, kubelet, firewalld), add its units here:
@@ -386,10 +384,10 @@ units to `After=` and `PartOf=` in a drop-in so that happens by itself.
 ## Step 3: declare the classes in the host config
 
 `/etc/banlieue/cloud-hypervisor.toml` names the bridges; machines name only
-the class (ADR-0062 Decision 4). Isolation is **per class**, and an isolated
+the class. Isolation is **per class**, and an isolated
 port cannot be reached by other isolated ports. The gateways' sandbox-side NIC
 must therefore be on a second class that names the **same bridge without
-isolation** (ADR-0144 Decision 3). Three classes:
+isolation**. Three classes:
 
 ```toml
 [network_classes]
@@ -449,7 +447,7 @@ refuses an isolated class when the kernel has no
 `/sys/class/net/<port>/brport/isolated`, and when the class's bridge has no
 member port to probe: attach a port first. The dummy anchor ports from
 [Step 1](#step-1-the-two-bridges) satisfy that. Preflight does **not** yet
-check the host firewall rules; that check is planned (ADR-0144 Decision 6), so
+check the host firewall rules; that check is planned, so
 verify them as in [Step 4](#step-4-verify-isolation).
 
 At run time the provider sets `isolated on` on the tap of every guest whose
@@ -548,7 +546,7 @@ NetworkManager commands; `firewalld` interplay; a real reboot.
 ## Step 5: the bring-up exception
 
 A test guest that must download software before the gateways exist may use a
-temporary masquerade of the **sandbox** range (ADR-0144 Decision 8). It is not
+temporary masquerade of the **sandbox** range. It is not
 a mode of the design: record it in the host's log and remove it before the
 host serves sandboxes.
 
@@ -574,7 +572,7 @@ use one test guest, on a host that serves no other sandbox.
 
 ## Open questions
 
-Copied from ADR-0144, unresolved:
+Still unresolved in the design:
 
 - **Gateway failover.** A shared address with VRRP in the gateway image
   (`keepalived` is not on the host and need not be: it belongs in the guest),

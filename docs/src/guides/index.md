@@ -122,8 +122,8 @@ Building the disk images VMs boot from.
 
 - :material-image-sync: **[Using banlieue-imagebuilder](using-banlieue-imagebuilder.md)**
 
-    Turn an OCI/Kairos image into a `VMImage` raw disk automatically (ADR-0010)
-    — install `banlieue-imagebuilder`, watch the build, and see exactly what's
+    Turn an OCI/Kairos image into a `VMImage` raw disk automatically:
+    install `banlieue-imagebuilder`, watch the build, and see exactly what's
     implemented today versus tracked as a follow-up.
 
 - :material-package-variant: **[Building a Kairos Hadron VM Template](building-kairos-hadron-template.md)**

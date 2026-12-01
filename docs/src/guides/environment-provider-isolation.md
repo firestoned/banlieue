@@ -11,9 +11,9 @@ environment.
 
 **A `Provider` represents one backend *connection*** — one vCenter (or one
 libvirt host), one set of credentials, one `banlieue-provider-vsphere` (or
-`-libvirt`) Deployment watching it ([ADR-0003](https://github.com/firestoned/banlieue/blob/main/docs/adr/0003-provider-deployment-topology.md):
-per-instance topology, one Deployment per `Provider` so a hung backend
-never stalls another). It is **not** a tenancy or environment boundary.
+`-libvirt`) Deployment watching it (per-instance topology, one Deployment
+per `Provider` so a hung backend never stalls another; more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0003-provider-deployment-topology.md)). It is **not** a tenancy or environment boundary.
 
 - **Same vCenter, same credentials, only the declared classes/features
   differ → one `Provider`.** Add more `storageClasses[]`/`networkClasses[]`
@@ -43,7 +43,7 @@ in the port group name):
 Storage is identical between dev and qa — the same datastore clusters serve
 both. Only the network differs, and it differs **per cluster**, which is
 exactly what [per-zone capability targets](https://github.com/firestoned/banlieue/blob/main/docs/adr/0030-per-zone-capability-targets.md)
-(ADR-0030) exists for.
+exist for.
 
 ### Why this is one dimension too many for `perZone` alone
 
@@ -120,13 +120,13 @@ differently-named port group/datastore cluster and there is no
 
 ### Static addressing across the same clusters (no DHCP)
 
-If DHCP isn't an option, ADR-0030's `perZone` alone isn't quite enough —
+If DHCP isn't an option, `perZone` alone isn't quite enough:
 it resolves *which port group* a NIC uses, but a static `VirtualMachine`
 still needs a gateway, DNS servers, and a domain for whichever subnet that
 port group belongs to, and those genuinely differ per cluster the same way
-the port group itself does. [ADR-0032](https://github.com/firestoned/banlieue/blob/main/docs/adr/0032-per-zone-network-subnet-shape.md)
-extends the same `networkClasses[]` entry with that subnet shape, keyed the
-same way:
+the port group itself does. The same `networkClasses[]` entry also carries
+that subnet shape (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0032-per-zone-network-subnet-shape.md)),
+keyed the same way:
 
 ```yaml title="provider.yaml (excerpt, continued)"
     networkClasses:
@@ -241,7 +241,4 @@ hardcodes a cluster, and neither needs a second `Provider`.
 - [vSphere Provider](../providers/vsphere.md): the base install/registration guide.
 - [Provider Lifecycle & Install](../providers/lifecycle.md): how a `Provider`
   becomes a running workload.
-- [ADR-0003](https://github.com/firestoned/banlieue/blob/main/docs/adr/0003-provider-deployment-topology.md) —
-  why Providers are per-instance, not per-class.
-- [ADR-0030](https://github.com/firestoned/banlieue/blob/main/docs/adr/0030-per-zone-capability-targets.md) —
-  the `perZone` mechanism this guide builds on.
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).

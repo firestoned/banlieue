@@ -19,16 +19,16 @@ that needs a general-purpose guest, UEFI, a vTPM or devices.
 
 ## What is decided
 
-The design is recorded in ADRs, each Accepted:
+The design is settled:
 
-| Decision | ADR |
+| Decision | Details |
 | --- | --- |
-| A host-resident `firecracker` provider class and the `FirecrackerMachine` CRD, with its absences declared: no vTPM, no hotplug, no device list, no kernel arguments | [ADR-0137](https://github.com/firestoned/banlieue/blob/main/docs/adr/0137-firecracker-provider-class.md) |
-| A host may run both VMMs, each in a sibling slice with its own share of the budget | [ADR-0138](https://github.com/firestoned/banlieue/blob/main/docs/adr/0138-a-host-may-run-both-vmms-with-split-budgets.md) |
-| systemd supervises each guest (not Firecracker's jailer), from a config file, with no API socket | [ADR-0140](https://github.com/firestoned/banlieue/blob/main/docs/adr/0140-firecracker-guests-are-supervised-by-systemd-not-the-jailer.md) |
-| One host-provider layer shared with Cloud Hypervisor | [ADR-0141](https://github.com/firestoned/banlieue/blob/main/docs/adr/0141-shared-host-provider-layer.md) |
-| A guest is a kernel and a read-only root filesystem delivered as one digest-pinned OCI artifact (`OciArtifact` image source) | [ADR-0142](https://github.com/firestoned/banlieue/blob/main/docs/adr/0142-microvm-image-and-artifact-contract.md) |
-| A per-host attestation CA (`Provider.spec.attestation.hostCa`) and a per-guest signer over vsock, for `x509pop` | [ADR-0143](https://github.com/firestoned/banlieue/blob/main/docs/adr/0143-firecracker-host-attestation-ca-and-guest-signer.md) |
+| A host-resident `firecracker` provider class and the `FirecrackerMachine` CRD, with its absences declared: no vTPM, no hotplug, no device list, no kernel arguments | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0137-firecracker-provider-class.md) |
+| A host may run both VMMs, each in a sibling slice with its own share of the budget | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0138-a-host-may-run-both-vmms-with-split-budgets.md) |
+| systemd supervises each guest (not Firecracker's jailer), from a config file, with no API socket | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0140-firecracker-guests-are-supervised-by-systemd-not-the-jailer.md) |
+| One host-provider layer shared with Cloud Hypervisor | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0141-shared-host-provider-layer.md) |
+| A guest is a kernel and a read-only root filesystem delivered as one digest-pinned OCI artifact (`OciArtifact` image source) | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0142-microvm-image-and-artifact-contract.md) |
+| A per-host attestation CA (`Provider.spec.attestation.hostCa`) and a per-guest signer over vsock, for `x509pop` | more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0143-firecracker-host-attestation-ca-and-guest-signer.md) |
 
 ## What is in the tree
 

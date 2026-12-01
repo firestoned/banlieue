@@ -7,7 +7,7 @@ A `VirtualMachinePool` creates nothing but ordinary `VirtualMachine`s. The
 scheduler places them, providers realise them, and no provider learns that
 pools exist — which is why there is no `VSpherePool` or `LibvirtPool` and
 never will be
-([ADR-0046](https://github.com/firestoned/banlieue/blob/main/docs/adr/0046-virtualmachinepool.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0046-virtualmachinepool.md)).
 
 !!! note "Scope"
     A pool **maintains a warm set**. Handing a member out to a specific
@@ -23,9 +23,8 @@ disk, and provisioning is fast enough that a pool is a convenience.
 For `installMode: Deferred` it is not a convenience. A disk sealed to a
 per-VM vTPM can only be produced by letting the guest install itself on
 first boot, with its own TPM attached
-([ADR-0040](https://github.com/firestoned/banlieue/blob/main/docs/adr/0040-deferred-install-for-vtpm-encryption.md)),
-and Instant Clone is ruled out
-([ADR-0052](https://github.com/firestoned/banlieue/blob/main/docs/adr/0052-instant-clone-vmfork-not-supported.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0040-deferred-install-for-vtpm-encryption.md)),
+and Instant Clone is ruled out.
 So that VM costs a full unattended install — minutes — and no provisioning
 cleverness removes it, because **the slowness is the security property**.
 
@@ -74,14 +73,13 @@ Every cheap "is the guest up" signal has the same flaw, which is why
 `GuestReady` is not one: a guest-agent ping, a DHCP lease and an open SSH
 port are all satisfied by the installer environment while it is still
 overwriting the disk. The distinguishing fact is *which disk booted*
-([ADR-0043](https://github.com/firestoned/banlieue/blob/main/docs/adr/0043-guestready-installed-guest-signal.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0043-guestready-installed-guest-signal.md)).
 
 ### What `GuestReady` needs, per backend
 
 `GuestReady` is published only after the **installed** system has reported
-(ADR-0043) and, for a `Deferred` machine, after the installer has been
-ejected (ADR-0044). For a `tpmEnabled` class it also waits for the vTPM's
-endorsement certificate (ADR-0045), so a member that cannot attest is never
+and, for a `Deferred` machine, after the installer has been ejected. For a
+`tpmEnabled` class it also waits for the vTPM's endorsement certificate, so a member that cannot attest is never
 claimable. How the installed system reports differs by backend:
 
 | Backend | How the installed system reports | What the image or user-data must carry | Verified live |
@@ -104,9 +102,8 @@ the disk is sealed to that member's own vTPM.
     installer, never booted the installed system, and never reported. The
     member stays `GuestNotAnnounced` and reinstalls until the pool reaps it
     at `provisioningTimeoutSeconds`. The provider now boots the disk first
-    and falls back to the installer only while the disk is empty
-    ([ADR-0044](https://github.com/firestoned/banlieue/blob/main/docs/adr/0044-detach-install-media-after-install.md),
-    amended 2026-10-12). Images that install nothing (`installMode:
+    and falls back to the installer only while the disk is empty.
+    Images that install nothing (`installMode:
     Immediate`) were never affected.
 
 !!! tip "Building a libvirt image that can report"
@@ -157,15 +154,14 @@ same pool, so a pool of six on three hosts aims for two on each, and losing a
 host loses a third of the warm set rather than all of it. Members created
 together are spread by hashing their names, since they cannot yet see each
 other's placement; a refill then goes to whichever domain is short
-([ADR-0098](https://github.com/firestoned/banlieue/blob/main/docs/adr/0098-spread-placement-across-failure-domains.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0098-spread-placement-across-failure-domains.md)).
 To keep a pool on particular hosts, narrow it with
 `placement.providerSelector` or `placement.failureDomainSelector` in the
 template; spread only orders the domains those allow.
 
 Spread places members; it never moves them. Adding a host does not pull
 existing members onto it: new members and refills fill it, and a member
-stays where it is while its placement still fits
-([ADR-0125](https://github.com/firestoned/banlieue/blob/main/docs/adr/0125-a-placed-vm-keeps-a-placement-that-still-fits.md)).
+stays where it is while its placement still fits.
 To rebalance now, delete members on the busy domains and let the pool refill.
 
 ## Sizing
@@ -229,8 +225,7 @@ leaves no room to build the replacement first. Give it headroom and
 
 Omit `spec.addressing` for DHCP or class-level IPAM. Set it to stamp a
 static address per member into the template's `networkOverrides`. `pool` is
-a list of entries drawn in the order written, each low to high
-([ADR-0056](https://github.com/firestoned/banlieue/blob/main/docs/adr/0056-vmpool-address-pool-entries.md)) —
+a list of entries drawn in the order written, each low to high,
 familiar to anyone who has set up MetalLB's `IPAddressPool.spec.addresses`:
 
 ```yaml
@@ -248,8 +243,7 @@ addressing:
 writes it into `guestinfo.network.*`; libvirt, Cloud Hypervisor and Proxmox
 write a cloud-init `network-config` into the seed, and a Kairos guest takes
 it from the `${IP}`/`${PREFIX}` placeholders in its user-data instead
-([cloud-init on libvirt](../providers/cloud-init-on-libvirt.md#static-addresses),
-[ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
+([cloud-init on libvirt](../providers/cloud-init-on-libvirt.md#static-addresses)).
 Before v0.4.12 libvirt and Cloud Hypervisor ignored the address and members
 came up on DHCP. An agentless member reports its drawn address with
 `addressSource: static` (declared, not observed) until something observes
@@ -267,16 +261,13 @@ Capacity=False   reason=AddressRangeExhausted
 **Keep the range clear of standalone VMs.** The pool avoids addresses held
 by its *own* members only. A member stamped with an address that a
 standalone `VirtualMachine` already claims is blocked with
-`Ready=False reason=DuplicateAddress`
-([ADR-0083](https://github.com/firestoned/banlieue/blob/main/docs/adr/0083-block-duplicate-static-address.md)),
+`Ready=False reason=DuplicateAddress`,
 is reaped at `provisioningTimeoutSeconds`, and the same address can be drawn
 again. Nothing collides, but the pool churns until the overlap is removed.
 
-This inline addressing is interim. CAPI IPAM
-([ADR-0033](https://github.com/firestoned/banlieue/blob/main/docs/adr/0033-capi-ipam-pool-integration.md))
-is recorded but not implemented; when it lands this field gains a `poolRef`
-alternative ([ADR-0053](https://github.com/firestoned/banlieue/blob/main/docs/adr/0053-ipam-claims-for-pool-members.md))
-and the inline list stays as the zero-dependency option.
+This inline addressing is interim. CAPI IPAM is planned but not
+implemented; when it lands this field gains a `poolRef` alternative and the
+inline list stays as the zero-dependency option.
 
 ## Building a sandbox image
 
@@ -284,8 +275,7 @@ A pool of `tpmEnabled` members cloned from one image is only as isolated as
 the image is generic. banlieue ships none of the software that runs in a
 sandbox (the in-guest agent, the SPIFFE agent, the forwarder: that is the
 consumer's image content), but the image has to obey two rules
-([ADR-0108](https://github.com/firestoned/banlieue/blob/main/docs/adr/0108-sandbox-guest-software-is-consumer-image-content.md),
-Decisions 2 and 3):
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0108-sandbox-guest-software-is-consumer-image-content.md)):
 
 1. **The image carries no per-VM identity.** No private key, no cached
    identity document (SVID, certificate, token) and no per-VM identifier.
@@ -295,7 +285,7 @@ Decisions 2 and 3):
    sealing, onto a sealed partition.** Keys and state that must survive a
    reboot go to `COS_PERSISTENT` (or another partition listed in
    `firstBootSealing.partitions`), never to `COS_OEM` or anything else that
-   stays plaintext ([ADR-0088](https://github.com/firestoned/banlieue/blob/main/docs/adr/0088-first-boot-sealing-for-immediate-images.md)).
+   stays plaintext.
 
 banlieue does not check either rule: it cannot tell a public certificate
 from a private key inside your layers, and a check that pretended to would
@@ -308,8 +298,7 @@ only give false comfort. What happens if they are broken:
   identity to the EK banlieue publishes (`status.tpmEndorsementCertificates`)
   so your identity layer can.
 
-The image must also open no inbound path (no sshd, no listener):
-[ADR-0082](https://github.com/firestoned/banlieue/blob/main/docs/adr/0082-no-inbound-to-sandboxes.md).
+The image must also open no inbound path (no sshd, no listener).
 Verifying that is part of your image test.
 
 ## Reading a pool's status
@@ -361,10 +350,10 @@ with it. See [VirtualMachine Claims](virtualmachine-claims.md).
 
 | Symptom | Cause |
 | --- | --- |
-| `Warm=False`, reason `ReadinessSignalAbsent` | `spec.readiness` names a condition nothing publishes. Almost always `GuestReady` before ADR-0043. Switch to `InfrastructureReady` if the image is `Immediate`. |
+| `Warm=False`, reason `ReadinessSignalAbsent` | `spec.readiness` names a condition nothing publishes. Almost always `GuestReady` on a provider too old to publish it. Switch to `InfrastructureReady` if the image is `Immediate`. |
 | `available` stays 0, members exist and are Ready | The members' `Ready` is not the condition `spec.readiness` selects. Check `kubectl get virtualmachine <member> -o jsonpath='{.status.conditions}'`. |
 | No members created at all | The pool's template does not schedule. Check a member's `Scheduled` condition; if there are no members, check the pool's own events and that the `VMClass` and `VMImage` it names exist. |
-| Members exist but stay `Scheduled=False`, `NoFailureDomainMatched`, with `insufficient capacity` | The hosts the pool may use are full for its class (ADR-0107), or short of measured free memory or disk (ADR-0128): the pool's `Capacity` condition is about its own `maxReplicas` and address range, not about hosts. Raise the hosts' budget, add a host, or lower `warmReplicas`. On Cloud Hypervisor, see [VM resource limits](../providers/cloud-hypervisor.md#vm-resource-limits-banlieueslice). |
+| Members exist but stay `Scheduled=False`, `NoFailureDomainMatched`, with `insufficient capacity` | The hosts the pool may use are full for its class, or short of measured free memory or disk: the pool's `Capacity` condition is about its own `maxReplicas` and address range, not about hosts. Raise the hosts' budget, add a host, or lower `warmReplicas`. On Cloud Hypervisor, see [VM resource limits](../providers/cloud-hypervisor.md#vm-resource-limits-banlieueslice). |
 | `Capacity=False`, `MaxReplicasReached` | `maxReplicas` is below what `warmReplicas` plus churn needs. |
 | `Capacity=False`, `AddressRangeExhausted` | The address range has no spares above `maxReplicas`. |
 | Members churn: created, then deleted, repeatedly | `provisioningTimeoutSeconds` is shorter than the image takes to install. |
@@ -376,6 +365,6 @@ with it. See [VirtualMachine Claims](virtualmachine-claims.md).
 ## Full schema reference
 
 - [`VirtualMachinePool` API reference](../reference/api.md#virtualmachinepool)
-- [ADR-0046 — `VirtualMachinePool`: warm, never-reused VMs](https://github.com/firestoned/banlieue/blob/main/docs/adr/0046-virtualmachinepool.md)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 - [`VirtualMachine` API reference](../reference/api.md#virtualmachine) — a member is one of these
 - [VirtualMachine Claims guide](virtualmachine-claims.md) — how a member leaves the pool

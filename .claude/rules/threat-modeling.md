@@ -67,14 +67,22 @@ Run the ADR against each of these. Any **yes** means that section changes:
    boundaries change. A new component missing from the diagram is a missed
    pass, not a cosmetic omission.
 
-4. **Bump the header stamp** — the date *and* the ADR range:
-   `Last full pass 2026-09-09, against … ADR-0001 … ADR-0041`.
-   **This is the deliverable.** An unchanged stamp means the pass did not
-   happen, regardless of what else was edited.
+4. **Bump the `Last full pass` line, and only that line.** The header is
+   five fixed lines (`Status`, `Created`, `Last full pass`, `Scope`,
+   `History`). A pass changes the one `Last full pass` line: the date and
+   the ADR range, `2026-12-01, against [ADR-0001](…) to [ADR-NNNN](…)`.
+   An unchanged date means the pass did not happen.
+   **The header never carries the narrative of a pass.** What changed, which
+   sections moved, the trigger-question answers and what was proven go in the
+   commit message and `.claude/CHANGELOG.md`; the file's git history is the
+   record (`History:` says so). The other four header lines are not touched
+   by a pass. A status block that grows one paragraph per pass is the failure
+   this rule replaces: it reached 800 lines before it was cut back to five.
 
-5. **"No change" is a valid outcome** — but it is a *conclusion*, not a skip.
-   Bump the stamp anyway and record it in `.claude/CHANGELOG.md`
-   ("threat model pass: no boundary changes; stamp advanced to ADR-NNNN").
+5. **"No change" is a valid outcome**, but it is a *conclusion*, not a skip.
+   Bump the `Last full pass` line anyway and record it in
+   `.claude/CHANGELOG.md` ("threat model pass: no boundary changes; last full
+   pass advanced to ADR-NNNN").
 
 6. **Never record a specific unremediated vulnerability here.** This file is
    public. Findings go through
@@ -101,6 +109,6 @@ change who can reach what, it wasn't trivial: write the ADR, then do the pass.
 - [ ] New/changed threats classified with STRIDE and mapped to a real file in `deploy/` or `crates/`
 - [ ] Uncontrolled threats either fixed or recorded in §8 with a *Revisit when*
 - [ ] §5 ASCII diagram matches reality
-- [ ] Header stamp bumped: date **and** ADR range
+- [ ] `Last full pass` line bumped (date **and** ADR range); no other header line touched, no pass narrative in the header
 - [ ] `.claude/CHANGELOG.md` records the pass (with `**Author:**`)
 - [ ] No unremediated finding and no real infrastructure identifier committed

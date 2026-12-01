@@ -5,9 +5,9 @@ provider) serves the same three things:
 
 | Endpoint | Port | What it answers |
 | --- | --- | --- |
-| `GET /livez`, `GET /readyz` | `health`, 8081 (`--health-port`) | Liveness and readiness probes ([ADR-0093](https://github.com/firestoned/banlieue/blob/main/docs/adr/0093-health-endpoints-reflect-leadership.md)) |
-| `GET /metrics` | `metrics`, 8080 (`--metrics-port`, `BANLIEUE_METRICS_PORT`) | Prometheus metrics in the OpenMetrics text format ([ADR-0091](https://github.com/firestoned/banlieue/blob/main/docs/adr/0091-prometheus-metrics-endpoint.md)) |
-| OTLP traces | your collector | Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set ([ADR-0092](https://github.com/firestoned/banlieue/blob/main/docs/adr/0092-opentelemetry-tracing-opt-in.md)) |
+| `GET /livez`, `GET /readyz` | `health`, 8081 (`--health-port`) | Liveness and readiness probes (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0093-health-endpoints-reflect-leadership.md)) |
+| `GET /metrics` | `metrics`, 8080 (`--metrics-port`, `BANLIEUE_METRICS_PORT`) | Prometheus metrics in the OpenMetrics text format (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0091-prometheus-metrics-endpoint.md)) |
+| OTLP traces | your collector | Off unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0092-opentelemetry-tracing-opt-in.md)) |
 
 Both listeners start before leader election, so a standby replica answers
 probes and scrapes too. If either port cannot be bound the process exits with
@@ -21,10 +21,10 @@ a non-zero status instead of running unobservable.
 | `banlieue_reconcile_duration_seconds` | histogram | `controller` | Wall time of one reconcile |
 | `banlieue_reconcile_errors_total` | counter | `controller`, `kind` | Reconciles that returned an error. `kind` is the error's variant name (`Kube`, `Missing`, `Vsphere`, `Libvirt`, `Proxmox`, `Vmm`, ...) |
 | `banlieue_leader` | gauge | `role` | `1` while this process holds its lease (or runs with `--no-leader-elect`), else `0` |
-| `banlieue_audit_unreconciled_objects` | gauge | `controller`, `reason` | Objects that exist in the API but that an audited controller has not reconciled past a 120 s grace ([ADR-0145](https://github.com/firestoned/banlieue/blob/main/docs/adr/0145-controllers-audit-their-own-progress-and-fail-liveness-when-objects-go-unreconciled.md)). `reason` is `missing_from_store` (the controller's cache does not have the object) or `never_reconciled` (it is cached but the controller was never invoked for it). Only the `VirtualMachine` controller is audited today. Alert on it being above `0` for more than a few minutes |
+| `banlieue_audit_unreconciled_objects` | gauge | `controller`, `reason` | Objects that exist in the API but that an audited controller has not reconciled past a 120 s grace (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0145-controllers-audit-their-own-progress-and-fail-liveness-when-objects-go-unreconciled.md)). `reason` is `missing_from_store` (the controller's cache does not have the object) or `never_reconciled` (it is cached but the controller was never invoked for it). Only the `VirtualMachine` controller is audited today. Alert on it being above `0` for more than a few minutes |
 | `banlieue_virtualmachines` | gauge | `phase` | `VirtualMachine`s per phase. Controller only |
 | `banlieue_provider_failure_domains` | gauge | `provider`, `kind` | Failure domains a `Provider` reports in its status; `kind` is its ProviderClass. Controller only |
-| `banlieue_provider_heartbeat` | gauge | `provider`, `kind`, `state` | `1` for the heartbeat the operator recorded for a `Provider` (`Alive`, `Stale`, `Absent`), `0` for the other two; no series until one is recorded (ADR-0102). Controller only |
+| `banlieue_provider_heartbeat` | gauge | `provider`, `kind`, `state` | `1` for the heartbeat the operator recorded for a `Provider` (`Alive`, `Stale`, `Absent`), `0` for the other two; no series until one is recorded. Controller only |
 
 `controller` is the reconciled kind: `VirtualMachine`, `VirtualMachinePool`,
 `VirtualMachineClaim`, `VSphereCluster`, `VMImage`, `Provider`,
@@ -166,7 +166,7 @@ Hypervisor) to turn it on:
 The transport is OTLP over HTTP/protobuf (port 4318 on a standard collector).
 gRPC is not compiled in. TLS to an `https://` collector uses the same rustls
 crypto provider as every other banlieue connection (aws-lc-rs, offering the
-post-quantum hybrid X25519MLKEM768 first; ADR-0170) and the system trust store.
+post-quantum hybrid X25519MLKEM768 first) and the system trust store.
 
 ```yaml
 env:
@@ -197,7 +197,7 @@ specific to your deployment, so banlieue cannot ship a rule for it.
 
 A provider reports its own health in `status.conditions`, and a provider
 that is down reports nothing, so its last `Ready=True` stays up. Whether it
-is **running** is decided outside it instead (ADR-0102): banlieue-operator
+is **running** is decided outside it instead: banlieue-operator
 reads the Lease the provider's leader election renews every 5 seconds and
 records the result in `status.workload`:
 
@@ -260,7 +260,7 @@ too: with the operator down, heartbeats stop being re-evaluated.
   one lease duration. It keeps retrying; it drops out of Service endpoints
   until it reaches the API server again.
 
-### When `/livez` says `stale` (ADR-0145)
+### When `/livez` says `stale`
 
 The `VirtualMachine` controller audits itself. Once a minute, after its first three minutes, it
 lists the VMs from the API (metadata only) and checks that each one older than two minutes is in
