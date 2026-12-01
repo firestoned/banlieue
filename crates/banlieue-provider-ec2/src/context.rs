@@ -15,7 +15,6 @@ use k8s_openapi::api::core::v1::Toleration;
 
 use crate::client::Ec2ClientFactory;
 use crate::metrics::SweepMetrics;
-use crate::reconciler::publish_job::JobCredentials;
 
 /// When each `Provider`'s orphan sweep last ran (ADR-0158 Decision 5).
 ///
@@ -57,8 +56,6 @@ pub struct PublishConfig {
     pub service_account: String,
     /// Taints the Job may tolerate (placement follows the build volume).
     pub tolerations: Vec<Toleration>,
-    /// How the Job authenticates to AWS.
-    pub credentials: JobCredentials,
 }
 
 /// Context passed into every reconcile call.

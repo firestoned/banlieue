@@ -119,6 +119,66 @@ pre-laid in-cluster: all four EC2 suites passed (machine 158 s, orphan 116 s, po
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-01 08:20] - EC2 provider: remove the experimental static access key mode (ADR-0174 amended)
+
+**Author:** Erick Bourgeois
+
+### Removed
+- `crates/banlieue-provider-ec2/src/app.rs`: the hidden `--access-key-secret` (`BANLIEUE_ACCESS_KEY_SECRET`) and
+  `--publish-credentials-secret` (`BANLIEUE_PUBLISH_CREDENTIALS_SECRET`) flags and their wiring. Both are now
+  unknown flags.
+- `crates/banlieue-provider-ec2/src/client.rs`: the key mode: `SECRET_ACCESS_KEY_ID`, `SECRET_SECRET_ACCESS_KEY`,
+  `SECRET_EXTERNAL_ID`, `SecretRef`, `key_secret_ref`, `access_key_from_secret`, `assume_role_config`,
+  `HttpClientFactory::with_kube_client`, `with_default_key_secret`, `build_with_key` and the factory's Secret read.
+- `crates/banlieue-provider-ec2/src/reconciler/publish_job.rs`, `context.rs`, `reconciler/image.rs`: `JobCredentials`
+  and the publish Job's `secretKeyRef` environment; `PublishConfig` and `JobInputs` lose `credentials`.
+- `crates/banlieue-provider-ec2/src/image_publish.rs`: `CredentialMode::AssumeRole` (a role assumed with an access
+  key from the environment).
+- `crates/banlieue-aws/src/sts.rs`, `auth.rs`, `lib.rs`: `AssumeRole`, `ACTION_ASSUME_ROLE`, the `ExternalId`
+  constants and check, `AssumeRoleConfig` and `AssumeRoleSource`; the STS response parser reads only
+  `AssumeRoleWithWebIdentityResult`. `AssumeRoleWithWebIdentity`, `WebIdentitySource` and `StaticSource` (an
+  operator's own session for the live tier and the local harness) stay.
+- The tests of everything above (`client_tests.rs`, `app_tests.rs`, `publish_job_tests.rs`,
+  `image_publish_tests.rs`, `auth_tests.rs`, `sts_tests.rs`).
+
+### Changed
+- `crates/banlieue-provider-ec2/src/client.rs`: `checked_ec2_connection` refuses a `credentialsRef`
+  (`ConnectionInvalid`, "authenticates only by web identity"), so both factories and the machine reconciler refuse
+  one that slipped past admission instead of selecting a mode.
+- `crates/banlieue-provider-ec2/src/image_publish.rs`: `credential_mode` returns a `Result` and refuses `--role-arn`
+  without `AWS_WEB_IDENTITY_TOKEN_FILE`, whatever key the environment holds; without `--role-arn` the environment's
+  session is used as before.
+- New tests, written first: `a_credentials_ref_is_refused_by_the_connection_check`,
+  `both_factories_refuse_a_credentials_ref_before_any_request`, `the_access_key_flags_are_gone`,
+  `a_job_has_only_a_projected_token_and_never_reads_a_secret`,
+  `a_role_without_a_token_is_refused_whatever_key_is_in_the_environment`.
+- `docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md`: amended 2026-12-01 (Decision 5 and an
+  "Amendment 2026-12-01" section), decided by the maintainer's delegate. `docs/adr/0159-...md`: Decision 4 notes
+  that EC2 ships no fallback.
+- `docs/architecture/calm/architecture.json`: the `ec2-provider-no-secret-reads` control names the provider's own
+  refusal and the absence of a key mode. `make calm-validate` passes.
+- `docs/src/security/threat-model.md`: full pass for ADR-0174 as amended 2026-12-01. Every section walked and every
+  trigger question answered; stamp advanced to 2026-12-01. Changed: the TB-1 ec2 stored-credential row, the TB-2 EC2
+  row (the key path is removed, not neutralised), §7.38 (l). No component, boundary, identity, asset or accepted
+  risk changes; the §5 diagram is unchanged.
+- `docs/src/providers/ec2.md`, `deploy/provider-ec2/README.md`, `.github/community/22-public-cloud-foundation.md`,
+  `.github/community/24-ec2-provider.md`: no static key mode, the provider's own `credentialsRef` refusal, and
+  ADR-0176's pattern (Azure only today) as the answer for a cluster without a public issuer. `ROADMAPS.md`
+  unchanged: no phase changed state.
+
+### Why
+ADR-0159 Decision 4 allows a static key only where federation is shown to be unworkable for a specific deployment.
+None has: all four EC2 live e2e suites passed on web identity. The mode was marked "EXPERIMENTAL, ADR pending",
+lived outside the CRD, and the shipped RBAC and admission already made it unusable, so it was privileged code with
+no use. Removing it is least privilege.
+
+### Impact
+- [x] Breaking change (only for a hand-written manifest passing `--access-key-secret` or
+  `--publish-credentials-secret`; the operator never rendered either)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
 
 **Author:** Erick Bourgeois

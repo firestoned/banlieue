@@ -54,7 +54,11 @@ authenticates with its own projected Kubernetes ServiceAccount token, which
 STS exchanges for a fifteen-minute role session by
 `AssumeRoleWithWebIdentity`
 (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
-No access key, no `Secret` read.
+No access key, no `Secret` read, and no static key mode to fall back to: the
+provider has none. A cluster whose ServiceAccount issuer is not public cannot
+run it yet; an assertion signed by OpenBao (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md))
+is the intended answer, built for Azure only so far.
 
 This page is the operator's guide. The IAM reference (every policy file,
 the placeholders, the source binding and the incident step) is
@@ -279,8 +283,8 @@ ServiceAccount token, so neither is free text. It refuses `connection.ec2`
 on any other class, and `spec.attestation.ekTrustBundle` on an `ec2`
 `Provider` (`provider-attestation-ektrustbundle.yaml`; NitroTPM has no EK
 certificate to chain). The provider checks the same
-rules again and sets `Ready=False`, reason `ConnectionInvalid`, if one is
-broken.
+rules again, refuses a `credentialsRef` itself, and sets `Ready=False`,
+reason `ConnectionInvalid`, if one is broken.
 
 `deploy/admission/provider-ec2-governance.yaml` checks `tags`: at most 44
 (EC2 allows 50 per resource); no key starting with `banlieue-` or `aws:` in
@@ -736,7 +740,7 @@ that fails publishes none and says why, and EC2's own refusal
 | `False` | `Throttled` | EC2 throttled the read; the last failure domains are kept |
 | `False` | `Unauthorized` | STS refused the token exchange, or EC2 refused the action |
 | `False` | `ConnectFailed` | EC2 or STS could not be reached, or answered with an error. No failure domains are published |
-| `False` | `ConnectionInvalid` | `spec.connection.ec2` is missing or breaks a rule in section 5. No failure domains are published |
+| `False` | `ConnectionInvalid` | `spec.connection.ec2` is missing or breaks a rule in section 5, or a `credentialsRef` is set (the provider reads no Secret). No failure domains are published |
 
 ### `VMImage`
 

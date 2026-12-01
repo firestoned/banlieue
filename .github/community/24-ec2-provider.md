@@ -205,8 +205,9 @@ Roadmap 22 and its ADRs, then ADR-0043, 0045, 0049, 0088, 0101 and 0133.
 - [ ] ADR-0174, ADR-0167 and ADR-0175 accepted, each with its threat-model
       pass. *All three Accepted; the passes of 2026-11-28 and 2026-11-30
       cover what is in the tree, and a pass after the live run of
-      2026-11-30. Open: ADR-0167 Decisions 3 and 4 and ADR-0175's release
-      job.*
+      2026-11-30. 2026-12-01: ADR-0174 amended (no static access key
+      mode; the experimental key path and its flags removed), with its
+      pass. Open: ADR-0167 Decisions 3 and 4 and ADR-0175's release job.*
 - [x] Orphan sweep verified: kill the provider mid-create, restart it, and
       nothing is left behind or duplicated. *`make ec2-orphan-e2e`
       (`crates/banlieue-provider-ec2/tests/e2e_orphan.rs`) passed live

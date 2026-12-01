@@ -10,6 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Notes:** Implemented (2026-11-30), and run live 2026-11-30 (all four e2e suites). Built: the `banlieue-aws` client (SigV4, STS, EC2 Query, Service Quotas over JSON 1.1, `FakeEc2`, live test; phase A); the `EC2Machine` and `EC2MachineTemplate` CRDs and the `ec2` connection on `Provider` (phase B); the `banlieue-provider-ec2` provider with its reconcilers and `banlieue provider ec2` subcommand, including the leftover-volume check, vCPU quota as capacity and the `Throttled` condition (phase C; the `DescribeVolumes`, `DeleteVolume` and `GetServiceQuota` grants the 2026-11-28 amendment withheld are back with the code that calls them); controller dispatch, scheduling and the operator's workload (phase E); the live e2e suites. The client's live tier ran once (2026-11-27); on 2026-11-30 the provider ran in the production topology against a real account, under the shipped roles and boundary: `make ec2-e2e`, `make ec2-orphan-e2e`, `make ec2-pool-e2e` and `make ec2-sealed-pool-e2e` passed, run one at a time. 2 of about 20 first boots of banlieue-published Kairos AMIs failed in the guest that day; the cause is under investigation (roadmap 24). Threat-model passes 2026-11-28 and 2026-11-30.
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-28 (the shipped IAM of Decisions 3 and 6 is split into `deploy/provider-ec2/iam/setup/`, the account resources and trust a site's cloud team creates once, never held by banlieue, and `iam/runtime/`, each role's grant split by AWS resource (EC2, AMI, S3, IAM, KMS); runtime grants only what the code calls today, so `DescribeVolumes`, `DeleteVolume`, `GetServiceQuota` and `tag:GetResources` return with the code that calls them; the provider's launch-time `CreateTags` covers the network interface it tags, and KMS gains `DescribeKey` and re-encrypt per AWS's EBS encryption requirements)
+- **Amended:** 2026-12-01 (Decision 5: the EC2 provider has no static access key mode; the experimental flags, the `credentialsRef` key path, the publish Job's Secret-sourced key and `banlieue-aws`'s `AssumeRole` are removed; see "Amendment 2026-12-01")
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
   decision; that number went to
   [ADR-0166](0166-fleet-wide-unique-sandbox-addresses.md), so this ADR takes
@@ -194,7 +195,9 @@ fails loudly without one.
 
 `Provider.spec.connection.ec2` carries the region and the role ARN to
 assume (ADR-0159); `credentialsRef` is refused for it at admission, as for
-`azure`. One `Provider` per account and region (ADR-0158 Decision 1).
+`azure`, and by the provider itself (amended 2026-12-01: there is no static
+access key mode). One `Provider` per account and region (ADR-0158
+Decision 1).
 
 ### 6. A stolen credential is short-lived, bound to the site, and revocable
 
@@ -228,6 +231,56 @@ bounded:
 
 What remains, with source binding on, is misuse from inside the site's own
 network for at most fifteen minutes.
+
+
+## Amendment 2026-12-01: no static access key mode
+
+Decided by the maintainer's delegate, recorded as such.
+
+**Context.** The binary carried an access key path marked "EXPERIMENTAL, ADR
+pending": a hidden `--access-key-secret` flag (and a `credentialsRef`, had
+admission let one through) made the provider read an IAM user's key from a
+Secret and sign `sts:AssumeRole` with it; `--publish-credentials-secret` gave
+the publish Job the same key through `secretKeyRef`; and `image-publish`
+assumed `--role-arn` with any access key in its environment when no projected
+token was mounted. None of it was in the CRD, the operator never rendered the
+flags, and the shipped controls already made it unusable: the provider's
+`ClusterRole` grants no Secret read, admission refuses `credentialsRef` on an
+`ec2` `Provider`, and a provider's Job that takes a Secret by `secretKeyRef`
+is refused. ADR-0159 Decision 4 admits a static key only "where federation
+is shown to be unworkable for a specific deployment". No deployment has shown
+that: all four EC2 live e2e suites passed on web identity (2026-11-30).
+
+**Decision.** The EC2 provider has no static access key mode. It
+authenticates only by web identity: its projected ServiceAccount token,
+exchanged at STS by `AssumeRoleWithWebIdentity` (ADR-0159, Decision 6 above),
+and so does the publish Job. Removed: both flags and their environment
+variables; `SecretRef`, `key_secret_ref`, `access_key_from_secret`,
+`assume_role_config` and the factory's Secret read
+(`crates/banlieue-provider-ec2/src/client.rs`); `JobCredentials` and the
+Job's Secret-sourced environment (`reconciler/publish_job.rs`); the
+`AssumeRole` credential mode of `image-publish`, which now refuses a
+`--role-arn` without `AWS_WEB_IDENTITY_TOKEN_FILE`; and `AssumeRole`,
+`AssumeRoleConfig`, `AssumeRoleSource` and the `ExternalId` checks from
+`banlieue-aws`. The provider now refuses a `credentialsRef` itself, in its
+connection check, so a `Provider` that slipped past admission reports
+`ConnectionInvalid` instead of selecting a mode. `StaticSource` stays, for an
+operator's own short-lived session in the live tier, the local e2e harness
+and `image-publish` run by hand without a role.
+
+A cluster whose ServiceAccount issuer is not public has one answer, and it
+is not a stored key: [ADR-0176](0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md)'s
+pattern, OpenBao signing the federation assertion, once extended to AWS. It
+is built for Azure only today; nothing for AWS exists, and an EC2 provider on
+such a cluster cannot run until it does.
+
+**Consequences.** Dead privileged code paths are gone: the provider binary
+can no longer be pointed at a Secret, and the threat model no longer carries
+an "experimental access-key path" that the controls had to neutralise. A
+deployment that one day shows federation unworkable needs a new ADR, not a
+flag. `--access-key-secret` and `--publish-credentials-secret` are now
+unknown flags, so a hand-written manifest that still passes them fails at
+start-up, loudly.
 
 ## Consequences
 

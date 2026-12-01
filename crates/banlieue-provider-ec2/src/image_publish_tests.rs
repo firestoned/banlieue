@@ -191,7 +191,10 @@ mod tests {
 
     #[test]
     fn with_no_role_the_session_in_the_environment_is_used() {
-        assert_eq!(credential_mode(None, env(&[])), CredentialMode::Session);
+        assert_eq!(
+            credential_mode(None, env(&[])).expect("a mode"),
+            CredentialMode::Session
+        );
     }
 
     #[test]
@@ -199,7 +202,8 @@ mod tests {
         let mode = credential_mode(
             Some("arn:aws:iam::111122223333:role/publisher"),
             env(&[("AWS_WEB_IDENTITY_TOKEN_FILE", "/var/run/secrets/aws/token")]),
-        );
+        )
+        .expect("a mode");
         assert_eq!(
             mode,
             CredentialMode::WebIdentity {
@@ -209,18 +213,23 @@ mod tests {
         );
     }
 
+    /// ADR-0174 as amended 2026-12-01: there is no access key mode. A role
+    /// with no projected token is refused, even with a key in the
+    /// environment, and the message names the way out without echoing it.
     #[test]
-    fn a_role_without_a_token_assumes_it_with_the_key_in_the_environment() {
-        let mode = credential_mode(
+    fn a_role_without_a_token_is_refused_whatever_key_is_in_the_environment() {
+        let err = credential_mode(
             Some("arn:aws:iam::111122223333:role/publisher"),
-            env(&[("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE")]),
-        );
-        assert_eq!(
-            mode,
-            CredentialMode::AssumeRole {
-                role_arn: "arn:aws:iam::111122223333:role/publisher".into()
-            }
-        );
+            env(&[
+                ("AWS_ACCESS_KEY_ID", "AKIDEXAMPLE"),
+                ("AWS_SECRET_ACCESS_KEY", "shh"),
+            ]),
+        )
+        .expect_err("no access key mode");
+        let message = err.to_string();
+        assert!(message.contains("AWS_WEB_IDENTITY_TOKEN_FILE"), "{message}");
+        assert!(!message.contains("AKIDEXAMPLE"), "{message}");
+        assert!(!message.contains("shh"), "{message}");
     }
 
     #[test]
@@ -232,10 +241,6 @@ mod tests {
             ("AWS_SECRET_ACCESS_KEY", "shh"),
         ]);
         credential_source(&args, &CredentialMode::Session, "ca-central-1", &keys).expect("session");
-        let assume = CredentialMode::AssumeRole {
-            role_arn: "arn:aws:iam::111122223333:role/publisher".into(),
-        };
-        credential_source(&args, &assume, "ca-central-1", &keys).expect("assume role");
         let web = CredentialMode::WebIdentity {
             role_arn: "arn:aws:iam::111122223333:role/publisher".into(),
             token_file: "/var/run/secrets/aws/token".into(),

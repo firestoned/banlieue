@@ -61,7 +61,6 @@ mod tests {
         ec2: &'a banlieue_api::banlieue::Ec2Connection,
         publisher: &'a Ec2Publisher,
         artifact: Option<&'a BuildArtifactStatus>,
-        credentials: &'a JobCredentials,
     ) -> JobInputs<'a> {
         JobInputs {
             job_name: "ec2-publish-x",
@@ -76,7 +75,6 @@ mod tests {
             artifact,
             checksum: None,
             tpm: true,
-            credentials,
             tolerations: &[],
         }
     }
@@ -138,7 +136,6 @@ mod tests {
     #[test]
     fn a_publish_names_the_image_owner_provider_bucket_role_disk_and_architecture() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let args = job_args(&inputs(
             Mode::Publish,
             &f.image,
@@ -146,7 +143,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(&args[..3], ["provider", "ec2", "image-publish"]);
         assert_eq!(arg(&args, "--mode"), Some("publish"));
@@ -179,7 +175,6 @@ mod tests {
     #[test]
     fn a_known_checksum_is_passed_and_tpm_only_when_asked() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let mut i = inputs(
             Mode::Publish,
             &f.image,
@@ -187,7 +182,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         );
         i.checksum = Some("sha256:abc");
         i.tpm = false;
@@ -201,7 +195,6 @@ mod tests {
         let mut f = fixture();
         f.ec2.kms_key_id = Some("provider-key".into());
         f.ec2.tags.insert("cost-centre".into(), "1234".into());
-        let creds = JobCredentials::WebIdentity;
         let args = job_args(&inputs(
             Mode::Publish,
             &f.image,
@@ -209,7 +202,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(arg(&args, "--kms-key-id"), Some("provider-key"));
         f.publisher.kms_key_id = Some("publisher-key".into());
@@ -220,7 +212,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(arg(&args, "--kms-key-id"), Some("publisher-key"));
         let tags: Value = serde_json::from_str(arg(&args, "--tags").expect("tags")).unwrap();
@@ -230,7 +221,6 @@ mod tests {
     #[test]
     fn a_delete_names_no_disk() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let args = job_args(&inputs(
             Mode::Delete,
             &f.image,
@@ -238,7 +228,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             None,
-            &creds,
         ));
         assert_eq!(arg(&args, "--mode"), Some("delete"));
         assert!(arg(&args, "--disk").is_none());
@@ -262,7 +251,6 @@ mod tests {
     #[test]
     fn the_pod_is_locked_down_and_mounts_the_build_read_only() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let job = build_job(&inputs(
             Mode::Publish,
             &f.image,
@@ -270,7 +258,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(job["kind"], "Job");
         assert_eq!(job["metadata"]["namespace"], NS);
@@ -303,10 +290,38 @@ mod tests {
         );
     }
 
+    /// ADR-0174 as amended 2026-12-01: every Job, publish and delete, runs on
+    /// a projected token. There is no access key mode, so no env var is ever
+    /// read from a Secret.
+    #[test]
+    fn a_job_has_only_a_projected_token_and_never_reads_a_secret() {
+        let f = fixture();
+        for (mode, artifact) in [(Mode::Publish, Some(&f.artifact)), (Mode::Delete, None)] {
+            let job = build_job(&inputs(
+                mode,
+                &f.image,
+                &f.provider,
+                &f.ec2,
+                &f.publisher,
+                artifact,
+            ));
+            let env = job["spec"]["template"]["spec"]["containers"][0]["env"]
+                .as_array()
+                .expect("an env");
+            assert!(
+                env.iter().all(|e| e.get("valueFrom").is_none()),
+                "{mode:?}: no env var comes from a Secret"
+            );
+            assert!(
+                env_of(&job, "AWS_WEB_IDENTITY_TOKEN_FILE").is_some(),
+                "{mode:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_web_identity_job_has_only_a_projected_token_and_no_key() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let job = build_job(&inputs(
             Mode::Publish,
             &f.image,
@@ -314,7 +329,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         let token = job["spec"]["template"]["spec"]["volumes"]
             .as_array()
@@ -338,46 +352,8 @@ mod tests {
     }
 
     #[test]
-    fn an_access_key_job_reads_the_key_from_a_secret_and_never_inlines_it() {
-        let f = fixture();
-        let creds = JobCredentials::AccessKey {
-            secret_name: "aws-ec2-credentials".into(),
-        };
-        let job = build_job(&inputs(
-            Mode::Publish,
-            &f.image,
-            &f.provider,
-            &f.ec2,
-            &f.publisher,
-            Some(&f.artifact),
-            &creds,
-        ));
-        for (env_name, key) in [
-            ("AWS_ACCESS_KEY_ID", "accessKeyId"),
-            ("AWS_SECRET_ACCESS_KEY", "secretAccessKey"),
-        ] {
-            let e = env_of(&job, env_name).unwrap_or_else(|| panic!("{env_name}"));
-            assert!(e.get("value").is_none(), "never inline");
-            assert_eq!(
-                e["valueFrom"]["secretKeyRef"]["name"],
-                "aws-ec2-credentials"
-            );
-            assert_eq!(e["valueFrom"]["secretKeyRef"]["key"], key);
-        }
-        assert!(env_of(&job, "AWS_WEB_IDENTITY_TOKEN_FILE").is_none());
-        let volumes = job["spec"]["template"]["spec"]["volumes"]
-            .as_array()
-            .unwrap();
-        assert!(
-            volumes.iter().all(|v| v["name"] != TOKEN_FILE),
-            "no token volume"
-        );
-    }
-
-    #[test]
     fn a_publish_is_owned_by_the_build_and_a_delete_by_the_image_and_mounts_nothing() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let publish = build_job(&inputs(
             Mode::Publish,
             &f.image,
@@ -385,7 +361,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(
             publish["metadata"]["ownerReferences"][0]["kind"],
@@ -403,7 +378,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             None,
-            &creds,
         ));
         assert_eq!(delete["metadata"]["ownerReferences"][0]["kind"], "VMImage");
         assert_eq!(delete["metadata"]["ownerReferences"][0]["uid"], IMAGE_UID);
@@ -419,7 +393,6 @@ mod tests {
     #[test]
     fn the_job_and_its_pod_are_labelled_for_the_watch() {
         let f = fixture();
-        let creds = JobCredentials::WebIdentity;
         let job = build_job(&inputs(
             Mode::Publish,
             &f.image,
@@ -427,7 +400,6 @@ mod tests {
             &f.ec2,
             &f.publisher,
             Some(&f.artifact),
-            &creds,
         ));
         assert_eq!(job["metadata"]["labels"][LABEL_VMIMAGE], NAME);
         assert_eq!(job["metadata"]["labels"][LABEL_COMPONENT], COMPONENT);
