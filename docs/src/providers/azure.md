@@ -6,14 +6,15 @@ SPDX-License-Identifier: Apache-2.0
 
 !!! warning "New and alpha"
     The `azure` provider class is new (roadmap 23) and **alpha**: its API and
-    behaviour may still change between releases. Its ARM client has passed
-    a live test against a real subscription (token exchange, SKU and quota
-    reads), but the full VM lifecycle through the provider has not yet been
-    verified live the way the other classes have. Not yet supported:
-    warm pools (`VirtualMachinePool`) on Azure, publishing a `VMImage` into
-    Azure by banlieue (you publish the gallery image yourself), first-boot
-    sealing and sealed pools, `installMode: Deferred`, public IPs, Spot VMs,
-    scale sets and Confidential VMs. Current state:
+    behaviour may still change between releases. Verified live against a
+    real subscription, through the provider's own identity: the VM
+    lifecycle (create, boot, delete, nothing left behind), publishing a
+    `VMImage` into a Compute Gallery, warm pools with claim, release and
+    refill across zones, and the orphan sweep. Not yet verified: first-boot
+    sealing and sealed pools (the image must also boot under Secure Boot,
+    see [Trusted Launch needs a signed boot chain](#trusted-launch-needs-a-signed-boot-chain)).
+    Not supported: `installMode: Deferred`, public IPs, Spot VMs, scale sets
+    and Confidential VMs. Current state:
     [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md),
     row 23.
 
@@ -644,6 +645,35 @@ read the definition (an image in another subscription than the `Provider`'s,
 or an identity without that action), it logs why and lets ARM decide, and
 the refusal then arrives as `CreateRefused`.
 
+### Trusted Launch needs a signed boot chain
+
+A Trusted Launch VM always boots with Secure Boot on: banlieue turns on both
+Secure Boot and the vTPM for a `tpmEnabled` class. Azure's firmware then
+starts only a boot chain signed under a key it trusts, which in practice
+means a shim signed by the Microsoft UEFI CA. An image whose boot loader is
+not signed that way starts nothing: ARM marks the VM `Failed` with
+`SecureBootClientError` ("Secure Boot detected an unsigned operating system
+boot component").
+
+The definition's `SecurityType` cannot tell the two apart: it says which VMs
+may boot from the definition, not whether the image inside will pass Secure
+Boot. Neither the admission policies nor the provider can check it before
+the create.
+
+What this means for sealed images, which banlieue always publishes as
+Trusted Launch:
+
+- **Kairos on Debian** boots under Secure Boot through Debian's
+  Microsoft-signed shim (seen live on Trusted Launch). Ubuntu's shim is
+  signed the same way.
+- **Kairos Hadron** (`quay.io/kairos/hadron`) does not: its boot chain is
+  not signed under the Microsoft UEFI CA. It runs on clouds that do not
+  enforce Secure Boot for the vTPM (EC2 with NitroTPM), but on Azure every
+  Trusted Launch VM from it fails as above.
+- First-boot sealing needs Kairos v4.4.0 or later. The Kairos project
+  publishes v4 images for Hadron only, so a sealed image for Azure needs a
+  Debian or Ubuntu base built with `kairos-init` v4.4.0 or later.
+
 ## Publishing images
 
 A `VMImage` can also ask banlieue to build the image and publish it into
@@ -1180,6 +1210,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | `VirtualMachine` `Ready=False`, reason `ReplacingAfterAllocationFailure` | The pass that moved a refused machine; its `AzureVirtualMachine` is being deleted and a new one created in the zone `status.scheduled` names. Transient. |
 | `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/role-definition.json` to drop it. |
 | `VMCreated=False`, reason `ImageSecurityTypeMismatch` | The image definition's `SecurityType` does not allow the class's `tpmEnabled` setting: a Trusted Launch VM from a definition without Trusted Launch, or a VM without `tpmEnabled` from a `TrustedLaunch`-only one. Nothing was created. Use an image whose definition fits (see [Trusted Launch and the image definition](#trusted-launch-and-the-image-definition)), or the other class. |
+| `Ready=False`, reason `ProvisioningFailed`, and `GuestReady=False`, reason `SecureBootClientError`, on a `tpmEnabled` machine | Secure Boot refused the image's boot chain: it is not signed under the Microsoft UEFI CA (Kairos Hadron, for one). ARM refuses every change to the failed VM; delete the machine. Use an image with a signed shim (see [Trusted Launch needs a signed boot chain](#trusted-launch-needs-a-signed-boot-chain)). A pool replaces such a member only when its `provisioningTimeoutSeconds` runs out, so delete the pool or fix its image rather than wait. |
 | An `AzureVirtualMachine` or `AzureVirtualMachineTemplate` is refused at admission, `spec.userData is N bytes` | Azure's `customData` holds at most 65,535 bytes before base64 (`deploy/admission/azurevirtualmachine-custom-data.yaml`). For a `VirtualMachine`, the same limit is reported by the controller once its user data is resolved. Move bulk content out of user data. |
 | `VMCreated=False`, reason `CreateRefused` | ARM refused the create for another reason: a wrong image version ID, the identity lacking a role, a disk below the image's size. The message carries ARM's error. |
 | A create fails naming disk controller types | The size is NVMe-only (or SCSI-only) and the image definition does not declare `DiskControllerTypes=SCSI,NVMe`. Image definition features are immutable: create a new definition. |

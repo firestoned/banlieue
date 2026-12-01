@@ -352,7 +352,10 @@ pub enum SupersededAction {
 /// The delete half of the declared-state loop (ADR-0162 Decisions 5 and 8):
 /// a version this `VMImage` published, no longer wanted, is deleted once no
 /// machine references it. A version without this `VMImage`'s owner tag is
-/// never touched. Pure.
+/// never touched. A version already gone is still tracked while its delete
+/// Job runs: the Job deletes the empty definition after the version, and
+/// dropping the version would let the finalizer go and garbage collection
+/// stop the Job (owned by the `VMImage`) before it gets there. Pure.
 #[must_use]
 pub fn decide_superseded(
     version: Option<&GalleryImageVersion>,
@@ -361,6 +364,9 @@ pub fn decide_superseded(
     job: &JobState,
 ) -> SupersededAction {
     let Some(version) = version else {
+        if matches!(job, JobState::Running) {
+            return SupersededAction::Keep;
+        }
         return SupersededAction::Drop;
     };
     if !owned_by(version, owner_uid) {

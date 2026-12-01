@@ -1,5 +1,37 @@
 # Changelog
 
+## [2026-12-01 18:40] - Azure: a deleted sealed image no longer leaves its definition; Secure Boot needs a signed boot chain
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-azure/src/reconciler/gallery.rs`: `decide_superseded` keeps tracking a version that is
+  already gone at ARM while its delete Job is still running. Before, it dropped the version at once, the finalizer
+  went, the `VMImage` was deleted, and garbage collection stopped the Job (owned by the `VMImage`) before it deleted
+  the now empty image definition. Seen live: a deleted sealed image left its `-tl` definition in the gallery, and the
+  activity log shows no definition delete ever attempted. Test
+  `a_gone_version_is_kept_while_its_delete_job_still_runs` (`gallery_tests.rs`).
+
+### Changed
+- `docs/src/providers/azure.md`: the alpha note says what is verified live (lifecycle, publishing, pools, orphan
+  sweep) and what is not (sealing and sealed pools); new section "Trusted Launch needs a signed boot chain"
+  (Secure Boot is always on for `tpmEnabled`, Kairos Hadron's boot chain is not signed under the Microsoft UEFI CA,
+  a sealed image for Azure needs a Debian or Ubuntu base with `kairos-init` v4.4.0 or later); troubleshooting row for
+  `SecureBootClientError`.
+- `.github/community/23-azure-provider.md`, `ROADMAPS.md` row 23: the sealed pool tried live on 2026-12-01 (the
+  sealed image built in about 7 min and published as Trusted Launch in about 18 min; every member refused by Secure
+  Boot), the fix above, and a pool holding such a failed member for its whole `provisioningTimeoutSeconds`.
+
+### Why
+Test 5 of the Azure live verification (a sealed pool on Trusted Launch) stopped at the first boot, and its clean-up
+found the leftover definition.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the Azure provider, for the fix)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-01 16:00] - k0s bootstrap: nested virtualization per Cloud Hypervisor node (ADR-0099 amended)
 
 **Author:** Erick Bourgeois
