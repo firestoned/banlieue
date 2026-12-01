@@ -10,6 +10,7 @@ pub mod virtualmachinemove;
 pub mod virtualmachinepool;
 pub mod vmclass;
 pub mod vmimage;
+pub mod zone_skip;
 
 pub use provider::{
     AzureConnection, AzureImageGallery, AzureOpenBao, AzurePublisherIdentity,
@@ -32,6 +33,7 @@ pub use virtualmachine::{
     NetworkInterfaceOverride, PlacementFailure, PlacementSpec, ResolvedResource,
     ScheduledPlacement, UserDataSpec, VirtualMachine, VirtualMachineSpec, VirtualMachineStatus,
 };
+pub use zone_skip::{MAX_ZONE_SKIPS, ZoneRefusal, ZoneSkip, record_zone_skip, skips_size_in};
 // The nonce constants are deprecated but still re-exported (ADR-0049, amended).
 #[allow(deprecated)]
 pub use virtualmachineclaim::{

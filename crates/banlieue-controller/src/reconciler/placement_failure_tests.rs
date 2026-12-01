@@ -5,12 +5,15 @@
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::time::Duration;
 
     use banlieue_api::common::{InitializationStatus, PowerState, ProviderReference};
     use banlieue_api::infrastructure::{
         AzureVirtualMachine, AzureVirtualMachineSpec, AzureVirtualMachineStatus,
     };
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+
+    use banlieue_api::banlieue::ZoneSkip;
 
     use super::super::*;
 
@@ -335,5 +338,152 @@ mod tests {
         let ready = find_condition(&next.conditions, condition_types::READY).expect("Ready");
         assert_eq!(ready.status, condition_status::FALSE);
         assert_eq!(ready.reason, REASON_REPLACING);
+    }
+
+    // ---- zone skips on the Provider (ADR-0178 Decision 2) --------------
+
+    const SIZE: &str = "Standard_D2s_v5";
+
+    /// An azure Provider with zones 1 and 2 (failure domains `fd_names`,
+    /// `raw.zone` set), class `c` mapped to [`SIZE`] (and `big` to another
+    /// size), and `skips` on its status.
+    fn skipping_provider(fd_names: [&str; 2], skips: Vec<ZoneSkip>) -> Provider {
+        use banlieue_api::banlieue::{
+            FailureDomain, FailureDomainAttributes, InstanceSizeMapping, ProviderCapabilities,
+            ProviderConnection, ProviderSpec, ProviderStatus,
+        };
+        use banlieue_api::common::LocalObjectReference;
+        let fds = fd_names
+            .iter()
+            .zip(["1", "2"])
+            .map(|(name, zone)| FailureDomain {
+                name: (*name).into(),
+                labels: BTreeMap::from([("zone".to_string(), zone.to_string())]),
+                attributes: FailureDomainAttributes {
+                    raw: BTreeMap::from([("zone".to_string(), zone.to_string())]),
+                    ..Default::default()
+                },
+            })
+            .collect();
+        Provider {
+            metadata: kube::api::ObjectMeta {
+                name: Some(PROVIDER.into()),
+                ..Default::default()
+            },
+            spec: ProviderSpec {
+                provider_class_ref: LocalObjectReference {
+                    name: "azure".into(),
+                },
+                connection: ProviderConnection {
+                    endpoint: "https://management.azure.com".into(),
+                    credentials_ref: None,
+                    insecure_skip_tls_verify: false,
+                    ca_bundle: None,
+                    azure: None,
+                    ec2: None,
+                },
+                capabilities: ProviderCapabilities {
+                    instance_sizes: vec![
+                        InstanceSizeMapping {
+                            vm_class: "c".into(),
+                            size: SIZE.into(),
+                            per_zone: vec![],
+                        },
+                        InstanceSizeMapping {
+                            vm_class: "big".into(),
+                            size: "Standard_D16s_v5".into(),
+                            per_zone: vec![],
+                        },
+                    ],
+                    ..Default::default()
+                },
+                paused: false,
+                use_content_library: false,
+                failure_domain_name_overrides: vec![],
+                attestation: None,
+                scheduling: None,
+                namespace_selector: None,
+            },
+            status: Some(ProviderStatus {
+                failure_domains: fds,
+                zone_skips: skips,
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn zone_skip(zone: &str, size: &str, when: Time) -> ZoneSkip {
+        ZoneSkip {
+            zone: zone.into(),
+            size: size.into(),
+            reason: allocation::ZONE_UNAVAILABLE.into(),
+            failures: 1,
+            last_failure_time: when,
+        }
+    }
+
+    #[test]
+    fn an_active_zone_skip_excludes_the_zone_for_classes_of_that_size() {
+        let p = skipping_provider([ZONE_1, ZONE_2], vec![zone_skip("2", SIZE, at(1_000))]);
+        assert_eq!(
+            zone_skip_exclusions(std::slice::from_ref(&p), "c", at(1_001).0),
+            vec![(PROVIDER.to_string(), ZONE_2.to_string())]
+        );
+        // Another size is not skipped, nor an unmapped class.
+        assert!(zone_skip_exclusions(std::slice::from_ref(&p), "big", at(1_001).0).is_empty());
+        assert!(zone_skip_exclusions(std::slice::from_ref(&p), "none", at(1_001).0).is_empty());
+        // The skip ends with its window.
+        assert!(zone_skip_exclusions(&[p], "c", at(1_000 + 300).0).is_empty());
+    }
+
+    /// The zone is read from `raw.zone`, so a renamed failure domain is
+    /// still the one skipped (ADR-0178 Decision 1).
+    #[test]
+    fn a_zone_skip_follows_the_zone_not_the_failure_domain_name() {
+        let p = skipping_provider(["east-a", "east-b"], vec![zone_skip("2", SIZE, at(1_000))]);
+        assert_eq!(
+            zone_skip_exclusions(&[p], "c", at(1_001).0),
+            vec![(PROVIDER.to_string(), "east-b".to_string())]
+        );
+    }
+
+    /// A per-zone size mapping decides which size the class runs as there.
+    #[test]
+    fn a_zone_skip_uses_the_per_zone_size() {
+        let mut p = skipping_provider(
+            [ZONE_1, ZONE_2],
+            vec![zone_skip("2", "Standard_D2as_v5", at(1_000))],
+        );
+        p.spec.capabilities.instance_sizes[0].per_zone =
+            vec![banlieue_api::banlieue::ZonedInstanceSize {
+                zone: "2".into(),
+                size: "standard_d2as_v5".into(),
+            }];
+        assert_eq!(
+            zone_skip_exclusions(&[p], "c", at(1_001).0),
+            vec![(PROVIDER.to_string(), ZONE_2.to_string())]
+        );
+    }
+
+    #[test]
+    fn merged_exclusions_drop_duplicates_and_the_recorded_placement() {
+        let own = vec![(PROVIDER.to_string(), ZONE_1.to_string())];
+        let fleet = vec![
+            (PROVIDER.to_string(), ZONE_1.to_string()),
+            (PROVIDER.to_string(), ZONE_2.to_string()),
+        ];
+        assert_eq!(
+            merge_exclusions(own.clone(), fleet.clone(), None),
+            vec![
+                (PROVIDER.to_string(), ZONE_1.to_string()),
+                (PROVIDER.to_string(), ZONE_2.to_string()),
+            ]
+        );
+        // An ordinary pass never excludes the VM's own placement.
+        let recorded = placement(PROVIDER, ZONE_2);
+        assert_eq!(
+            merge_exclusions(own, fleet, Some(&recorded)),
+            vec![(PROVIDER.to_string(), ZONE_1.to_string())]
+        );
     }
 }

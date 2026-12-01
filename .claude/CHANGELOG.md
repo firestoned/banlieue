@@ -1,5 +1,56 @@
 # Changelog
 
+## [2026-11-30 16:00] - Azure: zone name overrides, a Provider-wide zone skip per size, usable sizes in the scheduler (ADR-0178, roadmap 23 phases C and E)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md` (Accepted): completes ADR-0173
+  Decision 6. ADR-0173 and ADR-0023 carry an Amended bullet linking to it.
+- `crates/banlieue-api/src/banlieue/zone_skip.rs` (+ tests): `ZoneSkip`, `MAX_ZONE_SKIPS` (16), `ZoneRefusal`,
+  `record_zone_skip` (a refusal inside an active skip is the same episode; after it, the count goes up; an hour past
+  its end it starts again) and `skips_size_in`.
+- `ProviderStatus.zoneSkips` (`maxItems` 16). `common::allocation::exclusion_window` and the `ZONE_EXCLUSION_*`
+  constants moved here from the controller (re-exported there), shared by ADR-0173 and ADR-0178.
+- `crates/banlieue-provider-azure/src/reconciler/zone_skip.rs` (+ tests): `zone_refusal` reads a machine's
+  `VMCreated=False`/`ZoneUnavailable`; `publish_zone_skip` writes only `status.zoneSkips` by a JSON merge patch with
+  the `Provider`'s `resourceVersion` under the field manager `banlieue.io/provider-azure-zone-skips`, retried on 409 up
+  to three attempts; called by the `AzureVirtualMachine` reconciler in the pass that records the refusal, best effort.
+- Controller: `zone_skip_exclusions` and `merge_exclusions` (`reconciler/placement_failure.rs`) add the active skips to
+  both the ordinary and the re-placement exclusions; scheduler step 3e refuses a new placement in an `azure` zone
+  whose `raw.vmClasses` omits the class, with `ScheduleError::InstanceSizeNotUsable` (reason `InstanceSizeNotUsable`)
+  when that is the only reason.
+
+### Changed
+- `FailureDomainNameOverride` gains `zone`; `datacenter`, `cluster` and `zone` all default to `""` and are the list's
+  map keys (`[datacenter, cluster, zone]`). The Azure provider names a zone's failure domain from an entry keyed by
+  `zone` (slugified with `collision_safe_name`), else `<provider>-<zone>`; two zones resolving to one name publish no
+  failure domains, `Ready=False`/`FailureDomainNameConflict`. The zone is still read from `raw.zone`, never the name.
+- `throttled_status` (Azure `Provider`) clears `zoneSkips` so the `Provider` reconciler's apply never owns it.
+- Every `ProviderStatus` literal gains `zone_skips: Vec::new()` (vSphere, Proxmox, libvirt, Cloud Hypervisor, EC2,
+  the SDK).
+- `deploy/crds/banlieue.io_providers.yaml` and `docs/src/reference/api.md` regenerated.
+- `examples/31-virtualmachine-azure.yaml`: a `failureDomainNameOverrides` entry keyed by `zone`.
+- `docs/src/providers/azure.md`: overrides on `azure`, `vmClasses` as a scheduler filter, `status.zoneSkips`, new
+  reasons and troubleshooting rows.
+- `docs/architecture/calm/architecture.json`: the Azure provider's and the controller's relationships describe the skip,
+  the filter and the override.
+- Roadmap 23 phases C and E and `ROADMAPS.md` row 23.
+- Threat model: full pass for ADR-0178, stamp 2026-11-30; §2 rows, §5 diagram, one TB-4 row, the §8 fleet-memory row
+  rewritten (its *Revisit when* was met).
+
+### Why
+Roadmap 23 left three items open: `failureDomainNameOverrides` on `azure`, a `Provider`-wide per-size zone skip
+(ADR-0173 Decision 6) and reading the per-zone usable sizes the provider already publishes. Without the skip, every
+machine of a size paid its own failed create in a full zone; without the filter, a class was placed in a zone whose
+subscription restricts its size.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `Provider` CRD before the new controller and Azure provider)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-28 01:15] - EC2 publish within the account's tag policy; first AMI published
 
 **Author:** Erick Bourgeois

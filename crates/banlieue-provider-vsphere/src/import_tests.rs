@@ -92,6 +92,7 @@ mod tests {
                 workload: None,
                 observed_generation: Some(1),
                 ek_ca_certificates: vec![],
+                zone_skips: Vec::new(),
             }),
         }
     }

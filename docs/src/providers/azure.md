@@ -392,8 +392,30 @@ spec:
 ```
 
 The `connection.azure` fields are all required except `authorityHost`.
-`failureDomainNameOverrides` is not applied on `azure`: failure domains are
-always named `<provider>-<zone>`.
+Failure domains are named `<provider>-<zone>` unless
+`spec.failureDomainNameOverrides` renames a zone. On `azure` an entry is
+keyed by `zone`, the zone name Azure uses, and leaves `datacenter` and
+`cluster` unset
+([ADR-0178](https://github.com/firestoned/banlieue/blob/main/docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)
+Decision 1):
+
+```yaml
+  failureDomainNameOverrides:
+    - zone: "1"
+      name: east-a          # slugified: "East A" also becomes east-a
+    - zone: "2"
+      name: east-b
+```
+
+A zone with no entry keeps its auto name. The name is only a name: the zone
+a VM is created in always comes from the failure domain's `raw.zone`, so a
+rename never changes where a VM lands. Two zones resolving to the same name
+(two entries with one name, or an entry equal to another zone's auto name)
+publish no failure domains and set `Ready=False`, reason
+`FailureDomainNameConflict`. Renaming a zone that already has VMs placed in
+it changes its failure domain's name, which the scheduler reads as a new
+placement for those VMs: set overrides before the first VM, or expect
+`migrationPolicy` to apply.
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `azure`
 `Provider` without `connection.azure`, with a `credentialsRef`, or with an
 endpoint that is not `https://`, and refuses `connection.azure` on any other
@@ -818,12 +840,17 @@ allocated VM is not yet `PoweredOff`. `Suspended` is refused
 
 Each failure domain the `Provider` publishes has:
 
-- `name` `<provider>-<zone>`, cut to 63 characters with a hash suffix when
-  longer, and the labels `name` (that name) and `zone` beside the
-  `Provider`'s own labels;
+- `name` from a `failureDomainNameOverrides` entry for its zone, else
+  `<provider>-<zone>`, cut to 63 characters with a hash suffix when longer,
+  and the labels `name` (that name) and `zone` beside the `Provider`'s own
+  labels;
 - `attributes.raw`: `zone`, `location`, `resourceGroup`, `endpoint`, and
   `vmClasses` (the comma-separated `VMClass`es whose mapped size is usable
-  in that zone);
+  in that zone: offered there and not restricted for the subscription).
+  The scheduler places no new VM of a class in a zone whose `vmClasses`
+  omits it; when that leaves nothing, the `VirtualMachine` reports
+  `Scheduled=False`, reason `InstanceSizeNotUsable`. A VM already placed
+  there keeps its placement;
 - the storage classes whose target in that zone names a `sku`, the network
   classes whose target names a `subnetId`, and the `Provider`'s `features`;
 - `capacity.cpus`: the vCPU quota **headroom**, the smallest of the
@@ -850,6 +877,10 @@ stop, and a create over quota fails with `QuotaExceeded`.
 | `False` | `Unauthorized` | Entra ID refused the token exchange, or ARM answered 401 or 403. No failure domains are published |
 | `False` | `ConnectFailed` | ARM or Entra ID could not be reached, or answered with another error. No failure domains are published |
 | `False` | `ConnectionInvalid` | `spec.connection.azure` is missing, `endpoint` or `authorityHost` is not a known Azure cloud's pair, or ARM refused the request as invalid. No failure domains are published |
+| `False` | `FailureDomainNameConflict` | Two zones resolve to one failure domain name through `failureDomainNameOverrides`. No failure domains are published |
+
+`status.zoneSkips` lists the zones that refused a size lately (see
+[A zone that refuses the VM](#a-zone-that-refuses-the-vm)).
 
 ### `VMImage`
 
@@ -913,6 +944,34 @@ machine; `banlieue-controller` does
 4. If nothing else fits (one zone, a selector pinning the VM to that zone,
    or every other zone excluded too), the machine stays and the provider
    retries it in place.
+
+**The refusal is news for every VM of that size**
+([ADR-0178](https://github.com/firestoned/banlieue/blob/main/docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)
+Decision 2). In the same pass that records `ZoneUnavailable`, the provider
+adds the zone and size to its `Provider`'s `status.zoneSkips` (`zone`,
+`size`, `reason`, `failures`, `lastFailureTime`; at most 16 entries). Every
+new placement of a `VMClass` mapped to that size in that zone then avoids
+it, as if the VM had been refused there itself:
+
+- a skip lasts 5 minutes from the refusal; a refusal after it ended counts
+  up (10, 20, 40, then 60 minutes), and one more than an hour after it
+  ended starts again at 5 minutes. Refusals while a skip is in force are
+  the same episode and change nothing, so a pool whose members are refused
+  together counts once;
+- it is keyed by size, not class: two classes mapped to one size share it,
+  and a class mapped to another size in that zone (`perZone`) is not
+  skipped;
+- it is a preference, like the VM's own exclusions: when every other zone
+  is excluded or does not fit, the scheduler places in the skipped zone
+  anyway, and a VM already placed there is never moved by it;
+- quota failures are not recorded: quota is regional and already published
+  as capacity.
+
+The provider writes only `status.zoneSkips`, with the `Provider`'s
+`resourceVersion` under its own field manager
+(`banlieue.io/provider-azure-zone-skips`), and retries a conflict up to
+three times. A write that still fails is logged and the machine's own
+re-placement goes ahead without it.
 
 **A refused create waits** before it is tried again in place: 5 minutes
 after the first failure, doubling with each consecutive failure
@@ -1063,6 +1122,8 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | A `VirtualMachine` stays unscheduled on Azure, reason `insufficient quota: vCPUs ...` | The published quota headroom (`capacity.cpus`) does not fit the VM. Raise the region's or the size family's vCPU quota (`az vm list-usage` shows usage and limit); quota is an action outside banlieue. |
 | `VMCreated=False`, reason `QuotaExceeded` | The scheduler admitted the VM but ARM refused it over quota (see [Failure domains and capacity](#failure-domains-and-capacity)). The create is retried after 5 minutes, then 10, 20, 40 and every hour (`status.createFailures` counts); raise the quota or delete the `VirtualMachine`. |
 | `VMCreated=False`, reason `ZoneUnavailable` (ARM's `ZonalAllocationFailed`, `SkuNotAvailable`) | Azure has no capacity for, or does not offer, that size in that zone right now. The controller moves the machine to another zone when its placement allows ([A zone that refuses the VM](#a-zone-that-refuses-the-vm)); the `VirtualMachine` shows `PlacementValid=False`, reason `ZoneUnavailable`, and lists the zone in `status.placementFailures`. |
+| `Scheduled=False`, reason `InstanceSizeNotUsable` | The class's mapped size is offered in no zone the `VirtualMachine` may use, or is restricted for the subscription in all of them: every candidate failure domain's `raw.vmClasses` omits the class. Map a size usable there (`instanceSizes[].size`, or `perZone` for one zone), or ask Azure to lift the restriction. The `Provider`'s `Ready` condition names a size usable in no zone at all |
+| New VMs of one size avoid a zone that has capacity again | The zone is in the `Provider`'s `status.zoneSkips` for that size: it refused a create in the last few minutes (at most an hour). It is a preference, and expires on its own; nothing needs doing |
 | `VMCreated=False`, reason `ZoneUnavailable`, and the machine stays in that zone | No other placement fits: the Provider has one usable zone for the size, the `VirtualMachine`'s `failureDomainSelector` allows only this zone, or every other zone refused it lately (see `status.placementFailures`). The provider retries in place with the back-off above. Widen the selector, map another size for the zone (`instanceSizes[].perZone`), or wait. |
 | `VirtualMachine` `Ready=False`, reason `ReplacingAfterAllocationFailure` | The pass that moved a refused machine; its `AzureVirtualMachine` is being deleted and a new one created in the zone `status.scheduled` names. Transient. |
 | `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/role-definition.json` to drop it. |

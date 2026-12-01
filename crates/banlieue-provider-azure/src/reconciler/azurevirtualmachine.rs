@@ -75,6 +75,11 @@
 //! allows, deleting this object (ADR-0173). When it cannot, this object
 //! stays and the create is retried here after the back-off.
 //!
+//! The same pass records the zone and size on the `Provider`'s
+//! `status.zoneSkips` ([`crate::reconciler::zone_skip`]), so every other
+//! new placement of that size avoids the zone for the same back-off
+//! (ADR-0178 Decision 2).
+//!
 //! # The OS disk
 //!
 //! The disk is named from the UID ([`banlieue_azure::vm::os_disk_name`]).
@@ -116,6 +121,7 @@ use crate::client::{azure_connection, check_governance};
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::reconciler::resources::{OWNER_KIND, OwnedKind, delete_owned, owned_by};
+use crate::reconciler::zone_skip::{publish_zone_skip, zone_refusal};
 use crate::sshkey::throwaway_public_key;
 
 /// Finalizer holding an `AzureVirtualMachine` until its VM, NIC and any
@@ -1324,6 +1330,15 @@ pub async fn reconcile(machine: Arc<AzureVirtualMachine>, ctx: Arc<Context>) -> 
         apply_provider_id(&api, &name, FIELD_MANAGER_PROVIDER_AZURE, id).await?;
     }
     patch_status(&api, &name, &pass.status).await?;
+    // ADR-0178 Decision 2: a zone that refused this size is news for every
+    // placement of the size, recorded before the controller can delete the
+    // machine to re-place it. Best effort: the machine's own re-placement
+    // (ADR-0173) does not depend on it.
+    if let Some(refusal) = zone_refusal(&machine.spec, &pass.status)
+        && let Err(e) = publish_zone_skip(&providers, &provider, &refusal).await
+    {
+        warn!(error = %e, "could not record the zone skip on the Provider");
+    }
     Ok(Action::requeue(pass.requeue))
 }
 

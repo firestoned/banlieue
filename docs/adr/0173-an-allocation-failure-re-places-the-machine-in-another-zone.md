@@ -8,6 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-26
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-27 (Decision 7: Azure creates the OS disk with the VM's tags; the Tags API merge, `status.osDiskTagged` and `Microsoft.Resources/tags/write` are removed)
+- **Amended:** 2026-11-30 (Decision 6: the `Provider`-wide, per-size skip is decided by [ADR-0178](0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md), `Provider.status.zoneSkips`)
 - **Related:** Implements [ADR-0161](0161-capacity-on-a-cloud-is-quota.md)
   Decision 2 (allocation failure is a zone problem, retried in another zone),
   which said what happens but not who does it. Builds on
@@ -143,6 +144,11 @@ ADR-0161 says the zone "is skipped for that size". This ADR skips it for the
 machine that saw the failure. A `Provider`-wide, per-size skip (published on
 `Provider.status` so every new placement avoids the zone) needs the evidence
 aggregated across machines and a writer for it, and is left open.
+
+*Amended 2026-11-30.* [ADR-0178](0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md)
+decides it: the provider records each refusal on `Provider.status.zoneSkips`
+per zone and size, with this ADR's back-off, and the controller adds the
+active skips to the exclusions of Decision 4, so they stay a preference.
 
 ### 7. The OS disk carries the machine's ownership tags
 

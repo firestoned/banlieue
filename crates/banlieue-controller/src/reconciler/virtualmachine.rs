@@ -76,8 +76,8 @@ use super::migration::{
     evaluate, recreate_status,
 };
 use super::placement_failure::{
-    allocation_failure, moves, record_failure, replaced_status, replacement_exclusions,
-    scheduling_exclusions,
+    allocation_failure, merge_exclusions, moves, record_failure, replaced_status,
+    replacement_exclusions, scheduling_exclusions, zone_skip_exclusions,
 };
 use super::provider_lookup::{candidate_providers, placement_peers};
 use super::scheduler::{ScheduleError, schedule_avoiding, schedule_excluding};
@@ -371,7 +371,14 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
         .as_ref()
         .map(|s| s.placement_failures.clone())
         .unwrap_or_default();
-    let excluded = scheduling_exclusions(&placement_failures, recorded, now);
+    // Zones a Provider skips for this class's size because they refused it
+    // for another machine lately (ADR-0178), with the same exception.
+    let fleet_skips = zone_skip_exclusions(&providers, &class.name_any(), now);
+    let excluded = merge_exclusions(
+        scheduling_exclusions(&placement_failures, recorded, now),
+        fleet_skips.clone(),
+        recorded,
+    );
     let decision = match schedule_excluding(
         &vm,
         &class,
@@ -608,8 +615,11 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "the backend refused the machine in its failure domain"
             );
         }
-        let excluded =
-            replacement_exclusions(&placement_failures, &recorded.provider_name, &failure, now);
+        let excluded = merge_exclusions(
+            replacement_exclusions(&placement_failures, &recorded.provider_name, &failure, now),
+            fleet_skips,
+            None,
+        );
         match schedule_avoiding(
             &vm,
             &class,

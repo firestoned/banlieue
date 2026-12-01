@@ -7,7 +7,7 @@
 mod tests {
     use std::time::Duration;
 
-    use banlieue_api::banlieue::ProviderCapabilities;
+    use banlieue_api::banlieue::{FailureDomainNameOverride, ProviderCapabilities};
     use banlieue_azure::fake::FakeArm;
     use banlieue_provider_sdk::status::find_condition;
 
@@ -304,6 +304,131 @@ mod tests {
     fn throttling_with_no_prior_status_publishes_nothing_stale() {
         let status = throttled_status(None, Duration::from_secs(1), 1);
         assert!(status.failure_domains.is_empty());
+    }
+
+    fn with_overrides(
+        capabilities: ProviderCapabilities,
+        overrides: &[(&str, &str)],
+    ) -> banlieue_api::banlieue::Provider {
+        let mut p = test_support::provider(capabilities);
+        p.spec.failure_domain_name_overrides = overrides
+            .iter()
+            .map(|(zone, name)| FailureDomainNameOverride {
+                zone: (*zone).to_string(),
+                name: (*name).to_string(),
+                ..FailureDomainNameOverride::default()
+            })
+            .collect();
+        p
+    }
+
+    /// ADR-0178 Decision 1: an override keyed by zone renames that zone's
+    /// failure domain; the zone stays in `raw.zone` and the `zone` label,
+    /// and the other zone keeps its auto name.
+    #[tokio::test]
+    async fn an_override_keyed_by_zone_renames_only_that_failure_domain() {
+        let fake = fixtures();
+        let provider = with_overrides(caps(vec![size("small", PARTIAL_SIZE)]), &[("4", "East A")]);
+        let status = probe(&fake, &provider, 1).await.expect("probe");
+        let names: Vec<&str> = status
+            .failure_domains
+            .iter()
+            .map(|fd| fd.name.as_str())
+            .collect();
+        assert_eq!(names, [format!("{PROVIDER}-1").as_str(), "east-a"]);
+        let renamed = &status.failure_domains[1];
+        assert_eq!(renamed.attributes.raw[KEY_ZONE], "4");
+        assert_eq!(renamed.labels[KEY_ZONE], "4");
+        assert_eq!(renamed.labels[LABEL_NAME], "east-a");
+        assert_eq!(ready(&status).0, condition_status::TRUE);
+    }
+
+    /// A vSphere-shaped entry, or one for a zone this Provider does not
+    /// publish, changes nothing.
+    #[tokio::test]
+    async fn an_override_of_another_shape_or_zone_is_ignored() {
+        let fake = fixtures();
+        let mut provider = with_overrides(caps(vec![size("small", PARTIAL_SIZE)]), &[("2", "b")]);
+        provider
+            .spec
+            .failure_domain_name_overrides
+            .push(FailureDomainNameOverride {
+                datacenter: "dc".into(),
+                cluster: "1".into(),
+                zone: "1".into(),
+                name: "vsphere-shaped".into(),
+            });
+        let status = probe(&fake, &provider, 1).await.expect("probe");
+        let names: Vec<String> = status
+            .failure_domains
+            .iter()
+            .map(|fd| fd.name.clone())
+            .collect();
+        assert_eq!(names, [format!("{PROVIDER}-1"), format!("{PROVIDER}-4")]);
+    }
+
+    /// ADR-0023 Decision 2, on a cloud: two zones resolving to one name
+    /// publish no failure domains and say which name.
+    #[tokio::test]
+    async fn two_zones_resolving_to_one_name_publish_nothing() {
+        let fake = fixtures();
+        let provider = with_overrides(
+            caps(vec![size("small", PARTIAL_SIZE)]),
+            &[("1", "same"), ("4", "same")],
+        );
+        let status = probe(&fake, &provider, 1).await.expect("probe");
+        assert!(status.failure_domains.is_empty());
+        let (state, reason, message) = ready(&status);
+        assert_eq!(state, condition_status::FALSE);
+        assert_eq!(reason, reasons::FAILURE_DOMAIN_NAME_CONFLICT);
+        assert!(message.contains("same"), "{message}");
+    }
+
+    #[test]
+    fn an_override_that_slugifies_to_nothing_keeps_the_auto_name() {
+        let provider = with_overrides(caps(vec![]), &[("1", "!!")]);
+        assert_eq!(
+            zone_failure_domain_name(&provider, "1"),
+            format!("{PROVIDER}-1")
+        );
+        let provider = with_overrides(caps(vec![]), &[("1", "Zone One")]);
+        assert_eq!(zone_failure_domain_name(&provider, "1"), "zone-one");
+        assert_eq!(
+            zone_failure_domain_name(&provider, "2"),
+            format!("{PROVIDER}-2")
+        );
+    }
+
+    /// An override equal to another zone's auto name is a conflict too.
+    #[tokio::test]
+    async fn an_override_colliding_with_an_auto_name_publishes_nothing() {
+        let fake = fixtures();
+        let auto = format!("{PROVIDER}-1");
+        let provider = with_overrides(caps(vec![size("small", PARTIAL_SIZE)]), &[("4", &auto)]);
+        let status = probe(&fake, &provider, 1).await.expect("probe");
+        assert!(status.failure_domains.is_empty());
+        assert_eq!(ready(&status).1, reasons::FAILURE_DOMAIN_NAME_CONFLICT);
+    }
+
+    /// The `Provider` reconciler never applies `zoneSkips` (ADR-0178
+    /// Decision 2): republishing the last status must not take ownership
+    /// of the machine reconciler's field.
+    #[test]
+    fn throttling_does_not_republish_zone_skips() {
+        use banlieue_api::banlieue::ZoneSkip;
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+        let prior = ProviderStatus {
+            zone_skips: vec![ZoneSkip {
+                zone: "1".into(),
+                size: USABLE_SIZE.into(),
+                reason: "ZoneUnavailable".into(),
+                failures: 1,
+                last_failure_time: Time(jiff::Timestamp::UNIX_EPOCH),
+            }],
+            ..ProviderStatus::default()
+        };
+        let status = throttled_status(Some(&prior), Duration::from_secs(1), 1);
+        assert!(status.zone_skips.is_empty());
     }
 
     /// The sweep may judge every namespace only when machines were listed
