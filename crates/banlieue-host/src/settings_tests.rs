@@ -200,7 +200,7 @@ kubeconfig = "/etc/banlieue/credentials/kubeconfig"
 
 [vmm]
 binary = "/usr/local/bin/cloud-hypervisor"
-version = "v53.0"
+version = "v55.0"
 firmware = "/opt/banlieue/firmware/ch-97eeb7b09/CLOUDHV.fd"
 
 [paths]
@@ -1587,6 +1587,7 @@ lan = "br0"
                 Err(Error::Setting { name, why }) => {
                     assert_eq!(name, "--device-class");
                     assert!(why.contains("--force"), "{why}");
+                    assert!(!why.contains("says :"), "names what the file says: {why}");
                 }
                 other => panic!("{flag}: {other:?}"),
             }

@@ -395,6 +395,31 @@ impl LabelSelector {
     pub fn is_empty(&self) -> bool {
         self.match_labels.is_empty() && self.match_expressions.is_empty()
     }
+
+    /// Whether `labels` satisfy every label and expression, with Kubernetes
+    /// semantics: the empty selector matches everything. A caller for which
+    /// empty must mean nothing checks [`Self::is_empty`] first.
+    #[must_use]
+    pub fn matches(&self, labels: &BTreeMap<String, String>) -> bool {
+        let labels_ok = self
+            .match_labels
+            .iter()
+            .all(|(k, v)| labels.get(k) == Some(v));
+        labels_ok
+            && self.match_expressions.iter().all(|req| {
+                let present = labels.get(&req.key);
+                match req.operator {
+                    LabelSelectorOperator::In => {
+                        present.is_some_and(|v| req.values.iter().any(|x| x == v))
+                    }
+                    LabelSelectorOperator::NotIn => {
+                        present.is_none_or(|v| !req.values.iter().any(|x| x == v))
+                    }
+                    LabelSelectorOperator::Exists => present.is_some(),
+                    LabelSelectorOperator::DoesNotExist => present.is_none(),
+                }
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

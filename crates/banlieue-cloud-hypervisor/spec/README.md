@@ -1,8 +1,8 @@
 # Vendored upstream spec
 
-`cloud-hypervisor-v53.0.yaml` is copied **verbatim** from
+`cloud-hypervisor-v55.0.yaml` is copied **verbatim** from
 [cloud-hypervisor/cloud-hypervisor](https://github.com/cloud-hypervisor/cloud-hypervisor)
-at tag `v53.0`, path `vmm/src/api/openapi/cloud-hypervisor.yaml`. Upstream
+at tag `v55.0`, path `vmm/src/api/openapi/cloud-hypervisor.yaml`. Upstream
 licenses it under Apache-2.0 and BSD-3-Clause; see that repository's
 `LICENSES/` directory.
 

@@ -20,7 +20,7 @@
 use banlieue_api::common::{LabelSelector, LabelSelectorOperator};
 use futures::StreamExt;
 use k8s_openapi::api::core::v1::Namespace;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use tracing::{info, warn};
 
 use kube::{
@@ -414,6 +414,13 @@ impl SharedServing {
             .as_ref()?
             .skip_unserved(&self.gate, namespace, deleting)
     }
+
+    /// The labels of a served namespace, when this provider holds them
+    /// (selector mode). See [`NamespaceGate::labels`].
+    #[must_use]
+    pub fn namespace_labels(&self, namespace: &str) -> Option<BTreeMap<String, String>> {
+        self.gate.labels(namespace)
+    }
 }
 
 /// Classify a failed probe LIST: a 400 means the selector is malformed,
@@ -491,6 +498,15 @@ impl NamespaceGate {
     #[must_use]
     pub fn skip_unserved(&self, namespace: &str, deleting: bool) -> Option<Action> {
         (!deleting && !self.serves(namespace)).then(Action::await_change)
+    }
+
+    /// The labels of `namespace`, when it is in the selector-mode store;
+    /// `None` in single-namespace modes or for a namespace not served. Used
+    /// for per-namespace rules a `Provider` declares (ADR-0136 Decision 3).
+    #[must_use]
+    pub fn labels(&self, namespace: &str) -> Option<BTreeMap<String, String>> {
+        let ns = self.selected.as_ref()?.get(&ObjectRef::new(namespace))?;
+        Some(ns.metadata.labels.clone().unwrap_or_default())
     }
 
     /// The names of the namespaces currently served in selector mode; empty

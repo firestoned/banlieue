@@ -16,8 +16,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    const VMM_BYTES: &[u8] = b"cloud-hypervisor v53.0";
-    const REMOTE_BYTES: &[u8] = b"ch-remote v53.0";
+    const VMM_BYTES: &[u8] = b"cloud-hypervisor v55.0";
+    const REMOTE_BYTES: &[u8] = b"ch-remote v55.0";
     const FIRMWARE_BYTES: &[u8] = b"CLOUDHV.fd";
     /// Few guest uids, so the tests stay fast.
     const TEST_UID_COUNT: u32 = 4;

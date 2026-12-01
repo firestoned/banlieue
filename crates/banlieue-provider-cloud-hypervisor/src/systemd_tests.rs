@@ -104,9 +104,16 @@ mod tests {
             assert_eq!(one(t, "Group"), "%i");
         }
         assert_eq!(one(TEMPLATE_VMM, "SupplementaryGroups"), "kvm");
+        // VFIO's container and group nodes (ADR-0136 Decision 5): a group
+        // node opens only for its owner, which root's grant makes one uid.
         assert_eq!(
             values(TEMPLATE_VMM, "DeviceAllow"),
-            vec!["/dev/kvm rw", "/dev/net/tun rw"]
+            vec![
+                "/dev/kvm rw",
+                "/dev/net/tun rw",
+                "/dev/vfio/vfio rw",
+                "char-vfio rw"
+            ]
         );
         assert!(values(TEMPLATE_SWTPM, "DeviceAllow").is_empty());
     }

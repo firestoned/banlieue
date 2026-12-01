@@ -243,6 +243,9 @@ pub async fn run(cli: Cli) -> Result<()> {
     // A guest's report wakes the machine reconciler (ADR-0065 Decision 5):
     // publishing GuestReady must not wait for the next periodic pass.
     let (report_wake, report_woken) = tokio::sync::mpsc::unbounded_channel();
+    // A released device wakes the machines waiting for one (ADR-0136
+    // Decision 8).
+    let (device_wake, device_woken) = tokio::sync::mpsc::unbounded_channel();
     let mut host = RealHost::connect(cli.bus.into(), group)
         .await
         .context("connecting to systemd")?
@@ -288,6 +291,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         uids: UidLedger::default(),
         serving: SharedServing::new(scope.clone(), gate),
         scope: scope.clone(),
+        device_lock: tokio::sync::Mutex::new(()),
+        device_wake: Some(device_wake),
     });
 
     let provider_api: Api<Provider> = Api::namespaced(client.clone(), &config.provider.namespace);
@@ -310,9 +315,13 @@ pub async fn run(cli: Cli) -> Result<()> {
     let woken = futures::stream::unfold(report_woken, |mut rx| async move {
         rx.recv().await.map(|()| ((), rx))
     });
+    let device_released = futures::stream::unfold(device_woken, |mut rx| async move {
+        rx.recv().await.map(|()| ((), rx))
+    });
     let machine_ctrl = run_controller(
         Controller::new(machine_api, WatchConfig::default())
             .reconcile_all_on(woken)
+            .reconcile_all_on(device_released)
             .reconcile_all_on(scope_changes.trigger()),
         "CloudHypervisorMachine",
         metrics.clone(),

@@ -744,7 +744,12 @@ fn agree_devices(
     };
     let as_map: BTreeMap<String, Vec<String>> = given.iter().cloned().collect();
     if !given.is_empty() && &as_map != kept {
-        return Err(contradicts("--device-class", &list(&as_map), &list(kept)));
+        let kept_text = if kept.is_empty() {
+            "no device classes".to_string()
+        } else {
+            list(kept)
+        };
+        return Err(contradicts("--device-class", &list(&as_map), &kept_text));
     }
     Ok(kept.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }

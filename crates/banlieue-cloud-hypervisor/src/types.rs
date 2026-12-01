@@ -52,6 +52,10 @@ pub struct GuestPlan {
     pub disks: Vec<PlannedDisk>,
     /// Network interfaces.
     pub nics: Vec<PlannedNic>,
+    /// Host PCI functions passed through with VFIO (ADR-0136): each by its
+    /// sysfs path. The VMM's own Landlock rule covers the device and its
+    /// IOMMU group on a release with cloud-hypervisor#9405 (v55.0 and later).
+    pub devices: Vec<PlannedDevice>,
     /// swtpm control socket, when the guest has a vTPM.
     pub tpm_socket: Option<PathBuf>,
     /// Host end of the guest's vsock device (ADR-0065 Decision 5): a guest
@@ -88,6 +92,15 @@ pub struct PlannedNic {
     pub mac: String,
 }
 
+/// One passed-through PCI function in a [`GuestPlan`] (ADR-0136).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedDevice {
+    /// Device id, the machine's `spec.devices[].name`.
+    pub id: String,
+    /// `/sys/bus/pci/devices/<address>`.
+    pub path: PathBuf,
+}
+
 /// Where a tap's sysfs directory really lives. `/sys/class/net/<tap>` is a
 /// symlink here, and Landlock checks the resolved path, so a rule on the
 /// symlink does not match.
@@ -107,6 +120,8 @@ pub struct VmConfigRequest {
     payload: PayloadRequest,
     disks: Vec<DiskRequest>,
     net: Vec<NetRequest>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    devices: Vec<DeviceRequest>,
     rng: RngRequest,
     serial: ConsoleRequest,
     console: ConsoleRequest,
@@ -158,6 +173,12 @@ struct NetRequest {
     id: String,
     tap: String,
     mac: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct DeviceRequest {
+    id: String,
+    path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -230,6 +251,14 @@ impl VmConfigRequest {
                     id: n.id.clone(),
                     tap: n.tap.clone(),
                     mac: n.mac.clone(),
+                })
+                .collect(),
+            devices: plan
+                .devices
+                .iter()
+                .map(|d| DeviceRequest {
+                    id: d.id.clone(),
+                    path: d.path.clone(),
                 })
                 .collect(),
             rng: RngRequest { src: RNG_SOURCE },
@@ -306,9 +335,9 @@ pub enum VmState {
 /// `vmm.ping` response.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct VmmPing {
-    /// Semantic version, for example `53.0.0`.
+    /// Semantic version, for example `55.0.0`.
     pub version: String,
-    /// Build tag, for example `v53.0`.
+    /// Build tag, for example `v55.0`.
     #[serde(default)]
     pub build_version: Option<String>,
 }

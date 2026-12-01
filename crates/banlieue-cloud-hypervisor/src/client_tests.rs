@@ -78,6 +78,7 @@ mod tests {
             hugepages: false,
             disks: vec![],
             nics: vec![],
+            devices: vec![],
             tpm_socket: None,
             vsock_socket: None,
             system_uuid: None,
@@ -91,10 +92,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, seen) = fake_vmm(
             &dir,
-            vec![(200, include_str!("../tests/fixtures/vmm-ping-v53.0.json"))],
+            vec![(200, include_str!("../tests/fixtures/vmm-ping-v55.0.json"))],
         );
         let ping = Client::new(&path, TIMEOUT).ping().await.unwrap();
-        assert_eq!(ping.version, "53.0.0");
+        assert_eq!(ping.version, "55.0.0");
         let seen = seen.lock().unwrap();
         assert_eq!(seen[0].0, "GET");
         assert_eq!(seen[0].1, "/api/v1/vmm.ping");
@@ -120,7 +121,7 @@ mod tests {
             &dir,
             vec![(
                 200,
-                include_str!("../tests/fixtures/vm-info-created-v53.0.json"),
+                include_str!("../tests/fixtures/vm-info-created-v55.0.json"),
             )],
         );
         let info = Client::new(&path, TIMEOUT).info().await.unwrap();
@@ -136,7 +137,7 @@ mod tests {
             &dir,
             vec![(
                 404,
-                include_str!("../tests/fixtures/error-vm-not-created-v53.0.json"),
+                include_str!("../tests/fixtures/error-vm-not-created-v55.0.json"),
             )],
         );
         assert!(Client::new(&path, TIMEOUT).info().await.unwrap().is_none());
@@ -149,7 +150,7 @@ mod tests {
             &dir,
             vec![(
                 500,
-                include_str!("../tests/fixtures/error-vm-already-created-v53.0.json"),
+                include_str!("../tests/fixtures/error-vm-already-created-v55.0.json"),
             )],
         );
         let err = Client::new(&path, TIMEOUT)

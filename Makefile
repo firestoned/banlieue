@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -896,6 +896,18 @@ azure-pool-claim-e2e: ## Azure: pool -> VMs across zones -> claim -> release lea
 	  echo "audience api://AzureADTokenExchange) or AZURE_ACCESS_TOKEN_FILE."; \
 	  exit 1; }
 	cargo test -p banlieue-provider-azure --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+ch-gpu-e2e: ## Cloud Hypervisor: a GPU through VFIO -> sandboxed VMM, driver works -> second machine waits -> released in turn (ON THE HOST, as root, never CI)
+	@# Creates CloudHypervisorMachines directly (tests/e2e_gpu.rs module docs).
+	@# Needs a host device class with exactly one GPU on vfio-pci, and a network
+	@# class with a route to the Ubuntu archive for the guest's driver install.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_BOOT_IMAGE" -a -n "$$BANLIEUE_E2E_STORAGE_CLASS" -a -n "$$BANLIEUE_E2E_NETWORK_CLASS" -a -n "$$BANLIEUE_E2E_STORAGE_DIR" -a -n "$$BANLIEUE_E2E_DEVICE_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_BOOT_IMAGE, BANLIEUE_E2E_STORAGE_CLASS,"; \
+	  echo "BANLIEUE_E2E_NETWORK_CLASS, BANLIEUE_E2E_STORAGE_DIR and BANLIEUE_E2E_DEVICE_CLASS"; \
+	  echo "(see tests/e2e_gpu.rs)."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_gpu -- \
 	  --ignored --nocapture --test-threads=1
 
 ch-vtpm-e2e: ## Cloud Hypervisor: tpmEnabled machine -> own swtpm, host-minted EK -> delete leaves no TPM unit (ON THE HOST, never CI)

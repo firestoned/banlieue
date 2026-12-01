@@ -41,6 +41,7 @@
 
 pub mod app;
 pub mod attestation;
+pub mod devices;
 pub mod error;
 pub mod fake;
 pub mod host;

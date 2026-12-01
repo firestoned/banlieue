@@ -303,6 +303,15 @@ impl FakeHost {
         );
     }
 
+    /// A device node at `path`, replacing whatever was there.
+    pub fn put_vfio_node(&self, path: &str, info: NodeInfo) {
+        self.state
+            .lock()
+            .unwrap()
+            .device_nodes
+            .insert(path.into(), info);
+    }
+
     /// What the host's own package manager would have installed: the
     /// commands of `packages`, on `PATH`. banlieue installs none of them
     /// (ADR-0084 Decision 1).
@@ -668,7 +677,7 @@ impl Probe for FakeHost {
             ("iptables", ["-t", table, "-S"]) => {
                 self.env.lock().unwrap().iptables.get(*table).cloned()
             }
-            (p, ["--version"]) if self.exists(Path::new(p)) => Some(format!("{p} v53.0\n")),
+            (p, ["--version"]) if self.exists(Path::new(p)) => Some(format!("{p} v55.0\n")),
             _ => None,
         }
     }

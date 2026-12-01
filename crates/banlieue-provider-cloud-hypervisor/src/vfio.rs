@@ -22,7 +22,7 @@
 //! validated before any path is built from it.
 
 use crate::host_config::GuestsSection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Where the kernel lists PCI functions, by address.
@@ -454,6 +454,154 @@ fn declared_group(view: &dyn VfioView, address: &str) -> Option<u32> {
     }
     let dev = Path::new(SYS_PCI_DEVICES).join(address);
     link_name(view, &dev.join("iommu_group"))?.parse().ok()
+}
+
+/// The one key of a grant request.
+pub const REQUEST_KEY: &str = "address";
+/// The most a grant request may hold. A real one is `address=` and a PCI
+/// address; anything longer is refused unread.
+pub const MAX_REQUEST_BYTES: usize = 64;
+
+/// The file name of guest `uid`'s grant request under `<state root>/units`.
+#[must_use]
+pub fn request_file_name(uid: u32) -> String {
+    format!("vfio-{uid}.request")
+}
+
+/// The request the provider writes for root's grant (ADR-0136 Decision 5).
+#[must_use]
+pub fn request_body(address: &str) -> String {
+    format!("{REQUEST_KEY}={address}\n")
+}
+
+/// Parse a grant request: exactly one line, `address=DDDD:BB:DD.F`, with
+/// at most a final newline. Root reads this file, so anything else is
+/// refused, never interpreted.
+///
+/// # Errors
+/// Why the text is not a request.
+pub fn parse_request(text: &str) -> Result<String, String> {
+    if text.len() > MAX_REQUEST_BYTES {
+        return Err(format!("longer than {MAX_REQUEST_BYTES} bytes"));
+    }
+    let line = text.strip_suffix('\n').unwrap_or(text);
+    let Some(address) = line
+        .strip_prefix(REQUEST_KEY)
+        .and_then(|rest| rest.strip_prefix('='))
+    else {
+        return Err(format!("not one {REQUEST_KEY}=<PCI address> line"));
+    };
+    if !valid_address(address) {
+        return Err(format!("{address:?} is not a PCI address"));
+    }
+    Ok(address.to_string())
+}
+
+/// What the grant does to a group node.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Grant {
+    /// The node is free: make it the uid's.
+    Change {
+        /// `/dev/vfio/<group>`.
+        node: PathBuf,
+        /// The IOMMU group.
+        group: u32,
+    },
+    /// The uid already holds it: a restart, nothing to change.
+    AlreadyHeld {
+        /// `/dev/vfio/<group>`.
+        node: PathBuf,
+        /// The IOMMU group.
+        group: u32,
+    },
+}
+
+/// Decide root's grant of `address` to guest `uid` (ADR-0136 Decision 5),
+/// against root's own `classes` and guest range and the host as it is now.
+///
+/// # Errors
+/// Why the grant is refused: the uid is not a guest's, the address is not
+/// declared, the device fails a check now, another guest holds its group,
+/// or this uid already holds another group.
+pub fn decide_grant(
+    view: &dyn VfioView,
+    classes: &BTreeMap<String, Vec<String>>,
+    guests: &GuestsSection,
+    uid: u32,
+    address: &str,
+) -> Result<Grant, String> {
+    if !guests.contains(uid) {
+        return Err(format!("{uid} is not a guest uid on this host"));
+    }
+    if !classes.values().flatten().any(|a| a == address) {
+        return Err(format!("{address} is not declared in any device class"));
+    }
+    let reports = check_classes(view, classes, guests);
+    let usable = || reports.values().flat_map(|r| r.usable.iter());
+    let Some(device) = usable().find(|d| d.address == address) else {
+        let all: Vec<&String> = reports.values().flat_map(|r| r.problems.iter()).collect();
+        let own: Vec<&String> = all
+            .iter()
+            .copied()
+            .filter(|p| p.contains(address))
+            .collect();
+        let why = if own.is_empty() { all } else { own };
+        let why: Vec<&str> = why.into_iter().map(String::as_str).collect();
+        return Err(format!(
+            "{address} cannot be passed through now: {}",
+            why.join("; ")
+        ));
+    };
+    if let Some(other) =
+        usable().find(|d| d.group != device.group && d.node == GroupNode::Held(uid))
+    {
+        return Err(format!(
+            "guest uid {uid} already holds IOMMU group {} ({}); one group per guest",
+            other.group, other.address
+        ));
+    }
+    let node = PathBuf::from(format!("{DEV_VFIO}/{}", device.group));
+    match device.node {
+        GroupNode::Free => Ok(Grant::Change {
+            node,
+            group: device.group,
+        }),
+        GroupNode::Held(holder) if holder == uid => Ok(Grant::AlreadyHeld {
+            node,
+            group: device.group,
+        }),
+        GroupNode::Held(holder) => Err(format!(
+            "{address}: IOMMU group {} is held by guest uid {holder}",
+            device.group
+        )),
+    }
+}
+
+/// The group nodes of declared devices that `uid` owns, for release
+/// (ADR-0136 Decision 5). Only root's `classes` are consulted, and a device
+/// that has gone bad since is still released.
+#[must_use]
+pub fn held_nodes(
+    view: &dyn VfioView,
+    classes: &BTreeMap<String, Vec<String>>,
+    uid: u32,
+) -> Vec<PathBuf> {
+    let groups: BTreeSet<u32> = classes
+        .values()
+        .flatten()
+        .filter_map(|a| declared_group(view, a))
+        .collect();
+    groups
+        .into_iter()
+        .map(|g| PathBuf::from(format!("{DEV_VFIO}/{g}")))
+        .filter(|node| view.node(node).is_some_and(|n| n.uid == uid))
+        .collect()
+}
+
+/// The major of VFIO group nodes on this host, from `/proc/devices`.
+#[must_use]
+pub fn vfio_major(view: &dyn VfioView) -> Option<u32> {
+    char_major(view, VFIO_MAJOR_NAME)
 }
 
 #[cfg(test)]

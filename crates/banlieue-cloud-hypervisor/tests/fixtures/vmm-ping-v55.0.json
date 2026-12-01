@@ -1,6 +1,6 @@
 {
-  "build_version": "v53.0",
-  "version": "53.0.0",
+  "build_version": "v55.0",
+  "version": "55.0.0",
   "pid": 4242,
   "features": [
     "io_uring",

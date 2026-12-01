@@ -21,7 +21,7 @@ namespace = "banlieue-system"
 kubeconfig = "/etc/banlieue/kubeconfig"
 [vmm]
 binary = "/usr/local/bin/cloud-hypervisor"
-version = "v53.0"
+version = "v55.0"
 firmware = "/opt/banlieue/firmware/f/CLOUDHV.fd"
 [paths]
 run_root = "/run/banlieue/ch"

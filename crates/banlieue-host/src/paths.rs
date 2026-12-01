@@ -68,18 +68,20 @@ pub const VMS_SLICE_UNIT: &str = "banlieue.slice";
 /// The provider's own unit.
 pub const PROVIDER_UNIT: &str = "banlieue-provider-cloud-hypervisor.service";
 /// The templates the provider starts instances of (ADR-0063, amended).
-pub const UNIT_TEMPLATES: [&str; 4] = [
+pub const UNIT_TEMPLATES: [&str; 5] = [
     "banlieue-ch@.service",
     "banlieue-swtpm@.service",
     "banlieue-swtpm-setup@.service",
     "banlieue-ch-import@.service",
+    "banlieue-vfio@.service",
 ];
 /// What `status` lists as guests and their helpers.
-pub const UNIT_GLOBS: [&str; 4] = [
+pub const UNIT_GLOBS: [&str; 5] = [
     "banlieue-ch@*",
     "banlieue-swtpm@*",
     "banlieue-swtpm-setup@*",
     "banlieue-ch-import@*",
+    "banlieue-vfio@*",
 ];
 
 /// Subdirectories of the state root, and their modes: `ek` and `units` are

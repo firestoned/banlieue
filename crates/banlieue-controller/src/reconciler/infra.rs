@@ -23,7 +23,7 @@ use banlieue_api::banlieue::{
 use banlieue_api::common::{FirstBootSealing, IpamShape, IpamSpec, StaticIpamConfig};
 use banlieue_api::infrastructure::{
     AzureVirtualMachine, AzureVirtualMachineSpec, ChBootSource, ChBootSourceKind, ChCpuSpec,
-    ChMemorySpec, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
+    ChDeviceSpec, ChMemorySpec, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
     DEFAULT_ROOT_DEVICE_NAME, EC2Machine, EC2MachineSpec, Ec2VolumeType, LibvirtBootSource,
     LibvirtBootSourceKind, LibvirtDiskBus, LibvirtDiskSpec, LibvirtMachine, LibvirtMachineSpec,
     LibvirtNicSource, LibvirtNicSourceKind, LibvirtNicSpec, ProxmoxDataDisk, ProxmoxMachine,
@@ -125,10 +125,9 @@ pub const FD_RAW_VSPHERE_DATACENTER: &str = "datacenter";
 /// Failure-domain raw-attribute key for vSphere cluster name.
 pub const FD_RAW_VSPHERE_CLUSTER: &str = "cluster";
 
-/// Refuse a class that asks for PCI devices: no backend builds them yet
-/// (ADR-0136; the controller resolves device classes in its milestone 3).
-/// Refused rather than dropped, so a VM never comes up without the device
-/// its class promised.
+/// Refuse a class that asks for PCI devices on a backend that cannot pass
+/// one through (ADR-0136: Cloud Hypervisor only). Refused rather than
+/// dropped, so a VM never comes up without the device its class promised.
 fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBuildError> {
     let n = class.spec.hardware.devices.len();
     if n == 0 {
@@ -138,6 +137,38 @@ fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBui
         backend,
         what: format!("PCI devices (class {} declares {n})", class.name_any()),
     })
+}
+
+/// The class's devices as the host names them: each abstract device class
+/// resolved through the `Provider`'s `deviceClasses` (ADR-0136 Decision 3),
+/// as storage and network classes are.
+///
+/// # Errors
+/// [`InfraBuildError::UnresolvedClass`] for a device class the `Provider`
+/// does not map.
+fn resolve_ch_devices(
+    class: &VMClass,
+    provider: &Provider,
+) -> Result<Vec<ChDeviceSpec>, InfraBuildError> {
+    class
+        .spec
+        .hardware
+        .devices
+        .iter()
+        .map(|d| {
+            let mapping = provider
+                .spec
+                .capabilities
+                .device_classes
+                .iter()
+                .find(|m| m.name == d.device_class)
+                .ok_or_else(|| InfraBuildError::UnresolvedClass(d.device_class.clone()))?;
+            Ok(ChDeviceSpec {
+                name: d.name.clone(),
+                device_class: mapping.target.host_class.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Why the infra builder couldn't produce a VSphereMachine.
@@ -777,7 +808,7 @@ pub fn build_cloud_hypervisor_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<CloudHypervisorMachine, InfraBuildError> {
-    refuse_devices(class, PROVIDER_CLASS_CLOUD_HYPERVISOR)?;
+    let devices = resolve_ch_devices(class, provider)?;
     let hardware_override = vm.spec.hardware_override.as_ref();
 
     let disks = &class.spec.hardware.disks;
@@ -849,7 +880,7 @@ pub fn build_cloud_hypervisor_machine(
         identity: None,
         move_in: None,
         move_out: None,
-        devices: Vec::new(),
+        devices,
     };
 
     Ok(CloudHypervisorMachine {

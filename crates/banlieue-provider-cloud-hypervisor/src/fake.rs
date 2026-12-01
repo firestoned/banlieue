@@ -14,7 +14,7 @@
 //! - the VMM API is unreachable until the unit is running and its socket
 //!   exists (connect fails with an I/O error);
 //! - `vm.create` twice, and `vm.power-button` on a VM that is not running,
-//!   are HTTP 500 (captured from v53.0);
+//!   are HTTP 500 (captured from v53.0, unchanged in v55.0);
 //! - `vm.boot` on a VM that is not created fails;
 //! - a tap cannot join a bridge the host does not have;
 //! - a tap that is not on a bridge cannot be isolated (`EINVAL`), and a
@@ -90,6 +90,15 @@ pub struct State {
     pub tpm_states: BTreeSet<std::path::PathBuf>,
     /// VMM version `vmm.ping` reports.
     pub vmm_version: String,
+    /// The host's checked device classes (ADR-0136); `device_reports`
+    /// returns them, and root's grant updates who holds each node.
+    pub device_reports: BTreeMap<String, crate::vfio::ClassReport>,
+    /// Grant requests written, by path.
+    pub grant_requests: BTreeMap<std::path::PathBuf, String>,
+    /// Make every release leave the node held, as a failed `ExecStop`.
+    pub release_fails: bool,
+    /// Devices each VM was created with, by unit: `(id, sysfs path)`.
+    pub vm_devices: BTreeMap<String, Vec<(String, std::path::PathBuf)>>,
     /// Every call, in order, for assertions.
     pub calls: Vec<String>,
 }
@@ -101,14 +110,50 @@ pub struct FakeHost {
     pub state: Mutex<State>,
 }
 
+/// The guest uid of a `banlieue-vfio@<uid>.service` instance.
+fn vfio_instance(unit: &str) -> Option<u32> {
+    unit.strip_prefix(&format!("{}@", crate::plan::VFIO_TEMPLATE))?
+        .strip_suffix(".service")?
+        .parse()
+        .ok()
+}
+
 impl FakeHost {
-    /// A host with `bridges`, `images` in the cache, and a v53.0 VMM.
+    /// `vfio-grant` for `uid`, over the fake's state.
+    fn fake_grant(s: &mut State, uid: u32) -> std::result::Result<(), String> {
+        let name = crate::vfio::request_file_name(uid);
+        let text = s
+            .grant_requests
+            .iter()
+            .find(|(p, _)| p.file_name().is_some_and(|n| n == name.as_str()))
+            .map(|(_, t)| t.clone())
+            .ok_or("no request")?;
+        let address = crate::vfio::parse_request(&text)?;
+        let device = s
+            .device_reports
+            .values_mut()
+            .flat_map(|r| r.usable.iter_mut())
+            .find(|d| d.address == address)
+            .ok_or_else(|| format!("{address} cannot be passed through now"))?;
+        match device.node {
+            crate::vfio::GroupNode::Held(holder) if holder != uid => Err(format!(
+                "{address}: IOMMU group {} is held by guest uid {holder}",
+                device.group
+            )),
+            _ => {
+                device.node = crate::vfio::GroupNode::Held(uid);
+                Ok(())
+            }
+        }
+    }
+
+    /// A host with `bridges`, `images` in the cache, and a v55.0 VMM.
     #[must_use]
     pub fn new(bridges: &[&str], images: &[&std::path::Path]) -> Self {
         let state = State {
             bridges: bridges.iter().map(|b| (*b).to_string()).collect(),
             images: images.iter().map(|p| p.to_path_buf()).collect(),
-            vmm_version: "53.0.0".into(),
+            vmm_version: "55.0.0".into(),
             ..State::default()
         };
         Self {
@@ -346,6 +391,28 @@ impl HostOps for FakeHost {
         Ok(crate::reconciler::uids_on_host(names, guests))
     }
 
+    async fn device_reports(
+        &self,
+        _classes: &BTreeMap<String, Vec<String>>,
+        _guests: crate::host_config::GuestsSection,
+    ) -> BTreeMap<String, crate::vfio::ClassReport> {
+        self.lock().device_reports.clone()
+    }
+
+    async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.calls
+            .push(format!("write_grant_request {}", path.display()));
+        s.grant_requests
+            .insert(path.to_path_buf(), text.to_string());
+        Ok(())
+    }
+
+    async fn remove_grant_request(&self, path: &std::path::Path) -> Result<()> {
+        self.lock().grant_requests.remove(path);
+        Ok(())
+    }
+
     async fn prepare_tpm(&self, plan: &MachinePlan) -> Result<()> {
         let mut s = self.lock();
         s.calls.push("prepare_tpm".into());
@@ -542,6 +609,19 @@ impl HostOps for FakeHost {
                 .map_err(|e| io_err(std::io::ErrorKind::InvalidInput, e))?;
             s.env_files.insert(env.path.clone(), text);
         }
+        if let Some(uid) = vfio_instance(&spec.name) {
+            // Root's grant, as `vfio-grant` decides it: the request names a
+            // device whose node is free or already this uid's, else the
+            // unit fails and nothing changes.
+            match Self::fake_grant(&mut s, uid) {
+                Ok(()) => s.units.insert(spec.name.clone(), UnitState::Active),
+                Err(why) => {
+                    s.unit_failures.insert(spec.name.clone(), why);
+                    s.units.insert(spec.name.clone(), UnitState::Failed)
+                }
+            };
+            return Ok(());
+        }
         s.units.insert(spec.name.clone(), UnitState::Active);
         Ok(())
     }
@@ -549,6 +629,22 @@ impl HostOps for FakeHost {
     async fn stop_unit(&self, name: &str) -> Result<()> {
         let mut s = self.lock();
         s.calls.push(format!("stop_unit {name}"));
+        // Root's release: every node this uid holds goes back to root,
+        // unless the test made release fail.
+        if let Some(uid) = vfio_instance(name)
+            && s.units.contains_key(name)
+            && !s.release_fails
+        {
+            for d in s
+                .device_reports
+                .values_mut()
+                .flat_map(|r| r.usable.iter_mut())
+            {
+                if d.node == crate::vfio::GroupNode::Held(uid) {
+                    d.node = crate::vfio::GroupNode::Free;
+                }
+            }
+        }
         s.units.remove(name);
         s.unit_failures.remove(name);
         s.vms.remove(name);
@@ -613,6 +709,34 @@ impl HostOps for FakeHost {
                 "VM is already created",
             ]));
         }
+        // The VMM opens each device's group node as the guest's uid: one it
+        // does not own is refused, as by the kernel.
+        for d in &plan.guest.devices {
+            let address = d.path.file_name().map(|n| n.to_string_lossy().into_owned());
+            let held = s
+                .device_reports
+                .values()
+                .flat_map(|r| r.usable.iter())
+                .any(|dev| {
+                    Some(&dev.address) == address.as_ref()
+                        && dev.node == crate::vfio::GroupNode::Held(plan.host_uid)
+                });
+            if !held {
+                return Err(Self::api_error(&[
+                    "Error from API",
+                    "The VM could not be created",
+                    "Error opening VFIO group: Permission denied",
+                ]));
+            }
+        }
+        s.vm_devices.insert(
+            plan.unit.clone(),
+            plan.guest
+                .devices
+                .iter()
+                .map(|d| (d.id.clone(), d.path.clone()))
+                .collect(),
+        );
         s.vms.insert(plan.unit.clone(), VmState::Created);
         Ok(())
     }

@@ -11,6 +11,8 @@
 //! 2. taps, owned by the guest's uid and joined to their bridges;
 //!    with a vTPM (ADR-0065): manufacture it once in its own unit, hand the
 //!    state to the guest, and start its swtpm before the VMM;
+//!    with a PCI device (ADR-0136): root's grant of its IOMMU group to the
+//!    guest's uid, re-run before every VMM start;
 //! 3. the listener for the guest's vsock report (ADR-0065 Decision 5), then
 //!    the VMM's unit (an instance of `banlieue-ch@.service`); a failed one
 //!    is cleared and restarted;
@@ -27,7 +29,9 @@
 
 use crate::error::{Error, Result};
 use crate::host::HostOps;
-use crate::plan::{DISK_ID_INSTALL, MachinePlan, swtpm_setup_unit, swtpm_unit, vmm_unit};
+use crate::plan::{
+    DISK_ID_INSTALL, MachinePlan, grant_unit, swtpm_setup_unit, swtpm_unit, vmm_unit,
+};
 use crate::systemd::UnitState;
 use banlieue_api::common::{
     InitializationStatus, MachineAddress, MachineAddressType, PowerState, condition_types,
@@ -52,6 +56,8 @@ pub const REASON_TPM_STATE_LOST: &str = "TpmStateLost";
 pub enum Phase {
     /// The vTPM is being manufactured, or its swtpm is starting.
     StartingTpm,
+    /// Root's grant of the machine's PCI device is running (ADR-0136).
+    GrantingDevice,
     /// The VMM unit was just (re)started; its API is not up yet.
     StartingVmm,
     /// The VM is created and booted.
@@ -70,6 +76,8 @@ pub struct Observed {
     pub phase: Phase,
     /// Guest IPv4 addresses seen so far.
     pub addresses: Vec<Ipv4Addr>,
+    /// Root's grant of the machine's devices is held (ADR-0136).
+    pub devices_granted: bool,
     /// The vTPM's EK certificates, as the host minted them (PEM).
     pub ek_certificates: Vec<String>,
     /// The guest reported `phase=installed` over vsock.
@@ -123,6 +131,9 @@ pub async fn converge(
     if plan.tpm.is_some() && !ensure_tpm(host, plan).await? {
         return Ok(observed(Phase::StartingTpm, vec![]));
     }
+    if plan.grant.is_some() && !ensure_grant(host, plan).await? {
+        return Ok(observed(Phase::GrantingDevice, vec![]));
+    }
     // Before the VMM: a report sent on the guest's first boot is not lost.
     host.ensure_report_listener(plan).await?;
     // Likewise the signer: the guest's helper may ask as soon as it boots
@@ -172,6 +183,7 @@ pub async fn converge(
     }
 
     let mut o = observed(Phase::Running, host.guest_addresses(plan).await?);
+    o.devices_granted = plan.grant.is_some();
     o.ek_certificates = host.ek_certificates(plan).await?;
     o.guest_installed = host.guest_reported_installed(plan).await;
     if plan.first_boot_sealing.is_some() {
@@ -265,6 +277,81 @@ async fn ensure_tpm(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
     }
 }
 
+/// Root's grant of the machine's device group, one step per call; `true`
+/// once it is held (ADR-0136 Decision 5).
+///
+/// The request is written, as data root reads, before every start of the
+/// grant, so a restart re-grants the reserved address. A failed grant is
+/// cleared and reported: the next pass writes the request and starts it
+/// again.
+async fn ensure_grant(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
+    let Some(g) = &plan.grant else {
+        return Ok(true);
+    };
+    let Some(address) = &g.address else {
+        return Err(Error::Plan(crate::plan::PlanError::Unsupported(
+            "a device is not reserved for this machine yet".into(),
+        )));
+    };
+    match host.unit_state(&g.unit).await? {
+        Some(UnitState::Active) => Ok(true),
+        Some(UnitState::Failed) => {
+            let why = host
+                .unit_failure(&g.unit)
+                .await?
+                .unwrap_or_else(|| "failed, reason unknown".to_string());
+            warn!(unit = %g.unit, %why, "VFIO grant failed");
+            host.stop_unit(&g.unit).await?;
+            Err(Error::GrantFailed(why))
+        }
+        Some(UnitState::Activating) => Ok(false),
+        other => {
+            if other.is_some() {
+                host.stop_unit(&g.unit).await?;
+            }
+            host.write_grant_request(&g.request, &crate::vfio::request_body(address))
+                .await?;
+            let unit = grant_unit(plan).ok_or_else(|| {
+                Error::Plan(crate::plan::PlanError::Unsupported(
+                    "no grant planned".into(),
+                ))
+            })?;
+            info!(unit = %g.unit, %address, "granting the device's IOMMU group");
+            host.start_unit(&unit).await?;
+            Ok(false)
+        }
+    }
+}
+
+/// Release the machine's device group (ADR-0136 Decision 8): stop root's
+/// grant, whose stop returns every declared node the uid holds to root, and
+/// verify none is left. A release that did not take is set up to run again
+/// (the grant is started, a no-op on a node it holds, so the next stop runs
+/// the release once more) and reported, keeping the finalizer.
+async fn release_grant(
+    host: &dyn HostOps,
+    plan: &MachinePlan,
+    classes: &std::collections::BTreeMap<String, Vec<String>>,
+    guests: crate::host_config::GuestsSection,
+) -> Result<()> {
+    let Some(g) = &plan.grant else {
+        return Ok(());
+    };
+    host.stop_unit(&g.unit).await?;
+    let still = crate::devices::uids_holding(&host.device_reports(classes, guests).await);
+    if !still.contains(&plan.host_uid) {
+        host.remove_grant_request(&g.request).await?;
+        return Ok(());
+    }
+    if let Some(unit) = grant_unit(plan) {
+        host.start_unit(&unit).await?;
+    }
+    Err(Error::GrantFailed(format!(
+        "guest uid {} still holds its device group after {} stopped; retrying the release",
+        plan.host_uid, g.unit
+    )))
+}
+
 /// Whether the machine's vTPM still has its state (ADR-0065 amendment
 /// 2026-11-25).
 ///
@@ -349,15 +436,22 @@ async fn stop_tpm(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
 }
 
 /// Remove everything the machine has on the host: unit first, so no file is
-/// pulled out from under a running VMM, then taps, then files. Each is
-/// verified; absent is success.
+/// pulled out from under a running VMM, then its device group (returned to
+/// root, ADR-0136), then taps, then files. Each is verified; absent is
+/// success.
 ///
 /// # Errors
 /// The first step that failed, including one that reported success but left
 /// something behind.
-pub async fn teardown(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
+pub async fn teardown(
+    host: &dyn HostOps,
+    plan: &MachinePlan,
+    config: &crate::host_config::HostConfig,
+) -> Result<()> {
     host.stop_unit(&plan.unit).await?;
     stop_tpm(host, plan).await?;
+    // After the VMM: the group is never taken from a running guest.
+    release_grant(host, plan, &config.device_classes, config.guests).await?;
     host.stop_report_listener(plan).await;
     host.stop_attestation_signer(plan).await;
     if host.unit_state(&plan.unit).await?.is_some() {
@@ -403,7 +497,9 @@ pub fn build_status(
     st.failure_domain = Some(failure_domain.to_string());
     st.observed_power_state = Some(match o.phase {
         Phase::Running | Phase::Stopping => PowerState::PoweredOn,
-        Phase::StartingTpm | Phase::StartingVmm | Phase::Stopped => PowerState::PoweredOff,
+        Phase::StartingTpm | Phase::GrantingDevice | Phase::StartingVmm | Phase::Stopped => {
+            PowerState::PoweredOff
+        }
     });
     st.tpm_attached = Some(plan.tpm.is_some());
     // ADR-0146: published only for a host that opted in, withdrawn when it
@@ -453,6 +549,11 @@ pub fn build_status(
             "StartingTpm",
             "manufacturing the vTPM or starting its swtpm",
         ),
+        Phase::GrantingDevice => (
+            condition_status::FALSE,
+            "GrantingDevice",
+            "root is granting the guest its PCI device's IOMMU group",
+        ),
         Phase::StartingVmm => (
             condition_status::FALSE,
             "StartingVmm",
@@ -477,6 +578,31 @@ pub fn build_status(
         message.to_string(),
         generation,
     );
+    // ADR-0136 Decision 4: True only once root's grant holds. A machine that
+    // is powered off keeps its reservation and its condition.
+    if plan.grant.is_some() && o.phase != Phase::Stopped {
+        let (status, reason, message) = if o.devices_granted {
+            (
+                condition_status::TRUE,
+                crate::devices::REASON_DEVICE_GRANTED,
+                "the guest holds its PCI device's IOMMU group",
+            )
+        } else {
+            (
+                condition_status::FALSE,
+                crate::devices::REASON_GRANT_PENDING,
+                "the device is reserved; root's grant has not completed yet",
+            )
+        };
+        set_condition(
+            &mut st.conditions,
+            crate::devices::DEVICES_ASSIGNED,
+            status,
+            reason,
+            message.to_string(),
+            generation,
+        );
+    }
 
     // ADR-0043/0044/0045 on this backend (ADR-0065 Decisions 4–5). Sticky:
     // the report is re-sent every boot, but a stopped guest has not become

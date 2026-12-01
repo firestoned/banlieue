@@ -1428,16 +1428,21 @@ own guests. What changes is custody and blast radius. The signing key is made
 by banlieue, owned by the provider's user alone, and never readable by a guest
 uid; and its common name is in every agent ID it signs, so a compromised host
 speaks only for its own guests.
-## PCI passthrough (VFIO): declaring and checking devices
+## PCI passthrough (VFIO): a whole GPU for a guest
 
 PCI passthrough gives a guest a whole host PCI device, typically a GPU,
-with its VMM still sandboxed (more details
+with its VMM still sandboxed: it runs as the guest's own uid, with Landlock
+on, and can open only the one IOMMU group root granted it (more details
 [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0136-cloud-hypervisor-guests-get-whole-pci-devices-through-vfio.md)).
-**What exists today is the first part:** a host declares its devices,
-`install` checks them, and the provider publishes them. Guests cannot be
-given a device yet: a `VMClass` with `spec.hardware.devices` is
-refused by the controller on every backend (`Unsupported`), so a VM never
-comes up without the device its class promised.
+The host declares which devices may be used; a machine names a class; a
+device belongs to one guest at a time and goes back to the host when that
+guest is deleted. Only Cloud Hypervisor hosts serve devices: on every other
+backend a `VMClass` with `spec.hardware.devices` is refused
+(`Unsupported`), so a VM never comes up without the device its class
+promised.
+
+It needs Cloud Hypervisor v55.0 or later, the release `install` pins: older
+releases cannot open a device with the VMM's sandbox on.
 
 ### Prepare the host (yours, not banlieue's)
 
@@ -1486,7 +1491,8 @@ sudo banlieue host cloud-hypervisor install \
 ```
 
 `--device-class name=address[,address...]` names whole PCI functions by
-address; repeat it for more classes. It writes `[device_classes]` in the
+address; repeat it for more classes. Run `preflight` with the same flags
+first: it changes nothing. It writes `[device_classes]` in the
 host config. A device guest pins all of its memory, which the host can
 never reclaim, so a device class needs `--guest-memory-max`: the ceiling on
 all guests together (above).
@@ -1542,6 +1548,91 @@ kubectl -n banlieue-system get provider <host> \
 
 A mapped class the host cannot serve keeps the `Provider` not `Ready`
 (`CapabilitiesIncomplete`), with the first reason in the message.
+
+### Give a guest a device
+
+A `VMClass` names the abstract class:
+
+```yaml
+spec:
+  hardware:
+    cpus: 4
+    memoryMiB: 8192     # pinned in full while the guest holds the device
+    devices:
+      - name: gpu0      # the guest's device id
+        deviceClass: gpu
+```
+
+The scheduler places a `VirtualMachine` of that class only on a host whose
+`Provider` maps the class and publishes a free device of it, counting VMs
+already placed there and not yet running. A VM that is already placed keeps
+its host. `examples/36-vmclass-gpu.yaml` is a whole example.
+
+A Cluster API worker names the **host's** class on its template, as it names
+the host's storage and network classes:
+
+```yaml
+spec:
+  template:
+    spec:
+      devices:
+        - name: gpu0
+          deviceClass: gpu
+```
+
+No scheduler runs for a Cluster API machine, so the host itself assigns the
+device and never gives one to two machines. With one GPU per worker, set the
+`MachineDeployment`'s `rollout.strategy.rollingUpdate` to `maxSurge: 0,
+maxUnavailable: 1`: with a surge, the new worker waits forever for the GPU
+the old one holds. See `examples/35-capi-gpu-workers-cloud-hypervisor.yaml`.
+
+`spec.devices` cannot be changed once the machine exists: delete and
+recreate it.
+
+### What the host does
+
+1. **Reserve.** One machine at a time, the provider picks the lowest free
+   address of the class, and records it in the machine's `status.devices`.
+   That record, across every machine the host serves, is what says who holds
+   a device; a device another machine has reserved, or whose group node a
+   guest uid owns, is not free.
+2. **Grant.** Before every start of the VMM it starts root's
+   `banlieue-vfio@<guest uid>.service`, which reads the reserved address,
+   checks it again against the host config and the host as it is now, and
+   makes `/dev/vfio/<group>` the guest uid's (`0600`). The node's owner is
+   the host-side lock: root never gives a group another uid holds.
+3. **Attach.** The VMM is created with the device by its sysfs path. Its
+   unit may open VFIO devices and lock memory, but a group node opens only
+   for its owner, so a guest without a device can open none.
+4. **Release.** Deleting the machine stops the VMM, then the grant, whose
+   stop returns the group node to root; the finalizer stays until it has.
+   A machine waiting for the class is woken.
+
+Powering a machine off keeps its reservation and its grant: no other
+machine can take the device meanwhile. A provider restart changes nothing.
+After a host reboot the group nodes are root's again until each machine's
+next start re-grants it.
+
+The `DevicesAssigned` condition says where a machine is:
+
+| Reason | Meaning |
+| --- | --- |
+| `DeviceGranted` (`True`) | The guest holds its device's group |
+| `GrantPending` | Reserved; root's grant has not finished |
+| `NoFreeDevice` | Every device of the class is reserved; the machine waits and starts when one is released |
+| `NamespaceDeviceLimit` | Its namespace already holds the class's `maxPerNamespace`; it waits |
+| `DeviceClassNotAllowed` | Its namespace may not use the class (`namespaceSelector`) |
+| `UnknownDeviceClass` | The host declares no such class |
+| `DeviceNotUsable` | The device fails a host check now (the message says which); it waits, keeping its reservation |
+| `GrantFailed` | Root's grant or release did not take; retried. `journalctl -u banlieue-vfio@<uid>` says why |
+
+On the host:
+
+```sh
+ls -l /dev/vfio/                              # a held group is <guest uid> 0600
+systemctl list-units 'banlieue-vfio@*'        # one active grant per guest holding a device
+journalctl -u banlieue-vfio@2000003           # what root granted or refused
+```
 
 ## Gotchas
 

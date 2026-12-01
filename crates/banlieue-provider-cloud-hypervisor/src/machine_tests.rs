@@ -193,7 +193,9 @@ mod tests {
         h.remove_taps(&plan).await.unwrap();
 
         h.restart_provider();
-        teardown(&h, &plan).await.expect("teardown completes");
+        teardown(&h, &plan, &config())
+            .await
+            .expect("teardown completes");
 
         let s = h.state.lock().unwrap();
         assert!(!s.units.contains_key(&plan.unit));
@@ -211,10 +213,10 @@ mod tests {
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
         pass(&h, &plan, &PowerState::PoweredOn).await;
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
 
         h.restart_provider();
-        teardown(&h, &plan).await.expect("idempotent");
+        teardown(&h, &plan, &config()).await.expect("idempotent");
     }
 
     /// A VM that was created but not booted (a crash between the two calls)
@@ -495,13 +497,13 @@ mod tests {
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
         pass(&h, &plan, &PowerState::PoweredOn).await;
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         {
             let s = h.state.lock().unwrap();
             assert!(s.units.is_empty() && s.taps.is_empty() && s.disks.is_empty());
         }
         assert!(!h.files_exist(&plan).await);
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
     }
 
     /// The unit goes first: removing files under a running VMM gives the
@@ -512,7 +514,7 @@ mod tests {
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
         h.state.lock().unwrap().calls.clear();
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         let calls = h.state.lock().unwrap().calls.clone();
         let stop = calls
             .iter()
@@ -855,7 +857,7 @@ mod tests {
         for _ in 0..3 {
             tpm_pass(&h, &plan).await.unwrap();
         }
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         let s = h.state.lock().unwrap();
         assert!(!s.units.contains_key(&t.unit));
         assert!(!s.units.contains_key(&t.setup_unit));
@@ -957,7 +959,7 @@ mod tests {
         let plan = tpm_plan();
         let h = host(&plan);
         running_then_tpm_state_lost(&h, &plan).await;
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         assert!(!h.files_exist(&plan).await);
     }
 
@@ -1182,7 +1184,7 @@ mod tests {
         let plan = plan_for(&deferred_spec());
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         assert!(!h.state.lock().unwrap().listening.contains(&plan.uid));
     }
 
@@ -1474,7 +1476,7 @@ mod tests {
         for _ in 0..2 {
             pass(&h, &plan, &PowerState::PoweredOn).await;
         }
-        teardown(&h, &plan).await.unwrap();
+        teardown(&h, &plan, &config()).await.unwrap();
         assert!(signing(&h).is_empty());
     }
 
@@ -1511,5 +1513,232 @@ mod tests {
         assert!(before.attestation_subject.is_some());
         let after = build_status(Some(&before), &o, &plan_for(&spec()), "ch-a", 2);
         assert_eq!(after.attestation_subject, None);
+    }
+    // ------------------------------------------------------------------
+    // PCI passthrough (ADR-0136)
+    // ------------------------------------------------------------------
+
+    const GPU: &str = "0000:01:00.0";
+    const GPU_GROUP: u32 = 1;
+    const OTHER_GUEST: u32 = 2_000_007;
+
+    fn gpu_config() -> crate::host_config::HostConfig {
+        let mut c = config();
+        c.device_classes = [("gpu".to_string(), vec![GPU.to_string()])].into();
+        c
+    }
+
+    fn reservation() -> banlieue_api::infrastructure::ChDeviceStatus {
+        banlieue_api::infrastructure::ChDeviceStatus {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+            address: GPU.into(),
+            iommu_group: GPU_GROUP,
+        }
+    }
+
+    fn gpu_plan() -> MachinePlan {
+        let mut s = spec();
+        s.devices = vec![banlieue_api::infrastructure::ChDeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        plan_machine(UID, MACHINE_NAME, "ch-a", &s, &gpu_config(), HOST_UID)
+            .unwrap()
+            .with_devices(&[reservation()])
+    }
+
+    /// A fake host with the GPU usable and its node `node`.
+    fn gpu_host(plan: &MachinePlan, node: crate::vfio::GroupNode) -> FakeHost {
+        let h = host(plan);
+        h.state.lock().unwrap().device_reports = [(
+            "gpu".to_string(),
+            crate::vfio::ClassReport {
+                usable: vec![crate::vfio::Device {
+                    address: GPU.into(),
+                    group: GPU_GROUP,
+                    vendor_device: Some("10de:1f02".into()),
+                    node,
+                }],
+                problems: vec![],
+            },
+        )]
+        .into();
+        h
+    }
+
+    fn node(h: &FakeHost) -> crate::vfio::GroupNode {
+        h.state.lock().unwrap().device_reports["gpu"].usable[0].node
+    }
+
+    /// Root grants before the VMM starts; the VM is created with the
+    /// device by its sysfs path, and nothing else changes about the sandbox.
+    #[tokio::test]
+    async fn the_grant_runs_before_the_vmm_and_the_device_is_attached() {
+        let plan = gpu_plan();
+        let g = plan.grant.clone().unwrap();
+        assert_eq!(g.unit, "banlieue-vfio@2000000.service");
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        let o = run_until_running(&h, &plan).await;
+        assert!(o.devices_granted);
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let s = h.state.lock().unwrap();
+        assert_eq!(
+            s.grant_requests.get(&g.request).map(String::as_str),
+            Some("address=0000:01:00.0\n")
+        );
+        let grant_at = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("start_unit {}", g.unit));
+        let vmm_at = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("start_unit {}", plan.unit));
+        assert!(grant_at < vmm_at, "grant first: {:?}", s.calls);
+        assert_eq!(
+            s.vm_devices[&plan.unit],
+            vec![(
+                "gpu0".to_string(),
+                std::path::PathBuf::from("/sys/bus/pci/devices/0000:01:00.0")
+            )]
+        );
+        assert!(plan.guest.landlock, "the sandbox stays on");
+    }
+
+    /// The node's owner is the lock: a grant root refuses is reported as
+    /// GrantFailed, the unit cleared so the next pass retries, and no VMM is
+    /// started for a device the guest could not open.
+    #[tokio::test]
+    async fn a_refused_grant_is_reported_and_starts_no_vmm() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Held(OTHER_GUEST));
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.phase, Phase::GrantingDevice);
+        let e = converge(&h, &plan, "db-01", None, &PowerState::PoweredOn)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, Error::GrantFailed(ref why) if why.contains("held by guest uid 2000007")),
+            "{e}"
+        );
+        let s = h.state.lock().unwrap();
+        assert!(!s.units.contains_key(&plan.grant.clone().unwrap().unit));
+        assert!(!s.units.contains_key(&plan.unit), "no VMM");
+    }
+
+    /// Power-off keeps the grant: the reservation stands and no other
+    /// machine can take the device meanwhile.
+    #[tokio::test]
+    async fn power_off_keeps_the_grant() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        for _ in 0..3 {
+            pass(&h, &plan, &PowerState::PoweredOff).await;
+        }
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let o = run_until_running(&h, &plan).await;
+        assert!(o.devices_granted);
+    }
+
+    /// Deletion returns the group to root, after the VMM, and removes the
+    /// request.
+    #[tokio::test]
+    async fn teardown_releases_the_group_after_the_vmm() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        teardown(&h, &plan, &gpu_config()).await.unwrap();
+        assert_eq!(node(&h), crate::vfio::GroupNode::Free);
+        let s = h.state.lock().unwrap();
+        let g = plan.grant.clone().unwrap();
+        assert!(!s.grant_requests.contains_key(&g.request));
+        let vmm_stop = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("stop_unit {}", plan.unit));
+        let grant_stop = s
+            .calls
+            .iter()
+            .rposition(|c| *c == format!("stop_unit {}", g.unit));
+        assert!(vmm_stop < grant_stop, "{:?}", s.calls);
+    }
+
+    /// A release that did not take keeps the finalizer (an error) and sets
+    /// the grant up again, so the next teardown's stop releases once more.
+    #[tokio::test]
+    async fn a_failed_release_is_retried() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        h.state.lock().unwrap().release_fails = true;
+        let e = teardown(&h, &plan, &gpu_config()).await.unwrap_err();
+        assert!(matches!(e, Error::GrantFailed(_)), "{e}");
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let g = plan.grant.clone().unwrap();
+        assert_eq!(
+            h.state.lock().unwrap().units.get(&g.unit),
+            Some(&UnitState::Active)
+        );
+        h.state.lock().unwrap().release_fails = false;
+        teardown(&h, &plan, &gpu_config()).await.unwrap();
+        assert_eq!(node(&h), crate::vfio::GroupNode::Free);
+    }
+
+    /// The VMM is never created for a device its uid does not hold: the fake
+    /// refuses it as the kernel would.
+    #[tokio::test]
+    async fn the_fake_refuses_a_device_the_guest_does_not_hold() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        h.state
+            .lock()
+            .unwrap()
+            .units
+            .insert(plan.unit.clone(), UnitState::Active);
+        let e = h.vm_create(&plan).await.unwrap_err();
+        assert!(e.to_string().contains("VFIO group"), "{e}");
+    }
+
+    #[test]
+    fn devices_assigned_is_true_once_granted_and_pending_before() {
+        let plan = gpu_plan();
+        let granted = Observed {
+            phase: Phase::Running,
+            devices_granted: true,
+            ..Observed::default()
+        };
+        let st = build_status(None, &granted, &plan, "ch-a", 1);
+        let c = st
+            .conditions
+            .iter()
+            .find(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+            .unwrap();
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("True", "DeviceGranted")
+        );
+        let pending = Observed {
+            phase: Phase::GrantingDevice,
+            ..Observed::default()
+        };
+        let st = build_status(None, &pending, &plan, "ch-a", 1);
+        let c = st
+            .conditions
+            .iter()
+            .find(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+            .unwrap();
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("False", "GrantPending")
+        );
+        // A machine without devices has no such condition.
+        let st = build_status(None, &granted, &plan_for(&spec()), "ch-a", 1);
+        assert!(
+            !st.conditions
+                .iter()
+                .any(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+        );
     }
 }

@@ -7,10 +7,13 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-16
-- **Implemented:** milestone 1 on 2026-12-01 (the API, `[device_classes]` and
-  `--device-class`, the Decision 2 checks in `vfio.rs` used by install,
-  preflight, selftest and the provider, per-class device capacity, and
-  `gpuPassthrough` published only when served). Milestones 2 and 3 are not.
+- **Implemented:** 2026-12-01, all three milestones in one change, and run
+  live on a GPU host (see *Amendment 2026-12-01*).
+- **Amended:** 2026-12-01 (Decision 7: the pin moved to Cloud Hypervisor
+  v55.0 and the symlink layout was never built; Decision 5: the grant
+  unit's capabilities and address families; Decisions 3, 8 and 9: how
+  namespaces, the reservation record and release work as built; Decision
+  10: no move controller exists yet).
 - **Deciders:** Erick Bourgeois
 - **Related:** Follows [ADR-0062](0062-cloudhypervisormachine-inframachine-contract.md)
   Decision 4 (hosts declare, machines name a class) for a third kind of
@@ -448,6 +451,62 @@ use `maxSurge: 0, maxUnavailable: 1`.
 2. The Decision 7 gate on the pinned VMM; grant template, assignment and
    release, wire format, the Landlock layout, unit changes.
 3. Scheduler and controller, Cluster API docs and example, the live test.
+
+## Amendment 2026-12-01: as implemented
+
+The three milestones landed together, with these departures from the text
+above. Each is a finding from building or running it, not a change of
+intent.
+
+- **Decision 7: no symlink layout; the pin is v55.0.** The maintainer chose
+  to move the pin rather than boot the layout on v53.0 first. v55.0 is the
+  first release containing cloud-hypervisor#9405 (v53.1 and v54.1 do not).
+  The provider sends `path=/sys/bus/pci/devices/<address>` and adds no
+  Landlock rule; the VMM's own rule covers the device and its group. The
+  grant's `<run root>/vfio` directory and its writable path are gone with
+  the layout. The client's spec, `PIN`, digests and captured fixtures moved
+  to v55.0 (the fixtures were recaptured from a v55.0 VMM; its error bodies
+  and status codes for the cases banlieue relies on are unchanged). The
+  version gate now refuses a VMM older than v55.0, so a host upgraded to
+  this release reports its running guests `VmmVersionUnsupported` until
+  each restarts on the new VMM.
+- **Decision 5: the grant unit.** It adds `CAP_DAC_READ_SEARCH` to the
+  bounding set: the request is in the provider's own `0700` directory, which
+  root without it cannot enter; it grants reading, nothing else. It uses
+  `RestrictAddressFamilies=AF_UNIX` rather than `none`, which systemd 239
+  hosts may not accept, with `PrivateNetwork=yes`; and gains `PrivateIPC=yes`,
+  which every banlieue template carries. The request's owner is checked
+  against its directory's owner (the provider's user, which must be
+  neither root nor a guest uid) rather than by looking the user up. The
+  owner and mode change through an `O_PATH | O_NOFOLLOW` handle re-checked
+  as a VFIO character device.
+- **Decisions 3 and 8: namespaces.** The Provider's home namespace may
+  always use its classes. A tenant namespace may when a mapping to the class
+  has a non-empty `namespaceSelector` matching the namespace's labels, which
+  the provider knows only in selector mode (its namespace store); unknown
+  labels match nothing, and an empty selector serves nothing, as everywhere
+  in banlieue.
+- **Decision 8: the record.** `status.devices` is written by a merge patch
+  with the machine's `resourceVersion` as a precondition, under its own
+  field manager, and never appears in the provider's server-side applied
+  status. Otherwise a status built from a stale snapshot would own the field
+  and could drop a reservation. Power-off keeps the grant unit active as
+  well as the reservation. A release that does not take (the uid still
+  owns a node after the stop) starts the grant again (a no-op on a node it
+  holds) and keeps the finalizer, so the next pass's stop runs the release
+  once more. Orphans are released only from a fresh list taken under the
+  device lock. Releasing a device wakes every machine, as a guest's report
+  already does.
+- **Decision 9: the scheduler's namespace check.** The controller does not
+  read namespace labels, so it requires only that a VM outside the
+  Provider's namespace has a mapping with a non-empty `namespaceSelector`;
+  the provider makes the label match at assignment.
+- **Decision 10: no move controller exists.** `VirtualMachineMove` is an
+  API only (ADR-0127); nothing moves a VM today, so nothing can move a
+  device guest. Whoever implements moves must refuse one, as decided.
+- **Decision 12: tested live.** `make ch-gpu-e2e` (`tests/e2e_gpu.rs`) ran
+  on a host with one GPU in its own IOMMU group, on v55.0, through the
+  provider path; its results are in the change that implemented this.
 
 ## Alternatives considered
 

@@ -31,6 +31,7 @@ mod tests {
                 tap: "bch0f3c9a1e00".into(),
                 mac: "52:54:00:12:34:56".into(),
             }],
+            devices: vec![],
             tpm_socket: None,
             vsock_socket: None,
             system_uuid: None,
@@ -197,7 +198,7 @@ mod tests {
     #[test]
     fn a_real_vm_info_decodes() {
         let info: VmInfo =
-            serde_json::from_str(include_str!("../tests/fixtures/vm-info-created-v53.0.json"))
+            serde_json::from_str(include_str!("../tests/fixtures/vm-info-created-v55.0.json"))
                 .expect("real vm.info must decode");
         assert_eq!(info.state, VmState::Created);
         assert_eq!(info.config.disks.len(), 1);
@@ -215,5 +216,36 @@ mod tests {
         });
         let info: VmInfo = serde_json::from_value(json).unwrap();
         assert_eq!(info.state, VmState::Unknown);
+    }
+    // ------------------------------------------------------------------
+    // PCI passthrough (ADR-0136)
+    // ------------------------------------------------------------------
+
+    fn with_gpu() -> GuestPlan {
+        let mut p = plan();
+        p.devices = vec![PlannedDevice {
+            id: "gpu0".into(),
+            path: PathBuf::from("/sys/bus/pci/devices/0000:01:00.0"),
+        }];
+        p
+    }
+
+    #[test]
+    fn a_device_is_sent_by_id_and_sysfs_path() {
+        let c = serde_json::to_value(VmConfigRequest::for_guest(&with_gpu())).unwrap();
+        assert_eq!(
+            c["devices"],
+            serde_json::json!([{"id": "gpu0", "path": "/sys/bus/pci/devices/0000:01:00.0"}])
+        );
+        assert!(config().get("devices").is_none(), "absent without a device");
+    }
+
+    /// banlieue adds no Landlock rule for a device: on v55.0 the VMM's own
+    /// rule covers the device and its group (ADR-0136 Decision 7).
+    #[test]
+    fn a_device_adds_no_landlock_rule() {
+        let c = serde_json::to_value(VmConfigRequest::for_guest(&with_gpu())).unwrap();
+        assert_eq!(c["landlock_rules"], config()["landlock_rules"]);
+        assert_eq!(c["landlock_enable"], true);
     }
 }

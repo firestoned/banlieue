@@ -1,0 +1,77 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A VirtualMachine with a whole GPU (ADR-0136): the VMClass names an
+# abstract device class, the Provider maps it to a class its host declares,
+# and the scheduler places the VM only on a host publishing a free device of
+# that class. Only Cloud Hypervisor hosts serve devices; every other backend
+# refuses the class.
+#
+# The Provider below is 01-provider-cloud-hypervisor.yaml's with one more
+# capability: `accel` is the host's `gpu` class. Without namespaceSelector,
+# only the Provider's own namespace may use it; maxPerNamespace caps how
+# many of the class's devices one namespace holds together.
+#
+# Placeholders: `ch-bar` is your Cloud Hypervisor host's Provider; `fast` and
+# `lan` are storage and network classes it maps; `ubuntu-24.04` is a VMImage
+# ready on it.
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: gpu-small
+spec:
+  hardware:
+    cpus: 4
+    # Pinned in full while the guest holds the device.
+    memoryMiB: 8192
+    disks:
+      - name: os
+        sizeGiB: 40
+        storageClass: fast
+    devices:
+      - name: gpu0
+        deviceClass: accel
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}        # DHCP
+  firmware: efi
+---
+# Only the part of the Provider this adds; merge it into yours.
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: ch-bar
+  namespace: banlieue-system
+spec:
+  providerClassRef:
+    name: cloud-hypervisor
+  connection:
+    endpoint: ch://bar.foo.io
+  capabilities:
+    storageClasses:
+      - name: fast
+        target:
+          hostClass: fast
+    networkClasses:
+      - name: lan
+        target:
+          hostClass: lan
+    deviceClasses:
+      - name: accel
+        target:
+          hostClass: gpu
+        maxPerNamespace: 1
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: gpu-01
+  namespace: banlieue-system
+spec:
+  classRef:
+    name: gpu-small
+  imageRef:
+    name: ubuntu-24.04
+  desiredPowerState: PoweredOn

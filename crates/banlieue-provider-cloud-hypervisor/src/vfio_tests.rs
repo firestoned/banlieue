@@ -453,4 +453,175 @@ mod tests {
         assert_eq!(r["gpu"].usable.len(), 1);
         assert!(joined(&r["gpu"].problems).contains("0000:09:00.0"));
     }
+    // ------------------------------------------------------------ the grant
+
+    const OTHER_GPU: &str = "0000:41:00.0";
+    const OTHER_GROUP: u32 = 30;
+    const OTHER_GUEST: u32 = 2_000_002;
+
+    fn held_by(uid: u32) -> NodeInfo {
+        NodeInfo {
+            char_major: Some(VFIO_MAJOR),
+            uid,
+            gid: uid,
+            mode: 0o600,
+        }
+    }
+
+    /// `good()` plus a second GPU, alone in its own group, on `vfio-pci`.
+    fn two_gpus() -> View {
+        let mut v = View::good();
+        v.function(OTHER_GPU, Some(VFIO_PCI_DRIVER), OTHER_GROUP, "0x030000");
+        v.file(
+            &format!("{SYS_PCI_DEVICES}/{OTHER_GPU}/reset_method"),
+            "flr\n",
+        );
+        v.dir(
+            &format!("{SYS_IOMMU_GROUPS}/{OTHER_GROUP}/devices"),
+            &[OTHER_GPU],
+        );
+        v.put_node(&group_node(OTHER_GROUP), free_node());
+        v
+    }
+
+    fn gpu_classes() -> BTreeMap<String, Vec<String>> {
+        classes(&[("gpu", &[GPU, OTHER_GPU])])
+    }
+
+    #[test]
+    fn a_request_is_one_address_line() {
+        assert_eq!(parse_request("address=0000:01:00.0\n"), Ok(GPU.to_string()));
+        assert_eq!(parse_request("address=0000:01:00.0"), Ok(GPU.to_string()));
+        assert_eq!(request_body(GPU), "address=0000:01:00.0\n");
+        assert_eq!(parse_request(&request_body(GPU)), Ok(GPU.to_string()));
+    }
+
+    /// Root reads this file: anything but exactly one well-formed line is
+    /// refused, never interpreted.
+    #[test]
+    fn anything_else_in_a_request_is_refused() {
+        for bad in [
+            "",
+            "\n",
+            "0000:01:00.0\n",
+            "address=\n",
+            "address=0000:01:00.0\naddress=0000:41:00.0\n",
+            "address=0000:01:00.0\n\n",
+            "address = 0000:01:00.0\n",
+            " address=0000:01:00.0\n",
+            "address=0000:01:00.0 \n",
+            "address=0000:01:00.0/../../..\n",
+            "address=0000:01:00.0\r\n",
+            "device=0000:01:00.0\n",
+            "uid=0\naddress=0000:01:00.0\n",
+        ] {
+            assert!(parse_request(bad).is_err(), "accepted {bad:?}");
+        }
+        let long = format!("address={}\n", "0".repeat(MAX_REQUEST_BYTES));
+        assert!(parse_request(&long).is_err());
+    }
+
+    #[test]
+    fn a_free_declared_device_is_granted() {
+        assert_eq!(
+            decide_grant(&two_gpus(), &gpu_classes(), &guests(), GUEST_UID, GPU),
+            Ok(Grant::Change {
+                node: PathBuf::from(group_node(GROUP)),
+                group: GROUP,
+            })
+        );
+    }
+
+    /// Every start re-grants (ADR-0136 Decision 8): a node this uid already
+    /// holds is left as it is.
+    #[test]
+    fn a_device_the_uid_already_holds_is_kept() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(GROUP), held_by(GUEST_UID));
+        assert_eq!(
+            decide_grant(&v, &gpu_classes(), &guests(), GUEST_UID, GPU),
+            Ok(Grant::AlreadyHeld {
+                node: PathBuf::from(group_node(GROUP)),
+                group: GROUP,
+            })
+        );
+    }
+
+    /// The node's owner is the host-side lock: no uid takes a group
+    /// another holds, whatever the provider asked.
+    #[test]
+    fn a_device_another_guest_holds_is_refused() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(GROUP), held_by(OTHER_GUEST));
+        let e = decide_grant(&v, &gpu_classes(), &guests(), GUEST_UID, GPU).unwrap_err();
+        assert!(e.contains("held by guest uid 2000002"), "{e}");
+    }
+
+    #[test]
+    fn a_uid_outside_the_guest_range_is_refused() {
+        for uid in [0, 1000, 1_999_999, 2_001_000] {
+            let e = decide_grant(&two_gpus(), &gpu_classes(), &guests(), uid, GPU).unwrap_err();
+            assert!(e.contains("not a guest uid"), "{uid}: {e}");
+        }
+    }
+
+    #[test]
+    fn an_undeclared_device_is_refused() {
+        let e = decide_grant(
+            &two_gpus(),
+            &classes(&[("gpu", &[GPU])]),
+            &guests(),
+            GUEST_UID,
+            OTHER_GPU,
+        )
+        .unwrap_err();
+        assert!(e.contains("not declared"), "{e}");
+    }
+
+    /// The checks run again at grant time: a device that went bad since
+    /// install is not handed out.
+    #[test]
+    fn a_declared_device_that_now_fails_its_checks_is_refused() {
+        let mut v = two_gpus();
+        v.link(
+            &format!("{SYS_PCI_DEVICES}/{GPU}/driver"),
+            "../../../bus/pci/drivers/nvidia",
+        );
+        let e = decide_grant(&v, &gpu_classes(), &guests(), GUEST_UID, GPU).unwrap_err();
+        assert!(e.contains("bound to nvidia"), "{e}");
+    }
+
+    /// One group per guest for now.
+    #[test]
+    fn a_uid_that_holds_another_group_is_refused() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(OTHER_GROUP), held_by(GUEST_UID));
+        let e = decide_grant(&v, &gpu_classes(), &guests(), GUEST_UID, GPU).unwrap_err();
+        assert!(e.contains("already holds"), "{e}");
+    }
+
+    /// Release returns what this uid holds among the declared devices, and
+    /// nothing else; a device that has since gone bad is still released.
+    #[test]
+    fn release_finds_only_this_uids_declared_nodes() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(GROUP), held_by(GUEST_UID));
+        v.put_node(&group_node(OTHER_GROUP), held_by(OTHER_GUEST));
+        v.put_node(&group_node(2), held_by(GUEST_UID));
+        v.link(
+            &format!("{SYS_PCI_DEVICES}/{GPU}/driver"),
+            "../../../bus/pci/drivers/nvidia",
+        );
+        assert_eq!(
+            held_nodes(&v, &gpu_classes(), GUEST_UID),
+            vec![PathBuf::from(group_node(GROUP))]
+        );
+        assert!(held_nodes(&v, &gpu_classes(), 2_000_009).is_empty());
+    }
+
+    #[test]
+    fn the_vfio_major_comes_from_proc_devices() {
+        assert_eq!(vfio_major(&View::good()), Some(VFIO_MAJOR));
+        assert_eq!(vfio_major(&View::default()), None);
+    }
 }

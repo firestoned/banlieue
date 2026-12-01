@@ -12,12 +12,12 @@ use crate::paths::{BIN_DIR, OPT_ROOT};
 use std::path::PathBuf;
 
 /// The Cloud Hypervisor release.
-pub const VMM_VERSION: &str = "v53.0";
+pub const VMM_VERSION: &str = "v55.0";
 /// sha256 of that release's `cloud-hypervisor-static`.
-pub const VMM_SHA256: &str = "448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc";
+pub const VMM_SHA256: &str = "ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59";
 /// sha256 of that release's `ch-remote-static`.
 pub const CH_REMOTE_SHA256: &str =
-    "13f32ba952e6791fd901f2279be2055fbacc64005f96c42a8e90d58860df84a7";
+    "2a77651c6a628a5a0edf9ec07b79a2996104577662489ec670ae65511f17ba69";
 /// The Cloud Hypervisor edk2 firmware release.
 pub const FIRMWARE_TAG: &str = "ch-97eeb7b09";
 /// sha256 of that release's `CLOUDHV.fd`.

@@ -369,4 +369,101 @@ mod tests {
         let text = host_config(&settings(), &h, &Release::pinned()).unwrap();
         assert!(!text.contains("isolate_ports"), "{text}");
     }
+    // ------------------------------------------------- VFIO (ADR-0136)
+
+    fn rendered(name: &str) -> String {
+        let h = FakeHost::debian();
+        let t = UNIT_TEMPLATES.iter().find(|t| t.name == name).unwrap();
+        render(t, &values(&settings(), &h)).unwrap()
+    }
+
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines()
+            .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+            .collect()
+    }
+
+    /// The grant runs as root on a request the provider writes: nothing the
+    /// provider controls may reach its environment, and it holds only what
+    /// changing an owner needs (ADR-0136 Decision 5).
+    #[test]
+    fn the_vfio_grant_unit_is_root_hardened_and_takes_no_environment() {
+        let text = rendered("banlieue-vfio@.service");
+        let l = lines(&text);
+        assert!(
+            !l.iter().any(|x| x.starts_with("Environment")),
+            "no environment for root: {l:?}"
+        );
+        for want in [
+            "Type=oneshot",
+            "RemainAfterExit=yes",
+            "User=root",
+            "ExecStart=/usr/local/bin/banlieue host cloud-hypervisor vfio-grant --uid %i",
+            "ExecStop=/usr/local/bin/banlieue host cloud-hypervisor vfio-release --uid %i",
+            "CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH",
+            "NoNewPrivileges=yes",
+            "ProtectSystem=strict",
+            "ProtectHome=yes",
+            "PrivateTmp=yes",
+            "PrivateNetwork=yes",
+            "PrivateIPC=yes",
+            "RestrictAddressFamilies=AF_UNIX",
+            "ProtectKernelTunables=yes",
+            "ProtectKernelModules=yes",
+            "ProtectControlGroups=yes",
+            "LockPersonality=yes",
+            "MemoryDenyWriteExecute=yes",
+            "SystemCallArchitectures=native",
+            "SystemCallFilter=@system-service",
+            "DevicePolicy=closed",
+            "ReadOnlyPaths=/dev",
+            "ReadWritePaths=/dev/vfio",
+        ] {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+        assert!(
+            !l.iter().any(|x| x.starts_with("DeviceAllow")),
+            "changing an owner opens nothing"
+        );
+        assert_eq!(
+            l.iter()
+                .filter(|x| x.starts_with("ReadWritePaths="))
+                .count(),
+            1,
+            "nothing else writable"
+        );
+    }
+
+    /// A device guest pins its memory and opens its group (ADR-0136
+    /// Decisions 5 and 6); the sandbox otherwise stays as it was.
+    #[test]
+    fn the_guest_unit_can_open_vfio_and_lock_memory() {
+        let l_text = rendered("banlieue-ch@.service");
+        let l = lines(&l_text);
+        for want in [
+            "LimitMEMLOCK=infinity",
+            "DeviceAllow=/dev/vfio/vfio rw",
+            "DeviceAllow=char-vfio rw",
+            "DevicePolicy=closed",
+            "ReadOnlyPaths=/dev",
+        ] {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+    }
+
+    /// The provider may only start, stop and reset the grant, for a uid in
+    /// the guest range; never set a property on it.
+    #[test]
+    fn polkit_lets_the_provider_run_the_grant_and_nothing_more() {
+        let h = FakeHost::debian();
+        let text = render(&POLKIT_RULE, &values(&settings(), &h)).unwrap();
+        assert!(
+            text.contains("banlieue-(ch|swtpm|swtpm-setup|vfio)@"),
+            "{text}"
+        );
+        assert!(
+            text.contains("verb == \"set-property\" && guest[1] == \"ch\""),
+            "{text}"
+        );
+    }
 }

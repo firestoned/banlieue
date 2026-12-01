@@ -20,7 +20,7 @@ kubeconfig = "/etc/banlieue/kubeconfig"
 
 [vmm]
 binary = "/usr/local/bin/cloud-hypervisor"
-version = "v53.0"
+version = "v55.0"
 firmware = "/opt/banlieue/firmware/ch-97eeb7b09/CLOUDHV.fd"
 
 [paths]
@@ -53,7 +53,7 @@ default = "br-test"
         let c = parsed();
         assert_eq!(c.provider.name, "bar");
         assert_eq!(c.provider.namespace, "banlieue-system");
-        assert_eq!(c.vmm.version, "v53.0");
+        assert_eq!(c.vmm.version, "v55.0");
         assert_eq!(
             c.vmm.firmware,
             Path::new("/opt/banlieue/firmware/ch-97eeb7b09/CLOUDHV.fd")

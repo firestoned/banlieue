@@ -300,8 +300,8 @@ mod tests {
         assert!(is_permanent(&bad));
 
         let old = Error::Vmm(banlieue_cloud_hypervisor::Error::VersionUnsupported {
-            found: "52.0.0".into(),
-            minimum: "53.0".into(),
+            found: "53.0.0".into(),
+            minimum: "55.0".into(),
         });
         assert_eq!(failure_reason(&old), "VmmVersionUnsupported");
 
