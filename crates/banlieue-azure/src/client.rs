@@ -583,6 +583,22 @@ impl ArmApi for ArmClient {
             .transpose()
     }
 
+    async fn get_gallery_image_definition(
+        &self,
+        resource_group: &str,
+        gallery: &str,
+        image: &str,
+    ) -> Result<Option<GalleryImageDefinition>> {
+        let url = Self::api(
+            &self.image_url(resource_group, gallery, image)?,
+            GALLERY_API_VERSION,
+        );
+        self.get_optional(&url)
+            .await?
+            .map(|body| parse_gallery_image_definition(&body))
+            .transpose()
+    }
+
     async fn delete_gallery_image_version(
         &self,
         resource_group: &str,
@@ -600,22 +616,6 @@ impl ArmApi for ArmClient {
 
 #[async_trait]
 impl PublishApi for ArmClient {
-    async fn get_gallery_image_definition(
-        &self,
-        resource_group: &str,
-        gallery: &str,
-        image: &str,
-    ) -> Result<Option<GalleryImageDefinition>> {
-        let url = Self::api(
-            &self.image_url(resource_group, gallery, image)?,
-            GALLERY_API_VERSION,
-        );
-        self.get_optional(&url)
-            .await?
-            .map(|body| parse_gallery_image_definition(&body))
-            .transpose()
-    }
-
     async fn put_gallery_image_definition(
         &self,
         resource_group: &str,

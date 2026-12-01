@@ -34,8 +34,11 @@ use serde::{Deserialize, Serialize};
 /// cloud provider write it.
 pub const PROVIDER_ID_SCHEME: &str = "azure";
 
-/// Largest `customData` Azure accepts, in bytes, before base64 (ADR-0163).
-pub const MAX_USER_DATA_BYTES: usize = 64 * 1024;
+/// Largest `customData` Azure accepts, in bytes, before base64: ARM refuses
+/// a base64 string over 87,380 characters, which is 65,535 bytes encoded
+/// (ADR-0164 Decision 5). Also enforced at admission
+/// (`deploy/admission/azurevirtualmachine-custom-data.yaml`).
+pub const MAX_USER_DATA_BYTES: usize = 65_535;
 
 /// Largest managed OS disk, GiB.
 const MAX_OS_DISK_GIB: u32 = 32_767;
@@ -138,14 +141,19 @@ pub struct AzureVirtualMachineSpec {
     pub accelerated_networking: bool,
 
     /// Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the
-    /// `VMClass`'s `tpmEnabled`; the image definition must declare Trusted
-    /// Launch support.
+    /// `VMClass`'s `tpmEnabled`. The image definition's `SecurityType` must
+    /// allow it (`TrustedLaunch`, `TrustedLaunchSupported` or
+    /// `TrustedLaunchAndConfidentialVmSupported`), and a definition that is
+    /// `TrustedLaunch` only refuses `false`; the provider checks this before
+    /// creating anything (ADR-0165 Decision 5).
     #[serde(default, skip_serializing_if = "is_false")]
     pub trusted_launch: bool,
 
     /// Guest bootstrap payload, already resolved and placeholder-substituted
     /// by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`;
-    /// at most 64 KiB. The provider reads no Secret or ConfigMap.
+    /// at most 65,535 bytes before base64 encoding, refused at admission
+    /// beyond that (ADR-0164 Decision 5). The provider reads no Secret or
+    /// ConfigMap.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_data: Option<String>,
 

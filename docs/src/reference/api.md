@@ -2372,8 +2372,8 @@ provider creates the NIC and VM and reports CAPI-shaped status.
 | `providerRef` | object | Yes | The `Provider` whose connection names the subscription, region and resource group. |
 | `size` | string | Yes | VM size (`Standard_D2s_v5`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `subnetId` | string | Yes | Resource ID of the subnet the NIC is created in, from the network class's `subnetId` target for this zone. |
-| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`; the image definition must declare Trusted Launch support. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 64 KiB. The provider reads no Secret or ConfigMap. |
+| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`. The image definition's `SecurityType` must allow it (`TrustedLaunch`, `TrustedLaunchSupported` or `TrustedLaunchAndConfidentialVmSupported`), and a definition that is `TrustedLaunch` only refuses `false`; the provider checks this before creating anything (ADR-0165 Decision 5). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 65,535 bytes before base64 encoding, refused at admission beyond that (ADR-0164 Decision 5). The provider reads no Secret or ConfigMap. |
 | `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. |
 
 #### `.spec.providerRef`
@@ -2490,8 +2490,8 @@ The AzureVirtualMachine spec for machines created from this template.
 | `providerRef` | object | Yes | The `Provider` whose connection names the subscription, region and resource group. |
 | `size` | string | Yes | VM size (`Standard_D2s_v5`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `subnetId` | string | Yes | Resource ID of the subnet the NIC is created in, from the network class's `subnetId` target for this zone. |
-| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`; the image definition must declare Trusted Launch support. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 64 KiB. The provider reads no Secret or ConfigMap. |
+| `trustedLaunch` | boolean |  | Trusted Launch: Secure Boot and a vTPM (ADR-0165). Set from the `VMClass`'s `tpmEnabled`. The image definition's `SecurityType` must allow it (`TrustedLaunch`, `TrustedLaunchSupported` or `TrustedLaunchAndConfidentialVmSupported`), and a definition that is `TrustedLaunch` only refuses `false`; the provider checks this before creating anything (ADR-0165 Decision 5). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as `customData`; at most 65,535 bytes before base64 encoding, refused at admission beyond that (ADR-0164 Decision 5). The provider reads no Secret or ConfigMap. |
 | `zone` | string | Yes | Availability zone the VM is created in, as the subscription names it (`1`, `2`, `3`). Resolved from the failure domain's `labels.zone`. |
 
 ###### `.spec.template.spec.providerRef`

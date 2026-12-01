@@ -59,7 +59,13 @@ narrower assignments there:
   identity needs `Microsoft.Network/virtualNetworks/subnets/join/action` on
   the subnet or its virtual network's resource group.
 - **The image gallery** (a `VMImage` `Template` source): the identity needs
-  `Microsoft.Compute/galleries/images/versions/read` on the gallery.
+  `Microsoft.Compute/galleries/images/versions/read` and
+  `Microsoft.Compute/galleries/images/read` on the gallery. The second reads
+  the image definition, so a `tpmEnabled` class against a definition without
+  Trusted Launch (or the reverse) is refused before anything is created
+  ([ADR-0165](../../docs/adr/0165-trusted-launch-vtpm-identity-on-azure.md)
+  Decision 5); without it the provider logs why and leaves the refusal to
+  ARM.
 
 Add those scopes to `AssignableScopes`, or create a second, single-action role
 for each.
@@ -104,8 +110,9 @@ az role assignment create --assignee <publisher clientId> \
 
 The upload disk and snapshot are created in the gallery's resource group and
 deleted once the version exists. The runtime provider keeps only
-`Microsoft.Compute/galleries/images/versions/read` on the gallery, to read
-what was published. `Microsoft.Compute/locations/capsOperations/read` is the
+`Microsoft.Compute/galleries/images/versions/read` and
+`Microsoft.Compute/galleries/images/read` on the gallery, to read what was
+published and the definition's security type. `Microsoft.Compute/locations/capsOperations/read` is the
 status read of a gallery's long-running operations.
 
 ## A policy-governed subscription (ADR-0172)

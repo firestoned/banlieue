@@ -137,6 +137,23 @@ pub trait ArmApi: Send + Sync {
         Err(not_supported("get_gallery_image_version"))
     }
 
+    /// `GET .../galleries/{gallery}/images/{image}`; `None` when absent.
+    /// Read-only: the runtime provider reads it to refuse a security-type
+    /// mismatch before any write (ADR-0165 Decision 5, amended 2026-11-30),
+    /// with `Microsoft.Compute/galleries/images/read`; the publish Job
+    /// reads it before creating one (ADR-0162).
+    ///
+    /// The default answers `NotSupported`, as
+    /// [`ArmApi::get_gallery_image_version`].
+    async fn get_gallery_image_definition(
+        &self,
+        _resource_group: &str,
+        _gallery: &str,
+        _image: &str,
+    ) -> Result<Option<GalleryImageDefinition>> {
+        Err(not_supported("get_gallery_image_definition"))
+    }
+
     /// `DELETE .../galleries/{gallery}/images/{image}/versions/{version}`;
     /// `Ok(None)` when it is already gone.
     ///
@@ -169,14 +186,6 @@ pub enum DiskAccess {
 /// (ADR-0159 Decision 3); the runtime provider never calls them.
 #[async_trait]
 pub trait PublishApi: ArmApi {
-    /// `GET .../galleries/{g}/images/{def}`; `None` when absent.
-    async fn get_gallery_image_definition(
-        &self,
-        resource_group: &str,
-        gallery: &str,
-        image: &str,
-    ) -> Result<Option<GalleryImageDefinition>>;
-
     /// `PUT .../galleries/{g}/images/{def}`. Features are immutable once
     /// created.
     async fn put_gallery_image_definition(
