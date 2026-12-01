@@ -1,5 +1,53 @@
 # Changelog
 
+## [2026-12-01 16:00] - k0s bootstrap: nested virtualization per Cloud Hypervisor node (ADR-0099 amended)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `scripts/bootstrap-k0s-cluster.sh`: `NESTED_VIRT` (`imagebuild` by default, `all`, `none`, or node names) picks the
+  Cloud Hypervisor nodes whose guest gets VMX/SVM, so the image pre-lay Job (and EC2 publishing) has `/dev/kvm`.
+  `render_ch_vm_unit` writes `--cpus boot=<n>,nested=on` for a chosen node and `nested=off` for every other, always
+  explicit: Cloud Hypervisor v50 to v53 leave nested on unless told off, v54 turned the default off
+  (cloud-hypervisor `vmm/src/config.rs`, `CpusConfig::parse`; upstream commit d5ad36699).
+  `ensure_ch_nested` corrects an existing node's `--cpus` line in place on `vms` (reload only, never a restart;
+  it names any drop-in that replaces `ExecStart=`). `label_nested_virt_nodes` labels the chosen nodes
+  `banlieue.io/kvm=true` (no taint) and removes it from the other CH nodes. `check_host_nested_virt` refuses when the
+  host's `kvm_intel`/`kvm_amd` has `nested` off. libvirt nodes: passed over by `imagebuild`/`all` (logged), refused
+  when named. vSphere: ignored with a log line. `imagebuild_nodes` and `wait_for_apiserver` factored out of
+  `label_imagebuild_node`. `--print-env-template` and the usage text list the setting.
+- `Makefile`: `K0S_NESTED_VIRT` (empty: the script's default), passed by `K0S_ENV` and `K0S_REMOTE_ENV`.
+- `scripts/bootstrap-k0s-cluster-test.sh`: selection (`imagebuild`, `all`, `none`, lists, retired, libvirt, vSphere),
+  rendering, the in-place unit edit, the host preflight, the label step, usage and env template.
+
+### Changed
+- `docs/adr/0099-…`: amendment 2026-12-01 (nested virtualization for the image-build nodes).
+- `docs/architecture/calm/architecture.json`: `service-k0s-bootstrap-ch-node` describes the explicit `nested=` and the
+  label; `make calm-validate` clean, diagrams unchanged.
+- `docs/src/guides/end-to-end-setup.md` (new section "Nested virtualization for image builds", settings row),
+  `docs/src/guides/host-bootstrap.md` (KVM on the image-build nodes, host `nested` check),
+  `docs/src/guides/using-banlieue-imagebuilder.md` and `docs/src/providers/ec2.md`: select build nodes with
+  `--build-node-selector banlieue.io/kvm=true` before the first pre-laid build.
+- `docs/src/security/threat-model.md`: full pass for the ADR-0099 amendment. §2 CH node row, §5 diagram, TB-9 four
+  rows (nested KVM surface from privileged pods on the chosen nodes, nested nobody chose under CH before v54, a
+  label that lies, a host with nested off), §7.4 hardening note, §8 a new accepted risk (nested KVM on the build
+  nodes, revisit when pre-lay no longer needs in-cluster KVM) and the pre-lay row. §3, §4, §9 and the other
+  boundaries walked, no change. The `Last full pass` line already reads 2026-12-01 against ADR-0001 to ADR-0178
+  (no newer ADR), so it stands as is.
+
+### Why
+EC2 images must be pre-laid, and the pre-lay Job needs KVM on its build node; on Cloud Hypervisor nodes that was a
+hand-written `ExecStart=` override and a hand-set label. The repository default is `imagebuild` because those nodes
+are the ones that run privileged builds and are already tainted against everything else; a cluster whose builds
+can land on any node sets `all` in its own configuration.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (existing CH nodes pick up `nested=on|off` at their next restart; on a host running
+  Cloud Hypervisor before v54, nodes not chosen lose the nested virtualization they had by default)
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines
 
 **Author:** Erick Bourgeois

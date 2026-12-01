@@ -659,7 +659,12 @@ explicitly. To use it:
 
 - make sure the build nodes have `/dev/kvm`, and select them with
   `--build-node-selector`: the Job runs privileged in the build namespace,
-  like the kairos-operator builds already do;
+  like the kairos-operator builds already do. On a management cluster built
+  by `scripts/bootstrap-k0s-cluster.sh` with Cloud Hypervisor nodes, the
+  nodes with nested virtualization (`NESTED_VIRT`) carry
+  `banlieue.io/kvm=true`, so the selector is
+  `--build-node-selector banlieue.io/kvm=true`
+  ([End-to-End Setup](end-to-end-setup.md#nested-virtualization-for-image-builds));
 - pin it by digest: `banlieue bootstrap imagebuilder --prelay-image-digest
   sha256:<digest>` (the digest is not `--image-digest`'s: it is a different
   image). Look it up with `crane digest
@@ -678,7 +683,8 @@ explicitly. To use it:
 | `Failed`, `PrelayImageUnset` | `--prelay-image` is set to an empty value (pre-laying off) |
 | `Failed`, `Ec2NeedsPrelay` | the image has an `ec2` source and no `spec.prelay`; nothing was built |
 
-Set `--build-node-selector` to a node with `/dev/kvm` **before** the first
+Set `--build-node-selector` to a node with `/dev/kvm` (`banlieue.io/kvm=true`
+on a cluster from `scripts/bootstrap-k0s-cluster.sh`) **before** the first
 build of an image that is pre-laid. On `local-path` storage a build's
 artifacts PVC stays on the node that built it, and the pre-lay Job must
 mount it there: a raw build made on a node without KVM leaves its pre-lay

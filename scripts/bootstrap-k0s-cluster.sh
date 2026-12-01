@@ -276,6 +276,29 @@ NODE_ROLES="${NODE_ROLES:-controller+worker controller+worker controller+worker 
 # role is exactly "worker"; set to a node name to pin a different one.
 IMAGEBUILD_NODE="${IMAGEBUILD_NODE:-}"
 
+# Which Cloud Hypervisor nodes expose nested virtualization (--cpus nested=on),
+# so the guest has /dev/kvm: the image pre-lay Job boots each image under
+# QEMU/KVM on its build node, and every EC2 image is pre-laid.
+#   imagebuild  the nodes label_imagebuild_node dedicates to image builds
+#               (default: the only nodes that need it, and already tainted
+#               against other workloads)
+#   all         every node; on local-path storage a build stays on the node
+#               that first built it, so this is the choice when builds can
+#               land anywhere
+#   none        no node
+#   "<name> ..."  those nodes
+# Every other CH node gets an explicit nested=off. The chosen nodes are
+# labelled banlieue.io/kvm=true by `label` (no taint); select them with
+# `banlieue bootstrap imagebuilder --build-node-selector banlieue.io/kvm=true`.
+# The host's kvm_intel/kvm_amd must have nested=1. libvirt nodes are passed
+# over by imagebuild/all (logged) and refused when named; the vSphere backend
+# ignores it (set "Expose hardware assisted virtualization" on the template).
+NESTED_VIRT="${NESTED_VIRT:-imagebuild}"
+# Where the host's KVM module parameters are read from (the kernel's sysfs).
+SYS_MODULE_DIR="${SYS_MODULE_DIR:-/sys/module}"
+# The label a node with nested virtualization carries.
+readonly KVM_NODE_LABEL=banlieue.io/kvm
+
 # ============================================================================
 # vSphere backend configuration (BACKEND=vsphere)
 # ============================================================================
@@ -744,6 +767,118 @@ check_vmm_matches_host() {
   done
 }
 
+# imagebuild_nodes: the nodes label_imagebuild_node dedicates to image builds,
+# one per line: IMAGEBUILD_NODE, else every pure worker.
+imagebuild_nodes() {
+  local listed
+  if [[ -n "$IMAGEBUILD_NODE" ]]; then
+    read -r -a listed <<<"$IMAGEBUILD_NODE"
+    printf '%s\n' "${listed[@]}"
+    return
+  fi
+  local n r
+  while read -r n r; do
+    [[ "$r" == "worker" ]] && echo "$n"
+  done < <(node_name_roles)
+  return 0
+}
+
+# node_index <name>: the position of a live (not retired) node, or failure.
+node_index() {
+  local idx
+  for idx in $(seq 0 $((VM_COUNT - 1))); do
+    node_retired "$idx" && continue
+    [[ "$(vm_name "$idx")" == "$1" ]] && { echo "$idx"; return 0; }
+  done
+  return 1
+}
+
+# nested_virt_candidates: the nodes NESTED_VIRT selects, before the VMM is
+# considered, one per line. Names in an explicit list are printed as given.
+nested_virt_candidates() {
+  local listed
+  case "$NESTED_VIRT" in
+    none) ;;
+    imagebuild) imagebuild_nodes ;;
+    all) node_name_roles | cut -d' ' -f1 ;;
+    *) read -r -a listed <<<"$NESTED_VIRT"; printf '%s\n' "${listed[@]}" ;;
+  esac
+}
+
+# nested_virt_nodes: the Cloud Hypervisor nodes that get nested=on, one per
+# line. Quiet: validate_nested_virt reports what it passes over.
+nested_virt_nodes() {
+  [[ "$BACKEND" == "vsphere" ]] && return 0
+  local name idx
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    idx="$(node_index "$name")" || continue
+    [[ "$(node_vmm "$idx")" == "cloud-hypervisor" ]] && echo "$name"
+  done < <(nested_virt_candidates)
+  return 0
+}
+
+# node_nested_virt <name>: succeeds when that node gets nested=on.
+node_nested_virt() {
+  local n
+  while read -r n; do
+    [[ "$n" == "$1" ]] && return 0
+  done < <(nested_virt_nodes)
+  return 1
+}
+
+# validate_nested_virt: an explicit list must name live Cloud Hypervisor
+# nodes; imagebuild and all pass over libvirt nodes and say so.
+validate_nested_virt() {
+  local name idx
+  if [[ "$BACKEND" == "vsphere" ]]; then
+    [[ "$NESTED_VIRT" == "none" ]] && return 0
+    log "NESTED_VIRT=$NESTED_VIRT is not applied on the vSphere backend:"
+    log "  expose hardware-assisted virtualization on the template instead."
+    return 0
+  fi
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    if ! idx="$(node_index "$name")"; then
+      log "NESTED_VIRT names '$name', which is not a node of this cluster (or is retired)"
+      exit 1
+    fi
+    [[ "$(node_vmm "$idx")" == "cloud-hypervisor" ]] && continue
+    case "$NESTED_VIRT" in
+      imagebuild|all)
+        log "NESTED_VIRT=$NESTED_VIRT: $name is a libvirt node and is passed over" ;;
+      *)
+        log "NESTED_VIRT names $name, a libvirt node: nested virtualization is set"
+        log "  only on Cloud Hypervisor nodes. Remove it from the list."
+        exit 1 ;;
+    esac
+  done < <(nested_virt_candidates)
+  return 0
+}
+
+# check_host_nested_virt: when any node asks for nested virtualization, this
+# host's KVM module must allow it (kvm_intel nested=Y, kvm_amd nested=1).
+check_host_nested_virt() {
+  [[ -n "$(nested_virt_nodes)" ]] || return 0
+  local mod value
+  for mod in kvm_intel kvm_amd; do
+    [[ -r "$SYS_MODULE_DIR/$mod/parameters/nested" ]] || continue
+    value="$(<"$SYS_MODULE_DIR/$mod/parameters/nested")"
+    case "$value" in
+      Y|y|1) return 0 ;;
+    esac
+    log "NESTED_VIRT=$NESTED_VIRT asks for nested virtualization, but this host's"
+    log "  $mod has nested=$value. Turn it on (with every VM on the host stopped):"
+    log "    echo 'options $mod nested=1' | sudo tee /etc/modprobe.d/kvm-nested.conf"
+    log "    sudo modprobe -r $mod && sudo modprobe $mod"
+    log "  or set NESTED_VIRT=none."
+    exit 1
+  done
+  log "NESTED_VIRT=$NESTED_VIRT asks for nested virtualization, but neither kvm_intel"
+  log "  nor kvm_amd is loaded on this host ($SYS_MODULE_DIR)."
+  exit 1
+}
+
 # ============================================================================
 # libvirt backend
 # ============================================================================
@@ -751,6 +886,7 @@ check_deps_libvirt() {
   local missing=() tools=(qemu-img k0sctl kubectl curl ssh genisoimage)
   validate_node_vmms
   check_vmm_matches_host
+  validate_nested_virt
   any_node_vmm libvirt && tools+=(virt-install virsh)
   for cmd in "${tools[@]}"; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
@@ -1487,6 +1623,7 @@ check_deps_ch() {
     log "$CH_BINARY cannot pin a NIC's PCI slot (no pci_device_id in --net); upgrade Cloud Hypervisor."
     exit 1
   fi
+  check_host_nested_virt
   if ! sudo -n true 2>/dev/null; then
     log "Cloud Hypervisor nodes are created through sudo, which needs a password here."
     log "  Run 'sudo -v' first, or configure passwordless sudo for this user."
@@ -1602,6 +1739,44 @@ DevicePolicy=closed
 EOF
 }
 
+# ch_nested_value <name>: the node's --cpus nested= value, always explicit.
+# Cloud Hypervisor before v54 exposes VMX/SVM unless told nested=off; v54
+# and later hide it unless told nested=on. Every CH the script accepts takes
+# the option (it needs pci_device_id, v52; nested= is v50).
+ch_nested_value() {
+  if node_nested_virt "$1"; then echo on; else echo off; fi
+}
+
+# ch_unit_set_nested <on|off>: stdin to stdout, the VMM unit with its --cpus
+# line set to that nested= value and nothing else changed, so an existing
+# node keeps the sizing it was built with.
+ch_unit_set_nested() {
+  sed -E "s/^(  --cpus boot=[0-9]+)(,nested=(on|off))? \\\\$/\\1,nested=$1 \\\\/"
+}
+
+# ensure_ch_nested <name>: an existing node's VMM unit gets the nested= value
+# NESTED_VIRT gives it. Takes effect when the unit next restarts (a guest
+# shutdown and boot); a running node is not restarted for it.
+ensure_ch_nested() {
+  local name="$1" unit path want current updated dropins
+  unit="$(ch_unit "$name")"; path="$CH_UNIT_DIR/$unit.service"
+  want="$(ch_nested_value "$name")"
+  current="$(sudo cat "$path")"
+  updated="$(ch_unit_set_nested "$want" <<<"$current")"
+  if [[ "$updated" != "$current" ]]; then
+    printf '%s\n' "$updated" | sudo tee "$path" >/dev/null
+    sudo systemctl daemon-reload
+    log "$name: nested virtualization $want at its next restart (sudo systemctl restart $unit)"
+  elif [[ "$current" != *"--cpus boot="*",nested=$want "* ]]; then
+    log "$name: $path has no --cpus line this script wrote; nested=$want not applied"
+  fi
+  dropins="$(sudo grep -rls '^ExecStart=' "$CH_UNIT_DIR/$unit.service.d" 2>/dev/null || true)"
+  if [[ -n "$dropins" ]]; then
+    log "$name: a drop-in replaces ExecStart, so its --cpus wins over the unit's: $dropins"
+    log "  Remove it once the unit carries nested=$want."
+  fi
+}
+
 # render_ch_vm_unit <name> <idx>. $K0S_VM_INSTALL_DISK is deliberately an
 # unbraced word of its own: systemd splits it at whitespace, so it adds the
 # installer disk while the install drop-in sets it and nothing otherwise.
@@ -1609,9 +1784,10 @@ EOF
 # files and sockets it is given, but not for the tap's sysfs entry it reads at
 # boot (tun_flags), so that one directory is granted read-only.
 render_ch_vm_unit() {
-  local name="$1" idx="$2" unit run dir tap mac tpm_deps="" tpm_wait="" tpm_arg=""
+  local name="$1" idx="$2" unit run dir tap mac tpm_deps="" tpm_wait="" tpm_arg="" nested
   unit="$(ch_unit "$name")"; run="$(ch_run_dir "$name")"; dir="$(ch_node_dir "$name")"
   tap="$(ch_tap_name "$name")"; mac="$(ch_node_mac "$idx" "$name")"
+  nested="$(ch_nested_value "$name")"
   if [[ "$CH_TPM" == "true" ]]; then
     tpm_deps="Requires=$unit-swtpm.service"$'\n'"After=$unit-swtpm.service"
     # swtpm is Type=simple: wait for its socket, or the VMM races it.
@@ -1647,7 +1823,7 @@ ExecStart=$CH_BINARY \\
   --landlock \\
   --landlock-rules path=/sys/class/net/$tap,access=r \\
   --firmware $CH_FIRMWARE \\
-  --cpus boot=$VCPUS \\
+  --cpus boot=$VCPUS,nested=$nested \\
   --memory size=${MEM_MB}M \\
   --disk path=$dir/disk.qcow2,image_type=qcow2 path=$dir/seed.iso,readonly=on,image_type=raw \$K0S_VM_INSTALL_DISK \\
   --net tap=$tap,mac=$mac,pci_device_id=$CH_NIC_PCI_SLOT \\
@@ -1736,6 +1912,7 @@ create_vm_ch() {
     if sudo test -f "$dir/$CH_INSTALLED_MARKER"; then
       log "Cloud Hypervisor node $name already defined, ensuring it is running"
       ensure_ch_slice "$name"
+      ensure_ch_nested "$name"
       sudo systemctl start "$unit.service"
       return
     fi
@@ -2036,6 +2213,7 @@ wait_node_ready() {
 # ============================================================================
 check_deps_vsphere() {
   local missing=()
+  validate_nested_virt
   for cmd in govc jq kubectl ssh base64; do
     command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
   done
@@ -2786,27 +2964,27 @@ fetch_kubeconfig() {
   log "export KUBECONFIG=$KUBECONFIG_OUT"
 }
 
-label_imagebuild_node() {
-  # By default EVERY pure worker is an imagebuild node (one per failure domain
-  # with the default topology). Set IMAGEBUILD_NODE to a space-separated list of
-  # node names to pin a specific subset instead.
-  local nodes="$IMAGEBUILD_NODE"
-  if [[ -z "$nodes" ]]; then
-    local n r
-    while read -r n r; do
-      [[ "$r" == "worker" ]] && nodes+="${nodes:+ }$n"
-    done < <(node_name_roles)
-  fi
-  if [[ -z "$nodes" ]]; then
-    log "No pure workers and IMAGEBUILD_NODE unset -- skipping imagebuild labelling"
-    return 0
-  fi
-
+wait_for_apiserver() {
   log "Waiting for the API server to answer..."
   for _ in $(seq 1 24); do
     kubectl --kubeconfig "$KUBECONFIG_OUT" get --raw=/readyz >/dev/null 2>&1 && break
     sleep 5
   done
+}
+
+label_imagebuild_node() {
+  # By default EVERY pure worker is an imagebuild node (one per failure domain
+  # with the default topology). Set IMAGEBUILD_NODE to a space-separated list of
+  # node names to pin a specific subset instead.
+  local nodes
+  nodes="$(imagebuild_nodes | tr '\n' ' ')"
+  nodes="${nodes% }"
+  if [[ -z "$nodes" ]]; then
+    log "No pure workers and IMAGEBUILD_NODE unset -- skipping imagebuild labelling"
+    return 0
+  fi
+
+  wait_for_apiserver
 
   local node
   for node in $nodes; do
@@ -2815,6 +2993,28 @@ label_imagebuild_node() {
       banlieue.io/imagebuild=true --overwrite
     kubectl --kubeconfig "$KUBECONFIG_OUT" taint node "$node" \
       dedicated=imagebuild:NoSchedule --overwrite
+  done
+}
+
+# label_nested_virt_nodes: banlieue.io/kvm=true on the CH nodes NESTED_VIRT
+# gives nested virtualization, and off every other CH node, so the label
+# says what the node's unit says. No taint: the label only steers builds
+# (--build-node-selector). Run it after the nodes have restarted with their
+# new units, or a pre-lay Job can land on a node that has no /dev/kvm yet.
+label_nested_virt_nodes() {
+  [[ "$BACKEND" == "vsphere" ]] && return 0
+  local idx name
+  wait_for_apiserver
+  for idx in $(seq 0 $((VM_COUNT - 1))); do
+    node_retired "$idx" && continue
+    [[ "$(node_vmm "$idx")" == "cloud-hypervisor" ]] || continue
+    name="$(vm_name "$idx")"
+    if node_nested_virt "$name"; then
+      log "Labelling $name $KVM_NODE_LABEL=true (nested virtualization)"
+      kubectl --kubeconfig "$KUBECONFIG_OUT" label node "$name" "$KVM_NODE_LABEL=true" --overwrite
+      continue
+    fi
+    kubectl --kubeconfig "$KUBECONFIG_OUT" label node "$name" "$KVM_NODE_LABEL-" 2>/dev/null || true
   done
 }
 
@@ -3083,6 +3283,12 @@ K0S_NETWORK_PROVIDER=calico                      # or kuberouter (k0s default)
 # CLOUD_IMAGE_SHA512 wins when both are set; Ubuntu publishes only SHA-256.
 # CLOUD_IMAGE_SHA512=
 # CLOUD_IMAGE_SHA256=
+# libvirt backend only: which Cloud Hypervisor nodes expose nested
+# virtualization (/dev/kvm for the image pre-lay Job), labelled
+# banlieue.io/kvm=true. imagebuild (default) | all | none | "<name> ...".
+# The vSphere backend ignores it: expose hardware-assisted virtualization on
+# the template instead.
+# NESTED_VIRT=imagebuild
 
 # Per-cluster placement as FLAT vars <PREFIX>_<cluster_id> (macOS bash 3.2 has
 # no associative arrays). One set per cluster id you use in NODES; fill with
@@ -3144,6 +3350,7 @@ main() {
     label)
       check_deps
       label_imagebuild_node
+      label_nested_virt_nodes
       ;;
     flux)
       check_deps
@@ -3164,6 +3371,7 @@ main() {
       k0s_apply
       k0s_kubeconfig
       label_imagebuild_node
+      label_nested_virt_nodes
       deploy_flux
       ;;
     *)
@@ -3171,6 +3379,7 @@ main() {
       echo "  BACKEND=libvirt (default) | vsphere   (vsphere also needs BANLIEUE_ENV_FILE)" >&2
       echo "  DEFAULT_VMM=cloud-hypervisor (default) | libvirt   the nodes' VMM on the libvirt backend (ADR-0099)" >&2
       echo "  NODE_VMMS=\"cloud-hypervisor ... libvirt\"  per-node VMM, overriding DEFAULT_VMM" >&2
+      echo "  NESTED_VIRT=imagebuild (default) | all | none | \"<name> ...\"  CH nodes with nested virtualization (/dev/kvm), labelled banlieue.io/kvm=true" >&2
       echo "  JOIN_NODES=\"<name> ...\"  with 'join': add those workers or controllers to a RUNNING cluster" >&2
       echo "  FLUX_ENABLED=true         to enable the flux/all flux-operator deployment step" >&2
       exit 1

@@ -593,7 +593,10 @@ volume on first boot.
 5. **A build node with `/dev/kvm`** for the pre-lay Job, chosen
    with `banlieue bootstrap imagebuilder --build-node-selector`. On a
    management cluster whose nodes are VMs, the hypervisor must expose
-   nested virtualization to that node.
+   nested virtualization to that node; `scripts/bootstrap-k0s-cluster.sh`
+   does it for the nodes `NESTED_VIRT` names and labels them
+   `banlieue.io/kvm=true`, so the selector is
+   `--build-node-selector banlieue.io/kvm=true`.
 
 The install wires items 3 and 4: the operator renders an `ec2` workload with
 banlieue's own image as its publish image and a Job `Role` in the build
