@@ -981,7 +981,7 @@
       "unique-id": "system-host-pci-device",
       "node-type": "system",
       "name": "Host PCI device passed through (VFIO)",
-      "description": "PROPOSED (ADR-0136), not yet implemented. A whole PCI function, typically a GPU, that the host declares in a device class ([device_classes] in the host config, by PCI address), bound to vfio-pci at boot, alone among declared devices in its IOMMU group; the guest that holds it can reach its whole group. One guest holds it at a time: a reservation in the machine's status.devices is the record, the owner of /dev/vfio/<group> the host-side lock. The provider publishes each class's total and free count in its failure domain's capacity, counting this host's machines in every namespace it serves."
+      "description": "ADR-0136: declared, checked and counted since milestone 1 (2026-12-01); not yet passed to a guest. A whole PCI function, typically a GPU, that the host declares in a device class ([device_classes] in the host config, by PCI address), bound to vfio-pci at boot, alone among declared devices in its IOMMU group; the guest that holds it can reach its whole group. One guest holds it at a time: a reservation in the machine's status.devices is the record, the owner of /dev/vfio/<group> the host-side lock. The provider publishes each class's total and free count in its failure domain's capacity, counting this host's machines in every namespace it serves."
     },
     {
       "unique-id": "network-ch-sandbox-bridge",
@@ -3052,7 +3052,7 @@
       "protocol": "TCP",
       "controls": {
         "iommu-confines-device-dma": {
-          "description": "The IOMMU translates the device's DMA into the guest's memory only; install, preflight and the provider before each assignment refuse a host without an IOMMU, with pcie_acs_override or vfio_iommu_type1 allow_unsafe_interrupts, or with a group that has an endpoint on a host driver. Specified in docs/adr/0136-cloud-hypervisor-guests-get-whole-pci-devices-through-vfio.md Decisions 2 and 8; not yet implemented.",
+          "description": "The IOMMU translates the device's DMA into the guest's memory only; install, preflight and the provider before each assignment refuse a host without an IOMMU, with pcie_acs_override or vfio_iommu_type1 allow_unsafe_interrupts, or with a group that has an endpoint on a host driver. Decision 2's checks are implemented in crates/banlieue-provider-cloud-hypervisor/src/vfio.rs and run by install, preflight and selftest (crates/banlieue-host/src/stages.rs) and by the provider before it publishes a device class (provider.rs); the check before each assignment (Decision 8) comes with ADR-0136 milestone 2.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",

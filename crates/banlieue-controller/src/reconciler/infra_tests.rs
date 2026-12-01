@@ -103,6 +103,7 @@ mod tests {
                         storage_class: "gold".into(),
                         provisioning: DiskProvisioning::Thin,
                     }],
+                    devices: Vec::new(),
                 },
                 network: NetworkSpec {
                     interfaces: vec![NetworkInterfaceSpec {
@@ -3439,5 +3440,79 @@ mod tests {
             banlieue_api::infrastructure::DEFAULT_ROOT_DEVICE_NAME,
             "no record for aws1: the default"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // PCI passthrough is not built yet (ADR-0136 milestone 1)
+    // ------------------------------------------------------------------
+
+    /// Until the controller resolves device classes (ADR-0136 milestone 3),
+    /// a class that asks for a device is refused on every backend, so a VM
+    /// never comes up without the GPU its class promised.
+    #[test]
+    fn a_class_with_a_device_is_refused_on_every_backend() {
+        use banlieue_api::banlieue::{DeviceSpec, InstallMode};
+        let mut class = parent_class();
+        class.spec.hardware.devices = vec![DeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        let is_unsupported_device = |e: InfraBuildError| match e {
+            InfraBuildError::Unsupported { what, .. } => what.contains("PCI device"),
+            _ => false,
+        };
+        let vm = parent_vm();
+        let vsphere_raw = BTreeMap::from([
+            ("datacenter".to_string(), "dc1".to_string()),
+            ("cluster".to_string(), "cluster-a".to_string()),
+        ]);
+        assert!(is_unsupported_device(
+            build_vsphere_machine(
+                &vm,
+                &class,
+                &parent_image(),
+                &decision_with_raw(vsphere_raw),
+                &parent_provider(),
+                None,
+            )
+            .unwrap_err()
+        ));
+        assert!(is_unsupported_device(
+            build_libvirt(
+                &vm,
+                &class,
+                &libvirt_image(InstallMode::Immediate),
+                &libvirt_provider(("network", "default")),
+            )
+            .unwrap_err()
+        ));
+        assert!(is_unsupported_device(
+            build_ch(&vm, &class, &ch_image(InstallMode::Immediate)).unwrap_err()
+        ));
+        assert!(is_unsupported_device(
+            build_pve(&vm, &class, None).unwrap_err()
+        ));
+        assert!(is_unsupported_device(
+            build_az(
+                &vm,
+                &class,
+                &az_image(AZ_IMAGE_VERSION),
+                &az_decision("1"),
+                &az_provider(),
+                None,
+            )
+            .unwrap_err()
+        ));
+        assert!(is_unsupported_device(
+            build_ec2(
+                &vm,
+                &class,
+                &ec2_image(EC2_AMI),
+                &ec2_decision(EC2_ZONE_B),
+                &ec2_provider(),
+                None,
+            )
+            .unwrap_err()
+        ));
     }
 }

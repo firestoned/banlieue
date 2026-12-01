@@ -70,6 +70,7 @@ mod tests {
                 identity: None,
                 move_in: None,
                 move_out: None,
+                devices: Default::default(),
             },
             status: host_uid.map(|u| CloudHypervisorMachineStatus {
                 host_uid: Some(u),

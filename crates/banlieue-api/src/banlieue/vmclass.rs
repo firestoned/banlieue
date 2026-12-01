@@ -106,6 +106,28 @@ pub struct HardwareSpec {
     /// disks are blank and created with the requested size and storage class.
     #[schemars(length(min = 1, max = 32))]
     pub disks: Vec<DiskSpec>,
+
+    /// Whole host PCI devices, typically a GPU, passed through to every VM of
+    /// this class (ADR-0136). Each names an abstract device class that the
+    /// chosen Provider maps in `spec.capabilities.deviceClasses`; a VM never
+    /// names a device or address. At most one for now. A VM with a device
+    /// has all of its memory pinned on the host, and cannot be moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 1))]
+    pub devices: Vec<DeviceSpec>,
+}
+
+/// One passed-through device a VMClass asks for (ADR-0136 Decision 4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSpec {
+    /// Stable name within the VM; used in status.
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+    /// Abstract device class name. MUST be advertised in the chosen
+    /// Provider's `spec.capabilities.deviceClasses`.
+    #[schemars(length(min = 1, max = 63))]
+    pub device_class: String,
 }
 
 /// A single virtual disk in a VMClass. Disks are attached in list order; the

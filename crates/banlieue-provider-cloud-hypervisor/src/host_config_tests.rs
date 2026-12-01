@@ -478,4 +478,60 @@ default = "br-test"
             assert!(HostConfig::parse(&text).is_ok(), "{ok} refused");
         }
     }
+
+    // ------------------------------------------------------------------
+    // [device_classes] (ADR-0136 Decision 1)
+    // ------------------------------------------------------------------
+
+    fn with_devices(section: &str) -> Result<HostConfig, HostConfigError> {
+        HostConfig::parse(&format!("{FROM_BOOTSTRAP}\n[device_classes]\n{section}"))
+    }
+
+    /// A host without devices declares none, and its config is unchanged.
+    #[test]
+    fn device_classes_are_optional_and_omitted_when_empty() {
+        let c = parsed();
+        assert!(c.device_classes.is_empty());
+        let text = toml::to_string(&c).unwrap();
+        assert!(!text.contains("device_classes"), "{text}");
+    }
+
+    #[test]
+    fn a_device_class_names_pci_addresses() {
+        let c = with_devices("gpu = [\"0000:01:00.0\", \"0000:41:00.0\"]\n").unwrap();
+        assert_eq!(
+            c.device_classes["gpu"],
+            vec!["0000:01:00.0".to_string(), "0000:41:00.0".to_string()]
+        );
+        assert_eq!(c.device_class_names(), vec!["gpu".to_string()]);
+        let back = HostConfig::parse(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_device_class_with_a_bad_address_is_refused() {
+        for bad in ["01:00.0", "0000:01:00.0/..", "0000:AB:00.0", ""] {
+            let e = with_devices(&format!("gpu = [\"{bad}\"]\n")).unwrap_err();
+            assert!(matches!(e, HostConfigError::Invalid(_)), "{bad:?}: {e:?}");
+        }
+    }
+
+    #[test]
+    fn an_empty_device_class_is_refused() {
+        assert!(with_devices("gpu = []\n").is_err());
+    }
+
+    /// One device is assigned whole, to one guest: it cannot be in two
+    /// classes, or twice in one.
+    #[test]
+    fn a_device_declared_twice_is_refused() {
+        let e = with_devices("gpu = [\"0000:01:00.0\"]\nbig = [\"0000:01:00.0\"]\n").unwrap_err();
+        assert!(e.to_string().contains("0000:01:00.0"), "{e}");
+        assert!(with_devices("gpu = [\"0000:01:00.0\", \"0000:01:00.0\"]\n").is_err());
+    }
+
+    #[test]
+    fn a_device_class_name_must_be_a_dns_label() {
+        assert!(with_devices("GPU = [\"0000:01:00.0\"]\n").is_err());
+    }
 }

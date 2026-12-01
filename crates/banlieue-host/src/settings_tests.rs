@@ -1494,4 +1494,102 @@ lan = "br0"
         let none = resolve_fresh(&args(&["--network-class", "lan=br0"]), &h).unwrap();
         assert!(none.isolate_ports.is_empty());
     }
+
+    // ------------------------------------------- device classes (ADR-0136)
+
+    #[test]
+    fn device_classes_come_from_repeated_flags() {
+        let h = FakeHost::debian();
+        let s = resolve(
+            &args(&[
+                "--device-class",
+                "gpu=0000:01:00.0,0000:41:00.0",
+                "--device-class",
+                "nic=0000:03:00.0",
+            ]),
+            &h,
+        )
+        .unwrap();
+        assert_eq!(
+            s.devices,
+            vec![
+                (
+                    "gpu".into(),
+                    vec!["0000:01:00.0".into(), "0000:41:00.0".into()]
+                ),
+                ("nic".into(), vec!["0000:03:00.0".into()]),
+            ]
+        );
+        assert!(resolve(&args(&[]), &h).unwrap().devices.is_empty());
+    }
+
+    #[test]
+    fn unusable_device_classes_are_refused() {
+        let h = FakeHost::debian();
+        for bad in [
+            vec!["--device-class", "gpu"],
+            vec!["--device-class", "gpu="],
+            vec!["--device-class", "GPU=0000:01:00.0"],
+            vec!["--device-class", "gpu=01:00.0"],
+            vec!["--device-class", "gpu=0000:01:00.0/../.."],
+            vec!["--device-class", "gpu=0000:01:00.0,0000:01:00.0"],
+            vec![
+                "--device-class",
+                "gpu=0000:01:00.0",
+                "--device-class",
+                "big=0000:01:00.0",
+            ],
+            vec![
+                "--device-class",
+                "gpu=0000:01:00.0",
+                "--device-class",
+                "gpu=0000:41:00.0",
+            ],
+        ] {
+            match resolve(&args(&bad), &h) {
+                Err(Error::Setting { name, .. }) => assert_eq!(name, "--device-class", "{bad:?}"),
+                other => panic!("{bad:?}: {other:?}"),
+            }
+        }
+    }
+
+    fn kept_gpu_host() -> FakeHost {
+        let h = FakeHost::debian();
+        let text = format!("{KEPT}\n[device_classes]\ngpu = [\"0000:01:00.0\"]\n");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        h
+    }
+
+    /// A re-run keeps the declared devices, and a flag that says the same
+    /// is accepted.
+    #[test]
+    fn kept_device_classes_are_kept() {
+        let h = kept_gpu_host();
+        let want = vec![("gpu".to_string(), vec!["0000:01:00.0".to_string()])];
+        assert_eq!(resolve(&args(&[]), &h).unwrap().devices, want);
+        assert_eq!(
+            resolve(&args(&["--device-class", "gpu=0000:01:00.0"]), &h)
+                .unwrap()
+                .devices,
+            want
+        );
+    }
+
+    /// The config is kept, so a device flag that disagrees with it is
+    /// refused like any other class flag, naming the file and `--force`.
+    #[test]
+    fn a_device_class_that_contradicts_the_kept_config_is_refused() {
+        for (host, flag) in [
+            (kept_gpu_host(), "gpu=0000:41:00.0"),
+            (kept_host(), "gpu=0000:01:00.0"),
+        ] {
+            match resolve(&args(&["--device-class", flag]), &host) {
+                Err(Error::Setting { name, why }) => {
+                    assert_eq!(name, "--device-class");
+                    assert!(why.contains("--force"), "{why}");
+                }
+                other => panic!("{flag}: {other:?}"),
+            }
+        }
+    }
 }

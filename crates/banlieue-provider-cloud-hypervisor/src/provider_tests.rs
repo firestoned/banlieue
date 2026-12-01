@@ -6,9 +6,10 @@
 mod tests {
     use super::super::*;
     use crate::test_fixtures::config;
+    use crate::vfio::{ClassReport, Device, GroupNode};
     use banlieue_api::banlieue::{
-        NetworkClassMapping, ProviderCapabilities, ProviderConnection, ProviderSpec,
-        StorageClassMapping,
+        DeviceCapacity, DeviceClassMapping, DeviceClassTarget, NetworkClassMapping,
+        ProviderCapabilities, ProviderConnection, ProviderSpec, StorageClassMapping,
     };
     use banlieue_api::common::LocalObjectReference;
     use kube::api::ObjectMeta;
@@ -55,6 +56,7 @@ mod tests {
                         ..Default::default()
                     }],
                     features: features.iter().map(|f| (*f).to_string()).collect(),
+                    device_classes: Vec::new(),
                 },
                 paused: false,
                 failure_domain_name_overrides: Default::default(),
@@ -99,6 +101,7 @@ mod tests {
             },
             storage_without_reflink: BTreeSet::new(),
             guest_budget: SliceBudget::default(),
+            devices: Default::default(),
         }
     }
 
@@ -856,5 +859,182 @@ mod tests {
             HostCaHold::Unreadable(String::new()).reason(),
             "HostCaUnreadable"
         );
+    }
+
+    // ------------------------------------------------------------------
+    // Device classes (ADR-0136 Decision 3)
+    // ------------------------------------------------------------------
+
+    const GPU_SLICE_MIB: u64 = 49_152;
+
+    fn device(address: &str, group: u32, node: GroupNode) -> Device {
+        Device {
+            address: address.into(),
+            group,
+            vendor_device: Some("10de:2684".into()),
+            node,
+        }
+    }
+
+    /// `healthy()` with host class `gpu` holding `devices`, `problems` for
+    /// the rest, and a guests-slice memory ceiling.
+    fn gpu_host(devices: Vec<Device>, problems: &[&str]) -> HostFacts {
+        HostFacts {
+            devices: [(
+                "gpu".to_string(),
+                ClassReport {
+                    usable: devices,
+                    problems: problems.iter().map(|p| (*p).to_string()).collect(),
+                },
+            )]
+            .into(),
+            guest_budget: SliceBudget {
+                memory_max_mib: Some(GPU_SLICE_MIB),
+                ..SliceBudget::default()
+            },
+            ..healthy()
+        }
+    }
+
+    fn gpu_provider(features: &[&str]) -> Provider {
+        let mut p = provider(features);
+        p.spec.capabilities.device_classes = vec![DeviceClassMapping {
+            name: "accel".into(),
+            target: DeviceClassTarget {
+                host_class: "gpu".into(),
+            },
+            namespace_selector: None,
+            max_per_namespace: None,
+        }];
+        p
+    }
+
+    fn device_capacity(st: &ProviderStatus) -> Vec<DeviceCapacity> {
+        st.failure_domains[0]
+            .attributes
+            .capacity
+            .as_ref()
+            .map(|c| c.devices.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn device_capacity_counts_usable_and_free_devices_per_host_class() {
+        let facts = gpu_host(
+            vec![
+                device("0000:01:00.0", 1, GroupNode::Free),
+                device("0000:41:00.0", 30, GroupNode::Held(2_000_003)),
+            ],
+            &[],
+        );
+        let st = compute_status(&gpu_provider(&[]), &config(), &facts, 1);
+        assert_eq!(
+            device_capacity(&st),
+            vec![DeviceCapacity {
+                device_class: "gpu".into(),
+                total: 2,
+                free: 1,
+                vendor_device: Some("10de:2684".into()),
+            }]
+        );
+    }
+
+    /// Two different cards in one class have no single `vendor:device`.
+    #[test]
+    fn mixed_devices_publish_no_vendor_device() {
+        let mut other = device("0000:41:00.0", 30, GroupNode::Free);
+        other.vendor_device = Some("1002:744c".into());
+        let facts = gpu_host(vec![device("0000:01:00.0", 1, GroupNode::Free), other], &[]);
+        let st = compute_status(&gpu_provider(&[]), &config(), &facts, 1);
+        assert_eq!(device_capacity(&st)[0].vendor_device, None);
+    }
+
+    #[test]
+    fn gpu_passthrough_is_published_only_when_a_device_class_is_usable() {
+        let served = compute_status(
+            &gpu_provider(&["gpuPassthrough"]),
+            &config(),
+            &gpu_host(vec![device("0000:01:00.0", 1, GroupNode::Free)], &[]),
+            1,
+        );
+        assert_eq!(
+            served.failure_domains[0].attributes.features,
+            vec!["gpuPassthrough".to_string()]
+        );
+
+        // Declared, with no usable device: withheld (today it is published
+        // as declared, and a class requiring it lands on a host with none).
+        let unserved = compute_status(
+            &gpu_provider(&["gpuPassthrough"]),
+            &config(),
+            &gpu_host(Vec::new(), &["0000:01:00.0: bound to nvidia, not vfio-pci"]),
+            1,
+        );
+        assert!(unserved.failure_domains[0].attributes.features.is_empty());
+
+        // No device classes at all.
+        let none = compute_status(&provider(&["gpuPassthrough"]), &config(), &healthy(), 1);
+        assert!(none.failure_domains[0].attributes.features.is_empty());
+    }
+
+    /// Usable but not declared: features are declared, never discovered.
+    #[test]
+    fn gpu_passthrough_is_never_discovered() {
+        let st = compute_status(
+            &gpu_provider(&[]),
+            &config(),
+            &gpu_host(vec![device("0000:01:00.0", 1, GroupNode::Free)], &[]),
+            1,
+        );
+        assert!(st.failure_domains[0].attributes.features.is_empty());
+    }
+
+    /// Pinned memory can never be reclaimed, so without the root-set
+    /// ceiling on all guests together no device is served (Decision 6).
+    #[test]
+    fn no_device_is_served_without_a_guests_slice_memory_ceiling() {
+        let facts = HostFacts {
+            guest_budget: SliceBudget::default(),
+            ..gpu_host(vec![device("0000:01:00.0", 1, GroupNode::Free)], &[])
+        };
+        let st = compute_status(&gpu_provider(&["gpuPassthrough"]), &config(), &facts, 1);
+        assert_eq!(device_capacity(&st)[0].total, 0);
+        assert!(st.failure_domains[0].attributes.features.is_empty());
+        let msg = &ready(&st).message;
+        assert!(
+            msg.contains("deviceClass accel") && msg.contains("MemoryMax"),
+            "{msg}"
+        );
+    }
+
+    /// A mapped class the host cannot serve is reported, with why, the way
+    /// a storage or network class is.
+    #[test]
+    fn a_device_class_the_host_cannot_serve_is_reported() {
+        let st = compute_status(
+            &gpu_provider(&[]),
+            &config(),
+            &gpu_host(Vec::new(), &["0000:01:00.0: no reset method"]),
+            1,
+        );
+        let msg = &ready(&st).message;
+        assert!(
+            msg.contains("deviceClass accel") && msg.contains("no reset method"),
+            "{msg}"
+        );
+
+        let mut p = gpu_provider(&[]);
+        p.spec.capabilities.device_classes[0].target.host_class = "fpga".into();
+        let undeclared = compute_status(&p, &config(), &gpu_host(Vec::new(), &[]), 1);
+        let msg = &ready(&undeclared).message;
+        assert!(msg.contains("deviceClass accel"), "{msg}");
+    }
+
+    /// A host without device classes publishes no device capacity, so
+    /// nothing changes for it.
+    #[test]
+    fn a_host_without_devices_publishes_no_device_capacity() {
+        let st = compute_status(&provider(&[]), &config(), &healthy(), 1);
+        assert!(device_capacity(&st).is_empty());
     }
 }

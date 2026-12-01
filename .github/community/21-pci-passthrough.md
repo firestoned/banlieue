@@ -16,9 +16,8 @@
 > `MachineDeployment` of one GPU worker (`maxSurge: 0`) joins its cluster,
 > and a replacement `Machine` gets the GPU too.
 >
-> **Status (2026-11-27): not started.** ADR-0136 is Accepted (2026-11-27)
-> and marked "Not implemented"; no `device_classes`, `DevicesAssigned` or
-> `vfio-grant` exists in `crates/` or `deploy/`.
+> **Status (2026-12-01): phase A done.** ADR-0136 is Accepted (2026-11-27);
+> phases B to E are not started.
 
 Baseline when written: ADRs 0001 to 0135 exist or are reserved. **This
 roadmap reserves ADR-0136.** Issue #190.
@@ -35,7 +34,7 @@ exactly one device.
 
 | Phase | What | Status |
 | --- | --- | --- |
-| A | API (`VMClass.spec.hardware.devices`, `CloudHypervisorMachine(Template).spec.devices`, `status.devices`, `DevicesAssigned`), host config `[device_classes]` and `--device-class`, install / preflight / selftest checks, per-class device capacity, `gpuPassthrough` published only when served | ⛔ |
+| A | API (`VMClass.spec.hardware.devices`, `CloudHypervisorMachine(Template).spec.devices`, `status.devices`, `DevicesAssigned`), host config `[device_classes]` and `--device-class`, install / preflight / selftest checks, per-class device capacity, `gpuPassthrough` published only when served | ✅ 2026-12-01: the API types (CRDs regenerated; the `DevicesAssigned` reasons come with phase B, which sets them); `[device_classes]` and `--device-class`; the Decision 2 checks in `vfio.rs`, run by preflight, selftest and the provider; per-class `capacity.devices`; `gpuPassthrough` withheld unless a class is usable and the guests slice has a memory ceiling. Until phase C the controller refuses a class with devices on every backend |
 | B | Boot the Landlock symlink layout on the pinned VMM first (else move the pin to a build with cloud-hypervisor#9405); `banlieue-vfio@<uid>` root grant (`vfio-grant`/`vfio-release`, no env file, request read as data, hardened unit), polkit, guest unit `LimitMEMLOCK` and VFIO `DeviceAllow`, serialised assignment with `status.devices` as the record, release, orphan release from a synced list only, wire format and the Landlock symlink layout (cloud-hypervisor#9399) | ⛔ |
 | C | Scheduler device step, controller class resolution, moves of device guests refused, Cluster API guide and example (`maxSurge: 0`) | ⛔ |
 | D | Live test on a real GPU host, both paths (not committed: no host details in the repo); nested-VFIO e2e attempted, or documented as manual | ⛔ |

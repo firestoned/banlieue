@@ -385,6 +385,7 @@ mod tests {
                 },
             ],
             features: vec!["hotAddCPU".into(), "efiSecureBoot".into()],
+            device_classes: Vec::new(),
         };
         let datastores = vec![
             Datastore {
@@ -446,6 +447,7 @@ mod tests {
                 ..Default::default()
             }],
             features: Vec::new(),
+            device_classes: Vec::new(),
         };
         let client = fake_client(inv);
         let fds = discover_inventory(as_client(&client), "p", &caps, &[])
@@ -486,6 +488,7 @@ mod tests {
             }],
             network_classes: Vec::new(),
             features: Vec::new(),
+            device_classes: Vec::new(),
         }
     }
 

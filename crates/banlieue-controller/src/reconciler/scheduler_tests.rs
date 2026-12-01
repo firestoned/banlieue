@@ -111,6 +111,7 @@ mod tests {
                             provisioning: DiskProvisioning::Thin,
                         })
                         .collect(),
+                    devices: Vec::new(),
                 },
                 network: NetworkSpec {
                     interfaces: nics
@@ -295,6 +296,7 @@ mod tests {
                 })
                 .collect(),
             features: vec![],
+            device_classes: Vec::new(),
         }
     }
 

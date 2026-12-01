@@ -8,6 +8,7 @@
 //! implementation (`real.rs`), an in-memory fake for the unit tests
 //! (`fake.rs`), and `install --dry-run` wraps the real one (`dryrun.rs`).
 
+use banlieue_provider_cloud_hypervisor::vfio::{NodeInfo, VfioView};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -180,6 +181,9 @@ pub trait Probe {
     /// # Errors
     /// A sentence saying what is wrong, or that nothing is there.
     fn pending_attestation_ca(&self, dir: &Path) -> Result<String, String>;
+    /// A device node's major, numeric owner and mode, without following a
+    /// final symlink; `None` if nothing is there (ADR-0136).
+    fn vfio_node(&self, path: &Path) -> Option<NodeInfo>;
 
     /// Whether anything is at `path`.
     fn exists(&self, path: &Path) -> bool {
@@ -189,6 +193,27 @@ pub trait Probe {
     /// Whether a directory is at `path` (not a symlink to one).
     fn is_dir(&self, path: &Path) -> bool {
         self.stat(path).is_some_and(|s| s.kind == Kind::Dir)
+    }
+}
+
+/// A host, as the PCI passthrough checks read it (ADR-0136 Decision 2).
+pub struct ProbeView<'a>(pub &'a dyn Probe);
+
+impl VfioView for ProbeView<'_> {
+    fn read_link(&self, path: &Path) -> Option<PathBuf> {
+        match self.0.stat(path)?.kind {
+            Kind::Symlink(target) => Some(target),
+            _ => None,
+        }
+    }
+    fn read_to_string(&self, path: &Path) -> Option<String> {
+        String::from_utf8(self.0.read(path).ok()?).ok()
+    }
+    fn list(&self, path: &Path) -> Option<Vec<String>> {
+        Some(self.0.list(path))
+    }
+    fn node(&self, path: &Path) -> Option<NodeInfo> {
+        self.0.vfio_node(path)
     }
 }
 

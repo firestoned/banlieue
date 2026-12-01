@@ -77,6 +77,10 @@ pub struct HostConfig {
     /// changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<AttestationSection>,
+    /// Device class name to the PCI addresses of the functions it may hand
+    /// out (ADR-0136 Decision 1). Absent on a host with no passthrough.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub device_classes: BTreeMap<String, Vec<String>>,
 }
 
 /// `[attestation]`: the host opts in to the guest certificate signer
@@ -340,6 +344,12 @@ impl HostConfig {
         self.storage_classes.keys().cloned().collect()
     }
 
+    /// Device class names. Names only.
+    #[must_use]
+    pub fn device_class_names(&self) -> Vec<String> {
+        self.device_classes.keys().cloned().collect()
+    }
+
     /// Network class names, for the failure domain. Names only.
     #[must_use]
     pub fn network_class_names(&self) -> Vec<String> {
@@ -421,6 +431,32 @@ impl HostConfig {
                 return invalid(format!(
                     "hardening.accepted_reduced: {name:?} is not a unit directive name"
                 ));
+            }
+        }
+        self.validate_device_classes()
+    }
+
+    /// Each class is a DNS label naming at least one well-formed address,
+    /// and no address is declared twice.
+    fn validate_device_classes(&self) -> Result<(), HostConfigError> {
+        let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
+        for (name, addresses) in &self.device_classes {
+            require_class_name(name)?;
+            if addresses.is_empty() {
+                return invalid(format!("device_classes.{name} names no device"));
+            }
+            for a in addresses {
+                if !crate::vfio::valid_address(a) {
+                    return invalid(format!(
+                        "device_classes.{name}: {a:?} is not a PCI address (DDDD:BB:DD.F, lowercase)"
+                    ));
+                }
+                if let Some(other) = seen.insert(a, name) {
+                    return invalid(format!(
+                        "device {a} is declared twice (device_classes.{other} and \
+                         device_classes.{name}): a device belongs to one class"
+                    ));
+                }
             }
         }
         Ok(())

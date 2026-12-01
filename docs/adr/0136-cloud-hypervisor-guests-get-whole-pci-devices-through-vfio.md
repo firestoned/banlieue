@@ -7,7 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-16
-- **Notes:** Not implemented.
+- **Implemented:** milestone 1 on 2026-12-01 (the API, `[device_classes]` and
+  `--device-class`, the Decision 2 checks in `vfio.rs` used by install,
+  preflight, selftest and the provider, per-class device capacity, and
+  `gpuPassthrough` published only when served). Milestones 2 and 3 are not.
 - **Deciders:** Erick Bourgeois
 - **Related:** Follows [ADR-0062](0062-cloudhypervisormachine-inframachine-contract.md)
   Decision 4 (hosts declare, machines name a class) for a third kind of

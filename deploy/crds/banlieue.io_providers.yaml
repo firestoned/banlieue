@@ -195,6 +195,79 @@ spec:
                   VMClass and VMImage may request MUST be listed here for this provider
                   to be considered by the scheduler.
                 properties:
+                  deviceClasses:
+                    description: |-
+                      Device classes the admin asserts this backend can pass through
+                      (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
+                      class the host declares. Only Cloud Hypervisor hosts serve devices.
+                    items:
+                      description: |-
+                        Maps one abstract device class to a host's device class (ADR-0136
+                        Decision 3), with who may use it on a host that serves several
+                        namespaces (ADR-0133, ADR-0134).
+                      properties:
+                        maxPerNamespace:
+                          description: |-
+                            How many of the class's devices the machines of one namespace may
+                            hold together, powered off or not. Absent: no limit.
+                          minimum: 1.0
+                          nullable: true
+                          type: integer
+                        name:
+                          description: Abstract name referenced by `VMClass.spec.hardware.devices[].deviceClass`.
+                          maxLength: 63
+                          minLength: 1
+                          type: string
+                        namespaceSelector:
+                          description: |-
+                            Which of the namespaces this Provider serves may use the class.
+                            Absent: only the Provider's own namespace, as an absent serving
+                            selector means its own namespace only. An empty selector (`{}`)
+                            allows none. A machine elsewhere is refused.
+                          nullable: true
+                          properties:
+                            matchExpressions:
+                              items:
+                                properties:
+                                  key:
+                                    type: string
+                                  operator:
+                                    enum:
+                                    - In
+                                    - NotIn
+                                    - Exists
+                                    - DoesNotExist
+                                    type: string
+                                  values:
+                                    items:
+                                      type: string
+                                    type: array
+                                required:
+                                - key
+                                - operator
+                                type: object
+                              type: array
+                            matchLabels:
+                              additionalProperties:
+                                type: string
+                              type: object
+                          type: object
+                        target:
+                          description: The host's class.
+                          properties:
+                            hostClass:
+                              description: A class name in the host's `[device_classes]`.
+                              maxLength: 63
+                              minLength: 1
+                              type: string
+                          required:
+                          - hostClass
+                          type: object
+                      required:
+                      - name
+                      - target
+                      type: object
+                    type: array
                   features:
                     description: |-
                       Feature flags admin asserts are available. Provider's controller may
@@ -1131,6 +1204,39 @@ spec:
                               minimum: 0.0
                               nullable: true
                               type: integer
+                            devices:
+                              description: |-
+                                Passed-through devices per host device class (ADR-0136 Decision 3).
+                                Counts are whole devices and never overcommitted. A domain that
+                                publishes none can host no device request.
+                              items:
+                                description: |-
+                                  The devices of one host device class in a failure domain (ADR-0136
+                                  Decision 3).
+                                properties:
+                                  deviceClass:
+                                    description: A host device class.
+                                    type: string
+                                  free:
+                                    description: Of those, the ones no machine has reserved.
+                                    minimum: 0.0
+                                    type: integer
+                                  total:
+                                    description: Devices the host declares in the class and that pass its checks.
+                                    minimum: 0.0
+                                    type: integer
+                                  vendorDevice:
+                                    description: |-
+                                      `vendor:device` of the class's devices, as `lspci -n` prints it, when
+                                      they all share one.
+                                    nullable: true
+                                    type: string
+                                required:
+                                - deviceClass
+                                - free
+                                - total
+                                type: object
+                              type: array
                             memoryAvailableMiB:
                               description: |-
                                 Memory a new guest could take now, MiB, as the provider measured it

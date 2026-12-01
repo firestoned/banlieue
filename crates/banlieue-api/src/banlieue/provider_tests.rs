@@ -46,6 +46,7 @@ mod tests {
             network_classes: Vec::new(),
             features: Vec::new(),
             instance_sizes: vec![],
+            device_classes: Vec::new(),
         };
         assert!(!c.is_empty());
     }
@@ -57,6 +58,7 @@ mod tests {
             network_classes: vec![sample_network_class("prod")],
             features: Vec::new(),
             instance_sizes: vec![],
+            device_classes: Vec::new(),
         };
         assert!(!c.is_empty());
     }
@@ -68,6 +70,7 @@ mod tests {
             network_classes: Vec::new(),
             features: vec!["hotAddCPU".to_string()],
             instance_sizes: vec![],
+            device_classes: Vec::new(),
         };
         assert!(!c.is_empty());
     }
@@ -79,6 +82,7 @@ mod tests {
             network_classes: vec![sample_network_class("prod")],
             features: vec!["efiSecureBoot".to_string()],
             instance_sizes: vec![],
+            device_classes: Vec::new(),
         };
         assert!(!c.is_empty());
     }
@@ -265,6 +269,7 @@ mod tests {
                 network_classes: vec![sample_network_class("prod")],
                 features: vec!["hotAddCPU".to_string()],
                 instance_sizes: vec![],
+                device_classes: Vec::new(),
             },
             paused: false,
             use_content_library: true,
@@ -1377,6 +1382,7 @@ attestation:
                 free_gi_b: Some(512),
                 shared: true,
             }],
+            devices: Vec::new(),
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(
@@ -1988,5 +1994,100 @@ attestation:
             publisher["kmsKeyId"]["pattern"],
             crate::aws::KMS_KEY_PATTERN
         );
+    }
+
+    // ----------------------------------------------------------------------
+    // Device classes and device capacity (ADR-0136 Decision 3)
+    // ----------------------------------------------------------------------
+
+    fn sample_device_class() -> DeviceClassMapping {
+        DeviceClassMapping {
+            name: "gpu".into(),
+            target: DeviceClassTarget {
+                host_class: "gpu-a".into(),
+            },
+            namespace_selector: None,
+            max_per_namespace: None,
+        }
+    }
+
+    #[test]
+    fn provider_capabilities_with_only_device_classes_is_not_empty() {
+        let c = ProviderCapabilities {
+            device_classes: vec![sample_device_class()],
+            ..ProviderCapabilities::default()
+        };
+        assert!(!c.is_empty());
+    }
+
+    /// The minimal mapping names the host class and nothing else: the
+    /// limits are absent, never written as nulls.
+    #[test]
+    fn device_class_mapping_minimal_shape() {
+        let json = serde_json::to_value(sample_device_class()).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"name": "gpu", "target": {"hostClass": "gpu-a"}})
+        );
+    }
+
+    #[test]
+    fn device_class_mapping_round_trips_its_limits_in_camel_case() {
+        let mut m = sample_device_class();
+        m.namespace_selector = Some(LabelSelector {
+            match_labels: [("gpu.banlieue.io/allowed".to_string(), "true".to_string())].into(),
+            ..LabelSelector::default()
+        });
+        m.max_per_namespace = Some(2);
+        let json = serde_json::to_value(&m).unwrap();
+        assert_eq!(json["maxPerNamespace"], 2);
+        assert_eq!(
+            json["namespaceSelector"]["matchLabels"]["gpu.banlieue.io/allowed"],
+            "true"
+        );
+        let back: DeviceClassMapping = serde_json::from_value(json).unwrap();
+        assert_eq!(back, m);
+    }
+
+    /// A per-namespace cap of zero would be a class nobody can use: refused
+    /// at admission rather than read as "no limit".
+    #[test]
+    fn max_per_namespace_is_at_least_one_in_the_crd() {
+        use kube::CustomResourceExt;
+        let crd = serde_json::to_value(Provider::crd()).unwrap();
+        let item = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+            ["capabilities"]["properties"]["deviceClasses"]["items"];
+        assert_eq!(
+            item["properties"]["maxPerNamespace"]["minimum"], 1.0,
+            "got {item}"
+        );
+    }
+
+    #[test]
+    fn device_capacity_round_trips_and_is_found_by_host_class() {
+        let c = FailureDomainCapacity {
+            devices: vec![DeviceCapacity {
+                device_class: "gpu-a".into(),
+                total: 2,
+                free: 1,
+                vendor_device: Some("10de:2684".into()),
+            }],
+            ..FailureDomainCapacity::default()
+        };
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["devices"][0]["deviceClass"], "gpu-a");
+        assert_eq!(json["devices"][0]["vendorDevice"], "10de:2684");
+        let back: FailureDomainCapacity = serde_json::from_value(json).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(c.device_for("gpu-a").map(|d| d.free), Some(1));
+        assert!(c.device_for("gpu-b").is_none());
+    }
+
+    /// A domain with no devices publishes no `devices` key, so every other
+    /// provider's capacity is unchanged.
+    #[test]
+    fn device_capacity_is_omitted_when_empty() {
+        let json = serde_json::to_value(FailureDomainCapacity::default()).unwrap();
+        assert!(json.get("devices").is_none(), "got {json}");
     }
 }

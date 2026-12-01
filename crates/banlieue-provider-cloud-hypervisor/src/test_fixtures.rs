@@ -85,6 +85,7 @@ pub(crate) fn spec() -> CloudHypervisorMachineSpec {
         identity: None,
         move_in: None,
         move_out: None,
+        devices: Vec::new(),
     }
 }
 

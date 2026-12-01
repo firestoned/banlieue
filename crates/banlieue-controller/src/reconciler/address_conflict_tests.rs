@@ -52,6 +52,7 @@ mod tests {
                     cpus: 1,
                     memory_mi_b: 512,
                     disks: vec![],
+                    devices: Vec::new(),
                 },
                 network: NetworkSpec {
                     interfaces: nics

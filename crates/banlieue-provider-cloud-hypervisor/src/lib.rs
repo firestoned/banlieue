@@ -59,6 +59,7 @@ pub mod systemd;
 #[cfg(test)]
 mod test_fixtures;
 pub mod token;
+pub mod vfio;
 pub mod vmimage;
 
 pub use app::{Cli, run};

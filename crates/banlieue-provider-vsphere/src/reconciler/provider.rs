@@ -450,6 +450,7 @@ fn cluster_guest_capacity(
         memory_overhead_mi_b_per_vm: None,
         memory_available_mi_b: available_memory_mib(measured, memory_mi_b),
         storage,
+        devices: Vec::new(),
     })
 }
 

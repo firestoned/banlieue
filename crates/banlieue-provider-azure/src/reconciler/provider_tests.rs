@@ -23,6 +23,7 @@ mod tests {
             storage_classes: vec![storage("standard", "StandardSSD_LRS")],
             network_classes: vec![network("default", None)],
             features: Vec::new(),
+            device_classes: Vec::new(),
         }
     }
 

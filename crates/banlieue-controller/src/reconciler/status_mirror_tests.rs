@@ -541,6 +541,7 @@ mod tests {
                 identity: None,
                 move_in: None,
                 move_out: None,
+                devices: Vec::new(),
             },
             status: Some(CloudHypervisorMachineStatus {
                 initialization: InitializationStatus {

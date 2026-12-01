@@ -404,6 +404,7 @@ async fn capacity_reads_against_real_vcenter() {
             .collect(),
         network_classes: Vec::new(),
         features: Vec::new(),
+        device_classes: Vec::new(),
     };
     // Whether a store is shared is only known when its name is one store.
     let shared_by_class: BTreeMap<String, (&String, Option<bool>)> = reach

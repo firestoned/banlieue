@@ -34,6 +34,7 @@ mod tests {
             accounts_reason: "test".into(),
             accepted_reduced: vec![],
             attestation: None,
+            devices: Default::default(),
         }
     }
 

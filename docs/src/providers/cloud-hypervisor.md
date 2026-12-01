@@ -1428,6 +1428,120 @@ own guests. What changes is custody and blast radius. The signing key is made
 by banlieue, owned by the provider's user alone, and never readable by a guest
 uid; and its common name is in every agent ID it signs, so a compromised host
 speaks only for its own guests.
+## PCI passthrough (VFIO): declaring and checking devices
+
+PCI passthrough gives a guest a whole host PCI device, typically a GPU,
+with its VMM still sandboxed (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0136-cloud-hypervisor-guests-get-whole-pci-devices-through-vfio.md)).
+**What exists today is the first part:** a host declares its devices,
+`install` checks them, and the provider publishes them. Guests cannot be
+given a device yet: a `VMClass` with `spec.hardware.devices` is
+refused by the controller on every backend (`Unsupported`), so a VM never
+comes up without the device its class promised.
+
+### Prepare the host (yours, not banlieue's)
+
+banlieue never edits the bootloader or binds drivers: both need a reboot,
+which an idempotent installer must not do.
+
+1. **IOMMU on.** VT-d or AMD-Vi in firmware, and on the kernel command line
+   `intel_iommu=on iommu=pt` (Intel) or `amd_iommu=on iommu=pt` (AMD).
+2. **The devices on `vfio-pci` at boot**, before any host driver claims
+   them. With a GPU, bind all its functions (video, audio, USB, UCSI): they
+   share its IOMMU group. For example, by `vendor:device` (`lspci -nn`):
+
+    ```sh
+    # /etc/modprobe.d/vfio.conf
+    options vfio-pci ids=10de:2684,10de:22ba
+    softdep nvidia pre: vfio-pci
+    softdep snd_hda_intel pre: vfio-pci
+    ```
+
+    then rebuild the initramfs and reboot.
+3. **Leave isolation alone.** Do not use `pcie_acs_override` or
+   `vfio_iommu_type1 allow_unsafe_interrupts=1`, which many passthrough
+   guides suggest: both make an IOMMU group stop confining what the device
+   can reach, and preflight refuses a host with either.
+4. **Leave `/dev/vfio` alone.** No udev rule that re-owns group nodes (a
+   `root:kvm 0660` rule opens every group to every guest), and do not use
+   the same devices from libvirt (`<hostdev>` re-owns nodes itself).
+
+Check what you have:
+
+```sh
+ls /sys/kernel/iommu_groups/                       # not empty
+readlink /sys/bus/pci/devices/0000:01:00.0/driver   # .../vfio-pci
+ls /sys/bus/pci/devices/0000:01:00.0/iommu_group/devices/
+cat /sys/bus/pci/devices/0000:01:00.0/reset_method  # e.g. "flr bus"
+ls -l /dev/vfio/                                    # vfio, and one node per group, root 0600
+```
+
+### Declare the devices
+
+```sh
+sudo banlieue host cloud-hypervisor install \
+  --device-class gpu=0000:01:00.0 \
+  --guest-memory-max 48G \
+  <your usual flags>
+```
+
+`--device-class name=address[,address...]` names whole PCI functions by
+address; repeat it for more classes. It writes `[device_classes]` in the
+host config. A device guest pins all of its memory, which the host can
+never reclaim, so a device class needs `--guest-memory-max`: the ceiling on
+all guests together (above).
+
+On a host whose config `install` keeps, a `--device-class` that differs
+from the config is refused like any other class flag: add the class to
+`[device_classes]` in `/etc/banlieue/cloud-hypervisor.toml` and re-run.
+
+Preflight (and so `install`) and `selftest` refuse, naming the device and
+what is wrong:
+
+| Refused | Why |
+| --- | --- |
+| No IOMMU (`/sys/kernel/iommu_groups` empty) | Nothing would confine the device's DMA |
+| `pcie_acs_override` on the kernel command line | It splits groups the hardware does not isolate |
+| `allow_unsafe_interrupts` set | VFIO without interrupt remapping |
+| No `/dev/vfio/vfio` | The `vfio` module is not loaded |
+| A device that does not exist, is not on `vfio-pci`, or has no `reset_method` | It could not be handed out, or reset between guests |
+| Another endpoint in its IOMMU group on a host driver (PCI bridges excepted) | The group is not viable: the device's DMA could reach it |
+| A group node that is not `root:root 0600` or a guest uid's `0600` | Something else (udev, libvirt) manages it |
+| Two declared devices in one IOMMU group, or one device in two classes | A group is assigned whole, to one guest |
+| A device class without `--guest-memory-max` | Pinned memory needs a ceiling |
+
+Install also prints each declared device's IOMMU group members. **A guest
+given a device can reach every function in its group**, attached or not:
+declaring a device declares its group.
+
+### Publish them
+
+Map an abstract class to the host's on the `Provider`, and declare the
+feature:
+
+```yaml
+spec:
+  capabilities:
+    deviceClasses:
+      - name: gpu                 # what a VMClass will name
+        target: {hostClass: gpu}  # a class in [device_classes]
+        # namespaceSelector: ...  # which served namespaces may use it (absent: the Provider's own)
+        # maxPerNamespace: 1      # how many one namespace may hold together (absent: no limit)
+    features: [gpuPassthrough]
+```
+
+The provider checks the devices the same way every pass and publishes each
+host class's count on its failure domain. `gpuPassthrough` is published only
+while at least one device class is usable, as `vtpm` is:
+
+```sh
+kubectl -n banlieue-system get provider <host> \
+  -o jsonpath='{.status.failureDomains[0].attributes.capacity.devices}'
+# [{"deviceClass":"gpu","total":1,"free":1,"vendorDevice":"10de:2684"}]
+```
+
+A mapped class the host cannot serve keeps the `Provider` not `Ready`
+(`CapabilitiesIncomplete`), with the first reason in the message.
 
 ## Gotchas
 

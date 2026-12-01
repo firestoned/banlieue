@@ -119,6 +119,7 @@ lan = "br0"
             identity: None,
             move_in: None,
             move_out: None,
+            devices: Default::default(),
         };
         let plan = plan_machine(UID, MACHINE_NAME, "ch-a", &spec, &config, me).unwrap();
         Host { _root: root, plan }

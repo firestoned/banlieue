@@ -9,6 +9,7 @@
 //! runs as root, change a file it did not mean to.
 
 use crate::ops::{CgroupMode, Cmd, Host, Kind, Owner, Probe, Stat};
+use banlieue_provider_cloud_hypervisor::vfio::{self, NodeInfo};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
@@ -239,6 +240,10 @@ impl Probe for RealHost {
         banlieue_attestation_ca::PendingCa::load(dir)
             .map(|p| p.common_name().to_string())
             .map_err(|e| e.to_string())
+    }
+
+    fn vfio_node(&self, path: &Path) -> Option<NodeInfo> {
+        vfio::real_node(path)
     }
 }
 

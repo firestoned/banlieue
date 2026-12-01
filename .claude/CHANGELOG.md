@@ -1,5 +1,67 @@
 # Changelog
 
+## [2026-12-01 15:00] - PCI passthrough milestone 1: device classes declared, checked and published (ADR-0136)
+
+**Author:** Daniel Guns
+
+### Added
+- `crates/banlieue-api`: `VMClass.spec.hardware.devices` (`DeviceSpec`, at
+  most one); `CloudHypervisorMachine(Template).spec.devices` (`ChDeviceSpec`,
+  at most one, immutable by CEL and set at creation or never);
+  `CloudHypervisorMachine.status.devices` (`ChDeviceStatus`: address and
+  IOMMU group); `Provider.spec.capabilities.deviceClasses`
+  (`DeviceClassMapping`: `target.hostClass`, `namespaceSelector`,
+  `maxPerNamespace` at least 1); `FailureDomainCapacity.devices`
+  (`DeviceCapacity`: total, free, `vendorDevice`). Every new field is
+  omitted when empty, so existing objects serialize unchanged.
+- `crates/banlieue-provider-cloud-hypervisor/src/vfio.rs`: the ADR-0136
+  Decision 2 checks as pure functions over a read-only `VfioView`: no IOMMU,
+  `pcie_acs_override`, unsafe interrupts, no VFIO container; a device that
+  is missing, off `vfio-pci` or without a reset method; a group with an
+  endpoint on a host driver (bridges and unbound functions allowed); a
+  group node that is not a `vfio` character device or not root's or a
+  guest's `0600`; two declared devices in one group. Addresses are
+  validated before any path is built from them.
+- `host_config.rs`: `[device_classes]` (class to PCI addresses), validated
+  (DNS-label names, well-formed addresses, no device declared twice).
+- `banlieue host cloud-hypervisor install --device-class name=addr[,addr]`
+  (`settings.rs`, `render.rs`), kept like the other classes; preflight runs
+  the checks, prints each device's IOMMU group members and requires
+  `--guest-memory-max`; selftest reports the provider's view of each class.
+  The host probe gains `vfio_node` (real, fake, dry-run) and `ProbeView`.
+- Provider status (`provider.rs`): one `capacity.devices` entry per host
+  device class; `gpuPassthrough` published only when declared and a class
+  is usable; a mapped class the host cannot serve is reported with its
+  reason (`CapabilitiesIncomplete`); no device is served without a guests
+  slice `MemoryMax`.
+- `docs/src/providers/cloud-hypervisor.md`: host prerequisites, the
+  refusals, and publishing device classes.
+
+### Changed
+- `banlieue-controller` (`infra.rs`): a `VMClass` with devices is refused
+  (`Unsupported`) on every backend, Azure and EC2 included, until the
+  controller resolves device classes (ADR-0136 milestone 3), so no VM comes
+  up without its device.
+- `docs/adr/0136-...md`: milestone 1 recorded as implemented.
+- Threat model: no pass yet, and its header is unchanged. Milestone 1
+  grants nothing to a guest (devices are declared by root, checked
+  read-only and counted in `Provider` status), so it moves no trust
+  boundary; the full pass comes with milestone 2's root grant.
+- `deploy/crds/` and `docs/src/reference/api.md` regenerated (`vmclasses`,
+  `providers`, `cloudhypervisormachines`, `cloudhypervisormachinetemplates`).
+- Roadmap 21 phase A done; `ROADMAPS.md` and the community README.
+
+### Why
+Roadmap 21 / issue #190: GPU workers as Cloud Hypervisor guests. Milestone
+1 makes devices declarable and visible, and refuses unsafe hosts, before
+anything grants a device to a guest.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the four CRDs above, then the
+  controller and the Cloud Hypervisor provider)
+- [ ] Config change only
+- [ ] Documentation only
 ## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines
 
 **Author:** Erick Bourgeois

@@ -42,6 +42,7 @@ mod tests {
             identity: None,
             move_in: None,
             move_out: None,
+            devices: Vec::new(),
         }
     }
 
@@ -572,5 +573,93 @@ mod tests {
                 &spec["properties"][field]["properties"]["moveId"]["x-kubernetes-validations"];
             assert_eq!(rules[0]["rule"], "self == oldSelf", "{field}: got {spec}");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // PCI passthrough (ADR-0136 Decision 4)
+    // ------------------------------------------------------------------
+
+    /// A machine without devices serializes exactly as before ADR-0136.
+    #[test]
+    fn devices_are_omitted_when_empty() {
+        let json = serde_json::to_value(minimal_spec()).unwrap();
+        assert!(json.get("devices").is_none(), "got {json}");
+    }
+
+    #[test]
+    fn devices_round_trip_in_camel_case() {
+        let mut spec = minimal_spec();
+        spec.devices = vec![ChDeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["devices"][0]["deviceClass"], "gpu");
+        let back: CloudHypervisorMachineSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back, spec);
+    }
+
+    /// A machine's devices are fixed for its life: an edit would change
+    /// which group a running guest holds.
+    #[test]
+    fn devices_are_immutable_in_the_crd() {
+        let spec = machine_spec_schema();
+        let devices = &spec["properties"]["devices"];
+        assert_eq!(
+            devices["x-kubernetes-validations"][0]["rule"], "self == oldSelf",
+            "got {devices}"
+        );
+        assert_eq!(devices["maxItems"], 1, "got {devices}");
+    }
+
+    /// Adding or removing `devices` after creation is refused too: the
+    /// field rule alone only sees an edit of a present value.
+    #[test]
+    fn devices_are_set_at_creation_or_never() {
+        let spec = machine_spec_schema();
+        let rules = spec["x-kubernetes-validations"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no spec rules: {spec}"));
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["rule"] == "has(self.devices) == has(oldSelf.devices)"),
+            "got {spec}"
+        );
+    }
+
+    /// A template's machines carry the same rules: the template stamps the
+    /// same spec type.
+    #[test]
+    fn template_devices_are_immutable_too() {
+        use kube::CustomResourceExt;
+        let crd = CloudHypervisorMachineTemplate::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        let spec = &root["properties"]["spec"]["properties"]["template"]["properties"]["spec"];
+        assert_eq!(
+            spec["properties"]["devices"]["x-kubernetes-validations"][0]["rule"], "self == oldSelf",
+            "got {spec}"
+        );
+    }
+
+    #[test]
+    fn status_devices_round_trip_with_address_and_group() {
+        let st = CloudHypervisorMachineStatus {
+            devices: vec![ChDeviceStatus {
+                name: "gpu0".into(),
+                device_class: "gpu".into(),
+                address: "0000:01:00.0".into(),
+                iommu_group: 1,
+            }],
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&st).unwrap();
+        assert_eq!(json["devices"][0]["address"], "0000:01:00.0");
+        assert_eq!(json["devices"][0]["iommuGroup"], 1);
+        let back: CloudHypervisorMachineStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, st);
+        let empty = serde_json::to_value(CloudHypervisorMachineStatus::default()).unwrap();
+        assert!(empty.get("devices").is_none(), "got {empty}");
     }
 }

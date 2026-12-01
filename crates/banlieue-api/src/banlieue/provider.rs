@@ -882,6 +882,11 @@ pub struct ProviderCapabilities {
         "x-kubernetes-list-map-keys" = ["vmClass"],
     ))]
     pub instance_sizes: Vec<InstanceSizeMapping>,
+    /// Device classes the admin asserts this backend can pass through
+    /// (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
+    /// class the host declares. Only Cloud Hypervisor hosts serve devices.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_classes: Vec<DeviceClassMapping>,
 }
 
 impl ProviderCapabilities {
@@ -890,6 +895,7 @@ impl ProviderCapabilities {
             && self.network_classes.is_empty()
             && self.features.is_empty()
             && self.instance_sizes.is_empty()
+            && self.device_classes.is_empty()
     }
 
     /// The instance size `vm_class` runs as in `zone`, or `None` when the
@@ -939,6 +945,39 @@ pub struct ZonedInstanceSize {
     pub zone: String,
     /// The cloud's size name in that zone.
     pub size: String,
+}
+
+/// Maps one abstract device class to a host's device class (ADR-0136
+/// Decision 3), with who may use it on a host that serves several
+/// namespaces (ADR-0133, ADR-0134).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceClassMapping {
+    /// Abstract name referenced by `VMClass.spec.hardware.devices[].deviceClass`.
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+    /// The host's class.
+    pub target: DeviceClassTarget,
+    /// Which of the namespaces this Provider serves may use the class.
+    /// Absent: only the Provider's own namespace, as an absent serving
+    /// selector means its own namespace only. An empty selector (`{}`)
+    /// allows none. A machine elsewhere is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace_selector: Option<LabelSelector>,
+    /// How many of the class's devices the machines of one namespace may
+    /// hold together, powered off or not. Absent: no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub max_per_namespace: Option<u32>,
+}
+
+/// The host side of a [`DeviceClassMapping`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceClassTarget {
+    /// A class name in the host's `[device_classes]`.
+    #[schemars(length(min = 1, max = 63))]
+    pub host_class: String,
 }
 
 /// A concrete backend target scoped to one specific failure domain — a
@@ -1397,9 +1436,22 @@ pub struct FailureDomainCapacity {
     /// class, as the provider measured it (ADR-0128).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub storage: Vec<StorageCapacity>,
+
+    /// Passed-through devices per host device class (ADR-0136 Decision 3).
+    /// Counts are whole devices and never overcommitted. A domain that
+    /// publishes none can host no device request.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<DeviceCapacity>,
 }
 
 impl FailureDomainCapacity {
+    /// The devices of host class `device_class`, if the provider published
+    /// them.
+    #[must_use]
+    pub fn device_for(&self, device_class: &str) -> Option<&DeviceCapacity> {
+        self.devices.iter().find(|d| d.device_class == device_class)
+    }
+
     /// The measured store behind `storage_class`, if the provider published
     /// one.
     #[must_use]
@@ -1431,6 +1483,23 @@ pub struct StorageCapacity {
     /// disks placed in any of them draw on it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub shared: bool,
+}
+
+/// The devices of one host device class in a failure domain (ADR-0136
+/// Decision 3).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceCapacity {
+    /// A host device class.
+    pub device_class: String,
+    /// Devices the host declares in the class and that pass its checks.
+    pub total: u32,
+    /// Of those, the ones no machine has reserved.
+    pub free: u32,
+    /// `vendor:device` of the class's devices, as `lspci -n` prints it, when
+    /// they all share one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor_device: Option<String>,
 }
 
 #[cfg(test)]

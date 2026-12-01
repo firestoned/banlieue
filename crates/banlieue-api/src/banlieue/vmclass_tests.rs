@@ -30,6 +30,7 @@ mod tests {
                 cpus: 4,
                 memory_mi_b: 8192,
                 disks: vec![sample_disk("os", 40)],
+                devices: Vec::new(),
             },
             network: NetworkSpec {
                 interfaces: vec![sample_nic("eth0")],
@@ -50,6 +51,7 @@ mod tests {
             cpus: 2,
             memory_mi_b: 4096,
             disks: Vec::new(),
+            devices: Vec::new(),
         };
         let json = serde_json::to_value(&h).unwrap();
         // memoryMiB is the camelCase serialization of memory_mi_b
@@ -226,6 +228,7 @@ mod tests {
                         provisioning: DiskProvisioning::EagerZeroed,
                     },
                 ],
+                devices: Vec::new(),
             },
             network: NetworkSpec {
                 interfaces: vec![sample_nic("eth0"), sample_nic("eth1")],
@@ -287,6 +290,49 @@ mod tests {
             r#"{"hardware":{"cpus":1,"memoryMiB":512,"disks":[]}}"#,
         );
         assert!(err.is_err());
+    }
+
+    // ----------------------------------------------------------------------
+    // HardwareSpec.devices — PCI passthrough (ADR-0136 Decision 4)
+    // ----------------------------------------------------------------------
+
+    /// A class without devices serializes exactly as before ADR-0136, and
+    /// a class written before it still parses.
+    #[test]
+    fn hardware_devices_are_omitted_when_empty_and_default_when_absent() {
+        let h = minimal_vmclass_spec().hardware;
+        let json = serde_json::to_value(&h).unwrap();
+        assert!(json.get("devices").is_none(), "got {json}");
+        let back: HardwareSpec =
+            serde_json::from_value(serde_json::json!({"cpus": 2, "memoryMiB": 4096, "disks": []}))
+                .unwrap();
+        assert!(back.devices.is_empty());
+    }
+
+    #[test]
+    fn hardware_devices_round_trip_in_camel_case() {
+        let mut h = minimal_vmclass_spec().hardware;
+        h.devices = vec![DeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        let json = serde_json::to_value(&h).unwrap();
+        assert_eq!(json["devices"][0]["name"], "gpu0");
+        assert_eq!(json["devices"][0]["deviceClass"], "gpu");
+        let back: HardwareSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back, h);
+    }
+
+    /// One device per VM for now; the list shape survives several later.
+    #[test]
+    fn hardware_devices_are_capped_at_one_in_the_crd() {
+        use kube::CustomResourceExt;
+        let crd = VMClass::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        let devices =
+            &root["properties"]["spec"]["properties"]["hardware"]["properties"]["devices"];
+        assert_eq!(devices["maxItems"], 1, "got {devices}");
     }
 
     // ----------------------------------------------------------------------

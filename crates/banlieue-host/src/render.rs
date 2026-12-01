@@ -292,6 +292,7 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .as_ref()
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
             .map(|a| attestation::section(a.ttl)),
+        device_classes: s.devices.iter().cloned().collect(),
     };
     serialize(&config)
 }

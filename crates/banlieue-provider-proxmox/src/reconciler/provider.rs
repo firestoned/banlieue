@@ -184,6 +184,7 @@ fn node_capacity(
         memory_overhead_mi_b_per_vm: Some(QEMU_MEMORY_OVERHEAD_MIB),
         memory_available_mi_b: available_memory_mib(measured, memory_mi_b),
         storage,
+        devices: Vec::new(),
     })
 }
 

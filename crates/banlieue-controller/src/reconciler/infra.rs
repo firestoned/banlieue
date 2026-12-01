@@ -125,6 +125,21 @@ pub const FD_RAW_VSPHERE_DATACENTER: &str = "datacenter";
 /// Failure-domain raw-attribute key for vSphere cluster name.
 pub const FD_RAW_VSPHERE_CLUSTER: &str = "cluster";
 
+/// Refuse a class that asks for PCI devices: no backend builds them yet
+/// (ADR-0136; the controller resolves device classes in its milestone 3).
+/// Refused rather than dropped, so a VM never comes up without the device
+/// its class promised.
+fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBuildError> {
+    let n = class.spec.hardware.devices.len();
+    if n == 0 {
+        return Ok(());
+    }
+    Err(InfraBuildError::Unsupported {
+        backend,
+        what: format!("PCI devices (class {} declares {n})", class.name_any()),
+    })
+}
+
 /// Why the infra builder couldn't produce a VSphereMachine.
 #[derive(Debug, thiserror::Error)]
 pub enum InfraBuildError {
@@ -365,6 +380,7 @@ pub fn build_vsphere_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<VSphereMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_VSPHERE)?;
     let datacenter = fd_raw(decision, FD_RAW_VSPHERE_DATACENTER)?;
     let cluster = fd_raw(decision, FD_RAW_VSPHERE_CLUSTER)?;
 
@@ -617,6 +633,7 @@ pub fn build_libvirt_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<LibvirtMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_LIBVIRT)?;
     // The OS disk's resolved backend id is the storage pool.
     let pool = decision
         .resolved_storage
@@ -760,6 +777,7 @@ pub fn build_cloud_hypervisor_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<CloudHypervisorMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_CLOUD_HYPERVISOR)?;
     let hardware_override = vm.spec.hardware_override.as_ref();
 
     let disks = &class.spec.hardware.disks;
@@ -831,6 +849,7 @@ pub fn build_cloud_hypervisor_machine(
         identity: None,
         move_in: None,
         move_out: None,
+        devices: Vec::new(),
     };
 
     Ok(CloudHypervisorMachine {
@@ -897,6 +916,7 @@ pub fn build_proxmox_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<ProxmoxMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_PROXMOX)?;
     let node = fd_raw(decision, FD_RAW_PROXMOX_NODE)?;
 
     let disks = &class.spec.hardware.disks;
@@ -1070,6 +1090,7 @@ pub fn build_azure_virtual_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<AzureVirtualMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_AZURE)?;
     let unsupported = |what: String| InfraBuildError::Unsupported {
         backend: PROVIDER_CLASS_AZURE,
         what,
@@ -1339,6 +1360,7 @@ pub fn build_ec2_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<EC2Machine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_EC2)?;
     let unsupported = |what: String| InfraBuildError::Unsupported {
         backend: PROVIDER_CLASS_EC2,
         what,

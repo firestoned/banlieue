@@ -15,7 +15,7 @@ use crate::error::Error;
 use crate::fetch::Fetch;
 use crate::hardening;
 use crate::openbao::{Credential, NoPki, Pki, SignRequest};
-use crate::ops::{CgroupMode, Cmd, Host, Kind, Owner, Probe};
+use crate::ops::{CgroupMode, Cmd, Host, Kind, Owner, Probe, ProbeView};
 use crate::paths::{
     ATTESTATION_CA_DIR, ATTESTATION_CA_PENDING_DIR, BANLIEUE_USER, BIN_DIR, CONF_DIR,
     CREDENTIALS_DIR, EK_CA_CERT, EK_CA_DIR, GUEST_NAME_PREFIX, GUEST_SLICE_UNIT, HOST_CONFIG,
@@ -28,9 +28,11 @@ use crate::render;
 use crate::settings::{
     AttestationPlan, CaRoute, OpenBaoAuth, OpenBaoPlan, SYS_CLASS_NET, Settings,
 };
-use banlieue_provider_cloud_hypervisor::host_config::HostConfig;
+use banlieue_provider_cloud_hypervisor::host_config::{GuestsSection, HostConfig};
 use banlieue_provider_cloud_hypervisor::provider::HostFacts;
+use banlieue_provider_cloud_hypervisor::vfio;
 use clap::ValueEnum;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Directories only root writes.
@@ -376,6 +378,7 @@ pub fn preflight(probe: &dyn Probe, s: &Settings) -> Result<(), Error> {
             }
         }
     }
+    bad.extend(device_problems(probe, s));
     if !bad.is_empty() {
         return Err(Error::Preflight(bad));
     }
@@ -450,6 +453,52 @@ fn firewall_problems(probe: &dyn Probe, s: &Settings) -> Vec<String> {
                  of the cloud-hypervisor-sandbox-segment guide first (ADR-0144 Decision 6)"
             )
         }));
+    }
+    bad
+}
+
+/// Whether the declared device classes can be passed through here
+/// (ADR-0136 Decision 2), with each group's members noted: a guest given a
+/// device can reach every function in its group.
+fn device_problems(probe: &dyn Probe, s: &Settings) -> Vec<String> {
+    if s.devices.is_empty() {
+        return Vec::new();
+    }
+    let mut bad = Vec::new();
+    if s.guest_slice.memory_max.is_none() {
+        bad.push(
+            "device classes need --guest-memory-max: a device guest pins all its memory, which \
+             the host can never reclaim, so the guests together must have a ceiling"
+                .to_string(),
+        );
+    }
+    let classes: BTreeMap<String, Vec<String>> = s.devices.iter().cloned().collect();
+    let guests = GuestsSection {
+        uid_base: s.uid_base,
+        uid_count: s.uid_count,
+    };
+    let view = ProbeView(probe);
+    for (class, report) in vfio::check_classes(&view, &classes, &guests) {
+        for d in &report.usable {
+            let members = probe.list(
+                &Path::new(vfio::SYS_IOMMU_GROUPS)
+                    .join(d.group.to_string())
+                    .join("devices"),
+            );
+            note(format!(
+                "device class {class} -> {} (IOMMU group {}: {}; the guest holding it can reach \
+                 all of them)",
+                d.address,
+                d.group,
+                members.join(", ")
+            ));
+        }
+        bad.extend(
+            report
+                .problems
+                .iter()
+                .map(|p| format!("device class {class}: {p}")),
+        );
     }
     bad
 }
@@ -1502,6 +1551,19 @@ pub fn selftest(
                 .filter(|c| !f.bridges_present.contains(*c))
             {
                 gaps.push(format!("network class {c}"));
+            }
+            for (c, report) in &f.devices {
+                gaps.extend(
+                    report
+                        .problems
+                        .iter()
+                        .map(|p| format!("device class {c} ({p})")),
+                );
+            }
+            if !config.device_classes.is_empty() && s.guest_slice.memory_max.is_none() {
+                gaps.push(
+                    "a guests memory ceiling for the device classes (--guest-memory-max)".into(),
+                );
             }
             if gaps.is_empty() {
                 ok("the provider's host checks pass".into());
