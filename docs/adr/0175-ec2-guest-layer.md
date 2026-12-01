@@ -29,12 +29,16 @@ SPDX-License-Identifier: Apache-2.0
   (a Nitro instance's DMI `board_asset_tag` is the fallback). After the
   first boot, an IMDS that does not answer at all is treated as turned off.
   Decision 2 is the existing `spec.prelay` (ADR-0113) with a small
-  `diskSizeGiB`, which the site sets; neither the builder nor the publisher
-  yet refuses an `ec2` source without it. Decision 7 is documentation
+  `diskSizeGiB`, which the site sets; since 2026-12-01 the image builder
+  refuses an `ec2` source without it (`Ec2NeedsPrelay`, see *Amendment:
+  pre-laying is required*). Decision 7 is documentation
   (`docs/src/guides/using-banlieue-imagebuilder.md`); nothing checks a base
   image for it. Not built: CI publishing of the bundle image (Azure's
   `docker-azure-guest` job has no EC2 twin yet) and the `aarch64` build.
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-12-01 (Decision 2 is enforced: the image builder
+  refuses an `ec2` build without `spec.prelay`; see *Amendment: pre-laying
+  is required*)
 - **Related:** Implements [ADR-0163](0163-guestready-on-a-cloud.md) for EC2,
   with the transport [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md)
   Decision 3 chose. Mirrors [ADR-0171](0171-azure-guest-layer.md) (the Azure
@@ -199,3 +203,42 @@ not reach the console).
   a shell script, and in-guest helpers are Rust.
 - **A larger template instead of growing.** Uploads and imports scale with
   the template's size; growing costs about a second (finding 5).
+
+## Amendment: pre-laying is required (2026-12-01)
+
+Decision 2 said the published disk is pre-laid, but nothing enforced it,
+and the first live runs (2026-11-30) published raw images. Each instance
+then laid out `COS_STATE` and `COS_PERSISTENT` in its recovery boot, and 2
+of 26 first boots failed there: an upstream race in which systemd-udevd
+takes a partition yip has just added away before `mkfs` runs
+(kairos-io/kairos#6239, mudler/yip#364; unreleased in Kairos v4.8.0, the
+latest release). One instance stayed in recovery; a sealed one looped on
+"Encrypt on boot: configured partition not found". Neither reports
+`GuestReady`, so a pool replaced them after its provisioning timeout and a
+single `VirtualMachine` stayed not ready.
+
+**Decision.** The image builder refuses a `VMImage` with an `ec2` source and
+no `spec.prelay` before any `OSArtifact` exists: `buildArtifact` `Failed`,
+reason `Ec2NeedsPrelay`, naming the field
+(`ec2_build_needs_prelay`, `crates/banlieue-imagebuilder/src/reconciler/vmimage.rs`).
+A pre-laid image boots straight into the installed system, so no instance
+runs the layout step at all, whatever Kairos release it carries. The
+build-time boot that pre-lays the image no longer runs it either: the
+pre-lay script lays both partitions out on the host first (ADR-0113,
+*Amendment: the build boot adds no partition*).
+
+**Consequences.**
+
+- An `ec2` image build needs a build node with `/dev/kvm`
+  (`--build-node-selector`), as every pre-laid build already did. A
+  management cluster without one cannot build EC2 images; it can still run
+  hand-published AMIs (`Template` sources), which are not built.
+- A `VMImage` that built before this amendment without `spec.prelay` is
+  refused on its next reconcile. Its AMIs already published stay where they
+  are; add `spec.prelay` to rebuild.
+- `diskSizeGiB` sizes the upload, not the instance: the helper's `grow`
+  (Decision 5) fills the EBS volume, so a small value (10 GiB) is right.
+- Revisit when a Kairos release carries the yip fix: pre-laying stays the
+  rule for its own sake (about 50 s to `GuestReady` against minutes), but
+  the refusal's message would no longer need to name the race.
+

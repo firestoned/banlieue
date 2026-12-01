@@ -52,6 +52,8 @@ check "and leaves no old value" test "$(grep -c '^timeout=' "$env")" -eq 1
 if command -v grub-editenv >/dev/null; then
   grubenv_set "$env" timeout 0
   check "grub-editenv reads the block" test "$(grub-editenv "$env" list | sort | tr '\n' ' ')" = "next_entry= timeout=0 "
+  # Put back the value the cases below expect.
+  grubenv_set "$env" timeout 5
 else
   echo "skip grub-editenv cross-check (not installed)"
 fi
@@ -80,6 +82,77 @@ check "a mismatch fails" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; veri
 check "md5 is refused" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; verify_checksum '$WORK/blob' 'md5:0123') 2>/dev/null"
 upper=$(printf '%s' "$good" | tr '[:lower:]' '[:upper:]')
 check "upper-case hex is refused" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; verify_checksum '$WORK/blob' '$upper') 2>/dev/null"
+
+# ---- reset_layout ---------------------------------------------------
+
+# AuroraBoot's 01_reset.yaml as it renders it (kairos auroraboot
+# rawDiskFirstBoot_test.go, legacyResetConfig).
+reset_yaml() { # state size, then optional overrides of the two parts' lines
+  cat <<EOF
+name: Expand disk layout and autoreset
+stages:
+    network:
+        - commands:
+            - kairos-agent --debug reset --unattended --reboot
+          name: Run auto reset
+    rootfs.before:
+        - name: Add state partition
+          layout:
+            device:
+                label: COS_RECOVERY
+            add_partitions:
+                - fsLabel: COS_STATE
+                  size: $1
+                  pLabel: ${2:-state}
+                  filesystem: ${3:-ext2}
+                - fsLabel: COS_PERSISTENT
+                  pLabel: ${4:-persistent}
+                  filesystem: ${5:-ext4}
+EOF
+}
+
+reset_yaml 6394 >"$WORK/reset.yaml"
+check "the layout is read from the reset config" test "$(reset_layout "$WORK/reset.yaml")" = "6394 ext2 ext4"
+reset_yaml 3148 state ext2 persistent ext2 >"$WORK/v024.yaml"
+check "AuroraBoot v0.24's ext2 COS_PERSISTENT is laid out as asked" test "$(reset_layout "$WORK/v024.yaml")" = "3148 ext2 ext2"
+expect_layout_refused() { # case name, file
+  if (reset_layout "$2") >/dev/null 2>&1; then fail "$1: accepted"; else ok "$1"; fi
+}
+reset_yaml "" >"$WORK/nosize.yaml"
+expect_layout_refused "a state partition without a size is refused" "$WORK/nosize.yaml"
+reset_yaml 64k >"$WORK/badsize.yaml"
+expect_layout_refused "a non-numeric size is refused" "$WORK/badsize.yaml"
+reset_yaml 6394 STATE >"$WORK/plabel.yaml"
+expect_layout_refused "another partition name for COS_STATE is refused (yip would add it again)" "$WORK/plabel.yaml"
+reset_yaml 6394 state xfs >"$WORK/statefs.yaml"
+expect_layout_refused "a COS_STATE filesystem mke2fs cannot make is refused" "$WORK/statefs.yaml"
+reset_yaml 6394 state ext2 data >"$WORK/pplabel.yaml"
+expect_layout_refused "another partition name for COS_PERSISTENT is refused" "$WORK/pplabel.yaml"
+reset_yaml 6394 state ext2 persistent xfs >"$WORK/pfs.yaml"
+expect_layout_refused "a COS_PERSISTENT filesystem mke2fs cannot make is refused" "$WORK/pfs.yaml"
+{ reset_yaml 6394; printf '%s\n' '                - fsLabel: COS_EXTRA' '                  pLabel: extra'; } >"$WORK/extra.yaml"
+expect_layout_refused "a third partition is refused (only two are laid out)" "$WORK/extra.yaml"
+printf 'name: something else\n' >"$WORK/none.yaml"
+expect_layout_refused "a config without the layout is refused" "$WORK/none.yaml"
+
+# ---- add_reset_partitions (needs sgdisk; works on a plain file) ------------
+
+if command -v sgdisk >/dev/null; then
+  disk="$WORK/disk.raw"
+  truncate -s 1G "$disk"
+  sgdisk -o -n 1:0:+64M -c 1:efi -n 2:0:+64M -c 2:oem -n 3:0:+128M -c 3:recovery "$disk" >/dev/null
+  nums=$(add_reset_partitions "$disk" 300)
+  check "the two partitions follow the last one" test "$nums" = "4 5"
+  check "the state partition carries yip's name" bash -c "sgdisk -i 4 '$disk' | grep -q \"Partition name: 'state'\""
+  check "the persistent partition carries yip's name" bash -c "sgdisk -i 5 '$disk' | grep -q \"Partition name: 'persistent'\""
+  check "both are Linux filesystem partitions, as yip makes them" bash -c "sgdisk -i 4 '$disk' | grep -q 0FC63DAF && sgdisk -i 5 '$disk' | grep -q 0FC63DAF"
+  sectors() { sgdisk -i "$1" "$disk" | sed -n 's/^Partition size: \([0-9]*\) sectors.*/\1/p'; }
+  check "the state partition has the configured size" test "$(sectors 4)" -eq $((300 * 2048))
+  last=$(sgdisk -p "$disk" | sed -n 's/.*last usable sector is \([0-9]*\).*/\1/p')
+  check "the persistent partition fills the rest of the disk" bash -c "sgdisk -i 5 '$disk' | grep -q \"Last sector: $last \""
+else
+  echo "SKIP add_reset_partitions: sgdisk not installed (not counted as passed)"
+fi
 
 # ---- argument checks (before anything is touched) ---------------------------
 

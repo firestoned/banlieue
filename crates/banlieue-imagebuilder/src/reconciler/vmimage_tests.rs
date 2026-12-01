@@ -1780,6 +1780,41 @@ mod tests {
     }
 
     #[test]
+    fn an_ec2_build_without_prelay_is_refused() {
+        // ADR-0175 Decision 2 (amended 2026-12-01): an image for EC2 is
+        // published pre-laid, never as a raw image that resets on first boot.
+        assert!(ec2_build_needs_prelay(CloudGuests::EC2, None));
+        assert!(ec2_build_needs_prelay(
+            CloudGuests {
+                azure: true,
+                ec2: true
+            },
+            None
+        ));
+    }
+
+    #[test]
+    fn an_ec2_build_with_prelay_or_without_ec2_is_not_refused() {
+        let prelay = banlieue_api::banlieue::PrelaySpec { disk_size_gi_b: 10 };
+        assert!(!ec2_build_needs_prelay(CloudGuests::EC2, Some(&prelay)));
+        assert!(!ec2_build_needs_prelay(CloudGuests::NONE, None));
+        assert!(!ec2_build_needs_prelay(CloudGuests::AZURE, None));
+    }
+
+    #[test]
+    fn ec2_prelay_refused_status_is_a_failed_build_naming_spec_prelay() {
+        let s = ec2_prelay_refused_status("img-build", BuildArtifactKind::CloudImage);
+        assert_eq!(s.phase, BuildArtifactPhase::Failed);
+        assert_eq!(s.reason.as_deref(), Some(REASON_EC2_NEEDS_PRELAY));
+        assert!(
+            s.message
+                .as_deref()
+                .is_some_and(|m| m.contains("spec.prelay") && m.contains("ADR-0175"))
+        );
+        assert_eq!(s.file, None);
+    }
+
+    #[test]
     fn ec2_guest_refused_status_is_a_failed_build_naming_the_flag() {
         let s = ec2_guest_refused_status("img-build", BuildArtifactKind::CloudImage);
         assert_eq!(s.phase, BuildArtifactPhase::Failed);
