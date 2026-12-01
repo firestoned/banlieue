@@ -1,5 +1,6 @@
 # Changelog
 
+<<<<<<< HEAD
 ## [2026-12-01 15:00] - PCI passthrough: Cloud Hypervisor guests get a whole GPU through VFIO (ADR-0136, roadmap 21)
 
 **Author:** Daniel Guns
@@ -105,6 +106,88 @@ still sandboxed as its own uid.
 - [ ] Config change only
 - [ ] Documentation only
 
+=======
+## [2026-12-01 18:40] - Azure: a deleted sealed image no longer leaves its definition; Secure Boot needs a signed boot chain
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-azure/src/reconciler/gallery.rs`: `decide_superseded` keeps tracking a version that is
+  already gone at ARM while its delete Job is still running. Before, it dropped the version at once, the finalizer
+  went, the `VMImage` was deleted, and garbage collection stopped the Job (owned by the `VMImage`) before it deleted
+  the now empty image definition. Seen live: a deleted sealed image left its `-tl` definition in the gallery, and the
+  activity log shows no definition delete ever attempted. Test
+  `a_gone_version_is_kept_while_its_delete_job_still_runs` (`gallery_tests.rs`).
+
+### Changed
+- `docs/src/providers/azure.md`: the alpha note says what is verified live (lifecycle, publishing, pools, orphan
+  sweep) and what is not (sealing and sealed pools); new section "Trusted Launch needs a signed boot chain"
+  (Secure Boot is always on for `tpmEnabled`, Kairos Hadron's boot chain is not signed under the Microsoft UEFI CA,
+  a sealed image for Azure needs a Debian or Ubuntu base with `kairos-init` v4.4.0 or later); troubleshooting row for
+  `SecureBootClientError`.
+- `.github/community/23-azure-provider.md`, `ROADMAPS.md` row 23: the sealed pool tried live on 2026-12-01 (the
+  sealed image built in about 7 min and published as Trusted Launch in about 18 min; every member refused by Secure
+  Boot), the fix above, and a pool holding such a failed member for its whole `provisioningTimeoutSeconds`.
+
+### Why
+Test 5 of the Azure live verification (a sealed pool on Trusted Launch) stopped at the first boot, and its clean-up
+found the leftover definition.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the Azure provider, for the fix)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-01 16:00] - k0s bootstrap: nested virtualization per Cloud Hypervisor node (ADR-0099 amended)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `scripts/bootstrap-k0s-cluster.sh`: `NESTED_VIRT` (`imagebuild` by default, `all`, `none`, or node names) picks the
+  Cloud Hypervisor nodes whose guest gets VMX/SVM, so the image pre-lay Job (and EC2 publishing) has `/dev/kvm`.
+  `render_ch_vm_unit` writes `--cpus boot=<n>,nested=on` for a chosen node and `nested=off` for every other, always
+  explicit: Cloud Hypervisor v50 to v53 leave nested on unless told off, v54 turned the default off
+  (cloud-hypervisor `vmm/src/config.rs`, `CpusConfig::parse`; upstream commit d5ad36699).
+  `ensure_ch_nested` corrects an existing node's `--cpus` line in place on `vms` (reload only, never a restart;
+  it names any drop-in that replaces `ExecStart=`). `label_nested_virt_nodes` labels the chosen nodes
+  `banlieue.io/kvm=true` (no taint) and removes it from the other CH nodes. `check_host_nested_virt` refuses when the
+  host's `kvm_intel`/`kvm_amd` has `nested` off. libvirt nodes: passed over by `imagebuild`/`all` (logged), refused
+  when named. vSphere: ignored with a log line. `imagebuild_nodes` and `wait_for_apiserver` factored out of
+  `label_imagebuild_node`. `--print-env-template` and the usage text list the setting.
+- `Makefile`: `K0S_NESTED_VIRT` (empty: the script's default), passed by `K0S_ENV` and `K0S_REMOTE_ENV`.
+- `scripts/bootstrap-k0s-cluster-test.sh`: selection (`imagebuild`, `all`, `none`, lists, retired, libvirt, vSphere),
+  rendering, the in-place unit edit, the host preflight, the label step, usage and env template.
+
+### Changed
+- `docs/adr/0099-…`: amendment 2026-12-01 (nested virtualization for the image-build nodes).
+- `docs/architecture/calm/architecture.json`: `service-k0s-bootstrap-ch-node` describes the explicit `nested=` and the
+  label; `make calm-validate` clean, diagrams unchanged.
+- `docs/src/guides/end-to-end-setup.md` (new section "Nested virtualization for image builds", settings row),
+  `docs/src/guides/host-bootstrap.md` (KVM on the image-build nodes, host `nested` check),
+  `docs/src/guides/using-banlieue-imagebuilder.md` and `docs/src/providers/ec2.md`: select build nodes with
+  `--build-node-selector banlieue.io/kvm=true` before the first pre-laid build.
+- `docs/src/security/threat-model.md`: full pass for the ADR-0099 amendment. §2 CH node row, §5 diagram, TB-9 four
+  rows (nested KVM surface from privileged pods on the chosen nodes, nested nobody chose under CH before v54, a
+  label that lies, a host with nested off), §7.4 hardening note, §8 a new accepted risk (nested KVM on the build
+  nodes, revisit when pre-lay no longer needs in-cluster KVM) and the pre-lay row. §3, §4, §9 and the other
+  boundaries walked, no change. The `Last full pass` line already reads 2026-12-01 against ADR-0001 to ADR-0178
+  (no newer ADR), so it stands as is.
+
+### Why
+EC2 images must be pre-laid, and the pre-lay Job needs KVM on its build node; on Cloud Hypervisor nodes that was a
+hand-written `ExecStart=` override and a hand-set label. The repository default is `imagebuild` because those nodes
+are the ones that run privileged builds and are already tainted against everything else; a cluster whose builds
+can land on any node sets `all` in its own configuration.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (existing CH nodes pick up `nested=on|off` at their next restart; on a host running
+  Cloud Hypervisor before v54, nodes not chosen lose the nested virtualization they had by default)
+- [x] Config change only
+- [ ] Documentation only
+
+>>>>>>> main
 ## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines
 
 **Author:** Erick Bourgeois
@@ -180,6 +263,109 @@ sealed pools on Trusted Launch, the sealing isolation test, the zone move seen l
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [x] Documentation only
+
+## [2026-12-01 10:30] - EC2 images are always pre-laid; the pre-lay build boot adds no partition (ADR-0175, ADR-0113)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-imagebuilder/src/reconciler/vmimage.rs`: a `VMImage` with an `ec2` source and no `spec.prelay` is
+  refused before any `OSArtifact` exists (`buildArtifact` `Failed`, reason `Ec2NeedsPrelay`;
+  `ec2_build_needs_prelay`, `ec2_prelay_refused_status`). Tests first in `vmimage_tests.rs`.
+- `scripts/prelay-kairos-raw.sh`: before the build boot, lays `COS_STATE` and `COS_PERSISTENT` out on the host as the
+  image's own `01_reset.yaml` asks (`reset_parts`, `reset_layout`: partition names `state` and `persistent`, the state
+  size, ext filesystems; `add_reset_partitions` with `sgdisk`, then `mke2fs`), so yip adds none in the guest. An
+  unrecognized layout fails the build with the layout in the message. AuroraBoot v0.24 asks ext2 for both partitions,
+  later releases ext4 for `COS_PERSISTENT`; both are laid out as asked.
+- `scripts/prelay-kairos-raw-test.sh`: cases for the parser, its refusals and the partition table written (the last
+  need `sgdisk` and are reported as skipped, not passed, without it). Fixed a case that failed wherever
+  `grub-editenv` is installed (its cross-check left `timeout=0` behind).
+- `examples/32-vmimage-kairos-ec2.yaml`: rewritten for what is built now: banlieue adds the EC2 guest layer and helper
+  itself (ADR-0175), the image is pre-laid, and the Secret carries only the site's own config. The `VMImage` is
+  `kairos-hadron-ec2` (no longer clashing with example 33's `kairos-ec2`). `crates/banlieue-api/tests/examples.rs`
+  checks the new shape. `examples/33-virtualmachine-ec2.yaml`: its pointer updated.
+- `docs/adr/0175-ec2-guest-layer.md`, `docs/adr/0113-pre-laid-images-for-fast-sealed-clones.md`: amended.
+- `docs/architecture/calm/architecture.json`: control `ec2-image-is-pre-laid` on the EC2 image publisher.
+- `docs/src/providers/ec2.md` (status, what the image must do, section 7), `docs/src/guides/using-banlieue-imagebuilder.md`
+  (`Ec2NeedsPrelay`, the host-side layout, setting `--build-node-selector` before the first pre-laid build),
+  `docs/src/providers/comparison.md`.
+- `docs/src/security/threat-model.md`: pass for ADR-0175 and ADR-0113 as amended 2026-12-01; stamp advanced to
+  2026-12-01. No component, identity or boundary changes; two TB-5 rows added and one corrected; the §8 EC2 row's
+  first-boot item closed for EC2.
+- `.github/community/24-ec2-provider.md` (phase D, stop condition), `ROADMAPS.md` (row 24).
+
+### Why
+On 2026-11-30, 2 of 26 first boots of banlieue-published raw AMIs failed in Kairos's first-boot layout step, an
+upstream udev race (kairos-io/kairos#6239, mudler/yip#364) not fixed in v4.8.0, the latest release. ADR-0175 already
+said EC2 images are published pre-laid; nothing enforced it. Verified live 2026-12-01 with both EC2 images rebuilt
+pre-laid in-cluster: all four EC2 suites passed (machine 158 s, orphan 116 s, pool 237 s, sealed pool 269 s), and 20 of
+20 first boots reached `GuestReady` (pool warm-up 50 to 110 s, refill 35 to 80 s, against 140 s and 135 s raw).
+
+### Impact
+- [x] Breaking change (an `ec2` `VMImage` without `spec.prelay` is refused; pre-laying needs a build node with KVM)
+- [x] Requires cluster rollout (imagebuilder and the `banlieue-prelay` image)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-01 08:20] - EC2 provider: remove the experimental static access key mode (ADR-0174 amended)
+
+**Author:** Erick Bourgeois
+
+### Removed
+- `crates/banlieue-provider-ec2/src/app.rs`: the hidden `--access-key-secret` (`BANLIEUE_ACCESS_KEY_SECRET`) and
+  `--publish-credentials-secret` (`BANLIEUE_PUBLISH_CREDENTIALS_SECRET`) flags and their wiring. Both are now
+  unknown flags.
+- `crates/banlieue-provider-ec2/src/client.rs`: the key mode: `SECRET_ACCESS_KEY_ID`, `SECRET_SECRET_ACCESS_KEY`,
+  `SECRET_EXTERNAL_ID`, `SecretRef`, `key_secret_ref`, `access_key_from_secret`, `assume_role_config`,
+  `HttpClientFactory::with_kube_client`, `with_default_key_secret`, `build_with_key` and the factory's Secret read.
+- `crates/banlieue-provider-ec2/src/reconciler/publish_job.rs`, `context.rs`, `reconciler/image.rs`: `JobCredentials`
+  and the publish Job's `secretKeyRef` environment; `PublishConfig` and `JobInputs` lose `credentials`.
+- `crates/banlieue-provider-ec2/src/image_publish.rs`: `CredentialMode::AssumeRole` (a role assumed with an access
+  key from the environment).
+- `crates/banlieue-aws/src/sts.rs`, `auth.rs`, `lib.rs`: `AssumeRole`, `ACTION_ASSUME_ROLE`, the `ExternalId`
+  constants and check, `AssumeRoleConfig` and `AssumeRoleSource`; the STS response parser reads only
+  `AssumeRoleWithWebIdentityResult`. `AssumeRoleWithWebIdentity`, `WebIdentitySource` and `StaticSource` (an
+  operator's own session for the live tier and the local harness) stay.
+- The tests of everything above (`client_tests.rs`, `app_tests.rs`, `publish_job_tests.rs`,
+  `image_publish_tests.rs`, `auth_tests.rs`, `sts_tests.rs`).
+
+### Changed
+- `crates/banlieue-provider-ec2/src/client.rs`: `checked_ec2_connection` refuses a `credentialsRef`
+  (`ConnectionInvalid`, "authenticates only by web identity"), so both factories and the machine reconciler refuse
+  one that slipped past admission instead of selecting a mode.
+- `crates/banlieue-provider-ec2/src/image_publish.rs`: `credential_mode` returns a `Result` and refuses `--role-arn`
+  without `AWS_WEB_IDENTITY_TOKEN_FILE`, whatever key the environment holds; without `--role-arn` the environment's
+  session is used as before.
+- New tests, written first: `a_credentials_ref_is_refused_by_the_connection_check`,
+  `both_factories_refuse_a_credentials_ref_before_any_request`, `the_access_key_flags_are_gone`,
+  `a_job_has_only_a_projected_token_and_never_reads_a_secret`,
+  `a_role_without_a_token_is_refused_whatever_key_is_in_the_environment`.
+- `docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md`: amended 2026-12-01 (Decision 5 and an
+  "Amendment 2026-12-01" section), decided by the maintainer's delegate. `docs/adr/0159-...md`: Decision 4 notes
+  that EC2 ships no fallback.
+- `docs/architecture/calm/architecture.json`: the `ec2-provider-no-secret-reads` control names the provider's own
+  refusal and the absence of a key mode. `make calm-validate` passes.
+- `docs/src/security/threat-model.md`: full pass for ADR-0174 as amended 2026-12-01. Every section walked and every
+  trigger question answered; stamp advanced to 2026-12-01. Changed: the TB-1 ec2 stored-credential row, the TB-2 EC2
+  row (the key path is removed, not neutralised), §7.38 (l). No component, boundary, identity, asset or accepted
+  risk changes; the §5 diagram is unchanged.
+- `docs/src/providers/ec2.md`, `deploy/provider-ec2/README.md`, `.github/community/22-public-cloud-foundation.md`,
+  `.github/community/24-ec2-provider.md`: no static key mode, the provider's own `credentialsRef` refusal, and
+  ADR-0176's pattern (Azure only today) as the answer for a cluster without a public issuer. `ROADMAPS.md`
+  unchanged: no phase changed state.
+
+### Why
+ADR-0159 Decision 4 allows a static key only where federation is shown to be unworkable for a specific deployment.
+None has: all four EC2 live e2e suites passed on web identity. The mode was marked "EXPERIMENTAL, ADR pending",
+lived outside the CRD, and the shipped RBAC and admission already made it unusable, so it was privileged code with
+no use. Removing it is least privilege.
+
+### Impact
+- [x] Breaking change (only for a hand-written manifest passing `--access-key-secret` or
+  `--publish-credentials-secret`; the operator never rendered either)
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
 
 ## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
 
@@ -365,6 +551,57 @@ be removed everywhere.
 - [ ] Breaking change
 - [ ] Requires cluster rollout
 - [x] Config change only (sites must add `iam-vmimport-ec2.json` to the VM Import role)
+- [ ] Documentation only
+
+## [2026-11-30 16:00] - Azure: zone name overrides, a Provider-wide zone skip per size, usable sizes in the scheduler (ADR-0178, roadmap 23 phases C and E)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md` (Accepted): completes ADR-0173
+  Decision 6. ADR-0173 and ADR-0023 carry an Amended bullet linking to it.
+- `crates/banlieue-api/src/banlieue/zone_skip.rs` (+ tests): `ZoneSkip`, `MAX_ZONE_SKIPS` (16), `ZoneRefusal`,
+  `record_zone_skip` (a refusal inside an active skip is the same episode; after it, the count goes up; an hour past
+  its end it starts again) and `skips_size_in`.
+- `ProviderStatus.zoneSkips` (`maxItems` 16). `common::allocation::exclusion_window` and the `ZONE_EXCLUSION_*`
+  constants moved here from the controller (re-exported there), shared by ADR-0173 and ADR-0178.
+- `crates/banlieue-provider-azure/src/reconciler/zone_skip.rs` (+ tests): `zone_refusal` reads a machine's
+  `VMCreated=False`/`ZoneUnavailable`; `publish_zone_skip` writes only `status.zoneSkips` by a JSON merge patch with
+  the `Provider`'s `resourceVersion` under the field manager `banlieue.io/provider-azure-zone-skips`, retried on 409 up
+  to three attempts; called by the `AzureVirtualMachine` reconciler in the pass that records the refusal, best effort.
+- Controller: `zone_skip_exclusions` and `merge_exclusions` (`reconciler/placement_failure.rs`) add the active skips to
+  both the ordinary and the re-placement exclusions; scheduler step 3e refuses a new placement in an `azure` zone
+  whose `raw.vmClasses` omits the class, with `ScheduleError::InstanceSizeNotUsable` (reason `InstanceSizeNotUsable`)
+  when that is the only reason.
+
+### Changed
+- `FailureDomainNameOverride` gains `zone`; `datacenter`, `cluster` and `zone` all default to `""` and are the list's
+  map keys (`[datacenter, cluster, zone]`). The Azure provider names a zone's failure domain from an entry keyed by
+  `zone` (slugified with `collision_safe_name`), else `<provider>-<zone>`; two zones resolving to one name publish no
+  failure domains, `Ready=False`/`FailureDomainNameConflict`. The zone is still read from `raw.zone`, never the name.
+- `throttled_status` (Azure `Provider`) clears `zoneSkips` so the `Provider` reconciler's apply never owns it.
+- Every `ProviderStatus` literal gains `zone_skips: Vec::new()` (vSphere, Proxmox, libvirt, Cloud Hypervisor, EC2,
+  the SDK).
+- `deploy/crds/banlieue.io_providers.yaml` and `docs/src/reference/api.md` regenerated.
+- `examples/31-virtualmachine-azure.yaml`: a `failureDomainNameOverrides` entry keyed by `zone`.
+- `docs/src/providers/azure.md`: overrides on `azure`, `vmClasses` as a scheduler filter, `status.zoneSkips`, new
+  reasons and troubleshooting rows.
+- `docs/architecture/calm/architecture.json`: the Azure provider's and the controller's relationships describe the skip,
+  the filter and the override.
+- Roadmap 23 phases C and E and `ROADMAPS.md` row 23.
+- Threat model: full pass for ADR-0178, stamp 2026-11-30; §2 rows, §5 diagram, one TB-4 row, the §8 fleet-memory row
+  rewritten (its *Revisit when* was met).
+
+### Why
+Roadmap 23 left three items open: `failureDomainNameOverrides` on `azure`, a `Provider`-wide per-size zone skip
+(ADR-0173 Decision 6) and reading the per-zone usable sizes the provider already publishes. Without the skip, every
+machine of a size paid its own failed create in a full zone; without the filter, a class was placed in a zone whose
+subscription restricts its size.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `Provider` CRD before the new controller and Azure provider)
+- [ ] Config change only
 - [ ] Documentation only
 
 ## [2026-11-30 16:00] - Azure: Trusted Launch against the image definition, user data refused at admission

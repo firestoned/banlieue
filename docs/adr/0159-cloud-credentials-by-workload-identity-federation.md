@@ -9,6 +9,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Proposed:** 2026-11-24
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-30 (Decision 3: a base role, the ceiling a cloud team approves, for Azure)
+- **Amended:** 2026-12-01 (Decision 4: EC2 ships no fallback; ADR-0174 as amended removed its access key mode)
 - **Related:** Roadmap 22 (public-cloud foundation), roadmap 23 (Azure).
   [ADR-0003](0003-provider-deployment-topology.md) (per-Provider workload and
   Role), [ADR-0095](0095-credential-rotation-without-secret-watches.md)
@@ -119,6 +120,11 @@ A `Secret` holding a client secret or access key is accepted only where
 federation is shown to be unworkable for a specific deployment, is documented
 as a fallback, and is never used in examples. ADR-0157's reference check
 applies to it unchanged.
+
+EC2 ships no fallback (ADR-0174, amended 2026-12-01): no deployment has shown
+federation unworkable, so the EC2 provider has no static key mode at all. A
+cluster without a public issuer waits for ADR-0176's pattern to be extended
+to AWS, rather than storing a key.
 
 ### 5. Post-quantum: offer it first, record its absence
 

@@ -31,6 +31,7 @@ echo "ssh-ed25519 AAAATEST test@bar.foo.io" >"$SSH_PUBKEY"
 source "$SCRIPT"
 set +e
 SOURCED_DEFAULT_VMM="$DEFAULT_VMM"
+SOURCED_NESTED_VIRT="$NESTED_VIRT"
 
 failures=0
 ok()   { echo "ok   $1"; }
@@ -458,10 +459,134 @@ expect_accepted "and then accepted" no_mkdir "$CH_ONLY_POOL_DIR" 0
 expect_refused "without sudo it is refused" no_mkdir "$CH_ONLY_POOL_DIR" 1
 expect_has "naming POOL_DIR" "$( no_mkdir "$CH_ONLY_POOL_DIR" 1 2>&1 )" "POOL_DIR=$CH_ONLY_POOL_DIR"
 
+# --- nested virtualization on CH nodes --------------------------------------------
+# Which nodes get `nested=on` (so the guest has /dev/kvm for the pre-lay Job)
+# and the banlieue.io/kvm=true label.
+expect_eq "nested virtualization defaults to the imagebuild nodes" "$SOURCED_NESTED_VIRT" "imagebuild"
+BACKEND=libvirt VM_COUNT=4 VM_PREFIX=kube DEFAULT_VMM=cloud-hypervisor NODE_VMMS="" RETIRED_NODES=""
+NODE_ROLES="controller+worker controller+worker controller+worker worker" IMAGEBUILD_NODE=""
+nested_list() { nested_virt_nodes | tr '\n' ' '; }
+NESTED_VIRT=imagebuild
+expect_eq "imagebuild: the pure worker" "$(nested_list)" "kube-04 "
+IMAGEBUILD_NODE="kube-02"
+expect_eq "imagebuild follows IMAGEBUILD_NODE" "$(nested_list)" "kube-02 "
+IMAGEBUILD_NODE=""
+NESTED_VIRT=all
+expect_eq "all: every node" "$(nested_list)" "kube-01 kube-02 kube-03 kube-04 "
+RETIRED_NODES="kube-01"
+expect_eq "all skips a retired node" "$(nested_list)" "kube-02 kube-03 kube-04 "
+RETIRED_NODES=""
+NESTED_VIRT=none
+expect_eq "none: no node" "$(nested_list)" ""
+NESTED_VIRT="kube-01 kube-03"
+expect_eq "a list names the nodes" "$(nested_list)" "kube-01 kube-03 "
+expect_accepted "a list of known nodes is accepted" validate_nested_virt
+NESTED_VIRT="kube-09"
+expect_refused "an unknown node is refused" validate_nested_virt
+NESTED_VIRT="kube-01" RETIRED_NODES="kube-01"
+expect_refused "a retired node is refused" validate_nested_virt
+RETIRED_NODES=""
+# libvirt nodes: virt-install's CPU model is not ours to change, so a node
+# named outright is refused and the selectors pass over it, saying so.
+NODE_VMMS="cloud-hypervisor cloud-hypervisor libvirt libvirt"
+NESTED_VIRT="kube-03"
+expect_refused "a libvirt node named outright is refused" validate_nested_virt
+expect_has "the refusal says why" "$( validate_nested_virt 2>&1 )" "Cloud Hypervisor"
+NESTED_VIRT=all
+expect_eq "all passes over libvirt nodes" "$(nested_list)" "kube-01 kube-02 "
+expect_accepted "all on a mixed cluster is accepted" validate_nested_virt
+expect_has "and names what it passed over" "$( validate_nested_virt 2>&1 )" "kube-03"
+NESTED_VIRT=imagebuild
+expect_eq "imagebuild on a libvirt pure worker: no node" "$(nested_list)" ""
+expect_accepted "and is accepted" validate_nested_virt
+NODE_VMMS=""
+BACKEND=vsphere NESTED_VIRT=all
+expect_eq "vSphere: no node" "$(nested_list)" ""
+BACKEND=libvirt
+# The script runs under errexit and pipefail: a selection whose last node is
+# not chosen must still succeed.
+NODE_ROLES="worker controller+worker" VM_COUNT=2 NODE_VMMS="cloud-hypervisor libvirt" NESTED_VIRT=all
+expect_accepted "selection ending on a libvirt node succeeds under errexit" bash -c "set -euo pipefail; $(declare -f nested_virt_nodes nested_virt_candidates node_index node_retired vm_name node_vmm node_name_roles log); BACKEND=libvirt VM_COUNT=2 VM_PREFIX=kube RETIRED_NODES='' NODE_ROLES='worker controller+worker' NODE_VMMS='cloud-hypervisor libvirt' DEFAULT_VMM=cloud-hypervisor NESTED_VIRT=all; nested_virt_nodes >/dev/null"
+expect_accepted "imagebuild nodes ending on a controller succeed under errexit" bash -c "set -euo pipefail; $(declare -f imagebuild_nodes node_retired vm_name node_name_roles); BACKEND=libvirt VM_COUNT=2 VM_PREFIX=kube RETIRED_NODES='' NODE_ROLES='worker controller+worker' IMAGEBUILD_NODE=''; x=\"\$(imagebuild_nodes | tr '\\n' ' ')\""
+NODE_ROLES="controller+worker controller+worker controller+worker worker" VM_COUNT=4 NODE_VMMS=""
+
+# The VMM unit carries the setting explicitly, both ways: CH before v54 exposes
+# VMX/SVM unless told nested=off, v54 and later hides it unless told nested=on.
+NESTED_VIRT="kube-04"
+vm_unit="$(render_ch_vm_unit kube-04 3)"
+expect_has "a nested node's --cpus says nested=on" "$vm_unit" "--cpus boot=8,nested=on \\"
+vm_unit="$(render_ch_vm_unit kube-01 0)"
+expect_has "any other node's says nested=off" "$vm_unit" "--cpus boot=8,nested=off \\"
+
+# An existing node's unit is edited in place: only the --cpus token changes, so
+# the node keeps the sizing it was built with.
+old_unit=$'  --firmware /opt/fw/CLOUDHV.fd \\\n  --cpus boot=6 \\\n  --memory size=4096M \\'
+expect_eq "nested=on added to a unit without it" "$(ch_unit_set_nested on <<<"$old_unit" | sed -n 2p)" "  --cpus boot=6,nested=on \\"
+on_unit="$(ch_unit_set_nested on <<<"$old_unit")"
+expect_eq "nested=on turned off" "$(ch_unit_set_nested off <<<"$on_unit" | sed -n 2p)" "  --cpus boot=6,nested=off \\"
+expect_eq "setting the same value is a no-op" "$(ch_unit_set_nested on <<<"$on_unit")" "$on_unit"
+expect_eq "the other lines are untouched" "$(ch_unit_set_nested on <<<"$old_unit" | sed -n 3p)" "  --memory size=4096M \\"
+
+# ensure_ch_nested: writes only when the unit differs, never restarts, and
+# warns about a hand-written drop-in whose ExecStart would win.
+fake_unit_host() {
+  sudo() {
+    case "$1" in
+      cat) printf '%s\n' "$UNIT_TEXT" ;;
+      tee) echo "WROTE $2" >&2; cat >/dev/null ;;
+      grep) [[ -n "$OVERRIDE" ]] && echo "$CH_UNIT_DIR/k0s-vm-kube-04.service.d/override.conf" ;;
+      *) echo "SUDO $*" ;;
+    esac
+  }
+}
+CH_UNIT_DIR=/etc/systemd/system
+out="$( UNIT_TEXT="$old_unit" OVERRIDE=""; fake_unit_host; ensure_ch_nested kube-04 2>&1 )"
+expect_has "an old unit is rewritten" "$out" "WROTE /etc/systemd/system/k0s-vm-kube-04.service"
+expect_has "and reloaded" "$out" "daemon-reload"
+expect_lacks "but the node is not restarted" "$out" "SUDO systemctl restart"
+expect_has "the log says when it applies" "$out" "next restart"
+out="$( UNIT_TEXT="$(ch_unit_set_nested on <<<"$old_unit")" OVERRIDE=""; fake_unit_host; ensure_ch_nested kube-04 2>&1 )"
+expect_lacks "a unit already right is left alone" "$out" "WROTE"
+out="$( UNIT_TEXT="$(ch_unit_set_nested on <<<"$old_unit")" OVERRIDE=1; fake_unit_host; ensure_ch_nested kube-04 2>&1 )"
+expect_has "a drop-in overriding ExecStart is named" "$out" "override.conf"
+
+# The host must allow nested virtualization itself (kvm_intel/kvm_amd nested).
+fake_module() { rm -rf "$TMP/mod"; mkdir -p "$TMP/mod/$1/parameters"; echo "$2" >"$TMP/mod/$1/parameters/nested"; }
+SYS_MODULE_DIR="$TMP/mod"
+fake_module kvm_intel Y
+expect_accepted "kvm_intel nested=Y is accepted" check_host_nested_virt
+fake_module kvm_intel N
+expect_refused "kvm_intel nested=N is refused" check_host_nested_virt
+expect_has "the refusal says how to turn it on" "$( check_host_nested_virt 2>&1 )" "options kvm_intel nested=1"
+fake_module kvm_amd 1
+expect_accepted "kvm_amd nested=1 is accepted" check_host_nested_virt
+fake_module kvm_amd 0
+expect_refused "kvm_amd nested=0 is refused" check_host_nested_virt
+rm -rf "$TMP/mod"; mkdir -p "$TMP/mod"
+expect_refused "no KVM module loaded is refused" check_host_nested_virt
+NESTED_VIRT=none
+expect_accepted "nothing to check when no node asks for it" check_host_nested_virt
+SYS_MODULE_DIR=/sys/module
+
+# The label step: banlieue.io/kvm=true on the nested nodes, removed from the
+# other CH nodes, no taint, never touching a libvirt node.
+fake_kube() { kubectl() { echo "KUBECTL $*"; }; wait_for_apiserver() { :; }; }
+NESTED_VIRT="kube-01" NODE_VMMS="cloud-hypervisor cloud-hypervisor cloud-hypervisor libvirt"
+out="$( fake_kube; label_nested_virt_nodes 2>&1 )"
+expect_has "the nested node is labelled" "$out" "label node kube-01 banlieue.io/kvm=true --overwrite"
+expect_has "another CH node loses the label" "$out" "label node kube-02 banlieue.io/kvm-"
+expect_lacks "a libvirt node is not touched" "$out" "kube-04"
+expect_lacks "no taint" "$out" "taint"
+out="$( BACKEND=vsphere; fake_kube; label_nested_virt_nodes 2>&1 )"
+expect_lacks "vSphere: no label written" "$out" "KUBECTL"
+NODE_VMMS="" NESTED_VIRT=imagebuild
+
 # --- usage -------------------------------------------------------------------------
 expect_has "usage lists join" "$(main bogus 2>&1)" "join"
 expect_has "usage says join takes controllers" "$(main bogus 2>&1)" "controllers"
 expect_has "usage names the default VMM" "$(main bogus 2>&1)" "DEFAULT_VMM=cloud-hypervisor (default)"
+expect_has "usage names nested virtualization" "$(main bogus 2>&1)" "NESTED_VIRT=imagebuild (default)"
+expect_has "the env template names nested virtualization" "$(print_env_template)" "NESTED_VIRT="
 
 if ((failures)); then
   echo "$failures failure(s)"

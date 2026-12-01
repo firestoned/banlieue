@@ -125,7 +125,7 @@ mod tests {
             &request(HOME, &d, &[]),
             &home_only(),
             &two_free(),
-            &[first.clone()],
+            std::slice::from_ref(&first),
         );
         assert_eq!(a, Assignment::Reserved(vec![reserved(GPU_B, 30)]));
 
@@ -295,7 +295,7 @@ mod tests {
             &request(TENANT, &d, &[]),
             &p,
             &two_free(),
-            &[theirs.clone()],
+            std::slice::from_ref(&theirs),
         );
         assert_eq!(reason(&a), REASON_NAMESPACE_DEVICE_LIMIT);
         assert!(matches!(a, Assignment::Wait { .. }));

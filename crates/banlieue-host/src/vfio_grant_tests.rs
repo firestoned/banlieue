@@ -136,6 +136,9 @@ lan = "br0"
         }
     }
 
+    /// How a refusal case breaks the fake.
+    type Setup = Box<dyn Fn(&mut Fake)>;
+
     fn request() -> String {
         vfio::request_body(FAKE_GPU)
     }
@@ -168,7 +171,7 @@ lan = "br0"
     /// Each refusal changes nothing on the host.
     #[test]
     fn refusals_leave_the_node_alone() {
-        let cases: Vec<(&str, Box<dyn Fn(&mut Fake)>, &str)> = vec![
+        let cases: Vec<(&str, Setup, &str)> = vec![
             ("not a guest", Box::new(|_| {}), "not a guest uid"),
             (
                 "unreadable request",

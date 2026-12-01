@@ -30,9 +30,6 @@ use crate::sigv4::Credentials;
 pub const STS_API_VERSION: &str = "2011-06-15";
 /// `AssumeRoleWithWebIdentity`.
 pub const ACTION_ASSUME_ROLE_WITH_WEB_IDENTITY: &str = "AssumeRoleWithWebIdentity";
-/// `AssumeRole`: the call a long-lived access key makes (EXPERIMENTAL, ADR
-/// pending; ADR-0159 Decision 4 is the documented fallback it extends).
-pub const ACTION_ASSUME_ROLE: &str = "AssumeRole";
 /// The session length asked for: STS's floor, and the default (ADR-0174
 /// Decision 6). Nothing shorter is accepted.
 pub const SESSION_DURATION: Duration = Duration::from_secs(900);
@@ -42,10 +39,6 @@ pub const MAX_SESSION_DURATION: Duration = Duration::from_secs(43_200);
 pub const MIN_ROLE_SESSION_NAME_LEN: usize = 2;
 /// STS's longest `RoleSessionName`.
 pub const MAX_ROLE_SESSION_NAME_LEN: usize = 64;
-/// STS's shortest `ExternalId`.
-pub const MIN_EXTERNAL_ID_LEN: usize = 2;
-/// STS's longest `ExternalId`.
-pub const MAX_EXTERNAL_ID_LEN: usize = 1224;
 
 /// STS's shortest `WebIdentityToken`.
 const MIN_WEB_IDENTITY_TOKEN_LEN: usize = 4;
@@ -57,8 +50,6 @@ const MIN_ROLE_ARN_LEN: usize = 20;
 const MAX_ROLE_ARN_LEN: usize = 2048;
 /// What `[\w+=,.@-]` allows besides ASCII letters and digits.
 const ROLE_SESSION_NAME_SYMBOLS: [char; 7] = ['_', '+', '=', ',', '.', '@', '-'];
-/// What `[\w+=,.@:\/-]` allows in an `ExternalId` besides letters and digits.
-const EXTERNAL_ID_SYMBOLS: [char; 9] = ['_', '+', '=', ',', '.', '@', ':', '/', '-'];
 /// Joins a `Provider`'s namespace and name in its session name, as the
 /// ownership tags join them.
 const SESSION_NAME_SEPARATOR: char = '.';
@@ -67,7 +58,6 @@ const P_ROLE_ARN: &str = "RoleArn";
 const P_ROLE_SESSION_NAME: &str = "RoleSessionName";
 const P_WEB_IDENTITY_TOKEN: &str = "WebIdentityToken";
 const P_DURATION_SECONDS: &str = "DurationSeconds";
-const P_EXTERNAL_ID: &str = "ExternalId";
 const REDACTED: &str = "<redacted>";
 
 /// The regional STS endpoint, `https://sts.<region>.amazonaws.com/`.
@@ -140,24 +130,6 @@ fn check_role_arn(role_arn: &str) -> Result<()> {
         return Err(Error::Invalid(format!(
             "role ARN is {arn_len} characters; STS takes {MIN_ROLE_ARN_LEN} to {MAX_ROLE_ARN_LEN}"
         )));
-    }
-    Ok(())
-}
-
-/// An `ExternalId` within STS's rules: 2 to 1224 characters of
-/// `[\w+=,.@:/-]`. The message never quotes it.
-fn check_external_id(external_id: &str) -> Result<()> {
-    let len = external_id.chars().count();
-    if !(MIN_EXTERNAL_ID_LEN..=MAX_EXTERNAL_ID_LEN).contains(&len) {
-        return Err(Error::Invalid(format!(
-            "external ID is {len} characters; STS takes {MIN_EXTERNAL_ID_LEN} to {MAX_EXTERNAL_ID_LEN}"
-        )));
-    }
-    let allowed = |c: char| c.is_ascii_alphanumeric() || EXTERNAL_ID_SYMBOLS.contains(&c);
-    if !external_id.chars().all(allowed) {
-        return Err(Error::Invalid(
-            "external ID holds a character outside [\\w+=,.@:/-]".to_string(),
-        ));
     }
     Ok(())
 }
@@ -235,70 +207,6 @@ impl AssumeRoleWithWebIdentity<'_> {
     }
 }
 
-/// One `AssumeRole` call, signed by the caller's long-lived key
-/// (EXPERIMENTAL, ADR pending). `Debug` redacts the external ID.
-#[derive(Clone, Copy)]
-pub struct AssumeRole<'a> {
-    /// The role to assume.
-    pub role_arn: &'a str,
-    /// The session name ([`role_session_name`]).
-    pub role_session_name: &'a str,
-    /// The role's `sts:ExternalId` condition, if its trust policy has one.
-    pub external_id: Option<&'a str>,
-    /// The session length; at least [`SESSION_DURATION`].
-    pub duration: Duration,
-}
-
-impl fmt::Debug for AssumeRole<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AssumeRole")
-            .field("role_session_name", &self.role_session_name)
-            .field("external_id", &self.external_id.map(|_| REDACTED))
-            .field("duration", &self.duration)
-            .finish_non_exhaustive()
-    }
-}
-
-impl AssumeRole<'_> {
-    /// Refuses a call STS would refuse.
-    ///
-    /// # Errors
-    /// [`Error::Invalid`] for a duration outside STS's range, a role ARN
-    /// outside its length limits, a session name [`validate_role_session_name`]
-    /// refuses, or an external ID outside its rules.
-    pub fn validate(&self) -> Result<()> {
-        check_duration(self.duration)?;
-        check_role_arn(self.role_arn)?;
-        validate_role_session_name(self.role_session_name)?;
-        self.external_id.map_or(Ok(()), check_external_id)
-    }
-
-    /// The form body: `Action`, `Version`, `RoleArn`, `RoleSessionName`,
-    /// `DurationSeconds` and, when set, `ExternalId`.
-    ///
-    /// # Errors
-    /// As [`Self::validate`].
-    pub fn form(&self) -> Result<String> {
-        self.validate()?;
-        let mut params = QueryParams::with_version(ACTION_ASSUME_ROLE, STS_API_VERSION);
-        params.extend([
-            (P_ROLE_ARN.to_string(), self.role_arn.to_string()),
-            (
-                P_ROLE_SESSION_NAME.to_string(),
-                self.role_session_name.to_string(),
-            ),
-            (
-                P_DURATION_SECONDS.to_string(),
-                self.duration.as_secs().to_string(),
-            ),
-        ])?;
-        if let Some(external_id) = self.external_id {
-            params.extend([(P_EXTERNAL_ID.to_string(), external_id.to_string())])?;
-        }
-        Ok(params.encode())
-    }
-}
-
 /// A role session: the credentials to sign with, and when they expire.
 #[derive(Clone, Debug)]
 pub struct SessionCredentials {
@@ -326,20 +234,15 @@ struct RawResult {
     credentials: Option<RawCredentials>,
 }
 
-/// `<AssumeRoleWithWebIdentityResponse>` or `<AssumeRoleResponse>`; the
-/// root's name is not read.
+/// `<AssumeRoleWithWebIdentityResponse>`; the root's name is not read.
 #[derive(Deserialize)]
 struct RawResponse {
-    #[serde(
-        rename = "AssumeRoleWithWebIdentityResult",
-        alias = "AssumeRoleResult",
-        default
-    )]
+    #[serde(rename = "AssumeRoleWithWebIdentityResult", default)]
     result: Option<RawResult>,
 }
 
-/// Reads the session from a successful `AssumeRoleWithWebIdentity` or
-/// `AssumeRole` response (`<Action>Result/Credentials`).
+/// Reads the session from a successful `AssumeRoleWithWebIdentity` response
+/// (`AssumeRoleWithWebIdentityResult/Credentials`).
 ///
 /// # Errors
 /// [`Error::Decode`] for malformed XML, a missing or empty `AccessKeyId`,

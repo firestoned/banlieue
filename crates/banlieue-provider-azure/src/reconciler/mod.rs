@@ -12,6 +12,8 @@
 //! - [`publish_job`]: the publish and delete Jobs (ADR-0162 Decision 1).
 //! - [`resources`]: the tagged resources banlieue owns, and the orphan
 //!   sweep (ADR-0158 Decisions 5 and 6).
+//! - [`zone_skip`]: a zone that refused a size, recorded on
+//!   `Provider.status.zoneSkips` for every placement (ADR-0178).
 
 pub mod azurevirtualmachine;
 pub mod gallery;
@@ -19,3 +21,4 @@ pub mod image;
 pub mod provider;
 pub mod publish_job;
 pub mod resources;
+pub mod zone_skip;

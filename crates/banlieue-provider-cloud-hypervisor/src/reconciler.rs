@@ -549,7 +549,7 @@ async fn reserve_devices(
         .list_units(VMM_UNIT_GLOB)
         .await?
         .iter()
-        .filter(|(_, state)| state.is_running())
+        .filter(|(_, state)| state.may_still_be_running())
         .filter_map(|(name, _)| unit_uid(name))
         .collect();
     let orphaned = orphans(&reports, &holders, &running);

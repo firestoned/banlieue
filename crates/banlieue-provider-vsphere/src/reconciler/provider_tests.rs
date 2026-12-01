@@ -179,6 +179,7 @@ mod tests {
             datacenter: "dc-east".to_string(),
             cluster: "cluster-a".to_string(),
             name: "cluster-01".to_string(),
+            zone: String::new(),
         }];
         let client = fake_client(small_inventory());
         let fds = discover_inventory(
@@ -249,6 +250,7 @@ mod tests {
             datacenter: datacenter.to_string(),
             cluster: cluster.to_string(),
             name: name.to_string(),
+            zone: String::new(),
         }
     }
 

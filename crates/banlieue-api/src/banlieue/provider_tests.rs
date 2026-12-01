@@ -324,6 +324,7 @@ mod tests {
             workload: None,
             observed_generation: Some(1),
             ek_ca_certificates: vec![],
+            zone_skips: Vec::new(),
         };
         let json = serde_json::to_value(&s).unwrap();
         let back: ProviderStatus = serde_json::from_value(json).unwrap();
@@ -967,6 +968,58 @@ mod tests {
             "datacenter"
         );
         assert_eq!(overrides_schema["x-kubernetes-list-map-keys"][1], "cluster");
+        // ADR-0178 Decision 1: a cloud zone is a key too.
+        assert_eq!(overrides_schema["x-kubernetes-list-map-keys"][2], "zone");
+    }
+
+    #[test]
+    fn failure_domain_name_override_keys_default_to_empty_in_the_schema() {
+        // A list-map key must be required or defaulted; a cloud entry omits
+        // datacenter and cluster, a vSphere entry omits zone (ADR-0178).
+        let crd = Provider::crd();
+        let json = serde_json::to_value(&crd).unwrap();
+        let item = &json["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["properties"]["failureDomainNameOverrides"]["items"];
+        for key in ["datacenter", "cluster", "zone"] {
+            assert_eq!(item["properties"][key]["default"], "", "{key}: {item}");
+        }
+        let required: Vec<&str> = item["required"]
+            .as_array()
+            .map(|r| r.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        assert_eq!(required, vec!["name"]);
+    }
+
+    #[test]
+    fn failure_domain_name_override_for_a_zone_round_trips_without_vsphere_keys() {
+        let o: FailureDomainNameOverride =
+            serde_json::from_value(serde_json::json!({"zone": "1", "name": "east-a"})).unwrap();
+        assert_eq!(o.zone, "1");
+        assert!(o.datacenter.is_empty() && o.cluster.is_empty());
+        let json = serde_json::to_value(&o).unwrap();
+        assert_eq!(json, serde_json::json!({"zone": "1", "name": "east-a"}));
+    }
+
+    #[test]
+    fn failure_domain_name_override_matches_zone_only_for_a_cloud_entry() {
+        let cloud = FailureDomainNameOverride {
+            zone: "1".to_string(),
+            name: "east-a".to_string(),
+            ..FailureDomainNameOverride::default()
+        };
+        assert!(cloud.matches_zone("1"));
+        assert!(!cloud.matches_zone("2"));
+        // A vSphere entry never names a cloud zone, even with `zone` set.
+        let vsphere = FailureDomainNameOverride {
+            datacenter: "dc".to_string(),
+            cluster: "c".to_string(),
+            zone: "1".to_string(),
+            name: "x".to_string(),
+        };
+        assert!(!vsphere.matches_zone("1"));
+        // An empty zone matches nothing.
+        let empty = FailureDomainNameOverride::default();
+        assert!(!empty.matches_zone(""));
     }
 
     // ----------------------------------------------------------------------
@@ -979,6 +1032,7 @@ mod tests {
             datacenter: "dc-example".to_string(),
             cluster: "compute-cluster-nonreplicated-01".to_string(),
             name: "cluster-01".to_string(),
+            ..FailureDomainNameOverride::default()
         };
         let json = serde_json::to_value(&o).unwrap();
         assert_eq!(json["datacenter"], "dc-example");
@@ -1045,6 +1099,7 @@ mod tests {
                 datacenter: "dc-example".to_string(),
                 cluster: "cluster-example".to_string(),
                 name: "cluster-01".to_string(),
+                zone: String::new(),
             }],
             attestation: None,
             scheduling: None,

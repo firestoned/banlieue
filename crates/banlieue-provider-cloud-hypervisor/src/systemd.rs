@@ -134,6 +134,16 @@ impl UnitState {
     pub fn is_running(&self) -> bool {
         matches!(self, Self::Active | Self::Activating)
     }
+
+    /// Whether systemd has not established that a unit has stopped.
+    ///
+    /// Orphan recovery must keep a grant while a VMM is deactivating or
+    /// systemd reports an unfamiliar state: either may still have the
+    /// device open. Only settled `inactive` and `failed` states are safe.
+    #[must_use]
+    pub fn may_still_be_running(&self) -> bool {
+        !matches!(self, Self::Inactive | Self::Failed)
+    }
 }
 
 /// One row of `ListUnitsByPatterns`.

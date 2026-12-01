@@ -78,13 +78,12 @@ mod tests {
     }
 
     #[test]
-    fn a_publish_image_turns_it_on_with_web_identity_by_default() {
+    fn a_publish_image_turns_it_on() {
         let cli = parse(&["--publish-image", "registry.example.com/banlieue:dev"]);
         let config = publish_config(&cli).expect("valid").expect("on");
         assert_eq!(config.image, "registry.example.com/banlieue:dev");
         assert_eq!(config.build_namespace, "banlieue-imagebuild");
         assert_eq!(config.service_account, "banlieue-ec2-publisher");
-        assert_eq!(config.credentials, JobCredentials::WebIdentity);
     }
 
     /// The operator passes every backend the image the provider runs as
@@ -129,26 +128,6 @@ mod tests {
     }
 
     #[test]
-    fn a_credentials_secret_switches_the_job_to_the_access_key() {
-        let cli = parse(&[
-            "--publish-image",
-            "registry.example.com/banlieue:dev",
-            "--publish-credentials-secret",
-            "aws-ec2-credentials",
-            "--build-namespace",
-            "image-builds",
-        ]);
-        let config = publish_config(&cli).expect("valid").expect("on");
-        assert_eq!(
-            config.credentials,
-            JobCredentials::AccessKey {
-                secret_name: "aws-ec2-credentials".into()
-            }
-        );
-        assert_eq!(config.build_namespace, "image-builds");
-    }
-
-    #[test]
     fn a_job_maps_to_the_vmimage_its_label_names() {
         use k8s_openapi::api::batch::v1::Job;
         use kube::api::ObjectMeta;
@@ -170,13 +149,13 @@ mod tests {
         assert!(vmimage_ref_from_job(Job::default()).is_none());
     }
 
+    /// ADR-0174 as amended 2026-12-01: the EC2 provider has no access key
+    /// mode, so neither of the flags that selected one is accepted any more.
     #[test]
-    fn the_access_key_secret_flag_is_optional_and_parsed() {
-        assert!(parse(&[]).access_key_secret.is_none());
-        let cli = parse(&["--access-key-secret", "banlieue-system/aws-keys"]);
-        assert_eq!(
-            cli.access_key_secret.as_deref(),
-            Some("banlieue-system/aws-keys")
-        );
+    fn the_access_key_flags_are_gone() {
+        for flag in ["--access-key-secret", "--publish-credentials-secret"] {
+            let argv = ["ec2", flag, "banlieue-system/aws-keys"];
+            assert!(Wrapper::try_parse_from(argv).is_err(), "{flag} is refused");
+        }
     }
 }

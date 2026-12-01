@@ -232,6 +232,7 @@ mod tests {
                 workload: None,
                 observed_generation: None,
                 ek_ca_certificates: vec![],
+                zone_skips: Vec::new(),
             }),
         }
     }
@@ -3066,6 +3067,90 @@ mod tests {
 
         let d = schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).expect("scheduled");
         assert_eq!(d.provider_name, "az1");
+    }
+
+    // --- Filter: azure usable sizes per zone (ADR-0178 Decision 3) -----------
+
+    /// `azure_provider` with `vmClasses` published per zone as given.
+    fn azure_with_vm_classes(published: &[(&str, &str)]) -> Provider {
+        let zones: Vec<&str> = published.iter().map(|(z, _)| *z).collect();
+        let mut p = azure_provider("az1", &zones, vec![size_of("c", "Standard_D2s_v5")]);
+        let fds = &mut p.status.as_mut().expect("status").failure_domains;
+        for (f, (_, classes)) in fds.iter_mut().zip(published) {
+            f.attributes
+                .raw
+                .insert("vmClasses".into(), (*classes).into());
+        }
+        p
+    }
+
+    #[test]
+    fn azure_zone_whose_vm_classes_omit_the_class_is_skipped() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let img = image_ready_on(&["az1"]);
+        let p = azure_with_vm_classes(&[("1", "other"), ("2", "other, c")]);
+        let d = schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).expect("scheduled");
+        assert_eq!(d.failure_domain_name, "az1-zone-2");
+    }
+
+    #[test]
+    fn azure_with_the_class_usable_in_no_zone_says_so() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let img = image_ready_on(&["az1"]);
+        let p = azure_with_vm_classes(&[("1", "other"), ("2", "")]);
+        let err = schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).unwrap_err();
+        assert_eq!(err, ScheduleError::InstanceSizeNotUsable("c".into()));
+        assert_eq!(err.reason(), reasons::INSTANCE_SIZE_NOT_USABLE);
+        assert!(err.to_string().contains("vmClasses"), "{err}");
+    }
+
+    /// An unpublished list is unknown and filters nothing, as on ec2.
+    #[test]
+    fn azure_without_published_vm_classes_filters_nothing() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let img = image_ready_on(&["az1"]);
+        let p = azure_provider("az1", &["1"], vec![size_of("c", "Standard_D2s_v5")]);
+        assert!(schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).is_ok());
+    }
+
+    /// A placed VM keeps its zone when its size stops being usable there
+    /// (ADR-0125), as with an unmapped size.
+    #[test]
+    fn a_placed_vm_keeps_its_azure_zone_when_the_size_stops_being_usable() {
+        let mut v = vm("db-01", "ns", BTreeMap::new());
+        v.status = Some(VirtualMachineStatus {
+            scheduled: Some(ScheduledPlacement {
+                provider_name: "az1".into(),
+                provider_class: "azure".into(),
+                failure_domain: "az1-zone-1".into(),
+                resolved_storage: vec![],
+                resolved_networks: vec![],
+                scheduled_at: None,
+            }),
+            ..Default::default()
+        });
+        let img = image_ready_on(&["az1"]);
+        let p = azure_with_vm_classes(&[("1", "other"), ("2", "c")]);
+        let d = schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).expect("kept");
+        assert_eq!(d.failure_domain_name, "az1-zone-1");
+    }
+
+    /// A mix of reasons keeps the compound message, which names this one.
+    #[test]
+    fn mixed_unusable_and_other_rejections_keep_the_compound_message() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let img = image_ready_on(&["az1"]);
+        let mut p = azure_with_vm_classes(&[("1", "other"), ("2", "c")]);
+        p.status.as_mut().unwrap().failure_domains[1]
+            .attributes
+            .available_storage_classes
+            .clear();
+        let err = schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("not usable"), "{msg}");
+        assert!(msg.contains("storage class 'gold'"), "{msg}");
     }
 
     // --- Filter: ec2 (roadmap 24 phase E; ADR-0167, ADR-0174) ----------------

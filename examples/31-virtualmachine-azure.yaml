@@ -96,6 +96,12 @@ spec:
     instanceSizes:
       - vmClass: azure-small
         size: Standard_D2s_v5
+  # Optional: rename a zone's failure domain (default `<provider>-<zone>`,
+  # here az-cc-1). Keyed by the zone Azure uses; the VM is still created in
+  # zone 1, whatever the name (ADR-0178 Decision 1). Set before the first VM.
+  failureDomainNameOverrides:
+    - zone: "1"
+      name: cc-a
 ---
 # `Template`: ref is the resource ID of an Azure Compute Gallery image version.
 apiVersion: banlieue.io/v1alpha1

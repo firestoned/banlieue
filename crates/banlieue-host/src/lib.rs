@@ -176,20 +176,22 @@ pub async fn run(cli: Cli) -> Result<(), Error> {
             stages::selftest(&host, &release, &s, &facts)
         }
         Verb::Overhead(args) => overhead::run(&args).await,
+        // systemd captures these root oneshots' stdout in the journal;
+        // report success without recording the guest uid or device address.
         Verb::VfioGrant(args) => {
             if !ops::Probe::is_root(&host) {
                 return Err(Error::NotRoot("vfio-grant"));
             }
-            let done = vfio_grant::grant(&vfio_grant::RealGrantIo::new(), args.uid)?;
-            println!("{done}");
+            vfio_grant::grant(&vfio_grant::RealGrantIo::new(), args.uid)?;
+            println!("VFIO device grant is active");
             Ok(())
         }
         Verb::VfioRelease(args) => {
             if !ops::Probe::is_root(&host) {
                 return Err(Error::NotRoot("vfio-release"));
             }
-            let done = vfio_grant::release(&vfio_grant::RealGrantIo::new(), args.uid)?;
-            println!("{done}");
+            vfio_grant::release(&vfio_grant::RealGrantIo::new(), args.uid)?;
+            println!("VFIO device grant released");
             Ok(())
         }
         Verb::Install(args) => {

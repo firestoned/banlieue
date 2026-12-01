@@ -129,7 +129,8 @@ Secret read from the provider's Role.
   `deploy/`, scoped by tag condition where the cloud supports it.
 - Static keys from a `Secret` are a documented fallback only if federation
   proves unworkable somewhere specific; the default and the examples use
-  federation.
+  federation. EC2 ships no fallback at all (ADR-0174 as amended
+  2026-12-01).
 
 ### ADR-0160: a `VMClass` becomes an instance size by explicit mapping
 
@@ -282,8 +283,8 @@ share).
       real Azure subscription.
 - [ ] ADR-0158 to ADR-0163 accepted, each with its threat-model pass.
 - [x] No cloud key in any `Secret` in the shipped manifests or examples.
-      *Checked 2026-11-30: `deploy/` and `examples/` hold none; the EC2
-      binary's experimental access-key flags are refused by the shipped RBAC
-      and admission (threat model, TB-2).*
+      *Checked 2026-11-30: `deploy/` and `examples/` hold none. 2026-12-01:
+      the EC2 binary's experimental access-key flags and key path are
+      removed, not merely refused (ADR-0174 as amended 2026-12-01).*
 - [ ] `cargo deny` clean with whatever the phase 0 SDK decision added.
 - [ ] `ROADMAPS.md` updated.

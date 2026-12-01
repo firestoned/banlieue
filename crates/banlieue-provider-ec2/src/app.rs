@@ -13,7 +13,8 @@
 //! projected ServiceAccount token, read from `--web-identity-token-file`
 //! (`AWS_WEB_IDENTITY_TOKEN_FILE`), at STS for a fifteen-minute session of
 //! the role each `Provider` names in `spec.connection.ec2` (ADR-0174
-//! Decision 6).
+//! Decision 6). There is no static access key mode and no flag that selects
+//! one (ADR-0174 as amended 2026-12-01).
 //!
 //! A third controller serves `VMImage`s with an `ec2` source: a `Template`
 //! (a hand-published AMI ID) is read with `DescribeImages` and becomes a row
@@ -46,13 +47,13 @@ use kube::{
 use tracing::info;
 
 use crate::client::{
-    DEFAULT_WEB_IDENTITY_TOKEN_FILE, Ec2ClientFactory, HttpClientFactory, SecretRef,
+    DEFAULT_WEB_IDENTITY_TOKEN_FILE, Ec2ClientFactory, HttpClientFactory,
     install_default_crypto_provider,
 };
 use crate::context::{Context, PublishConfig};
 use crate::metrics::SweepMetrics;
 use crate::reconciler::publish_job::{
-    DEFAULT_PUBLISHER_SERVICE_ACCOUNT, JobCredentials, LABEL_VMIMAGE, job_watch_selector,
+    DEFAULT_PUBLISHER_SERVICE_ACCOUNT, LABEL_VMIMAGE, job_watch_selector,
 };
 use crate::reconciler::{ec2machine, image, provider};
 
@@ -168,20 +169,6 @@ pub struct Cli {
     )]
     pub publisher_service_account: String,
 
-    /// A Secret in the build namespace holding `accessKeyId` and
-    /// `secretAccessKey`, for a publish Job that assumes the publisher role
-    /// with an access key (experimental). Unset, the Job exchanges a projected
-    /// ServiceAccount token.
-    #[arg(long, env = "BANLIEUE_PUBLISH_CREDENTIALS_SECRET")]
-    pub publish_credentials_secret: Option<String>,
-
-    /// `<namespace>/<name>` of a Secret holding `accessKeyId` and
-    /// `secretAccessKey`, used as the access key for a `Provider` that has no
-    /// `credentialsRef` (the admission policy forbids one on ec2). Experimental
-    /// and outside the CRD; unset, such a Provider uses the token exchange.
-    #[arg(long, env = "BANLIEUE_ACCESS_KEY_SECRET")]
-    pub access_key_secret: Option<String>,
-
     /// Optional subcommand. When absent, `run` starts the controllers; when
     /// `image-publish`, it runs one publish or delete and exits.
     #[command(subcommand)]
@@ -198,18 +185,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         return crate::image_publish::run(args, &cli.log_format, cli.log_level.as_deref()).await;
     }
     let token_file = cli.web_identity_token_file.clone();
-    let default_key = cli
-        .access_key_secret
-        .as_deref()
-        .map(SecretRef::parse)
-        .transpose()
-        .context("--access-key-secret")?;
-    run_with_factory(cli, move |client| {
-        let factory = HttpClientFactory::new(token_file).with_kube_client(client);
-        Arc::new(match default_key {
-            Some(secret) => factory.with_default_key_secret(secret),
-            None => factory,
-        })
+    run_with_factory(cli, move |_client| {
+        Arc::new(HttpClientFactory::new(token_file))
     })
     .await
 }
@@ -387,12 +364,6 @@ pub fn publish_config(cli: &Cli) -> Result<Option<PublishConfig>> {
         build_namespace: cli.build_namespace.clone(),
         service_account: cli.publisher_service_account.clone(),
         tolerations,
-        credentials: match cli.publish_credentials_secret.as_deref() {
-            Some(secret) if !secret.trim().is_empty() => JobCredentials::AccessKey {
-                secret_name: secret.to_string(),
-            },
-            _ => JobCredentials::WebIdentity,
-        },
     }))
 }
 

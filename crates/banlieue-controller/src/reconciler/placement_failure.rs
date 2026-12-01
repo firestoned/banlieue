@@ -19,30 +19,34 @@
 //!    [`replacement_exclusions`] for re-placing a refused machine.
 //! 4. [`replaced_status`]: the status that records a new placement, written
 //!    before the reconciler deletes the infra CR.
+//! 5. [`zone_skip_exclusions`]: the zones each `Provider` skips for the VM's
+//!    size because they refused it for another machine lately
+//!    (`Provider.status.zoneSkips`, ADR-0178 Decision 2), merged into either
+//!    set of exclusions by [`merge_exclusions`]. A preference like the VM's
+//!    own: the scheduler falls back when nothing else fits.
 //!
 //! Everything here is pure, so the whole decision is unit-tested; the
 //! reconciler does the reads and writes.
 
-use std::time::Duration;
-
 use banlieue_api::banlieue::{
-    MAX_PLACEMENT_FAILURES, PlacementFailure, ScheduledPlacement, VirtualMachineStatus,
+    MAX_PLACEMENT_FAILURES, PlacementFailure, Provider, ScheduledPlacement, VirtualMachineStatus,
+    skips_size_in,
 };
 use banlieue_api::common::{allocation, condition_types};
 use banlieue_provider_sdk::status::{condition_status, find_condition, set_condition};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use k8s_openapi::jiff::{SignedDuration, Timestamp};
 
-use super::scheduler::Decision;
+use kube::ResourceExt;
+
+use super::scheduler::{Decision, failure_domain_zone};
 use super::status_mirror::InfraMachineRead;
 
-/// How long a failure domain is avoided after its first refusal (ADR-0161
-/// Decision 2 starts the back-off at 5 minutes).
-pub const ZONE_EXCLUSION_BASE: Duration = Duration::from_secs(300);
-/// The longest a failure domain is avoided (ADR-0173 Decision 4).
-pub const ZONE_EXCLUSION_MAX: Duration = Duration::from_secs(3600);
-/// Each further refusal multiplies the exclusion by this.
-pub const ZONE_EXCLUSION_FACTOR: u32 = 2;
+// The back-off is shared with the `Provider`-wide zone skip (ADR-0178), so
+// it lives with the allocation contract in `banlieue-api`.
+pub use banlieue_api::common::allocation::{
+    ZONE_EXCLUSION_BASE, ZONE_EXCLUSION_FACTOR, ZONE_EXCLUSION_MAX, exclusion_window,
+};
 
 /// `Ready=False` reason while a refused machine is re-placed.
 pub const REASON_REPLACING: &str = "ReplacingAfterAllocationFailure";
@@ -97,20 +101,6 @@ pub fn allocation_failure(
         message: created.message.clone(),
         at: created.last_transition_time.clone(),
     })
-}
-
-/// How long a failure domain is avoided after its `failures`-th refusal:
-/// [`ZONE_EXCLUSION_BASE`] doubled for each after the first, at most
-/// [`ZONE_EXCLUSION_MAX`].
-#[must_use]
-pub fn exclusion_window(failures: u32) -> Duration {
-    ZONE_EXCLUSION_FACTOR
-        .checked_pow(failures.saturating_sub(1))
-        .map_or(ZONE_EXCLUSION_MAX, |factor| {
-            ZONE_EXCLUSION_BASE
-                .saturating_mul(factor)
-                .min(ZONE_EXCLUSION_MAX)
-        })
 }
 
 /// Folds `failure` on `provider` into `failures`. Returns `true` when it is
@@ -205,6 +195,66 @@ pub fn replacement_exclusions(
         excluded.push(refusing);
     }
     excluded
+}
+
+/// The `(provider, failure domain)` pairs that `providers` skip for a VM of
+/// `class_name` at `now` (ADR-0178 Decision 2): each failure domain whose
+/// `raw.zone` has an active `status.zoneSkips` entry for the size the
+/// `Provider` maps the class to in that zone (`perZone` included). A class
+/// with no mapping, or a failure domain with no zone, is skipped nowhere.
+#[must_use]
+pub fn zone_skip_exclusions(
+    providers: &[Provider],
+    class_name: &str,
+    now: Timestamp,
+) -> Vec<(String, String)> {
+    let mut excluded = Vec::new();
+    for provider in providers {
+        let Some(status) = provider.status.as_ref() else {
+            continue;
+        };
+        if status.zone_skips.is_empty() {
+            continue;
+        }
+        let name = provider.name_any();
+        for fd in &status.failure_domains {
+            let Some(zone) = failure_domain_zone(fd) else {
+                continue;
+            };
+            let Some(size) = provider
+                .spec
+                .capabilities
+                .instance_size_for(class_name, zone)
+            else {
+                continue;
+            };
+            if skips_size_in(&status.zone_skips, zone, size, now) {
+                excluded.push((name.clone(), fd.name.clone()));
+            }
+        }
+    }
+    excluded
+}
+
+/// `own` followed by the pairs of `fleet` not already in it, without the
+/// VM's `recorded` placement when one is given: an ordinary pass leaves that
+/// placement to its infra CR's report (ADR-0173), whatever the fleet says.
+#[must_use]
+pub fn merge_exclusions(
+    own: Vec<(String, String)>,
+    fleet: Vec<(String, String)>,
+    recorded: Option<&ScheduledPlacement>,
+) -> Vec<(String, String)> {
+    let mut merged = own;
+    for pair in fleet {
+        if !merged.contains(&pair) {
+            merged.push(pair);
+        }
+    }
+    merged.retain(|(provider, fd)| {
+        !recorded.is_some_and(|r| r.provider_name == *provider && r.failure_domain == *fd)
+    });
+    merged
 }
 
 /// Whether `decision` moves the VM off `recorded`.

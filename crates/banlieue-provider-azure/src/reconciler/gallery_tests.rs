@@ -379,6 +379,30 @@ mod tests {
     }
 
     #[test]
+    fn a_gone_version_is_kept_while_its_delete_job_still_runs() {
+        // The Job deletes the version, then the empty definition. Dropping
+        // the version as soon as ARM stops returning it lets the finalizer
+        // go, and garbage collection then stops the Job (owned by the
+        // VMImage) before it reaches the definition: seen live 2026-12-01.
+        assert_eq!(
+            decide_superseded(None, OWNER, false, &JobState::Running),
+            SupersededAction::Keep
+        );
+        for finished in [
+            JobState::Absent,
+            JobState::Succeeded,
+            JobState::Failed { retry_due: false },
+            JobState::Failed { retry_due: true },
+        ] {
+            assert_eq!(
+                decide_superseded(None, OWNER, false, &finished),
+                SupersededAction::Drop,
+                "{finished:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_rebuilt_digest_supersedes_the_published_version() {
         let existing = row(Some(OLD), Some("sha256:old"), &[]);
         assert_eq!(

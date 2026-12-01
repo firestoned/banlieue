@@ -13,6 +13,7 @@
 //! availability in status.
 
 use crate::aws;
+use crate::banlieue::zone_skip::{MAX_ZONE_SKIPS, ZoneSkip};
 use crate::common::*;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::CustomResource;
@@ -117,13 +118,15 @@ pub struct ProviderSpec {
 
     /// Explicit overrides for individual discovered failure domains'
     /// generated `name`. The auto-computed, collision-safe name
-    /// (`<provider>-<datacenter>-<cluster>`, hashed when too long) is
-    /// always the fallback for any `(datacenter, cluster)` pair with no
-    /// matching entry here — this is opt-in, never required. See ADR-0023.
+    /// (`<provider>-<datacenter>-<cluster>` on vSphere, `<provider>-<zone>`
+    /// on a cloud, hashed when too long) is always the fallback for a
+    /// failure domain with no matching entry here: this is opt-in, never
+    /// required. A vSphere entry is keyed by `(datacenter, cluster)`, a
+    /// cloud entry (`azure`) by `zone`. See ADR-0023 and ADR-0178.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(extend(
         "x-kubernetes-list-type" = "map",
-        "x-kubernetes-list-map-keys" = ["datacenter", "cluster"],
+        "x-kubernetes-list-map-keys" = ["datacenter", "cluster", "zone"],
     ))]
     pub failure_domain_name_overrides: Vec<FailureDomainNameOverride>,
 
@@ -308,18 +311,46 @@ impl ProviderAttestation {
 /// it from. Named fields, not a `"dc/cluster"` string key, so a call site
 /// can't accidentally swap them — same reasoning as `ImportJobIdentity`
 /// (ADR-0020-era `import_job_name` fix). See ADR-0023.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// A cloud `Provider` (`azure`) keys an entry by `zone` instead, the
+/// availability zone name the cloud uses (`1`, `2`), and leaves
+/// `datacenter` and `cluster` empty, as `ScopedTarget` does (ADR-0178
+/// Decision 1). All three keys default to `""` so each shape omits the
+/// others'.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct FailureDomainNameOverride {
     /// Datacenter name as vCenter reports it (matches `discover_inventory`'s
-    /// walk, not an operator-chosen alias).
+    /// walk, not an operator-chosen alias). Empty on a cloud `Provider`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(extend("default" = ""))]
     pub datacenter: String,
-    /// Cluster name as vCenter reports it.
+    /// Cluster name as vCenter reports it. Empty on a cloud `Provider`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(extend("default" = ""))]
     pub cluster: String,
+    /// Availability zone name as the cloud reports it (`1`, `2` on Azure),
+    /// on a cloud `Provider`. Empty on vSphere.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(extend("default" = ""))]
+    pub zone: String,
     /// The name to use instead of the auto-computed one, e.g. `cluster-01`.
     /// Slugified the same way auto-computed names are, so `Cluster 01`
     /// still produces a valid Kubernetes name.
     pub name: String,
+}
+
+impl FailureDomainNameOverride {
+    /// Whether this is a cloud entry for `zone`: `zone` matches and
+    /// `datacenter` and `cluster` are empty. An empty `zone` matches
+    /// nothing (ADR-0178 Decision 1).
+    #[must_use]
+    pub fn matches_zone(&self, zone: &str) -> bool {
+        !zone.is_empty()
+            && self.zone == zone
+            && self.datacenter.is_empty()
+            && self.cluster.is_empty()
+    }
 }
 
 /// How to reach a backend: endpoint, the Secret holding its credentials, and
@@ -1235,6 +1266,20 @@ pub struct ProviderStatus {
     /// vTPM or publishes no anchor.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ek_ca_certificates: Vec<String>,
+
+    /// Zones that refused a size lately, skipped for every new placement of
+    /// that size on this `Provider` until each entry's back-off ends
+    /// (ADR-0178 Decision 2). A preference: the scheduler still places in a
+    /// skipped zone when nothing else fits.
+    ///
+    /// Written **only** by the provider's machine reconciler, by a merge
+    /// patch under its own field manager (`banlieue.io/provider-azure-zone-skips`)
+    /// at the moment a create is refused; the `Provider` reconciler's
+    /// server-side apply never names it, so neither writer removes the
+    /// other's fields.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = MAX_ZONE_SKIPS))]
+    pub zone_skips: Vec<ZoneSkip>,
 
     /// The generation of the spec that the controller has reconciled.
     #[serde(default, skip_serializing_if = "Option::is_none")]

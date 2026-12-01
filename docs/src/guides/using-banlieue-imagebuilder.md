@@ -565,10 +565,15 @@ the same two kinds of thing, after the sealing layer and any Azure layer:
   console once user data has applied. Every step is gated on EC2's DMI
   identity (`sys_vendor` and `board_vendor` both `Amazon EC2`).
 
-Publish an EC2 image **pre-laid** (`spec.prelay`, see [Pre-laying a raw image](#pre-laying-a-raw-image)) with a small
-`diskSizeGiB`: the upload stays small, the first boot is not a recovery
-boot, and `grow` fills the volume on first boot. An image without an `ec2`
-source is built exactly as before. With the flag unset, the build is refused
+An EC2 image is always **pre-laid** (`spec.prelay`, see [Pre-laying a raw image](#pre-laying-a-raw-image)) with a small
+`diskSizeGiB` such as 10: the upload stays small, the first boot is not a
+recovery boot, and `grow` fills the volume on first boot. Without
+`spec.prelay` the build is refused (`phase: Failed`, reason
+`Ec2NeedsPrelay`): a raw image lays out its
+partitions on every instance's first boot, a step an upstream udev race can
+break (kairos-io/kairos#6239). Pre-laying needs `/dev/kvm` on the build node
+(`--build-node-selector`, below). An image without an `ec2` source is built
+exactly as before. With `--ec2-guest-image` unset, the build is refused
 (`phase: Failed`, reason `Ec2GuestImageUnset`).
 
 A site's base image must not, on EC2: run another IMDS consumer that applies
@@ -654,7 +659,12 @@ explicitly. To use it:
 
 - make sure the build nodes have `/dev/kvm`, and select them with
   `--build-node-selector`: the Job runs privileged in the build namespace,
-  like the kairos-operator builds already do;
+  like the kairos-operator builds already do. On a management cluster built
+  by `scripts/bootstrap-k0s-cluster.sh` with Cloud Hypervisor nodes, the
+  nodes with nested virtualization (`NESTED_VIRT`) carry
+  `banlieue.io/kvm=true`, so the selector is
+  `--build-node-selector banlieue.io/kvm=true`
+  ([End-to-End Setup](end-to-end-setup.md#nested-virtualization-for-image-builds));
 - pin it by digest: `banlieue bootstrap imagebuilder --prelay-image-digest
   sha256:<digest>` (the digest is not `--image-digest`'s: it is a different
   image). Look it up with `crane digest
@@ -671,6 +681,23 @@ explicitly. To use it:
 | `Failed`, `PrelayFailed` | the Job failed or reported something other than a digest; its pod log, and the console it kept beside the output, say why |
 | `Failed`, `PrelayNeedsCloudImage` | the source builds an `iso` (vSphere); only a raw image can be pre-laid |
 | `Failed`, `PrelayImageUnset` | `--prelay-image` is set to an empty value (pre-laying off) |
+| `Failed`, `Ec2NeedsPrelay` | the image has an `ec2` source and no `spec.prelay`; nothing was built |
+
+Set `--build-node-selector` to a node with `/dev/kvm` (`banlieue.io/kvm=true`
+on a cluster from `scripts/bootstrap-k0s-cluster.sh`) **before** the first
+build of an image that is pre-laid. On `local-path` storage a build's
+artifacts PVC stays on the node that built it, and the pre-lay Job must
+mount it there: a raw build made on a node without KVM leaves its pre-lay
+pod `Pending` (the scheduler reports the volume's node affinity against the
+selector), and the image stays `Prelaying`. Rebuild it on the KVM node by
+deleting its `OSArtifact` (`kubectl -n banlieue-imagebuild delete osartifact
+<image>-build`) together with the pending `<image>-build-prelay` Job.
+
+The build boot adds no partition in the guest: the pre-lay script reads the
+layout from the image's own `01_reset.yaml` and lays out `COS_STATE` and
+`COS_PERSISTENT` on the host first, so the upstream race in Kairos's layout
+step (kairos-io/kairos#6239) cannot fail the build. A layout it does not recognize fails the build with
+`PrelayFailed` and the layout in the pod log.
 
 To retry a failed pre-lay, delete the Job (`kubectl -n banlieue-imagebuild
 delete job <osartifact>-prelay`; it allows no retries of its own) and touch the

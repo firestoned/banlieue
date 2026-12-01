@@ -9,19 +9,20 @@
 //! the upload and of the import) going to the log, so it shows in the Job's
 //! log and in a terminal alike. The result is one line of JSON on stdout.
 //!
-//! Credentials today are an operator session in the environment
-//! (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`); the
-//! Job's own identity (a federated or access-key role of its own, ADR-0159
-//! Decision 3) is the next step. A key never appears in a flag.
+//! The Job's credential is its own projected ServiceAccount token, exchanged
+//! at STS for the publisher role `--role-arn` names (ADR-0159 Decision 3).
+//! Run by hand without `--role-arn`, it uses the operator session in the
+//! environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+//! `AWS_SESSION_TOKEN`) as it is. There is no access key mode that assumes a
+//! role with a long-lived key (ADR-0174 as amended 2026-12-01). A key never
+//! appears in a flag.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use banlieue_aws::auth::{
-    AssumeRoleConfig, AssumeRoleSource, CredentialSource, WebIdentityConfig, WebIdentitySource,
-};
+use banlieue_aws::auth::{CredentialSource, WebIdentityConfig, WebIdentitySource};
 use banlieue_aws::publish::{ImageArchitecture, check_ami_name};
 use banlieue_aws::s3::S3Client;
 use banlieue_aws::sts::role_session_name;
@@ -118,10 +119,9 @@ pub struct PublishArgs {
     /// A KMS key for the snapshot; the account's default EBS key when unset.
     #[arg(long)]
     pub kms_key_id: Option<String>,
-    /// The role this run acts as. With a projected token
-    /// (`AWS_WEB_IDENTITY_TOKEN_FILE`) it is assumed by web identity; with an
-    /// access key in the environment, by `sts:AssumeRole`; unset, the session
-    /// in the environment is used as it is.
+    /// The role this run acts as, assumed by web identity with the projected
+    /// token `AWS_WEB_IDENTITY_TOKEN_FILE` names, which it requires. Unset,
+    /// the session in the environment is used as it is.
     #[arg(long, env = "BANLIEUE_ROLE_ARN")]
     pub role_arn: Option<String>,
     /// The AMI's architecture.
@@ -230,12 +230,6 @@ pub fn result_line(published: &Published) -> String {
 pub enum CredentialMode {
     /// The session in the environment, used as it is.
     Session,
-    /// `sts:AssumeRole` of `role_arn`, signed by the access key in the
-    /// environment (experimental, ADR-0159 Decision 4's fallback).
-    AssumeRole {
-        /// The role to assume.
-        role_arn: String,
-    },
     /// `sts:AssumeRoleWithWebIdentity` of `role_arn` with the projected token
     /// (ADR-0159).
     WebIdentity {
@@ -247,25 +241,31 @@ pub enum CredentialMode {
 }
 
 /// Chooses the mode: no role is the environment's session; a role with a
-/// projected token is a web identity exchange; a role without one assumes it
-/// with the environment's key. `lookup` reads the environment.
-#[must_use]
+/// projected token is a web identity exchange. `lookup` reads the
+/// environment.
+///
+/// # Errors
+/// An error for a role with no projected token: there is no access key mode
+/// that assumes a role with a long-lived key (ADR-0174 as amended
+/// 2026-12-01), whatever key the environment holds. The message names only
+/// the variable that is missing.
 pub fn credential_mode(
     role_arn: Option<&str>,
     lookup: impl Fn(&str) -> Option<String>,
-) -> CredentialMode {
+) -> Result<CredentialMode> {
     let Some(role_arn) = role_arn.filter(|r| !r.trim().is_empty()) else {
-        return CredentialMode::Session;
+        return Ok(CredentialMode::Session);
     };
-    match lookup(ENV_TOKEN_FILE).filter(|t| !t.trim().is_empty()) {
-        Some(token_file) => CredentialMode::WebIdentity {
-            role_arn: role_arn.to_string(),
-            token_file,
-        },
-        None => CredentialMode::AssumeRole {
-            role_arn: role_arn.to_string(),
-        },
-    }
+    let Some(token_file) = lookup(ENV_TOKEN_FILE).filter(|t| !t.trim().is_empty()) else {
+        bail!(
+            "--role-arn is assumed by web identity: set {ENV_TOKEN_FILE}, or omit \
+             --role-arn to use the session in the environment as it is"
+        );
+    };
+    Ok(CredentialMode::WebIdentity {
+        role_arn: role_arn.to_string(),
+        token_file,
+    })
 }
 
 /// The credential source for `mode`. Makes no request.
@@ -282,12 +282,6 @@ pub fn credential_source(
     let session = role_session_name(&args.provider_namespace, &args.provider_name)?;
     Ok(match mode {
         CredentialMode::Session => Arc::new(StaticSource::from_lookup(lookup)?),
-        CredentialMode::AssumeRole { role_arn } => {
-            let base: Arc<dyn CredentialSource> = Arc::new(StaticSource::from_lookup(lookup)?);
-            Arc::new(AssumeRoleSource::new(AssumeRoleConfig::new(
-                region, role_arn, &session, base,
-            ))?)
-        }
         CredentialMode::WebIdentity {
             role_arn,
             token_file,
@@ -329,10 +323,12 @@ pub async fn run(args: PublishArgs, log_format: &str, log_level: Option<&str>) -
 async fn run_inner(args: &PublishArgs) -> Result<()> {
     let region = std::env::var(ENV_REGION).with_context(|| format!("set {ENV_REGION}"))?;
     let lookup = |name: &str| std::env::var(name).ok();
-    let mode = credential_mode(args.role_arn.as_deref(), lookup);
+    let mode = credential_mode(args.role_arn.as_deref(), lookup)?;
     info!(mode = ?mode, "credentials");
-    let credentials = credential_source(args, &mode, &region, &lookup)
-        .context("credentials: AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY (and AWS_SESSION_TOKEN for a session)")?;
+    let credentials = credential_source(args, &mode, &region, &lookup).context(
+        "credentials: a projected token with --role-arn, or a session in the environment \
+         (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN)",
+    )?;
     let ec2 = Ec2Client::new(&region, credentials.clone())?;
     let s3 = S3Client::new(&region, &args.bucket, credentials)?;
 

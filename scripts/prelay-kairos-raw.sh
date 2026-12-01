@@ -19,17 +19,24 @@
 #      the configured stages, so the reset never starts). The build-time boot
 #      runs no operator stage and has no kcrypt section: first-boot sealing
 #      must happen in each clone, with its own vTPM, never here;
-#   3. boot it once in QEMU with -no-reboot, no TPM and no network:
+#   3. lay out COS_STATE and COS_PERSISTENT on the host, exactly as
+#      01_reset.yaml asks (names, sizes, filesystems), so the guest's yip
+#      finds them and adds none. Adding them in the guest races
+#      systemd-udevd, which can take a just-added partition away before
+#      mkfs runs, leaving the build boot in recovery (kairos-io/kairos#6239,
+#      mudler/yip#364: about half of QEMU boots of an affected image). The
+#      reset formats both again; this step only takes the race away;
+#   4. boot it once in QEMU with -no-reboot, no TPM and no network:
 #      01_reset.yaml runs the reset in its `network` stage (after networkd's
 #      120 s wait for a network that is not there), and QEMU exits at the
 #      reboot that follows. Starting the reset from the `boot` stage instead
 #      was tried and hangs;
-#   4. give COS_PERSISTENT a fresh, empty filesystem (the build boot logged
+#   5. give COS_PERSISTENT a fresh, empty filesystem (the build boot logged
 #      into it, including a journal directory named after its machine-id);
-#   5. put the image's own cloud-configs back on COS_OEM (01_reset.yaml
+#   6. put the image's own cloud-configs back on COS_OEM (01_reset.yaml
 #      stays gone, so a clone never resets), and set GRUB's menu timeout to 0
 #      in COS_OEM's grubenv (GRUB waits 10 s per boot otherwise);
-#   6. check the result: COS_STATE and an empty, plaintext COS_PERSISTENT
+#   7. check the result: COS_STATE and an empty, plaintext COS_PERSISTENT
 #      exist, nothing is LUKS, no build boot failure.
 #
 # Every clone of the result boots once, seals COS_PERSISTENT to its OWN vTPM
@@ -73,6 +80,9 @@ readonly BUILD_CONFIG="00_banlieue_prelay.yaml"
 readonly BUILD_USER="banlieue-prelay"
 readonly BUILD_PASSWORD_BYTES=24
 readonly ACTIVE_IMAGE="cOS/active.img"
+# sgdisk's code for GPT's Linux filesystem type, the type yip's layout plugin
+# gives the partitions it adds.
+readonly LINUX_FS_PARTITION_TYPE=8300
 # QEMU's seccomp sandbox: the guest is the image being built, run once with
 # no network and no TPM; it has no business spawning, escalating or
 # reconfiguring anything on the build node.
@@ -144,6 +154,66 @@ part_by_label() {
     [[ $(blkid -s LABEL -o value "$p" 2>/dev/null) == "$label" ]] && { echo "$p"; return 0; }
   done
   return 1
+}
+
+# reset_parts <01_reset.yaml>: one line per partition in the config's
+# add_partitions lists, "fsLabel|size|pLabel|filesystem". Pure.
+reset_parts() {
+  awk '
+    function flush() { if (have) print label "|" size "|" plabel "|" fs; have = 0; label = size = plabel = fs = "" }
+    function indent(s) { match(s, /^ */); return RLENGTH }
+    /add_partitions:/ { flush(); inblock = 1; base = indent($0); next }
+    inblock && NF && indent($0) <= base { flush(); inblock = 0 }
+    !inblock { next }
+    /^ *- / { flush(); have = 1; sub(/^ *- /, "    ") }
+    {
+      line = $0; sub(/^ */, "", line)
+      key = line; sub(/:.*/, "", key)
+      val = line; sub(/^[^:]*: */, "", val)
+      if (key == "fsLabel") label = val
+      else if (key == "size") size = val
+      else if (key == "pLabel") plabel = val
+      else if (key == "filesystem") fs = val
+    }
+    END { flush() }
+  ' "$1"
+}
+
+# reset_layout <01_reset.yaml>: "<state-MiB> <state-fs> <persistent-fs>",
+# the layout AuroraBoot's first-boot reset asks for. Refuses any layout but
+# the one main lays out itself: exactly COS_STATE (partition name "state",
+# a size) then COS_PERSISTENT ("persistent", the rest of the disk), each an
+# ext filesystem (AuroraBoot v0.24 asks ext2 for both; later releases ext4
+# for COS_PERSISTENT). yip skips a partition whose name already exists and
+# then never formats it, so a name that differed would leave the guest a
+# partition it cannot use.
+reset_layout() {
+  local parts state persistent size sfs pfs
+  parts=$(reset_parts "$1")
+  [[ $(echo "$parts" | wc -l) -eq 2 ]] || die "unexpected partition layout in $(basename "$1"): '$(echo "$parts" | tr '\n' ' ')'"
+  state=$(echo "$parts" | sed -n 1p) persistent=$(echo "$parts" | sed -n 2p)
+  IFS='|' read -r _ size _ sfs <<<"$state"
+  IFS='|' read -r _ _ _ pfs <<<"$persistent"
+  # shellcheck disable=SC2053 # globs on purpose
+  [[ $state == "COS_STATE|$size|state|$sfs" && $persistent == "COS_PERSISTENT||persistent|$pfs" ]] ||
+    die "unexpected partition layout in $(basename "$1"): '$(echo "$parts" | tr '\n' ' ')'"
+  [[ $size =~ ^[0-9]+$ ]] && ((size > 0)) || die "COS_STATE size '$size' in $(basename "$1") is not a number of MiB"
+  [[ $sfs =~ ^ext[234]$ && $pfs =~ ^ext[234]$ ]] || die "filesystems '$sfs' and '$pfs' in $(basename "$1"): only ext2, ext3 or ext4 are laid out"
+  echo "$size $sfs $pfs"
+}
+
+# add_reset_partitions <disk> <state-MiB>: append the two partitions the
+# first-boot reset would add (partition names and type as yip's layout
+# plugin makes them): COS_STATE of <state-MiB>, then COS_PERSISTENT to the
+# end of the disk. Prints their numbers. Partitions only, no filesystem.
+add_reset_partitions() {
+  local disk=$1 state_mib=$2 last state persistent
+  last=$(sgdisk -p "$disk" | awk '$1 ~ /^[0-9]+$/ { n = $1 } END { print n + 0 }')
+  state=$((last + 1)) persistent=$((last + 2))
+  sgdisk -n "$state:0:+${state_mib}M" -t "$state:$LINUX_FS_PARTITION_TYPE" -c "$state:state" \
+    -n "$persistent:0:0" -t "$persistent:$LINUX_FS_PARTITION_TYPE" -c "$persistent:persistent" \
+    "$disk" >/dev/null
+  echo "$state $persistent"
 }
 
 # verify_checksum <file> <alg>:<hex>: fail unless <file> matches.
@@ -235,7 +305,20 @@ main() {
     '    groups: [admin]' >"$mnt/$BUILD_CONFIG"
   chmod 0600 "$mnt/$BUILD_CONFIG"
   say "build boot runs with only $RESET_CONFIG and $BUILD_CONFIG; kept aside: $(ls "$work/oem" | tr '\n' ' ')"
+  local layout state_mib state_fs persistent_fs
+  layout=$(reset_layout "$mnt/$RESET_CONFIG")
+  read -r state_mib state_fs persistent_fs <<<"$layout"
   umount "$mnt"; losetup -d "$loop"; loop=""
+
+  # Step 3: the guest's yip adds nothing, so udev has nothing to take away.
+  local nums
+  nums=$(add_reset_partitions "$out" "$state_mib")
+  loop=$(losetup -fP --show "$out")
+  ensure_part_nodes "$loop"
+  mke2fs -q -F -t "$state_fs" -L COS_STATE "${loop}p${nums% *}"
+  mke2fs -q -F -t "$persistent_fs" -L COS_PERSISTENT "${loop}p${nums#* }"
+  say "laid out COS_STATE ($state_fs, ${state_mib} MiB, partition ${nums% *}) and COS_PERSISTENT ($persistent_fs, partition ${nums#* }) on the host"
+  losetup -d "$loop"; loop=""
 
   cp "$vars" "$work/vars.fd"
   say "build boot (recovery, reset; QEMU exits at the reboot)"
@@ -259,8 +342,8 @@ main() {
   local state persistent fstype
   state=$(part_by_label "$loop" COS_STATE) || die "no COS_STATE after the build boot: the reset did not run"
   persistent=$(part_by_label "$loop" COS_PERSISTENT) || die "no COS_PERSISTENT after the build boot"
-  # The partitions alone prove nothing: 01_reset.yaml's layout stage creates
-  # them, empty, before the reset runs. Only the reset writes the system.
+  # The partitions alone prove nothing: step 3 made them, empty, before the
+  # boot. Only the reset writes the system.
   mount -o ro "$state" "$mnt"
   [[ -s $mnt/$ACTIVE_IMAGE ]] || die "COS_STATE has no $ACTIVE_IMAGE: the reset did not run (console kept as $out.failed-console.log)"
   umount "$mnt"
