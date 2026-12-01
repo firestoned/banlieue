@@ -28,9 +28,8 @@ Two independent ways to consume the result:
 2. **banlieue-native** — push the OCI image, point a `VMImage` with
    `sources: [{kind: Url, ...}]` at it, and let `banlieue-imagebuilder` + the
    [vSphere provider](../providers/vsphere.md) do the ISO build, upload, VM
-   creation, install-wait, and templating per the
-   [ADR-0021](https://github.com/firestoned/banlieue/blob/main/docs/adr/0021-vsphere-template-install-and-generalize.md)
-   contract. The cloud-config contract in that ADR (an `admin`-group `users`
+   creation, install-wait, and templating per its install-and-generalize
+   contract (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0021-vsphere-template-install-and-generalize.md)). That cloud-config contract (an `admin`-group `users`
    entry, `install.poweroff: true`, identity wipe in `after-install-chroot`)
    is a strict subset of what this guide's cloud-config already does.
 
@@ -489,9 +488,8 @@ govc device.cdrom.insert -vm hadron-kairos-build \
 govc vm.power -on hadron-kairos-build
 
 # 3. Wait for the unattended install to power the VM off itself
-#    (install.poweroff: true in cloud-config — see ADR-0021 for the full
-#    contract if you're feeding this into banlieue instead of doing it by
-#    hand), then remove the ISO and mark as a template.
+#    (install.poweroff: true in cloud-config), then remove the ISO and mark
+#    as a template.
 govc device.cdrom.eject -vm hadron-kairos-build
 govc device.remove -vm hadron-kairos-build -keep=false cdrom-*
 govc vm.markastemplate hadron-kairos-build
@@ -527,8 +525,7 @@ and point a `VMImage` at it; see
   user** anywhere in the merged cloud-config (`users:` with `groups:
   ["admin"]`, or explicit `install.nousers: true`). Skipping this looks
   identical to a missing `install.poweroff`/`reboot` pair — the install just
-  never completes and whatever's waiting on it times out. Documented in
-  detail in [ADR-0021](https://github.com/firestoned/banlieue/blob/main/docs/adr/0021-vsphere-template-install-and-generalize.md).
+  never completes and whatever's waiting on it times out.
 - **Gate the AIDE (or similar integrity-baseline) `--init` on the database
   not already existing.** Re-running it on every boot silently resets any
   real tampering it should have caught.
@@ -540,5 +537,5 @@ and point a `VMImage` at it; see
   `vmware.log` showing zero hypervisor-visible activity during the stalls —
   not vTPM emulation overhead, something inside guest space not yet
   root-caused. A follow-up attempt with a Hadron-based image also failed to
-  boot cleanly and wasn't further diagnosed. See ADR-0051's follow-ups
-  before relying on this for anything beyond experimentation.
+  boot cleanly and wasn't further diagnosed. Do not rely on this for
+  anything beyond experimentation.

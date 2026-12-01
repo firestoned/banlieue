@@ -7,8 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 > **Security boundary.** Banlieue creates and manages virtual machines. It
 > never runs workloads as pods. Workloads that execute agent-generated or
 > untrusted code run in their own VMs created by banlieue, outside any
-> Kubernetes cluster (see
-> [ADR-0081](https://github.com/firestoned/banlieue/blob/main/docs/adr/0081-kubernetes-orchestrates-vms-run-agents.md)).
+> Kubernetes cluster (more details
+> [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0081-kubernetes-orchestrates-vms-run-agents.md)).
 > Each VM boots and installs independently with its own vTPM and shares no
 > identity or encryption material with any other VM. Banlieue's hypervisor
 > credentials should be scoped to a dedicated folder and resource pool with
@@ -16,8 +16,8 @@ SPDX-License-Identifier: Apache-2.0
 > [least-privilege guide](vsphere-least-privilege.md). VMs should attach only
 > to allowlisted networks that have no route to a Kubernetes API server,
 > should carry no secrets in guest configuration, and should accept no
-> inbound connections (see
-> [ADR-0082](https://github.com/firestoned/banlieue/blob/main/docs/adr/0082-no-inbound-to-sandboxes.md)).
+> inbound connections (more details
+> [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0082-no-inbound-to-sandboxes.md)).
 
 ## Where each part of the boundary is documented
 

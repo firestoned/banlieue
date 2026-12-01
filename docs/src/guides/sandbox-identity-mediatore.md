@@ -18,13 +18,12 @@ every sandbox:
    mediatore is the allowlisted broker the VAP trusts to do this. In
    mediatore's design the request is an `AgentSandbox`, a mediatore CRD that
    owns the claim
-   ([mediatore ADR-0008](https://github.com/firestoned/mediatore/blob/main/docs/adr/0008-agentsandbox-crd-owned-by-mediatore.md)),
+   (more details [here](https://github.com/firestoned/mediatore/blob/main/docs/adr/0008-agentsandbox-crd-owned-by-mediatore.md)),
    so a sandbox can also be requested declaratively; banlieue still sees
    only the claim.
 2. **Binding.** The pool member attested its vTPM to a SPIRE server at boot
-   (the EK certificate chain, the same one
-   [ADR-0045](https://github.com/firestoned/banlieue/blob/main/docs/adr/0045-vtpm-endorsement-key-certificate.md)
-   publishes on the infra CR). On bind, mediatore creates a SPIFFE identity
+   (the EK certificate chain, the same one banlieue publishes on the infra
+   CR). On bind, mediatore creates a SPIFFE identity
    scoped to that claim, that VM, and a per-subject Linux user.
 3. **Delegation.** The jailed workload trades its SPIFFE identity for
    short-lived, single-audience tokens — minted via Entra On-Behalf-Of or
@@ -56,8 +55,7 @@ below rather than duplicated here:
   diagrams and the interaction patterns (nothing inbound ever reaches the VM).
 - [Splitting SPIRE out: the enterprise topology](https://github.com/firestoned/mediatore/blob/main/docs/guides/enterprise-spire-topology.md)
   — the operational guide.
-- [mediatore ADR-0005](https://github.com/firestoned/mediatore/blob/main/docs/adr/0005-spire-topology.md)
-  — the decision record.
+- Why mediatore is built this way: the [mediatore decision records](https://github.com/firestoned/mediatore/tree/main/docs/adr/).
 - [mediatore threat model](https://github.com/firestoned/mediatore/blob/main/docs/security/threat-model.md)
   — trust boundaries, STRIDE tables and the accepted-risk register (including
   the homelab collapse, R-7).

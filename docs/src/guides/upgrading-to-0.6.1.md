@@ -32,7 +32,7 @@ first.
   build namespace, behind a new fail-closed admission policy.
 - **TLS:** every process now uses one rustls provider, aws-lc-rs, offering
   the post-quantum hybrid X25519MLKEM768 first and classical groups after
-  it ([ADR-0170](https://github.com/firestoned/banlieue/blob/main/docs/adr/0170-post-quantum-tls-with-aws-lc-rs.md)).
+  it (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0170-post-quantum-tls-with-aws-lc-rs.md)).
   Peers that do not speak ML-KEM negotiate as before; no configuration
   changes.
 
@@ -86,8 +86,8 @@ until you re-seed it.
 `VMImage.status.buildArtifact.checksum` is now the sha256 of the disk the
 image builder produced, measured by a short-lived digest Job, instead of a
 copy of the source's declared checksum
-([ADR-0010](https://github.com/firestoned/banlieue/blob/main/docs/adr/0010-vmimage-build-pipeline-imagebuilder.md),
-amended 2026-11-26). A build stays `Building` with reason `DigestPending`
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0010-vmimage-build-pipeline-imagebuilder.md)).
+A build stays `Building` with reason `DigestPending`
 for the few seconds that takes. A declared sha256 or sha512 is still
 verified and fails closed as `ChecksumMismatch`.
 
@@ -103,8 +103,7 @@ hand-written Deployment must set it, or every build stops at `DigestFailed`.
   to VMs created after the host's provider is upgraded.
 - `install` gains `--isolate-ports` for sandbox network classes, and
   `preflight` refuses an isolated class without the sandbox segment's host
-  rules ([ADR-0144](https://github.com/firestoned/banlieue/blob/main/docs/adr/0144-sandbox-segment-and-egress-gateways-on-a-cloud-hypervisor-host.md),
-  [sandbox segment guide](../providers/cloud-hypervisor-sandbox-segment.md)).
+  rules ([sandbox segment guide](../providers/cloud-hypervisor-sandbox-segment.md)).
   Hosts without an isolated class are unaffected.
 - The OpenBao host-CA path sends `max_path_length` as the string `"0"`, as
   OpenBao's ACL requires (PRs #250, #256).
@@ -168,7 +167,7 @@ Apply after the CRDs, since they name the new fields:
 | --- | --- |
 | `provider-jobs.yaml` (new) | the provider Job floor described above; **fail-closed**. Edit `variables.buildNamespace` if yours is not `banlieue-imagebuild` |
 | `provider-connection.yaml` | `https://` for azure; an `azure` Provider must set `spec.connection.azure` and must not set `credentialsRef` |
-| `provider-azure-governance.yaml` (new) | an `azure` Provider's extra tags and disk encryption set ([ADR-0172](https://github.com/firestoned/banlieue/blob/main/docs/adr/0172-azure-policy-governed-subscriptions.md)) |
+| `provider-azure-governance.yaml` (new) | an `azure` Provider's extra tags and disk encryption set (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0172-azure-policy-governed-subscriptions.md)) |
 | `vmimage-cloud-install-mode.yaml` (new) | no `installMode: deferred` on a VMImage with an azure source |
 | `machine-provider-ref.yaml` | covers `AzureVirtualMachine` and its template |
 

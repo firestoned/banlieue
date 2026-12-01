@@ -165,7 +165,7 @@ Set `COCKPIT_BIND=lan` to listen on all interfaces anyway.
     `cockpit-machines` drives libvirt's QEMU driver only. Cloud Hypervisor
     guests, whether banlieue's (`banlieue-ch@<uid>`) or management-cluster
     nodes, which `bootstrap-k0s-cluster.sh` makes by default
-    (`k0s-vm-<name>`, ADR-0099), do not appear on its Virtual Machines page. Cockpit shows them as
+    (`k0s-vm-<name>`), do not appear on its Virtual Machines page. Cockpit shows them as
     services and processes; manage them with `systemctl`.
 
 ### Optional: Tailscale
@@ -320,7 +320,7 @@ cheap to catch here, expensive to unwind later.
 Give each node a different `cluster_id` in `NODES` where your estate allows it.
 Each vSphere cluster then becomes an **etcd failure domain**: losing one costs a
 single control-plane node rather than the cluster. This is the same reasoning
-ADR-0002 applies to `InfraCluster` placement.
+banlieue applies to `InfraCluster` placement.
 
 ```sh
 NODES=(
@@ -338,7 +338,7 @@ NODES=(
 `NODE_ROLES="controller+worker controller+worker controller+worker worker"` —
 three controllers plus a dedicated image-build worker.
 
-More than one controller needs a control plane VIP (ADR-0086): set
+More than one controller needs a control plane VIP: set
 `API_VIP=<address>/<prefix>` to a free address on the nodes' network, outside
 DHCP and any MetalLB pool. On libvirt's default NAT network that is an
 address in `192.168.122.0/24` outside the network's DHCP range. The script

@@ -34,8 +34,8 @@ The v1beta2 InfraMachine contract specifies, among other things:
 CAPI discovers which CRDs implement a contract via a CRD-level label,
 `cluster.x-k8s.io/v1beta2: v1alpha1`. Since `kube-derive` cannot emit CRD labels,
 banlieue stamps it onto every `infrastructure.banlieue.io` CRD during generation
-(`crdgen`); see
-[ADR-0005](https://github.com/firestoned/banlieue/blob/main/docs/adr/0005-capi-contract-label-codegen.md).
+(`crdgen`; more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0005-capi-contract-label-codegen.md)).
 
 It is, in practical terms, the result of years of CAPI providers converging
 on what an "infrastructure object" actually needs to expose.
@@ -82,8 +82,7 @@ InfraMachine contract. That means:
 
 One part of the contract is not complete on every backend: a CAPI
 `Machine`'s bootstrap data reaches the guest on Cloud Hypervisor only, and
-libvirt, vSphere and Proxmox wait for milestone 2 of
-[ADR-0129](https://github.com/firestoned/banlieue/blob/main/docs/adr/0129-capi-inframachines-receive-the-machines-bootstrap-data.md).
+libvirt, vSphere and Proxmox wait for milestone 2.
 See the [Cluster API guide](../guides/cluster-api.md).
 
 ### 3. CAPI tooling works on banlieue's infra CRDs
@@ -111,8 +110,8 @@ controllers then balance the requested `replicas` across those domains — so
 "spread a control plane across all six (datacenter, cluster) pairs" is just
 `replicas: 6`. banlieue ships **no** cluster or "tier" CRD of its own; cluster
 lifecycle is CAPI's job (with a control-plane provider such as
-[k0smotron](https://docs.k0smotron.io/) for k0s). See
-[ADR-0001](https://github.com/firestoned/banlieue/blob/main/docs/adr/0001-capi-native-cluster-provisioning.md).
+[k0smotron](https://docs.k0smotron.io/) for k0s); more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0001-capi-native-cluster-provisioning.md).
 
 What makes banlieue's `VSphereCluster` distinct from CAPV's same-named object:
 it **aggregates failure domains from one or more `Provider`s**, so a single
@@ -121,8 +120,8 @@ clusters = 6 failure domains). The banlieue controller builds the list by
 reading each selected `Provider.status.failureDomains[]` — it talks to **no
 backend**, preserving the CRD-only contract. Capacity-awareness is the
 provider's concern (it omits a full cluster from its status) and, within a
-chosen cluster, vSphere DRS picks the host. See
-[ADR-0002](https://github.com/firestoned/banlieue/blob/main/docs/adr/0002-infracluster-failure-domain-aggregation.md).
+chosen cluster, vSphere DRS picks the host (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0002-infracluster-failure-domain-aggregation.md)).
 
 ## Where the user touches this
 

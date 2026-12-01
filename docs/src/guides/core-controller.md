@@ -100,7 +100,7 @@ scoped tightly:
   lifecycle; the controller never creates or deletes them).
 - **`ipam.cluster.x-k8s.io`** `ipaddressclaims` / `ipaddresses`, and read-only
   Cluster API `machines`, for the CAPI integrations.
-- **`namespaces`**: read, for the namespace selector (ADR-0130).
+- **`namespaces`**: read, for the namespace selector.
 - **`events`**: create/patch (state transitions visible in `kubectl describe`).
 - **`coordination.k8s.io/leases`**: leader election, in its own namespaced
   Role (`role-leader-election.yaml`).
@@ -111,9 +111,9 @@ Secret read the controller does is a namespaced Role,
 `banlieue-controller-userdata` (`deploy/controller/rbac/role.yaml`), granting
 `get` on Secrets and ConfigMaps in `banlieue-system` only. It resolves a
 `VirtualMachine`'s `spec.userData` reference before inlining the rendered
-content into the infrastructure CR (ADR-0025, ADR-0038), and reads a Cluster
-API Machine's bootstrap Secret (ADR-0129). The
-`virtualmachine-userdata-authorization` admission policy (ADR-0042) is what
+content into the infrastructure CR, and reads a Cluster API Machine's
+bootstrap Secret. The `virtualmachine-userdata-authorization` admission
+policy is what
 keeps that grant from becoming a confused deputy; apply it (step 6).
 
 ```sh
@@ -123,7 +123,7 @@ kubectl apply -R -f deploy/controller/rbac/
 This ClusterRole is **not** aggregated into Cluster API's manager. That is a
 separate, smaller role, `banlieue-capi-infrastructure`
 (`deploy/capi/clusterrole-aggregate.yaml`), which grants CAPI only the
-infrastructure kinds (ADR-0096). See [Cluster API](cluster-api.md).
+infrastructure kinds. See [Cluster API](cluster-api.md).
 
 ## 4. Apply configuration
 
@@ -139,8 +139,8 @@ RUST_LOG: "info,kube=warn,hyper=warn,tower=warn"
 RUST_LOG_FORMAT: "json"            # structured logs for in-cluster
 BANLIEUE_METRICS_PORT: "8080"
 BANLIEUE_HEALTH_PORT: "8081"
-# BANLIEUE_NAMESPACE_SELECTOR: "banlieue.io/tenant=true"   # serve tenant namespaces (ADR-0130)
-# BANLIEUE_PROVIDER_NAMESPACE: "banlieue-system"           # shared providers' namespace (ADR-0133)
+# BANLIEUE_NAMESPACE_SELECTOR: "banlieue.io/tenant=true"   # serve tenant namespaces
+# BANLIEUE_PROVIDER_NAMESPACE: "banlieue-system"           # shared providers' namespace
 ```
 
 Unset, the controller serves only its own namespace; it never defaults to
@@ -158,7 +158,7 @@ kubectl -n banlieue-system set image deployment/banlieue-controller \
 ```
 
 The Deployment runs the **single `banlieue` binary** with the `controller`
-subcommand ([ADR-0004](https://github.com/firestoned/banlieue/blob/main/docs/adr/0004-single-binary-subcommand-dispatch.md)),
+subcommand (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0004-single-binary-subcommand-dispatch.md)),
 pinned to the released tag and hardened for the restricted PSS profile:
 
 ```yaml
@@ -206,22 +206,22 @@ CEL, with **no webhook to run or certificates to rotate** (Kubernetes 1.30+):
 | `banlieue-provider-immutable-class` | `Provider.spec.providerClassRef.name` is immutable. |
 | `banlieue-provider-cabundle-source` | `Provider.spec.connection.caBundle` names exactly one of `inline` / `configMapRef` / `secretRef`. |
 | `banlieue-provider-connection` | `Provider.spec.connection.endpoint` is `https://`, has no embedded userinfo, and `insecureSkipTLSVerify` requires an explicit opt-in annotation (CHAIN-001). |
-| `banlieue-provider-credentialsref-authorization` | The principal creating a `Provider`, or changing its `spec.connection`, must itself be authorized to `get` or to `reference` the Secret named by `spec.connection.credentialsRef` (CHAIN-001, ADR-0157). A label or capability change is not checked. |
+| `banlieue-provider-credentialsref-authorization` | The principal creating a `Provider`, or changing its `spec.connection`, must itself be authorized to `get` or to `reference` the Secret named by `spec.connection.credentialsRef` (CHAIN-001). A label or capability change is not checked. |
 | `banlieue-providerclass-guardrails` | Bounds what a `ProviderClass` writer can hand a provider Deployment via `spec.additionalRules` / `spec.workloadNamespace` (SEC-006). |
 | `banlieue-vmimage-import-source` | `VMImage.spec.sources[].importFrom` must be digest-pinned (`@sha256:`) and from an allow-listed registry (CHAIN-003). |
-| `banlieue-virtualmachine-userdata-authorization` | The principal creating/updating a `VirtualMachine` must be authorized to `get` the Secret or ConfigMap named by `spec.userData` (ADR-0042). |
-| `banlieue-provider-attestation-ektrustbundle` | `Provider.spec.attestation.ekTrustBundle` names exactly one of `inline` / `configMapRef` / `secretRef` (ADR-0049). |
-| `banlieue-provider-attestation-hostca` | `Provider.spec.attestation.hostCa` names exactly one of `inline` / `configMapRef` / `secretRef` (ADR-0143). |
-| `banlieue-provider-namespace-selector-authorization` | Setting `Provider.spec.namespaceSelector` needs `update` on `providers/namespaceselector` (ADR-0133). |
-| `banlieue-machine-provider-ref` | Only the controller sets or changes a machine's `spec.providerRef.namespace` (ADR-0133). Required when shared providers serve tenant namespaces. |
-| `banlieue-virtualmachineclaim-subject-authorization` | A claim's `spec.subject.id` must equal the authenticated username unless the requester is a declared broker (ADR-0047). Edit its `issuers` list before applying. |
-| `banlieue-vmimage-first-boot-sealing` | `VMImage.spec.firstBootSealing` names only plain, sealable Kairos partitions and is not combined with `trustedBoot` (ADR-0088). |
-| `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields (ADR-0127). Required when VMs are moved. |
-| `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys (ADR-0167). Required with an `ec2` Provider. |
-| `banlieue-capi-machine-bootstrap-data-authorization` | Who may point a Cluster API `Machine` at a bootstrap Secret (ADR-0129). Matches nothing without Cluster API. |
+| `banlieue-virtualmachine-userdata-authorization` | The principal creating/updating a `VirtualMachine` must be authorized to `get` the Secret or ConfigMap named by `spec.userData`. |
+| `banlieue-provider-attestation-ektrustbundle` | `Provider.spec.attestation.ekTrustBundle` names exactly one of `inline` / `configMapRef` / `secretRef`. |
+| `banlieue-provider-attestation-hostca` | `Provider.spec.attestation.hostCa` names exactly one of `inline` / `configMapRef` / `secretRef`. |
+| `banlieue-provider-namespace-selector-authorization` | Setting `Provider.spec.namespaceSelector` needs `update` on `providers/namespaceselector`. |
+| `banlieue-machine-provider-ref` | Only the controller sets or changes a machine's `spec.providerRef.namespace`. Required when shared providers serve tenant namespaces. |
+| `banlieue-virtualmachineclaim-subject-authorization` | A claim's `spec.subject.id` must equal the authenticated username unless the requester is a declared broker. Edit its `issuers` list before applying. |
+| `banlieue-vmimage-first-boot-sealing` | `VMImage.spec.firstBootSealing` names only plain, sealable Kairos partitions and is not combined with `trustedBoot`. |
+| `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields. Required when VMs are moved. |
+| `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys. Required with an `ec2` Provider. |
+| `banlieue-capi-machine-bootstrap-data-authorization` | Who may point a Cluster API `Machine` at a bootstrap Secret. Matches nothing without Cluster API. |
 
 `deploy/admission/virtualmachine-created-by.yaml` is a
-`MutatingAdmissionPolicy` that stamps `banlieue.io/created-by` (ADR-0089) and
+`MutatingAdmissionPolicy` that stamps `banlieue.io/created-by` and
 needs Kubernetes 1.36+; on an older API server that one file is rejected while
 the rest apply. `deploy/admission/README.md` has the per-file notes (parameter
 ConfigMaps to edit, the 1.34 to 1.35 variant in `compat/`).

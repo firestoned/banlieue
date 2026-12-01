@@ -7,9 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 [Cloud Hypervisor Provider](cloud-hypervisor.md) walks one host through by
 hand. This page is for doing it to many hosts, unattended: from
 cloud-init, a systemd unit, configuration management or CI. Everything here
-is `banlieue host cloud-hypervisor` (alias `ch`,
-[ADR-0067](https://github.com/firestoned/banlieue/blob/main/docs/adr/0067-banlieue-host-install-subcommand.md),
-[ADR-0084](https://github.com/firestoned/banlieue/blob/main/docs/adr/0084-host-install-release-sources-and-versions.md)),
+is `banlieue host cloud-hypervisor` (alias `ch`, more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0067-banlieue-host-install-subcommand.md)),
 the same binary the host then runs as its provider, so there is nothing else
 to install or keep in step.
 
@@ -58,7 +57,7 @@ all; the ones a fleet usually sets:
 | `BANLIEUE_HOST_ALLOW_VIRTUALIZED_HOST` | `--allow-virtualized-host` (labs only) | no |
 
 The attestation flags (`BANLIEUE_HOST_ATTESTATION*`) are covered in
-[Attesting with x509pop](cloud-hypervisor.md#attesting-with-x509pop-adr-0146).
+[Attesting with x509pop](cloud-hypervisor.md#attesting-with-x509pop).
 
 Two rules decide what a repeated run does:
 

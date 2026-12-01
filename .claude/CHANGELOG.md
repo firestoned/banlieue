@@ -1,5 +1,38 @@
 # Changelog
 
+## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `README.md` and the hand-written pages under `docs/src/` (guides, concepts, providers, security how-tos,
+  reference, reasoning, developer): ADR citations removed. A bare `(ADR-NNNN)` is dropped, prose that leaned on an
+  ADR as a noun names the thing itself, and where a record gives real depth it is linked as
+  `(more details [here](…))` with the absolute GitHub URL (the ADRs are not part of the mkdocs site). Not touched:
+  the threat model's body, the generated `docs/src/reference/api.md` (it comes from rustdoc) and
+  `docs/src/architecture/{flows,system}.md` (from CALM), and `docs/src/changelog.md`.
+- `docs/src/security/threat-model.md`: the status block, 800 lines of per-pass narrative, is now five header lines
+  (`Status`, `Created`, `Last full pass`, `Scope`, `History`) plus the method and the vulnerability-reporting note.
+  The record of each pass stays in git history and this changelog. §10 says a pass bumps only the
+  `Last full pass` line.
+- `.claude/rules/threat-modeling.md`, `.claude/rules/architecture-driven-development.md`, `.claude/CLAUDE.md`: a pass
+  bumps the `Last full pass` line (date and ADR range) and nothing else in the header; what the pass changed goes in
+  the commit message and this changelog.
+- `.claude/rules/documentation.md`: new hard rule, user-facing docs do not cite ADRs, with the exempt files and the
+  `rg` check.
+
+### Why
+The same cleanup as mediatore's (its #204): user-facing pages are read by operators, who need what is true and how
+to use it, not the decision history; and a status block that grew one paragraph per pass had become unreadable.
+The last full pass is unchanged (2026-11-30, ADR-0001 to ADR-0177); no section of the threat model below the header
+changed except §10's maintenance wording.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-01 12:40] - Cargo.lock records futures for the EC2 provider; operator drops vmimages/finalizers
 
 **Author:** Erick Bourgeois

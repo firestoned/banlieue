@@ -66,7 +66,7 @@ names mean the same thing — by contract — on every provider that resolves th
 > working machine reconciler, so this flow works between any two of them.
 > The swap is a recreate: the new VM is a fresh one on the new backend, and
 > what moves with it is the spec, not the disk. A VM moves only when its
-> current placement no longer fits (ADR-0125), and `migrationPolicy`
+> current placement no longer fits, and `migrationPolicy`
 > decides whether that happens automatically.
 
 **What the user did NOT have to do:**

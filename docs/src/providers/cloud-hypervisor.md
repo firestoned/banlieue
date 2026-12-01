@@ -2,22 +2,22 @@
 
 Cloud Hypervisor is banlieue's reference backend: a small Rust VMM on a
 plain KVM host, driven by a provider that runs on the host itself (roadmap
-09, [ADR-0060](https://github.com/firestoned/banlieue/blob/main/docs/adr/0060-cloud-hypervisor-first-class-provider-topology.md)
-to ADR-0065). What it gives you that the other backends do not:
+09; more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0060-cloud-hypervisor-first-class-provider-topology.md)).
+What it gives you that the other backends do not:
 
 - **No hypervisor daemon and no hypervisor credential.** Each guest is one
   VMM process in its own systemd unit. The provider holds only a
   self-renewing ServiceAccount token, and reads no Secret.
 - **One identity per guest.** Every guest runs as its own uid and private
-  group, sandboxed by systemd, seccomp and Landlock (ADR-0063).
+  group, sandboxed by systemd, seccomp and Landlock.
 - **A budget for guests, and placement that respects it.** All guests share
-  `banlieue-guests.slice`, capped by the limits you declare (ADR-0105); the
+  `banlieue-guests.slice`, capped by the limits you declare; the
   provider publishes what they may use, and the scheduler places a VM only
-  where it fits (ADR-0107).
+  where it fits.
 - **Images by digest.** A host pulls a disk image from an OCI registry by
-  digest and verifies it (ADR-0064), or uses one you placed.
+  digest and verifies it, or uses one you placed.
 - **A vTPM per guest, with its EK certificate read on the host** where it was
-  minted (ADR-0065).
+  minted.
 - **Fast warm pools.** Three `GuestReady` members reach `Warm` in about
   108 s, against 130 s for two on vSphere
   ([Pool Timings](../reference/cloud-hypervisor-pool-timings.md)).
@@ -65,15 +65,15 @@ provider is not root, and the credential can read no Secrets.
   `make ch-host-install-test` exercises; nothing in the installer is
   specific to it. Nested virtualization is unsupported; `preflight` refuses
   a host that is itself a VM.
-- **The host's own packages.** banlieue installs no OS packages (ADR-0084).
+- **The host's own packages.** banlieue installs no OS packages.
   Install these first, with whatever your OS uses (`apt-get`, `dnf`,
   `zypper`, a Kairos image build):
 
     | Needed for | Debian / Ubuntu / Kairos (Debian base) | Fedora / RHEL |
     | --- | --- | --- |
-    | Guests are systemd units, guest uids resolve through NSS (ADR-0063) | `systemd`, `libnss-systemd`, `dbus` | `systemd`, `dbus` |
+    | Guests are systemd units, guest uids resolve through NSS | `systemd`, `libnss-systemd`, `dbus` | `systemd`, `dbus` |
     | The provider starts its own units | `polkitd` | `polkit` |
-    | vTPMs (ADR-0065) | `swtpm`, `swtpm-tools` | `swtpm`, `swtpm-tools` |
+    | vTPMs | `swtpm`, `swtpm-tools` | `swtpm`, `swtpm-tools` |
     | HTTPS downloads | `ca-certificates` | `ca-certificates` |
 
     `preflight` checks for `systemctl`, `systemd-tmpfiles`, `swtpm`,
@@ -103,7 +103,7 @@ provider is not root, and the credential can read no Secrets.
     have not been exercised under it: a guest's TPM state lives in its
     machine directory under its storage class's path, so a storage class
     outside `/var/lib/banlieue` likely needs its path added the same way.
-- **systemd, D-Bus and polkit.** Guests are systemd units (ADR-0063).
+- **systemd, D-Bus and polkit.** Guests are systemd units.
 - **cgroup v2** (the unified hierarchy at `/sys/fs/cgroup`, the default on
   Debian 12 and later, Fedora and current Ubuntu). VM slices and
   `overhead` read it; `stat -fc %T /sys/fs/cgroup` prints `cgroup2fs`.
@@ -113,7 +113,7 @@ provider is not root, and the credential can read no Secrets.
 - **Outbound HTTPS** to `github.com` to fetch the VMM and firmware, or to a
   mirror you name for each file (see [Choosing the VMM](#choosing-the-vmm-version-and-where-it-comes-from)),
   or the release assets in a local directory (`--artifacts-dir`).
-- **The `banlieue` binary.** It prepares the host (`banlieue host cloud-hypervisor`, ADR-0067)
+- **The `banlieue` binary.** It prepares the host (`banlieue host cloud-hypervisor`)
   and then runs on it as the provider.
 
     !!! warning "RHEL 8 needs the el8 build of the binary"
@@ -121,7 +121,7 @@ provider is not root, and the credential can read no Secrets.
         (2.39) and does not start on RHEL 8 (glibc 2.28): `GLIBC_2.39 not
         found`. From v0.6.2 each release also ships
         **`banlieue-linux-amd64-el8.tar.gz`**, built against glibc 2.28 in an
-        AlmaLinux 8 container (ADR-0177). It is signed and attested like the
+        AlmaLinux 8 container. It is signed and attested like the
         other binaries: verify it the same way, then hand the `banlieue` inside
         to `install --provider-binary`. RHEL 9 and later run the ordinary
         `banlieue-linux-amd64` as it is.
@@ -281,13 +281,13 @@ variable, so a cloud-init payload needs no file of its own
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--provider-name` | the host's short name | The `Provider` this host is. One `Provider` is one host (ADR-0060). |
+| `--provider-name` | the host's short name | The `Provider` this host is. One `Provider` is one host. |
 | `--provider-namespace` | `banlieue-system` | The `Provider`'s namespace: the operator's install namespace, where External Providers live. |
 | `--storage-class name=path` | `default=<roomiest of /srv, /data, /home, /opt, /var/lib>/banlieue/ch` | Where guest disks and the image cache live. Repeat, or comma-separate. |
 | `--network-class name=bridge` | `default=virbr0` if it exists | Each bridge must exist. Repeat, or comma-separate. |
 | `--isolate-ports NAME` | none | Mark the declared network class `NAME` isolated: the provider puts each guest's tap on it in kernel port isolation. Repeat, or set `BANLIEUE_HOST_ISOLATE_PORTS` (comma-separated). See [Isolated network classes](#isolated-network-classes). |
 | `--guest-uid-base`, `--guest-uid-count` | `2000000`, `1024` | One unprivileged uid per guest. Must not overlap real accounts or `/etc/subuid`. |
-| `--registry-repository` | none | The one repository `Url` images are pulled from, by digest (ADR-0064). |
+| `--registry-repository` | none | The one repository `Url` images are pulled from, by digest. |
 | `--registry-plain-http` | off | Speak `http://` to that registry (a private network or a test only). |
 | `--registry-keep-unreferenced` | the provider's default | Superseded pulls kept on disk for a rollback. |
 | `--vmm-version`, `--firmware-tag` | the pinned release | Which Cloud Hypervisor release and edk2 firmware tag to install. See [Choosing the VMM](#choosing-the-vmm-version-and-where-it-comes-from). |
@@ -298,13 +298,13 @@ variable, so a cloud-init payload needs no file of its own
 | `--guest-accounts userdb\|files` | derived from the host | How guest uids become accounts: systemd userdb records, or `useradd`/`groupadd` in the host's own databases for a host without userdb (systemd before 245). It prints the choice and the reason ([details](cloud-hypervisor-host-systemd.md#hosts-without-userdb-guest-accounts-files)). |
 | `--accept-reduced-hardening=PrivateIPC` | none | Required on a systemd older than 248, which cannot enforce `PrivateIPC=`: it must name exactly what the host lacks, and is recorded in the host config ([details](cloud-hypervisor-host-systemd.md#directives-an-old-systemd-cannot-enforce)). |
 | `--allow-virtualized-host` | off | Lab use only: run on a host that is itself a VM. |
-| `--attestation-ca-name NAME` (`BANLIEUE_HOST_ATTESTATION_CA_NAME`) | none (not opted in) | Opt in to x509pop attestation (ADR-0146): create this host's attestation CA with this common name (letters, digits, dots, dashes, underscores; refused, never replaced, otherwise). See [Attesting with x509pop](#attesting-with-x509pop-adr-0146). |
+| `--attestation-ca-name NAME` (`BANLIEUE_HOST_ATTESTATION_CA_NAME`) | none (not opted in) | Opt in to x509pop attestation: create this host's attestation CA with this common name (letters, digits, dots, dashes, underscores; refused, never replaced, otherwise). See [Attesting with x509pop](#attesting-with-x509pop). |
 | `--attestation` (`BANLIEUE_HOST_ATTESTATION`) | off | Opt in with the host's short name as the CA name. Refused when that name has other characters and no `--attestation-ca-name` is given. |
 | `--attestation-certificate-ttl DURATION` (`BANLIEUE_HOST_ATTESTATION_CERTIFICATE_TTL`) | the kept host config's, else `1h` | How long a certificate the host signs is valid: `30m`, `1h`, `12h`. Bounded to 5 minutes through 7 days. |
 | `--rotate-attestation-ca` (`BANLIEUE_HOST_ROTATE_ATTESTATION_CA`) | off | Replace the attestation CA with a new one. Needs a new `--attestation-ca-name`, different from the current one. `--force` never does this. |
-| `--attestation-ca-csr` (`BANLIEUE_HOST_ATTESTATION_CA_CSR`) | off | Make the CA's key here and a request for an upstream PKI to sign, instead of a self-signed CA (ADR-0146 Decision 7). Needs a name. Writes no `[attestation]` section until the signed certificate is imported. |
+| `--attestation-ca-csr` (`BANLIEUE_HOST_ATTESTATION_CA_CSR`) | off | Make the CA's key here and a request for an upstream PKI to sign, instead of a self-signed CA. Needs a name. Writes no `[attestation]` section until the signed certificate is imported. |
 | `--attestation-ca-import FILE` (`BANLIEUE_HOST_ATTESTATION_CA_IMPORT`) | none | Install the certificate the PKI signed for the pending request (the host CA first, then any chain above it). Checked before anything is written. Replacing a live CA also needs `--rotate-attestation-ca`. |
-| `--attestation-ca-openbao-addr URL`, `--attestation-ca-openbao-mount MOUNT`, `--attestation-ca-openbao-auth-mount MOUNT`, `--attestation-ca-openbao-role ROLE` (env `BANLIEUE_HOST_ATTESTATION_CA_OPENBAO_*`) | none | Have OpenBao sign the request in this run, logging in as the host's own ServiceAccount (ADR-0146 Decision 8). `URL` is a bare `https` origin. |
+| `--attestation-ca-openbao-addr URL`, `--attestation-ca-openbao-mount MOUNT`, `--attestation-ca-openbao-auth-mount MOUNT`, `--attestation-ca-openbao-role ROLE` (env `BANLIEUE_HOST_ATTESTATION_CA_OPENBAO_*`) | none | Have OpenBao sign the request in this run, logging in as the host's own ServiceAccount. `URL` is a bare `https` origin. |
 | `--attestation-ca-openbao-token-file FILE` | none | The same, with a one-use token an administrator minted, for a host with no cluster identity. The file is read once and removed. Instead of the role flags. |
 | `--attestation-ca-openbao-ca-ttl DURATION` | `8760h` | The CA's lifetime as the OpenBao policy pins it. Sent exactly as written, so it must equal the policy's. |
 
@@ -343,7 +343,7 @@ provider reads. The guests' slice budget is not in that file: pass its flags
 again on every run, or the slice loses its limits.
 
 By default the VMM is the release pinned in the binary, the one its client
-is written against (ADR-0061), downloaded from GitHub and checked against the
+is written against, downloaded from GitHub and checked against the
 sha256 compiled in.
 
 The release flags, their variables, and the names the `--remote` script reads
@@ -367,9 +367,9 @@ release you installed:
 place or the other.
 
 Storage and network classes are the only things a machine gets to choose.
-Machines name a class; the host alone knows the path or bridge behind it
-(ADR-0062 Decision 4). A stolen cluster credential can therefore choose among
-what you declare here, and nothing else on the host.
+Machines name a class; the host alone knows the path or bridge behind it. A
+stolen cluster credential can therefore choose among what you declare here,
+and nothing else on the host.
 
 ---
 
@@ -380,7 +380,7 @@ sudo banlieue host cloud-hypervisor install --network-class default=br0
 ```
 
 `ch` is a short alias for the backend: `banlieue host ch install` is the same
-command. The backend is part of the command (ADR-0084 Decision 7) because
+command. The backend is part of the command because
 `host` only says *this machine*, not what it is being prepared for.
 
 Every stage also runs on its own (`--only <stage>`, which refuses if a stage
@@ -398,7 +398,7 @@ that contradicts it is refused. Running this unattended, on many hosts:
 | `host` | The `banlieue` system user (not in the `kvm` group; an earlier install's membership is removed), one userdb user and private group per guest uid, state, storage and run directories, the tmpfiles.d entry (applied whenever it changes; it also creates `/dev/net/tun` if missing), and `/etc/banlieue/cloud-hypervisor.toml` (rendered from the provider's own config type and parsed back before it is written). An existing file is kept, except that its `[vmm]` section follows the release just installed. |
 | `tpm` | A per-host EK certificate authority for `swtpm_localca`, created as `banlieue`, readable by `banlieue` only. |
 | `polkit` | A rule letting `banlieue` manage instances of its own templates, for uids in the guest range, and nothing else. |
-| `provider` | The four template units, `banlieue-guests.slice` (ADR-0105) and the provider unit. The provider is enabled only once its binary and kubeconfig exist, and a running provider is restarted when its unit or binary changed (guests keep running). A running guest keeps the sandbox it started with until its next start. |
+| `provider` | The four template units, `banlieue-guests.slice` and the provider unit. The provider is enabled only once its binary and kubeconfig exist, and a running provider is restarted when its unit or binary changed (guests keep running). A running guest keeps the sandbox it started with until its next start. |
 | `selftest` | The VMM runs, the firmware matches its sha256, guest uids resolve, `/dev/net/tun` exists, `banlieue` is not in the `kvm` group, the provider's own host checks pass, and a test vTPM gets an EK certificate with a `<name>:<uid>` CN. Boots nothing (also `banlieue host cloud-hypervisor selftest`). |
 
 `banlieue host cloud-hypervisor status` reports what is installed and changes nothing.
@@ -420,14 +420,14 @@ that contradicts it is refused. Running this unattended, on many hosts:
 | `/etc/polkit-1/rules.d/60-banlieue-cloud-hypervisor.rules` | root, 0644 | Unit rule |
 | `/etc/systemd/system/banlieue-{ch,swtpm,swtpm-setup,ch-import}@.service` | root, 0644 | Template units the provider starts instances of |
 | `/etc/systemd/system/banlieue-provider-cloud-hypervisor.service` | root, 0644 | Provider unit |
-| `/etc/systemd/system/banlieue-guests.slice` | root, 0644 | The slice every guest's VMM and vTPM runs in, with the budget from the `--guest-*` flags (ADR-0105); a child of `banlieue.slice` ([VM resource limits](#vm-resource-limits-banlieueslice)) |
+| `/etc/systemd/system/banlieue-guests.slice` | root, 0644 | The slice every guest's VMM and vTPM runs in, with the budget from the `--guest-*` flags; a child of `banlieue.slice` ([VM resource limits](#vm-resource-limits-banlieueslice)) |
 | `/etc/systemd/system.control/banlieue*.slice.d/` | root | **Yours, not `install`'s:** limits you set with `systemctl set-property` on `banlieue.slice` or `banlieue-nodes.slice`. `install` never writes or removes them |
 
 ### Why the EK CA key is `banlieue`-only
 
 Each guest's vTPM carries an endorsement key certificate signed by this host's
-CA, and a verifier trusts a guest's attestation through it (ADR-0045,
-ADR-0065). Manufacturing a vTPM means signing with that CA's key. So vTPMs are
+CA, and a verifier trusts a guest's attestation through it.
+Manufacturing a vTPM means signing with that CA's key. So vTPMs are
 manufactured by a one-shot unit running as `banlieue`, never as the guest's
 uid: a guest uid that could read the key could mint certificates the host
 vouches for.
@@ -490,8 +490,8 @@ done
 
 Every VM a banlieue component runs on this host is placed under one systemd
 slice, `banlieue.slice`: banlieue's guests in `banlieue-guests.slice`
-(ADR-0105) and management-cluster nodes in `banlieue-nodes.slice`
-(ADR-0106). That gives the host's VMs a single cgroup tree: one place to read
+and management-cluster nodes in `banlieue-nodes.slice`. That gives the
+host's VMs a single cgroup tree: one place to read
 what they use, and the place to cap them so the host's own services (sshd,
 the provider, a database, a Kubernetes worker, backup or security agents)
 cannot be starved by a burst of guests.
@@ -499,7 +499,7 @@ cannot be starved by a burst of guests.
 | Slice | Holds | Created by |
 | --- | --- | --- |
 | `banlieue-guests.slice` | each guest's VMM (`banlieue-ch@<uid>`) and vTPM (`banlieue-swtpm@<uid>`) | `install` (`provider` stage), named in the root-owned templates |
-| `banlieue-nodes.slice` | management-cluster nodes on Cloud Hypervisor (`k0s-vm-<name>`, `-swtpm`), if this host runs any | `scripts/bootstrap-k0s-cluster.sh` ([Nodes on Cloud Hypervisor](../guides/end-to-end-setup.md#nodes-on-cloud-hypervisor-adr-0099)) |
+| `banlieue-nodes.slice` | management-cluster nodes on Cloud Hypervisor (`k0s-vm-<name>`, `-swtpm`), if this host runs any | `scripts/bootstrap-k0s-cluster.sh` ([Nodes on Cloud Hypervisor](../guides/end-to-end-setup.md#nodes-on-cloud-hypervisor)) |
 | `banlieue.slice` | both of the above | systemd, implicitly: a parent slice exists as soon as a child does; there is no unit file for it |
 
 The one-shot helpers (`banlieue-swtpm-setup@`, `banlieue-ch-import@`) are
@@ -525,7 +525,7 @@ For the per-VM split between guest work and host-side overhead, use
 banlieue never guesses how much of a host it may take: an unset budget is
 unbounded, and `install` says so.
 
-**Guests: declare it to `install`** (ADR-0105). The flags are rendered into
+**Guests: declare it to `install`**. The flags are rendered into
 `banlieue-guests.slice`, validated first so a value cannot inject a directive,
 and re-applied by every later `install`:
 
@@ -549,8 +549,8 @@ To change a guest budget, run `install` again with new values. Do **not** use
 `systemctl set-property` on `banlieue-guests.slice`: its drop-in silently
 overrides the declared value, and `install` never removes it.
 
-**Every VM together, or the management nodes: `systemctl set-property`**
-(ADR-0106). `banlieue.slice` and `banlieue-nodes.slice` have no flags. The
+**Every VM together, or the management nodes: `systemctl set-property`**.
+`banlieue.slice` and `banlieue-nodes.slice` have no flags. The
 command writes a drop-in under `/etc/systemd/system.control/`, applies at
 once, survives reboots, and neither `install` nor the bootstrap script
 touches it:
@@ -575,7 +575,7 @@ the provider). Where two caps apply (the guests' slice and `banlieue.slice`),
 the tighter one wins. If a cap is below the sum of the VMs running under it,
 the kernel kills one of their VMMs to make room.
 
-banlieue's scheduler keeps that from happening through placement (ADR-0107).
+banlieue's scheduler keeps that from happening through placement.
 The provider publishes what guests may use on this host as its failure
 domain's `capacity`: CPUs and memory, each the host's or the slice budget's
 (the tighter of `banlieue-guests.slice` and `banlieue.slice`, read from
@@ -583,7 +583,7 @@ systemd), whichever is smaller, and the 512 MiB per-VM overhead. A new VM is
 placed here only if its memory plus overhead fits beside the guests already
 scheduled here, and its vCPUs fit the published CPUs times the Provider's
 `spec.scheduling.cpuOvercommitRatio` (default 4). It also publishes measured
-figures (ADR-0128): `memoryAvailableMiB` (the host's `MemAvailable`, or the
+figures: `memoryAvailableMiB` (the host's `MemAvailable`, or the
 slices' `MemoryMax` less `MemoryCurrent` when smaller, in whole GiB) and, for
 each available storage class, `storage[]` with the filesystem's `totalGiB`
 and `freeGiB`. A new VM must fit those too, after the Provider's
@@ -614,7 +614,7 @@ sudo rm -r /etc/systemd/system.control/banlieue.slice.d && sudo systemctl daemon
 # guests: re-run install with your usual flags and no --guest-*
 ```
 
-### Hosts installed before ADR-0105
+### Hosts installed before the guests slice
 
 Re-running `install` adds `banlieue-guests.slice` and the updated templates.
 A guest that is **already running** stays in `system.slice` until its unit
@@ -626,7 +626,7 @@ banlieue-ch@<uid>.service` says where one is (the loop under
 
 ## Measuring VM overhead
 
-`banlieue host cloud-hypervisor overhead` (ADR-0106) samples every VM on the
+`banlieue host cloud-hypervisor overhead` samples every VM on the
 host twice, `--seconds` apart (default 60), and splits the CPU each used into
 guest work and what running it cost the host. It changes nothing and needs no
 root.
@@ -673,15 +673,15 @@ Reading the numbers:
 - **Compare like with like.** An idle guest pays proportionally more host
   time (its vCPUs wake, poll and halt), so its overhead ratio looks worse than
   a busy one's. Put the same workload on both sides of a comparison.
-- **`vcpu-host` is mostly the kernel, not the VMM.** In the measurement behind
-  ADR-0099, most of it was KVM halt polling: a KVM setting
+- **`vcpu-host` is mostly the kernel, not the VMM.** In banlieue's own
+  measurement, most of it was KVM halt polling: a KVM setting
   (`/sys/module/kvm/parameters/halt_poll_ns`), the same for QEMU and Cloud
   Hypervisor.
 - **`vmm` is the part a VMM choice changes.** Cloud Hypervisor's was about a
   tenth of QEMU's there (0.1% against 1.0 to 1.2% of a core per VM).
 - **The slice line is the kernel's own total** for `banlieue.slice` over the
   same window. It covers only VMs in the slice (a guest started before
-  ADR-0105 is in the rows but not in it) and includes the short-lived
+  the slice existed is in the rows but not in it) and includes the short-lived
   processes the per-thread rows can miss. It is absent until a VM has
   started in the slice.
 - **Values are percent of one core**, so a host's total capacity is its core
@@ -773,7 +773,7 @@ copies them along.
 
 ## Connect it to a cluster
 
-The host is a `Provider` whose `ProviderClass` is **External** (ADR-0060):
+The host is a `Provider` whose `ProviderClass` is **External**:
 the operator gives it an identity in the cluster but runs nothing, and the
 process runs here. Three steps, in order.
 
@@ -794,7 +794,7 @@ process runs here. Three steps, in order.
     full, each field explained: several storage and network classes mapped
     to host classes, the `vtpm` feature, the EK trust bundle, and
     `scheduling.cpuOvercommitRatio`, with the status capacity the host
-    publishes back (ADR-0107).
+    publishes back.
 
     The operator creates the Provider's ServiceAccount and a Role scoped to
     that one Provider, its machines, its Lease and renewing its own token.
@@ -803,7 +803,7 @@ process runs here. Three steps, in order.
     renewal.
 
     To let one host serve VMs in tenant namespaces, set
-    `spec.namespaceSelector` on its `Provider` (ADR-0133, ADR-0134). The
+    `spec.namespaceSelector` on its `Provider`. The
     operator then also binds the opt-in
     `banlieue-provider-cloud-hypervisor-shared` ClusterRole (machine access in
     the matching namespaces, no Secrets or ConfigMaps) to the host's
@@ -866,7 +866,7 @@ A guest on a static interface (`ipam.static`, `networkOverrides`, or a pool's
 `spec.addressing`) gets its address from the NoCloud seed: the provider writes
 a cloud-init `network-config` matched by the NIC's derived MAC, and writes a
 seed for that even when the machine has no user-data
-([ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
 Kairos guests apply no `network-config`; they take the address from the
 `${IP}`/`${PREFIX}` placeholders in their user-data. Both cases, with
 examples: [cloud-init on libvirt, Static addresses](cloud-init-on-libvirt.md#static-addresses).
@@ -879,8 +879,7 @@ neighbour observation replaces it.
 A `BackingFile` source names a file you copied into a storage class's
 `images/` directory yourself. A `Url` source is built in the cluster by
 banlieue-imagebuilder like any other, and reaches this host through an OCI
-registry, since the host cannot mount the cluster's artifacts volume
-(ADR-0064):
+registry, since the host cannot mount the cluster's artifacts volume:
 
 1. **In the cluster**, give the imagebuilder a repository to push to. In
    `banlieue-imagebuilder-config`:
@@ -964,9 +963,9 @@ kubectl patch vmimage <name> --type json \
 
 A `VMClass` with `tpmEnabled: true` needs a host that offers `vtpm`, and an
 image whose disk ends up sealed to that guest's own TPM. Two ways get there:
-an image installed `Deferred` (ADR-0048, ADR-0065), which runs the installer
+an image installed `Deferred`, which runs the installer
 in each guest, or an `Immediate` image that **seals itself on first boot**
-([below](#first-boot-sealing), ADR-0088, ADR-0112), which runs no installer.
+([below](#first-boot-sealing)), which runs no installer.
 For a `Deferred` image:
 
 1. **Host:** the bootstrap's `tpm` step creates the host's EK CA; the host
@@ -1013,7 +1012,7 @@ since it reads the guest's disk and the provider's state.
 
 ### First-boot sealing
 
-Verified on a real host (ADR-0112, 2026-10-28): a sealed `GuestReady` pool
+Verified on a real host (2026-10-28): a sealed `GuestReady` pool
 of two `tpmEnabled` members warmed in 125 s and refilled in 110 s, against
 341 s for one `Deferred` install, and a machine with no vTPM halted in its
 initramfs and reported `FirstBootSealingTimeout`.
@@ -1053,7 +1052,7 @@ kubectl get cloudhypervisormachine <m> -o jsonpath='{.spec.firstBootSealing} {.s
 
 For a `Url` image the imagebuilder pre-lays it when the `VMImage` sets
 `spec.prelay`, with the pre-lay image banlieue publishes (see the
-imagebuilder guide; ADR-0113, accepted 2026-11-02); for a `BackingFile` image you run the
+imagebuilder guide); for a `BackingFile` image you run the
 script yourself, as below.
 
 A Kairos raw image (AuroraBoot `disk.raw`) makes every clone run a recovery
@@ -1167,7 +1166,7 @@ kubectl get providers.banlieue.io <name> -n banlieue-system \
   -o jsonpath='{.status.failureDomains[0].attributes.raw.storageWithoutReflink}'
 ```
 
-## Attesting with x509pop (ADR-0146)
+## Attesting with x509pop
 
 A guest normally attests with its vTPM: SPIRE's TPM attestor, an endorsement
 key whose certificate this host's `swtpm_localca` issued. On a **shared** host
@@ -1238,8 +1237,7 @@ it once per host:
 2. Add the same certificate to the SPIRE server's x509pop bundle. The common
    name must be **unique across the bundle**; banlieue does not check this.
 
-banlieue never discovers or verifies the certificate: you assert it
-(ADR-0049 Decision 10).
+banlieue never discovers or verifies the certificate: you assert it.
 
 ### `HostCaMissing`
 
@@ -1264,7 +1262,7 @@ the new `ca.crt` in `Provider.spec.attestation.hostCa` and in the SPIRE bundle
 restart the provider unit so the signer loads the new CA. `--force` never
 rotates this CA, although it rotates the EK CA.
 
-### Having a PKI sign the CA (ADR-0146 Decisions 7 and 8)
+### Having a PKI sign the CA
 
 The default CA signs itself, so each host's `ca.crt` goes into the SPIRE bundle
 one host at a time. If your organisation runs a PKI (here, OpenBao), it can sign
@@ -1551,8 +1549,8 @@ stage keeps the host as it is.
 and `ch-remote-static` from a
 [cloud-hypervisor release](https://github.com/cloud-hypervisor/cloud-hypervisor/releases),
 and `CLOUDHV.fd` from an
-[edk2 release](https://github.com/cloud-hypervisor/edk2/releases)
-(ADR-0084). By default they are the release pinned in banlieue, downloaded
+[edk2 release](https://github.com/cloud-hypervisor/edk2/releases).
+By default they are the release pinned in banlieue, downloaded
 from github.com and checked against the sha256 compiled into the binary.
 
 **A newer release.** Name it, and `install` takes GitHub's published sha256
@@ -1563,8 +1561,8 @@ sudo banlieue host cloud-hypervisor install --only vmm --vmm-version v54.0
 ```
 
 A release older than the pinned one is refused before anything is
-downloaded: the provider would refuse to drive it (`VmmVersionUnsupported`,
-ADR-0061). A newer one is accepted, but banlieue's client is checked against
+downloaded: the provider would refuse to drive it (`VmmVersionUnsupported`).
+A newer one is accepted, but banlieue's client is checked against
 the pinned release's API, so try a new major version on one host first.
 
 **An air-gapped host.** Name a mirror for each file, for example an
@@ -1633,7 +1631,7 @@ keeps the old unit file, and with it the old sandbox.
 
 | Symptom | Cause |
 | --- | --- |
-| `kubectl get providers.banlieue.io` shows `HEARTBEAT` `Stale` for this host | The provider stopped renewing its Lease: it is down, or cannot reach the API server. `systemctl status banlieue-provider-cloud-hypervisor` and its journal say which; a crash loop of `Network is unreachable` means the `server:` in `/etc/banlieue/credentials/kubeconfig` no longer answers. No new VM is scheduled onto the host until it renews (ADR-0102). |
+| `kubectl get providers.banlieue.io` shows `HEARTBEAT` `Stale` for this host | The provider stopped renewing its Lease: it is down, or cannot reach the API server. `systemctl status banlieue-provider-cloud-hypervisor` and its journal say which; a crash loop of `Network is unreachable` means the `server:` in `/etc/banlieue/credentials/kubeconfig` no longer answers. No new VM is scheduled onto the host until it renews. |
 | `running inside a VM (kvm)` in `preflight` | The host is a VM. Supported only for labs, with `--allow-virtualized-host`. |
 | `/dev/kvm missing` | VT-x/AMD-V disabled in firmware, or the `kvm_intel`/`kvm_amd` module is not loaded. |
 | The provider does not start: `Assertion failed ... AssertPathExists=/dev/net/tun`, or `selftest` says `/dev/net/tun is missing` | The tun node did not exist when the provider started, so its `DeviceAllow=` would have allowed nothing. Run `systemd-tmpfiles --create /etc/tmpfiles.d/banlieue-cloud-hypervisor.conf` (or re-run `install`), then start the provider. |
@@ -1649,10 +1647,10 @@ keeps the old unit file, and with it the old sandbox.
 | `swtpm_setup as banlieue: ...` in `selftest` | The EK CA directory has the wrong owner, often after copying `/var/lib/banlieue` by hand. Re-run `install --only tpm`. |
 | `sudo: a terminal is required to read the password` with `--remote` | The workstation side ran without a terminal (piped, or from CI). Run it in an interactive terminal. |
 | Provider unit `inactive` | Expected until the provider binary and `/etc/banlieue/kubeconfig` exist. |
-| A guest is not under `banlieue.slice` in `systemd-cgls` | It started before `install` added the slice. It moves when its unit next starts (the machine is recreated or the host reboots); see [Hosts installed before ADR-0105](#hosts-installed-before-adr-0105). |
+| A guest is not under `banlieue.slice` in `systemd-cgls` | It started before `install` added the slice. It moves when its unit next starts (the machine is recreated or the host reboots); see [Hosts installed before the guests slice](#hosts-installed-before-the-guests-slice). |
 | A guest died, and `journalctl -u banlieue-ch@<uid>` says the OOM killer ended it, though it was within its own memory | A slice's `MemoryMax` (`--guest-memory-max` on `banlieue-guests.slice`, or one set on `banlieue.slice`) is below what the running VMs use together. Raise it, or run fewer guests here; see [Set a budget](#set-a-budget). |
 | Guests are slow while the host is not busy | A `CPUQuota` set on `banlieue.slice` caps them even when the host is idle (`systemctl show banlieue.slice -p CPUQuotaPerSecUSec`); use `CPUWeight` instead. Or `--guest-cpus` confines them to too few CPUs (`systemctl show banlieue-guests.slice -p AllowedCPUs`). |
 | `overhead` prints `no VMs found` with guests running | The host is on cgroup v1 (`stat -fc %T /sys/fs/cgroup` is not `cgroup2fs`), or the guests are not systemd units banlieue knows (`banlieue-ch@`, `k0s-vm-`, libvirt `machine-qemu`). |
 | `overhead` shows no `banlieue.slice total` line | No VM has started in the slice yet. |
-| A VM stays `Scheduled=False`, `NoFailureDomainMatched`, with `insufficient capacity: memory … > … MiB` (or `vCPUs … > … CPUs x …`) | Every host it may use is full for its class (ADR-0107). Raise the budget (`--guest-memory-max`, or `spec.scheduling.cpuOvercommitRatio` for CPU), add a host, or use a smaller class. Read what a host offers with `kubectl get providers.banlieue.io <name> -o jsonpath='{.status.failureDomains[0].attributes.capacity}'`. |
-| A new VM stays `Scheduled=False` with `insufficient capacity: memory available … MiB < … MiB (measured, less in-flight VMs)` or `storage class '…': … GiB > … GiB` | The host has the budget, but not the free memory or disk right now (ADR-0128): something outside banlieue uses memory, or the filesystem is filling. Free memory or disk on the host, lower `spec.scheduling.storageReservePercent`, or add a host. VMs already placed are never moved for this. |
+| A VM stays `Scheduled=False`, `NoFailureDomainMatched`, with `insufficient capacity: memory … > … MiB` (or `vCPUs … > … CPUs x …`) | Every host it may use is full for its class. Raise the budget (`--guest-memory-max`, or `spec.scheduling.cpuOvercommitRatio` for CPU), add a host, or use a smaller class. Read what a host offers with `kubectl get providers.banlieue.io <name> -o jsonpath='{.status.failureDomains[0].attributes.capacity}'`. |
+| A new VM stays `Scheduled=False` with `insufficient capacity: memory available … MiB < … MiB (measured, less in-flight VMs)` or `storage class '…': … GiB > … GiB` | The host has the budget, but not the free memory or disk right now: something outside banlieue uses memory, or the filesystem is filling. Free memory or disk on the host, lower `spec.scheduling.storageReservePercent`, or add a host. VMs already placed are never moved for this. |

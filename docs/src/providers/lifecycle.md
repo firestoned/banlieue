@@ -10,12 +10,11 @@ Two pieces make that work:
   backends (which provider role, which image, what pod shape).
 - **`banlieue-operator`**: watches `Provider` CRs and creates one Deployment,
   ServiceAccount, Role, RoleBinding and ClusterRoleBinding **per Provider**.
-  A class with `deployment: External` (ADR-0060, the Cloud Hypervisor host
+  A class with `deployment: External` (the Cloud Hypervisor host
   providers) gets the identity and RBAC but no Deployment: the process runs
   on the host.
 
-The topology decision is recorded in ADR-0003, and the CRD and role split in
-ADR-0012 (both under `docs/adr/` in the repository).
+Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 
 ## Install
 
@@ -39,9 +38,9 @@ Useful flags:
 | `--namespace` | Install somewhere other than `banlieue-system`. |
 | `--version` | Image tag. Defaults to the binary's own version. |
 | `--registry` | Air-gapped mirror: image becomes `<registry>/banlieue:<version>`. |
-| `--image-digest` | Pin every banlieue image the install writes to this digest (ADR-0103). Recommended for anything but throwaway clusters. |
-| `--watch-namespace-selector` | Let the operator serve `Provider`s in every namespace matching this label selector, besides the install namespace (ADR-0131). |
-| `--build-node-selector`, `--build-toleration` | Pin image-build and import workloads to dedicated nodes (ADR-0016). |
+| `--image-digest` | Pin every banlieue image the install writes to this digest. Recommended for anything but throwaway clusters. |
+| `--watch-namespace-selector` | Let the operator serve `Provider`s in every namespace matching this label selector, besides the install namespace. |
+| `--build-node-selector`, `--build-toleration` | Pin image-build and import workloads to dedicated nodes. |
 | `--dry-run` | Print the YAML and exit. Never contacts a cluster. |
 | `--skip-provider-classes` | Do not seed a class per backend. |
 
@@ -101,11 +100,11 @@ ClusterRoleBinding/banlieue-provider-vsphere-prod-vc
 
 It also creates a read-only import Role and RoleBinding beside the
 `Provider`, granting the build namespace's import ServiceAccount `get` on
-this Provider and its credentials, for the provider's import Jobs (ADR-0016).
+this Provider and its credentials, for the provider's import Jobs.
 
 To let this one `Provider` serve VMs in tenant namespaces while its
-credentials stay in `banlieue-system`, set `spec.namespaceSelector` on it
-(ADR-0133); see [Multi-tenancy](../guides/multi-tenancy.md) and
+credentials stay in `banlieue-system`, set `spec.namespaceSelector` on it;
+see [Multi-tenancy](../guides/multi-tenancy.md) and
 `examples/28-provider-vsphere-shared.yaml`.
 
 Watch it come up:
@@ -116,7 +115,7 @@ kubectl get providers.banlieue.io prod-vc -o jsonpath='{.status.workload}' | jq
 ```
 
 `status.workload.heartbeat` says whether the provider is actually running,
-judged from the Lease it renews (ADR-0102): `Alive`, `Stale` (it stopped,
+judged from the Lease it renews: `Alive`, `Stale` (it stopped,
 and no new VM is scheduled onto it) or `Absent` (no Lease yet). It covers
 External providers too, which have no Deployment for `readyReplicas` to
 describe. See [Provider liveness](../guides/observability.md#provider-liveness).
@@ -137,7 +136,7 @@ did before. It was replaced because sharing a process shares failure:
 
 The cost is a pod, Lease and ServiceAccount per backend. If that ever becomes
 the binding constraint, the deferred `deploymentStrategy: Shared` knob is a
-backward-compatible addition — the rationale is recorded in ADR-0003.
+backward-compatible addition.
 
 ## Upgrading
 
@@ -209,7 +208,7 @@ What you give up, compared to the operator path:
   class in the namespace instead of one pod per `Provider` — the shared
   failure and shared identity model described above.
 - **Workload lifecycle.** There is no `status.workload` reporting (and so
-  no heartbeat, ADR-0102), no
+  no heartbeat), no
   finalizer-based cleanup, and upgrades mean re-running
   `banlieue bootstrap provider <backend> --version <new>` (or `--dry-run`)
   instead of patching a `ProviderClass` image tag.
@@ -232,7 +231,7 @@ exist.
 ## Verifying it end to end
 
 The lifecycle above is covered by e2e suites that run against a real API server
-in a kind cluster (ADR-0014). Each suite is one `make` target, and CI runs each
+in a kind cluster. Each suite is one `make` target, and CI runs each
 as its own job on its own cluster, so a red X names the contract that broke:
 
 ```sh

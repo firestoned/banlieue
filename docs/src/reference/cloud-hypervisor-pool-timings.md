@@ -16,7 +16,7 @@ Hypervisor: **how long does each stage of a `GuestReady` pool take, from the
 pool's creation to a claimed sandbox being destroyed?** Every member is a
 `tpmEnabled` machine that installs itself from an installer ISO
 (`installMode: Deferred`), seals its persistent partition to its own vTPM, and
-reports over vsock (ADR-0065). Nothing is cloned; every member is a full
+reports over vsock. Nothing is cloned; every member is a full
 encrypted install.
 
 ## Summary
@@ -39,8 +39,8 @@ brings three concurrent members to `Warm` in 107.5 s with no split-image work (r
 ## Sealed pre-laid members on XFS (2026-11-08)
 
 The table above is a `Deferred` install pool. A **pre-laid, first-boot-sealed**
-image ([ADR-0113](https://github.com/firestoned/banlieue/blob/main/docs/adr/0113-pre-laid-images-for-fast-sealed-clones.md),
-ADR-0112) on a host whose guest storage reflinks (XFS) is four to five times
+image (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0113-pre-laid-images-for-fast-sealed-clones.md))
+on a host whose guest storage reflinks (XFS) is four to five times
 faster:
 
 | Image | creation → `GuestReady`, median (range) | Three at once |
@@ -62,10 +62,10 @@ reflinks*, and roadmap 18 phase C for the per-stage table.
   SSD, ext4; Debian 13. The same host as the Cloud Hypervisor column in
   [Provider comparison](../providers/comparison.md). All fourteen members landed
   on it: with two Cloud Hypervisor Providers serving the class, the scheduler
-  broke the tie alphabetically rather than spreading. Since ADR-0098 it
+  broke the tie alphabetically rather than spreading. The scheduler now
   spreads pool members across failure domains.
 - **Hypervisor:** Cloud Hypervisor v53.0, swtpm 0.7.1, one `banlieue-ch@`
-  unit and one `banlieue-swtpm@` unit per guest (ADR-0063, ADR-0065).
+  unit and one `banlieue-swtpm@` unit per guest.
 - **banlieue:** v0.4.1 provider on the host; v0.4.1 controller and operator
   on a separate three-node management cluster.
 - **Class:** 2 vCPU, 4 GiB, 20 GiB thin OS disk, `tpmEnabled: true`, one NIC
@@ -116,7 +116,7 @@ Where the 108 s goes, for a typical member:
 
 - **The install is 70 % of the time** and is all the guest's own work:
   writing the image, creating and sealing the LUKS volume, and a reboot. The
-  provider cannot shorten it. First-boot sealing (ADR-0112, 2026-10-28) has
+  provider cannot shorten it. First-boot sealing (2026-10-28) has
   since removed the install for an `Immediate` image: a sealed pool of two
   warms in 125 s, a recovery boot, a reset and a second boot. Roadmap 18
   phase C is what is left.
@@ -134,7 +134,7 @@ Where the 108 s goes, for a typical member:
 ## Claims
 
 Eight claims in two admission modes against the same warm pool: four created
-by the claim's own subject, an OIDC user, through ADR-0047's
+by the claim's own subject, an OIDC user, through the
 subject-authorization policy; four created by a declared **broker** on behalf
 of another subject. Each mode made one claim, waited for the pool to refill,
 then three claims at once.
@@ -159,8 +159,8 @@ then three claims at once.
   waits for a full install (about 108 s), or longer if that install hits the
   vTPM fault.
 - **Release is a destroy**, and it is complete in about 6.5 s: the claim and
-  its `VirtualMachine` go, and the guest's VMM unit is stopped on the host
-  (ADR-0047 Decision 6). Four releases at once take no longer than one.
+  its `VirtualMachine` go, and the guest's VMM unit is stopped on the host.
+  Four releases at once take no longer than one.
 
 ## The vTPM fault, and its fix
 
@@ -223,8 +223,8 @@ never reports), and no VMM crash in either host's journal.
 **Status.** The fix is a Cloud Hypervisor change, reported upstream as
 [cloud-hypervisor#9053](https://github.com/cloud-hypervisor/cloud-hypervisor/issues/9053) (2026-10-11). A
 host takes a patched VMM through
-`banlieue host cloud-hypervisor install --vmm-url … --vmm-sha256 … --vmm-version …`
-(ADR-0084). Until a host has it, a shorter `provisioningTimeoutSeconds`
+`banlieue host cloud-hypervisor install --vmm-url … --vmm-sha256 … --vmm-version …`.
+Until a host has it, a shorter `provisioningTimeoutSeconds`
 (about 3× the 108 s median) bounds the cost of each fault. Tracked in
 roadmap 17 phase G.
 

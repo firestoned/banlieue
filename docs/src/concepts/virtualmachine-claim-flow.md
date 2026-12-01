@@ -24,13 +24,13 @@ thing that establishes "who" is inside the picture.
 | **GitHub** | The identity provider. **OAuth2, not OIDC** — it mints no ID tokens | the internet |
 | **Dex** | The OIDC bridge in front of GitHub. Mints the ID token the API server will accept | in-cluster |
 | **API server** | Authenticates the token, then runs admission | control plane |
-| **Admission policy** | `ValidatingAdmissionPolicy` — checks `spec.subject` against the caller (ADR-0047 D10) | control plane |
+| **Admission policy** | `ValidatingAdmissionPolicy`: checks `spec.subject` against the caller | control plane |
 | **Claim controller** | Binds a member, holds it, releases it | `banlieue-controller` |
 | **Pool controller** | Keeps `warmReplicas` Ready members | `banlieue-controller` |
 | **Provider controller** | Creates and destroys the real VM | `banlieue-provider-libvirt`, `-vsphere` |
 | **Hypervisor** | libvirtd / vCenter | a host somewhere |
 | **Broker** | Hands sandboxes out on behalf of other people (roadmap phase C) | *not built* |
-| **In-guest agent** | Receives the subject's credential and verifies it (ADR-0049) | *not built, separate repo* |
+| **In-guest agent** | Receives the subject's credential and verifies it | *not built, separate repo* |
 
 !!! note "Dex is a development convenience, not a requirement"
     Any OIDC issuer the API server trusts works the same way — Google, Auth0,
@@ -104,7 +104,7 @@ Two failure modes worth recognising, both learned the hard way:
 
 ### Where the prefix goes, and where it does not
 
-This distinction is the reason ADR-0047 Decision 9 was amended:
+This distinction decides what `spec.subject.id` stores:
 
 ```mermaid
 flowchart LR
@@ -239,7 +239,7 @@ sequenceDiagram
 
     CC->>API: LIST vms carrying a banlieue.io/pool label
     CC->>API: LIST pools, keep spec.poolRef's or those matching spec.poolSelector
-    opt more than one Ready member (ADR-0135)
+    opt more than one Ready member
         CC->>API: LIST Providers (claim's namespace, else the provider namespace)
         CC->>CC: placement per member: (provider, failureDomain),<br/>host healthy unless cordoned, Stale or not found
     end
@@ -271,14 +271,14 @@ Three consequences of that shape:
 
 - **Re-parenting is what makes a claim safe.** The member's owner becomes the
   claim, not the pool, so deleting the pool cannot destroy a sandbox somebody
-  is using (ADR-0047 D3).
+  is using.
 - **The subject is stamped onto the VM** as
   `banlieue.io/claim-subject-issuer` / `-id` annotations. That is the whole
   of banlieue's interest in `subject`: it records the attribution and reads
   it no further.
 - **No nonce is minted.** Until v0.4.13 a bind published a 128-bit
   `status.nonce` for a handshake nobody built; it is deprecated and never
-  set (ADR-0049, amended 2026-11-05). The guest's attestation carries its
+  set. The guest's attestation carries its
   own challenge (section 6).
 
 ### Two consumers, one member
@@ -333,14 +333,14 @@ stateDiagram-v2
         A pool may simply be filling,
         and a deadline here would
         fail claims that were about
-        to succeed. (ADR-0047 D11)
+        to succeed.
     end note
 
     note right of Failed
         Terminal, never rebound: a
         consumer holding this claim
         believes it is talking to one
-        specific VM. (ADR-0047 D7)
+        specific VM.
     end note
 ```
 
@@ -430,13 +430,12 @@ sequenceDiagram
 ## 6. Delivering the subject's credential
 
 !!! note "Built outside banlieue"
-    This is the consumer's side: mediatore builds it ([ADR-0097](https://github.com/firestoned/banlieue/blob/main/docs/adr/0097-api-ends-at-virtualmachineclaim.md)).
+    This is the consumer's side: mediatore builds it (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0097-api-ends-at-virtualmachineclaim.md)).
     banlieue's share is what it publishes: the subject fields, the bound
-    member's EK certificate (`status.tpmEndorsementCertificates`,
-    ADR-0045), and the trust anchors on the Provider
-    (`spec.attestation.ekTrustBundle`).
-    [ADR-0049](https://github.com/firestoned/banlieue/blob/main/docs/adr/0049-attestation-trust-anchors.md)
-    as amended 2026-11-05 records the contract.
+    member's EK certificate (`status.tpmEndorsementCertificates`),
+    and the trust anchors on the Provider
+    (`spec.attestation.ekTrustBundle`). More details on that contract
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0049-attestation-trust-anchors.md).
 
 A claim deliberately carries no credential: a custom resource is readable by
 every reader of the namespace and lands in the audit log, so a token in it is
@@ -500,8 +499,8 @@ Three points that are decisions rather than mechanics:
   verification meaningful.
 
 !!! note "`GuestReady` is a different signal, and must not be conflated"
-    A guest that announced itself has booted from its installed disk
-    (ADR-0043). Only a verified quote says *which* guest it is.
+    A guest that announced itself has booted from its installed disk.
+    Only a verified quote says *which* guest it is.
 
 ## 7. Everything at once
 
@@ -588,5 +587,4 @@ The trust boundaries worth naming on that picture:
 - [Testing claim authorization](../guides/testing-claim-authorization.md) — run the
   whole OIDC flow against a kind cluster with your own GitHub account
 - [OAuth client setup](../developer/oauth-clients.md) — GitHub, Google, Auth0
-- ADR-0047 (claims), ADR-0049 (attestation), ADR-0043 (`GuestReady`),
-  ADR-0045 (EK certificates)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).

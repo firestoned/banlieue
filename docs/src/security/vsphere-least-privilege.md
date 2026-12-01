@@ -24,24 +24,24 @@ Transport is the VI/JSON API (`/sdk/vim25/{release}`) through `vim_rs`. The
 provider never calls OvfManager, HttpNfcLease, Content Library, tagging,
 CryptoManager, guest operations or `AcquireTicket`. It therefore needs none
 of the privileges those require. It does set vCenter custom attributes on
-every clone (ADR-0089), which needs two `Global.*` privileges.
+every clone, which needs two `Global.*` privileges.
 
 | Operation | Where | Target object | Why |
 | --- | --- | --- | --- |
 | `SessionManager.Login` / `Logout` | `vim.rs` client construction | SessionManager | Authenticate |
-| `ViewManager.CreateContainerView`, property reads | `vim.rs` inventory listing | root folder, datacenters, clusters, datastores, networks, VMs, tasks | Inventory, reachability (ADR-0019), task polling |
+| `ViewManager.CreateContainerView`, property reads | `vim.rs` inventory listing | root folder, datacenters, clusters, datastores, networks, VMs, tasks | Inventory, reachability, task polling |
 | `Folder.CreateFolder` | `ensure_folder` | datacenter VM folder | Per-zone template and VM folders |
-| `Folder.CreateVM_Task` | `import_iso_template` | VM folder, cluster root pool, datastore, port groups | Build an ISO install template (ADR-0021) |
-| `VirtualMachine.ReconfigVM_Task` | template NIC slot, CD-ROM and boot order, CD-ROM removal, disk grow, vTPM add, install-media eject | VM | Template finishing, OS disk floor, vTPM (ADR-0039), ejecting an installed VM's install ISO (ADR-0044) |
+| `Folder.CreateVM_Task` | `import_iso_template` | VM folder, cluster root pool, datastore, port groups | Build an ISO install template |
+| `VirtualMachine.ReconfigVM_Task` | template NIC slot, CD-ROM and boot order, CD-ROM removal, disk grow, vTPM add, install-media eject | VM | Template finishing, OS disk floor, vTPM, ejecting an installed VM's install ISO |
 | `VirtualMachine.MarkAsTemplate` | `import_iso_template` | VM | Finish a template |
-| `VirtualMachine.PowerOnVM_Task` / `PowerOffVM_Task` / `SuspendVM_Task` | `set_power_state`, install boot | VM | Desired power state (ADR-0024) |
+| `VirtualMachine.PowerOnVM_Task` / `PowerOffVM_Task` / `SuspendVM_Task` | `set_power_state`, install boot | VM | Desired power state |
 | `ClusterComputeResource.PlaceVm` | `clone_vm` | cluster | DRS host recommendation before clone |
 | `VirtualMachine.CloneVM_Task` | `clone_vm` | template → folder, cluster root pool, datastore | Provision a `VSphereMachine` |
-| `CustomFieldsManager.AddCustomFieldDef`, `.SetField` | `set_custom_attributes`, after every clone | CustomFieldsManager, VM | Stamp `Template`, `CreatedAt` and `CreatedBy` (ADR-0089); the definition is created on first use |
+| `CustomFieldsManager.AddCustomFieldDef`, `.SetField` | `set_custom_attributes`, after every clone | CustomFieldsManager, VM | Stamp `Template`, `CreatedAt` and `CreatedBy`; the definition is created on first use |
 | `VirtualMachine.Destroy_Task` | `destroy_vm` | VM or template | Machine delete, image finalize, forced rebuild |
 | `FileManager.MakeDirectory` | `ensure_datastore_dir` | datastore | ISO upload directory |
 | HTTP `HEAD` / `PUT` / `DELETE` on `/folder/...` | `import.rs` | datastore | Check, upload and replace the install ISO |
-| `Datastore.vm` and each listed VM's `config` (property reads) | `vms_holding_iso` | datastore, VMs on it | Before a `forceUpload` replaces an ISO, find VMs that still have it connected (ADR-0020, amendment 2026-10-23) |
+| `Datastore.vm` and each listed VM's `config` (property reads) | `vms_holding_iso` | datastore, VMs on it | Before a `forceUpload` replaces an ISO, find VMs that still have it connected |
 
 The clone and create specs also carry: NIC backing edits, `extraConfig`
 (`guestinfo.*`, `ethernetN.pciSlotNumber`), CPU and memory, a new disk and
@@ -71,13 +71,13 @@ Create a custom role, for example `banlieue-sandbox`, with these privileges:
 | `VirtualMachine.Config.DiskExtend` | OS disk floor (grow only) | High |
 | `VirtualMachine.Config.Settings` | Boot order on the install template | High |
 | `VirtualMachine.Interact.PowerOn`, `.PowerOff`, `.Suspend` | Power state | High |
-| `VirtualMachine.Interact.SetCDMedia`, `.DeviceConnection` | Connecting the install ISO, and ejecting it once the guest is installed (ADR-0044) | **Unverified** |
+| `VirtualMachine.Interact.SetCDMedia`, `.DeviceConnection` | Connecting the install ISO, and ejecting it once the guest is installed | **Unverified** |
 | `Resource.AssignVMToPool` | Create and clone into the cluster's root pool | High |
 | `Datastore.AllocateSpace` | Create, clone, disk grow, ISO upload | High |
 | `Datastore.Browse` | ISO existence check, ISO-backed CD-ROM | Medium |
 | `Datastore.FileManagement` | ISO directory, upload, replace | High |
 | `Network.Assign` | NIC backings on create and clone | High |
-| `Global.SetCustomField` | `SetField` on each clone (ADR-0089). Without it every clone fails after `CloneVM_Task` | **Unverified** |
+| `Global.SetCustomField` | `SetField` on each clone. Without it every clone fails after `CloneVM_Task` | **Unverified** |
 | `Global.ManageCustomFields` | `AddCustomFieldDef`, only until the three attribute definitions exist on the vCenter; an administrator can create them once instead | **Unverified** |
 | `Cryptographer.*` subset | Adding a vTPM (only if any `VMClass` sets `tpmEnabled`) | **Unverified**: likely `Cryptographer.Access` plus the encrypt-new and reconfigure privileges; needs a key provider on vCenter |
 
@@ -91,7 +91,7 @@ provisioning, you can split the role. Only the import path needs
 `VirtualMachine.Inventory.Create`, `.Provisioning.MarkAsTemplate`,
 `.Config.AddNewDisk`, `.Config.Settings` and `Datastore.FileManagement`.
 Both need the `Interact.SetCDMedia` pair: provisioning ejects a `Deferred`
-VM's install ISO once its guest is installed (ADR-0044). Without it the
+VM's install ISO once its guest is installed. Without it the
 eject fails and the VM stays `GuestReady=False`, reason
 `InstallMediaAttached`.
 

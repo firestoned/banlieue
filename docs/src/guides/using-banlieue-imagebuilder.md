@@ -1,10 +1,11 @@
 # Guide: Using banlieue-imagebuilder
 
-This guide installs **`banlieue-imagebuilder`** (ADR-0010) — the
-provider-agnostic controller that turns a `VMImage` sourced from an OCI
+This guide installs **`banlieue-imagebuilder`** (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0010-vmimage-build-pipeline-imagebuilder.md)),
+the provider-agnostic controller that turns a `VMImage` sourced from an OCI
 image (e.g. a nightly Kairos build) into a **build artifact** via
 kairos-operator: a raw cloud image for libvirt sources, or a bootable ISO
-with a baked-in default cloud-config for vSphere sources (ADR-0020).
+with a baked-in default cloud-config for vSphere sources.
 Everything uses a released image, `ghcr.io/firestoned/banlieue:$BANLIEUE_VERSION`
 (see [Conventions](index.md#conventions-used-in-these-guides)).
 
@@ -24,17 +25,17 @@ flowchart LR
     Hypervisor providers complete delivery from there (Proxmox takes
     `Template` sources only):
 
-    - **vSphere** (ADR-0020, ADR-0021): one `image-import` Job per failure
+    - **vSphere**: one `image-import` Job per failure
       domain uploads the ISO to the zone's datastore, creates an EFI VM
       (pvscsi disk, vmxnet3 NIC), attaches the ISO as a CD-ROM, powers it on,
       waits for the cloud-config's unattended Kairos install to generalize
       the disk and power the VM off itself, removes the CD-ROM, and marks it
-      as a template — clones need no ISO at boot. The Content Library path
+      as a template: clones need no ISO at boot. The Content Library path
       (`Provider.spec.useContentLibrary: true`, default off) is the one
       remaining stub — it reports `ContentLibraryNotImplemented`.
-    - **libvirt** (ADR-0011): one import Job per declared storage pool
+    - **libvirt**: one import Job per declared storage pool
       streams the raw cloud image into a volume over mTLS.
-    - **Cloud Hypervisor** (ADR-0064): the imagebuilder pushes the artifact
+    - **Cloud Hypervisor**: the imagebuilder pushes the artifact
       to an OCI registry and each host pulls it by digest; see
       [Cloud Hypervisor hosts](#cloud-hypervisor-hosts-pushed-to-a-registry).
 
@@ -58,9 +59,9 @@ flowchart LR
 backend credentials, and only touches `vmimages`, `vmimages/status`,
 kairos-operator's `osartifacts`, and the `cloudConfigs[]` Secrets/ConfigMaps
 you point it at — no vCenter or libvirt access of any kind passes through it.
-Since ADR-0037 it does read Secret *content* (to merge layered cloud-configs),
-but only inside the build namespace, and only through the namespaced `Role`
-described below — never through a `ClusterRole`.
+It does read Secret *content* (to merge layered cloud-configs), but only
+inside the build namespace, and only through the namespaced `Role` described
+below, never through a `ClusterRole`.
 
 ```sh
 kubectl apply -f deploy/imagebuilder/namespace.yaml
@@ -80,17 +81,17 @@ kubectl -n banlieue-system rollout status deploy/banlieue-imagebuilder --timeout
 `BANLIEUE_BUILD_NAMESPACE` (default `banlieue-imagebuild`, set in
 `deploy/imagebuilder/configmap.yaml`) is where `OSArtifact` CRs — and the
 artifacts PVCs kairos-operator creates for them — live. A provider's
-per-zone import Jobs run in this same namespace to reach the shared PVC
-(ADR-0010 / ADR-0016); leave it at the default unless you have a specific
+per-zone import Jobs run in this same namespace to reach the shared PVC;
+leave it at the default unless you have a specific
 reason to change it, and pass the same value to every provider via its own
 `--build-namespace` flag so the Jobs land where the PVC is.
 
 !!! warning "Overriding the build namespace also moves an RBAC grant"
 
     `deploy/imagebuilder/rbac/role.yaml` is a **namespaced** `Role` +
-    `RoleBinding` pinned to `banlieue-imagebuild` — it is what lets the
-    reconciler read your `cloudConfigs[]` Secrets and write the merged one
-    (ADR-0041). The grant is namespaced on purpose: a `ClusterRole` rule for
+    `RoleBinding` pinned to `banlieue-imagebuild`: it is what lets the
+    reconciler read your `cloudConfigs[]` Secrets and write the merged one.
+    The grant is namespaced on purpose: a `ClusterRole` rule for
     Secrets has no namespace scope at all and would reach every Secret in the
     cluster, including every `Provider`'s hypervisor credentials.
 
@@ -108,9 +109,9 @@ vCenter), a `Url` source names an OCI image `banlieue-imagebuilder` builds
 for you. For a vSphere source the build produces a **bootable ISO**
 (`auroraboot build-iso`); `spec.cloudConfigs[]` bakes a (layered) cloud-config
 into it, and `spec.template` controls how the per-zone import turns the ISO
-into a vCenter template (ADR-0020):
+into a vCenter template:
 
-!!! warning "Cloud-config contract (ADR-0021)"
+!!! warning "Cloud-config contract"
     The merged `cloudConfigs[]` result **must** set `install.poweroff: true` /
     `install.reboot: false`, **at least one `admin`-group user**, and an
     `after-install-chroot` stage that wipes per-machine identity **before the
@@ -149,8 +150,8 @@ into a vCenter template (ADR-0020):
     if a userless system is genuinely intended.
 
     **Not building a Kairos image, or managing install yourself?** Set
-    `spec.template.installMode: manual` to skip this contract entirely — the
-    import Job reverts to ADR-0020's original behavior: create the VM,
+    `spec.template.installMode: manual` to skip this contract entirely. The
+    import Job then reverts to the original behavior: create the VM,
     attach the ISO, `MarkAsTemplate` immediately, no power-on. `banlieue`
     never reads or edits your `cloudConfigs[]` Secrets/ConfigMaps either way
     (`installMode` defaults to `immediate`); the contract above is
@@ -158,10 +159,10 @@ into a vCenter template (ADR-0020):
     banlieue auto-injects.
 
     **Building a `tpmEnabled: true` VMClass's image?** Use
-    `spec.template.installMode: deferred` instead of `manual` — mechanically
-    identical (no power-on at build time), but it signals intent: the
-    install runs once per **clone**, at that clone's own first boot, with
-    that clone's own vTPM already attached (ADR-0039). Kairos's
+    `spec.template.installMode: deferred` instead of `manual`. It is
+    mechanically identical (no power-on at build time), but it signals
+    intent: the install runs once per **clone**, at that clone's own first
+    boot, with that clone's own vTPM already attached. Kairos's
     `install.encrypted_partitions` only ever seals against a TPM present
     *during* install — it cannot encrypt an already-installed disk — so a
     `deferred`-mode image's cloud-config needs the **opposite** contract
@@ -171,13 +172,13 @@ into a vCenter template (ADR-0020):
     identity-wipe stage (each clone installs fresh and gets its own
     machine-id/SSH host keys naturally). See
     [`examples/15-vmimage-kairos-deferred-install-tpm.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/15-vmimage-kairos-deferred-install-tpm.yaml)
-    and ADR-0040. Note that `VSphereMachine.status.initialization.provisioned`
-    still flips `true` the instant the clone powers on — for a
-    `deferred`-mode VM that now means "the 8-12 minute install just
-    started," not "the VM is ready" (a known, documented gap, not solved by
-    ADR-0040).
+    (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0040-deferred-install-for-vtpm-encryption.md)).
+    Note that `VSphereMachine.status.initialization.provisioned` still flips
+    `true` the instant the clone powers on. For a `deferred`-mode VM that
+    means "the 8-12 minute install just started," not "the VM is ready" (a
+    known, documented gap).
 
-!!! info "Overlaying extra files onto the ISO (ADR-0022)"
+!!! info "Overlaying extra files onto the ISO"
     `spec.isoOverlay` lets you overlay additional files — e.g. a
     hand-verified `/boot/grub2/grub.cfg` — onto the built ISO, via
     kairos-operator's own `overlayISOVolume` mechanism
@@ -196,7 +197,7 @@ into a vCenter template (ADR-0020):
 
     Under the hood this adds a small `busybox` init container (the
     "materializer") to the `OSArtifact`, to work around an `auroraboot`
-    overlay bug (ADR-0022 Decision #3/#4, kairos-io/kairos#4324). On an
+    overlay bug (kairos-io/kairos#4324). On an
     air-gapped cluster that image must come from your own mirror — set on
     `banlieue-imagebuilder` itself (cluster-wide, not per-`VMImage`):
 
@@ -213,7 +214,7 @@ into a vCenter template (ADR-0020):
     becomes the `OSArtifact`'s pod-wide `imagePullSecrets`, covering the main
     build image too if it comes from the same mirror.
 
-!!! info "Trusted Boot (UKI) artifacts (ADR-0051)"
+!!! info "Trusted Boot (UKI) artifacts"
     If your `importFrom` image was built with Kairos Trusted Boot
     (`TRUSTED_BOOT=true`), it's a Unified Kernel Image — no discrete
     `/boot/vmlinuz`/`/boot/initrd`, so the default `auroraboot build-iso`
@@ -245,9 +246,8 @@ into a vCenter template (ADR-0020):
     `banlieue-imagebuilder` stops routing it through `cloudConfigRef` (a
     kairos-operator bug means `auroraboot build-uki` rejects the
     `--cloud-config` flag it would otherwise generate) and instead bakes the
-    merged cloud-config into the ISO root via the same `isoOverlay` mechanism
-    (ADR-0051 Decision #4) — the exact file kairos-agent's installer already
-    looks for.
+    merged cloud-config into the ISO root via the same `isoOverlay` mechanism,
+    at the exact path kairos-agent's installer already looks for.
 
     As with `isoOverlay`/`cloudConfigs`, only the Secret's *name* is ever
     read by `banlieue-imagebuilder` — never its content. This is a throwaway,
@@ -255,8 +255,8 @@ into a vCenter template (ADR-0020):
     as the VM's UEFI `PK`/`KEK`/`db` on first boot when the firmware starts
     in UEFI Setup Mode, or you enroll it once manually — you are both the CA
     and the enroller. Pair this with `spec.template.firmware: efi-secure` and
-    a `tpmEnabled: true` `VMClass` (ADR-0039/0040) for TPM-sealed `kcrypt`
-    disk encryption end to end — see
+    a `tpmEnabled: true` `VMClass` for TPM-sealed `kcrypt` disk encryption
+    end to end; see
     [`examples/16-vmimage-kairos-trusted-boot-uki.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/16-vmimage-kairos-trusted-boot-uki.yaml).
     **Live-verified:** vSphere UEFI Secure Boot key enrollment works via the
     `uefi.secureBoot.{pk,kek,db}Default.file0` VMX `extraConfig` mechanism
@@ -281,7 +281,8 @@ into a vCenter template (ADR-0020):
     Boot image; a follow-up attempt with a Hadron-based image also failed to
     boot cleanly and was not further diagnosed. **Treat
     `VMImage.spec.trustedBoot` on the vSphere provider as experimental** until
-    this is root-caused — see ADR-0051's follow-ups.
+    this is root-caused (more details
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0051-vmimage-trusted-boot-uki-support.md)).
 
 ```yaml title="vmimage-kairos.yaml"
 apiVersion: banlieue.io/v1alpha1
@@ -302,14 +303,14 @@ spec:
       # (security review 2026-07-31) rejects mutable tags when installed.
       importFrom: quay.io/kairos/ubuntu:24.04-standard-amd64-generic-v3.7.2-k0s-v1.34.3-k0s.0@sha256:e4860078c024269e81ce561ce91cf9639a4e75c23ea4cd32d3405005087192a7
   # Optional, ordered, layered cloud-config sources baked into the built ISO
-  # (ADR-0020/0037). Names Secrets/ConfigMaps in the imagebuild namespace;
+  # Names Secrets/ConfigMaps in the imagebuild namespace;
   # merged and passed to the OSArtifact as cloudConfigRef
   # (auroraboot build-iso --cloud-config).
   cloudConfigs:
     - secretRef:
         name: kairos-base-cloud-config
         key: cloud-config.yaml
-  # Optional extra files overlaid onto the built ISO (ADR-0022), e.g. a
+  # Optional extra files overlaid onto the built ISO, e.g. a
   # hand-verified grub.cfg. Only the Secret's name + declared keys are read.
   isoOverlay:
     secretRef:
@@ -317,7 +318,7 @@ spec:
     files:
       - key: grub.cfg
         path: boot/grub2/grub.cfg
-  # How the backend template is built from this Url source (ADR-0020).
+  # How the backend template is built from this Url source.
   template:
     rootFolder: templates/kairos  # root vCenter folder, created if missing — the
                                # template lands at <rootFolder>/<failure-domain-name>,
@@ -325,7 +326,7 @@ spec:
                                # subfolder, since two zones commonly share a
                                # datacenter and vSphere folders are scoped
                                # per-datacenter, not per-cluster)
-    network:                   # template NIC(s); omit for zone default (ADR-0031)
+    network:                   # template NIC(s); omit for zone default
       - network: vmnet-prod
         adapter: vmxnet3        # vmxnet3 | vmxnet2 | e1000 | e1000e
     disk:
@@ -334,8 +335,8 @@ spec:
       controller: pvscsi       # pvscsi | lsiLogic | lsiLogicSas | busLogic
     forceUpload: false         # delete + re-upload the ISO even if present
     forceCreate: false         # destroy + recreate the template even if present
-    installTimeoutSeconds: 1800   # bound on the unattended-install wait (ADR-0021)
-    installMode: immediate        # immediate (default) | deferred | manual — see ADR-0040
+    installTimeoutSeconds: 1800   # bound on the unattended-install wait
+    installMode: immediate        # immediate (default) | deferred | manual
 ```
 
 (Also available as [`examples/09-vmimage-kairos-url-source.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/09-vmimage-kairos-url-source.yaml).)
@@ -367,7 +368,7 @@ kubectl -n banlieue-imagebuild get osartifact kairos-ubuntu-2404-build -w
 ```
 
 When the `OSArtifact` is `Ready`, the imagebuilder measures the file it
-produced before handing it over (ADR-0010, amendment 2026-11-26). A Job
+produced before handing it over. A Job
 named `<osartifact>-digest` runs `banlieue imagebuilder digest` beside the
 artifacts PVC (read-only, non-root, no ServiceAccount token, the
 `--push-image` image) and reports the file's `sha256:<hex>`. Meanwhile
@@ -441,7 +442,7 @@ kubectl -n banlieue-imagebuild get jobs -l banlieue.io/vmimage=kairos-ubuntu-240
 A Cloud Hypervisor provider runs on its KVM host, outside the cluster, and
 cannot mount the artifacts PVC. For a `Url` source with `providerClass:
 cloud-hypervisor`, the imagebuilder pushes the finished artifact to an OCI
-registry instead (ADR-0064), and each host pulls it by digest:
+registry instead, and each host pulls it by digest:
 
 ```sh
 # banlieue-imagebuilder-config (or the matching flags)
@@ -458,7 +459,7 @@ both fail only after the build has finished and the push starts:
 
 | Symptom on the push Job's pod | Setting |
 | --- | --- |
-| `invalid peer certificate: UnknownIssuer` in its log | `BANLIEUE_REGISTRY_CA_BUNDLE_CONFIG_MAP` or `BANLIEUE_REGISTRY_CA_BUNDLE_SECRET` (and `BANLIEUE_REGISTRY_CA_BUNDLE_KEY`, default `ca.crt`): the CA that signed the registry's certificate (ADR-0110) |
+| `invalid peer certificate: UnknownIssuer` in its log | `BANLIEUE_REGISTRY_CA_BUNDLE_CONFIG_MAP` or `BANLIEUE_REGISTRY_CA_BUNDLE_SECRET` (and `BANLIEUE_REGISTRY_CA_BUNDLE_KEY`, default `ca.crt`): the CA that signed the registry's certificate |
 | `ImagePullBackOff` on its pod | `BANLIEUE_PUSH_IMAGE` (`--push-image`): the Job's image defaults to the public banlieue image; name the mirrored one, digest-pinned like the imagebuilder's own |
 
 The CA bundle is a PEM file, one or several certificates, in a ConfigMap
@@ -486,7 +487,7 @@ With no repository configured, a `cloud-hypervisor` `Url` source reports
 registry. The host side is in the
 [Cloud Hypervisor host guide](../providers/cloud-hypervisor.md#images-from-a-registry-url-sources).
 
-## First-boot sealing layer (ADR-0088)
+## First-boot sealing layer
 
 When a `VMImage` declares `spec.firstBootSealing` (honoured by default; a
 controller run with `--enable-first-boot-sealing=false` refuses its VMs),
@@ -518,7 +519,7 @@ by `GuestReady=False` (`FirstBootSealingUnverified` or
 `firstBootSealing` on an existing `VMImage` does not rebuild an artifact
 that already exists; recreate the `VMImage`.
 
-## Azure guest layer (ADR-0171)
+## Azure guest layer
 
 When any of a `VMImage`'s sources is `providerClass: azure`, the builder adds
 two things to the shared build, after the sealing layer:
@@ -543,7 +544,7 @@ before. With the flag unset, the build is refused (`phase: Failed`, reason
 `AzureGuestImageUnset`). Adding or removing an `azure` source, or a new helper
 digest, rebuilds the artifact.
 
-## EC2 guest layer (ADR-0175)
+## EC2 guest layer
 
 When any of a `VMImage`'s sources is `providerClass: ec2`, the builder adds
 the same two kinds of thing, after the sealing layer and any Azure layer:
@@ -564,7 +565,7 @@ the same two kinds of thing, after the sealing layer and any Azure layer:
   console once user data has applied. Every step is gated on EC2's DMI
   identity (`sys_vendor` and `board_vendor` both `Amazon EC2`).
 
-Publish an EC2 image **pre-laid** (`spec.prelay`, ADR-0113) with a small
+Publish an EC2 image **pre-laid** (`spec.prelay`, see [Pre-laying a raw image](#pre-laying-a-raw-image)) with a small
 `diskSizeGiB`: the upload stays small, the first boot is not a recovery
 boot, and `grow` fills the volume on first boot. An image without an `ec2`
 source is built exactly as before. With the flag unset, the build is refused
@@ -575,7 +576,7 @@ user data or reports (cloud-init's EC2 datasource), ship its own
 `/usr/bin/banlieue-ec2-guest` or mask `banlieue-ec2-ready.service`, mount
 `COS_OEM` read-only, or drop `console=ttyS0` from the kernel command line.
 
-## Rebuilding after a worker is replaced (ADR-0115)
+## Rebuilding after a worker is replaced
 
 On `local-path` storage the artifacts PVC is a directory on one worker's disk.
 When that worker is rebuilt it returns under the same name with an empty disk,
@@ -597,13 +598,13 @@ volume was lost with its node`.
 - A node whose `Node` object is deleted and re-registered with its disk intact
   is also rebuilt; the cost is one rebuild.
 
-## Pre-laying a raw image (ADR-0113)
+## Pre-laying a raw image
 
 !!! note "The pre-lay image is published with each release"
-    ADR-0113 is accepted (2026-11-02: a Hadron `Url` image pre-laid in a
-    cluster, its clone sealed and `GuestReady` in 30 s). Since its
-    2026-11-04 amendment every release publishes
-    `ghcr.io/firestoned/banlieue-prelay` (below). To build your own instead,
+    Pre-laying is proven end to end (2026-11-02: a Hadron `Url` image
+    pre-laid in a cluster, its clone sealed and `GuestReady` in 30 s; more
+    details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0113-pre-laid-images-for-fast-sealed-clones.md)).
+    Every release publishes `ghcr.io/firestoned/banlieue-prelay` (below). To build your own instead,
     use `Dockerfile.prelay`
     (`docker build -f Dockerfile.prelay -t <registry>/banlieue-prelay:<tag> .`)
     and point `--prelay-image` at it.
@@ -641,7 +642,7 @@ What happens, in order:
 
 The Job runs the pre-lay image banlieue publishes,
 `ghcr.io/firestoned/banlieue-prelay` (linux/amd64, Cosign-signed, built from
-`Dockerfile.prelay`; ADR-0113's *Amendment: a published pre-lay image*).
+`Dockerfile.prelay`).
 Every published image passes its own Grype gate first: no high or critical
 finding that Debian has already fixed. Findings with no Debian fix ship, and
 are listed in the repository's Code Scanning (category
@@ -699,9 +700,9 @@ Who pays it depends on how banlieue delivers user-data:
 
 | Backend | How banlieue delivers user-data | Pays the 2 s | Keep |
 | --- | --- | --- | --- |
-| libvirt | a NoCloud seed CD-ROM, always attached (ADR-0054) | no | `cdrom` |
-| Cloud Hypervisor, Proxmox | a NoCloud seed CD-ROM, attached only with user-data or a static NIC (ADR-0054, ADR-0114) | only machines with neither | `cdrom` |
-| vSphere | `guestinfo.userdata` (ADR-0024), read by the `vmware` provider, which runs in the parallel group | **every boot**: the probe waits for the other providers to time out even after `vmware` answers | `vmware` (not yet verified against a real vCenter) |
+| libvirt | a NoCloud seed CD-ROM, always attached | no | `cdrom` |
+| Cloud Hypervisor, Proxmox | a NoCloud seed CD-ROM, attached only with user-data or a static NIC | only machines with neither | `cdrom` |
+| vSphere | `guestinfo.userdata`, read by the `vmware` provider, which runs in the parallel group | **every boot**: the probe waits for the other providers to time out even after `vmware` answers | `vmware` (not yet verified against a real vCenter) |
 
 The file is in the image's read-only system partition, so narrow it where
 the image is built, after `kairos-init` has run. Both Debian images and
@@ -724,7 +725,7 @@ stops at the seed either way.
 
 **Narrow it; do not remove it.** Creating `/oem/95_userdata` would skip the
 probe entirely, but it would also skip the seed, and per-VM user-data
-(including ADR-0114's static addressing on Kairos guests) would stop
+(including static addressing on Kairos guests) would stop
 reaching the guest. An image built for one backend only probes that
 backend's datasource; build one per backend if you serve both NoCloud and
 vSphere from the same base.
@@ -743,7 +744,7 @@ Two guarantees hold over everything above:
   `Ready` to the spec, so object identity is the anchor.
 - **The artifact can be verified end to end.** The imagebuilder measures
   every finished build and records its `sha256:<hex>` as
-  `status.buildArtifact.checksum` (ADR-0010, amendment 2026-11-26). Set
+  `status.buildArtifact.checksum`. Set
   `checksum: <alg>:<hex>` (`sha256` or `sha512`) on the `Url` source to
   pin what the build must produce: a mismatch fails the build closed
   (`ChecksumMismatch`) before anything uses it. Provider import Jobs then
@@ -760,7 +761,7 @@ Two guarantees hold over everything above:
     Jobs, the registry push Jobs, and the artifacts PVC should ever run
     there (the digest and pre-lay Jobs aside). The import Jobs
     mitigate this by running under a dedicated read-only ServiceAccount,
-    never the provider controller's own identity (ADR-0016 §4).
+    never the provider controller's own identity.
 
 ## Troubleshooting
 
@@ -801,9 +802,9 @@ Two guarantees hold over everything above:
 | `UnsupportedSourceKind` | The vsphere source is `BackingFile` — not a vsphere concept, never supported here |
 
 `ImportFailed` with `"did not power itself off within <N>s of the unattended
-Kairos install starting"` (ADR-0021): the merged `cloudConfigs[]` result is missing the
+Kairos install starting"`: the merged `cloudConfigs[]` result is missing the
 `install.poweroff: true` / `install.reboot: false` + `after-install-chroot`
-wipe stage described above — the VM installed fine but never shuts itself
+wipe stage described above. The VM installed fine but never shuts itself
 down, so the Job times out and leaves the VM running (not destroyed) for
 console debugging via `govc vm.console -h5 <vmimage-name>`. Fix the
 cloud-config and re-run (`spec.template.forceCreate: true` to replace the

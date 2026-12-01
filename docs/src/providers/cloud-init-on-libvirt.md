@@ -17,7 +17,7 @@ datasource: a small filesystem labelled `CIDATA` holding `user-data` and
 
 banlieue builds that image itself, in-process. There is no `genisoimage` in
 the provider container and no subprocess
-([ADR-0054](https://github.com/firestoned/banlieue/blob/main/docs/adr/0054-nocloud-seed-iso-first-party.md)):
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0054-nocloud-seed-iso-first-party.md)):
 the image stays distroless, and a subprocess would need the payload written
 to the container's filesystem to hand it a path — which for most deployments
 means writing the guest's bootstrap credentials to disk on every reconcile.
@@ -80,7 +80,7 @@ seed".)
 A static interface (`ipam.static` in the `VMClass`, an address in
 `VirtualMachine.spec.networkOverrides`, or a pool's `spec.addressing`)
 reaches the guest through the seed
-([ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md)).
 The same holds on Cloud Hypervisor and Proxmox. How the guest applies it
 depends on what reads the seed.
 
@@ -104,7 +104,7 @@ Each NIC is matched by MAC, so a machine with a static NIC gets a MAC on
 every interface derived from its UID (`52:54:00:…`, stable across
 reconciles) unless the class sets `macAddress`. A machine with only DHCP
 interfaces keeps the MACs libvirtd picks and gets no `network-config`. An
-interface without a gateway gets no default route, as ADR-0109's sandboxes
+interface without a gateway gets no default route, as sandboxes
 want.
 
 Verified on a real host: a Debian 13 cloud image came up with the address
@@ -117,9 +117,7 @@ then reports each static interface's **declared** address, with
 `status.addressSource: Static`; an address the agent, a lease or the ARP
 table reports always replaces it. `Static` means banlieue configured the
 address, not that the guest is answering on it: wait for `GuestReady`, or an
-observed source, for that
-([ADR-0114](https://github.com/firestoned/banlieue/blob/main/docs/adr/0114-static-addressing-in-the-nocloud-seed.md),
-*Amendment: the declared address*).
+observed source, for that.
 
 **Kairos guests do not read `network-config`.** Kairos takes user-data,
 hostname and SSH keys from the seed and applies no network configuration
@@ -296,7 +294,6 @@ The seed volume is owned by its machine:
 
 ## Reference
 
-- [ADR-0054 — NoCloud seed ISOs are built in-process, with Joliet](https://github.com/firestoned/banlieue/blob/main/docs/adr/0054-nocloud-seed-iso-first-party.md)
-- [ADR-0050 — `LibvirtMachine`: the InfraMachine contract on libvirt](https://github.com/firestoned/banlieue/blob/main/docs/adr/0050-libvirtmachine-domain-lifecycle.md)
+- Why it is built this way: the [decision records](https://github.com/firestoned/banlieue/tree/main/docs/adr/).
 - [libvirt Provider guide](libvirt.md)
 - [cloud-init NoCloud datasource](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html)
