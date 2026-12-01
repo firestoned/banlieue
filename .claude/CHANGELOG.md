@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026-12-01 12:40] - Cargo.lock records futures for the EC2 provider; operator drops vmimages/finalizers
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `Cargo.lock`: `futures` recorded for `banlieue-provider-ec2` (a dependency #281 added). Without it every `--locked`
+  build stops, which failed main's RHEL 8 build.
+- `deploy/operator/rbac/clusterrole.yaml`: drop `update` on `vmimages/finalizers`. It was added so the operator could
+  bind an EC2 provider role that held it; that role no longer does (its finalizer is a merge patch of
+  `metadata.finalizers`, covered by `patch` on `vmimages`), so no provider needs it and the operator held it for
+  nothing. Least privilege.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the operator's ClusterRole)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-01 12:10] - Azure live verification: pools, lifecycle and the orphan sweep (roadmap 23 phases A, C and F)
 
 **Author:** Erick Bourgeois
