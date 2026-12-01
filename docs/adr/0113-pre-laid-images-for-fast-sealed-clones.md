@@ -17,7 +17,8 @@ SPDX-License-Identifier: Apache-2.0
   pre-lay image*); 2026-11-04 (the pre-lay image gets a Grype gate of its
   own; see *Amendment: a Grype gate for the pre-lay image*); 2026-11-23
   (the gate's apt layer is rebuilt daily; see *Amendment: the apt layer
-  refreshes daily*)
+  refreshes daily*); 2026-12-01 (the build boot adds no partition; see
+  *Amendment: the build boot adds no partition*)
 - **Related:** Roadmap 18 phase C (the measurement this acts on); builds on
   [ADR-0088](0088-first-boot-sealing-for-immediate-images.md) and
   [ADR-0112](0112-first-boot-sealing-on-cloud-hypervisor.md) (first-boot
@@ -429,4 +430,36 @@ only in what the Dockerfile says, as before.
 The cost is one uncached apt layer build a day. The
 alternative, never caching that layer (`no-cache-filters`), pays it on every
 build for no gain within a day.
+
+## Amendment: the build boot adds no partition (2026-12-01)
+
+The build boot ran AuroraBoot's `01_reset.yaml` whole: its `rootfs.before`
+layout step added `COS_STATE` and `COS_PERSISTENT` inside the guest, then
+the reset wrote the system. That layout step is where an upstream race
+lives (kairos-io/kairos#6239, mudler/yip#364, unreleased in Kairos v4.8.0):
+systemd-udevd can remove a partition yip has just added before `mkfs` runs,
+and the boot then idles in recovery until the pre-lay timeout. The issue
+reports about half of QEMU boots on an affected image; 8 of 8 build boots
+on a Hadron v4.8.0 raw image (AuroraBoot v0.24.0) passed on a host
+measured 2026-12-01, so the rate depends on the host, and a build that
+fails half the time on some hosts is not acceptable either way.
+
+**Decision.** `scripts/prelay-kairos-raw.sh` lays out both partitions on
+the host before the build boot, exactly as `01_reset.yaml` asks: it reads
+the layout from the image's own config (`reset_layout`: `COS_STATE` with
+partition name `state` and its size, `COS_PERSISTENT` with `persistent`
+and the rest of the disk, each an ext filesystem), appends them with
+`sgdisk` (`add_reset_partitions`, GPT type Linux filesystem as yip makes
+them) and formats them with `mke2fs`. yip skips a partition whose name
+already exists, so the guest adds none and the race has nothing to take
+away; the reset formats both again as before. A layout the script does not
+recognize (another partition name, a third partition, a non-ext
+filesystem) fails the build with the layout in the message, rather than
+guessing. Nothing else changes: the build boot, the checks after it and
+the published file are as before.
+
+Tested: `scripts/prelay-kairos-raw-test.sh` (the parser, refusals, and the
+partition table `add_reset_partitions` writes), and 8 of 8 build boots of
+the new script on the same image, the result's table showing exactly the
+five partitions (efi, oem, recovery, state, persistent).
 

@@ -728,10 +728,12 @@ fn capi_cloud_hypervisor_example_matches_the_types() {
 }
 
 /// Example 32: the EC2 `VMImage` names the `ec2` source class, builds from a
-/// URL, seals first boot (ADR-0088), and reads its cloud-config layer from the
-/// Secret beside it. The layer reports `GuestReady` for an active boot only,
-/// reads user data over IMDSv2, and never sets `install.encrypted_partitions`
-/// (the image builder refuses a layer that does, `FirstBootSealingConflict`).
+/// URL, is pre-laid (ADR-0175 Decision 2; the image builder refuses an `ec2`
+/// build without it, `Ec2NeedsPrelay`), seals first boot (ADR-0088), and reads
+/// the site's cloud-config from the Secret beside it. That config is the
+/// site's own: the image builder adds the EC2 guest layer and helper itself
+/// (ADR-0175), so the example carries no ready line and no IMDS code, and it
+/// never sets `install.encrypted_partitions` (`FirstBootSealingConflict`).
 #[test]
 fn ec2_vmimage_example_matches_the_types() {
     use banlieue_api::banlieue::VMImage;
@@ -770,6 +772,8 @@ fn ec2_vmimage_example_matches_the_types() {
         spec.first_boot_sealing.is_some(),
         "the template seals to NitroTPM on first boot"
     );
+    let prelay = spec.prelay.expect("an image for EC2 is pre-laid");
+    assert!(prelay.disk_size_gi_b >= banlieue_api::banlieue::vmimage::MIN_PRELAY_DISK_SIZE_GIB);
 
     assert_eq!(spec.cloud_configs.len(), 1);
     let key = spec.cloud_configs[0]
@@ -779,9 +783,16 @@ fn ec2_vmimage_example_matches_the_types() {
     assert_eq!(Some(key.name.clone()), secret_name);
 
     assert!(layer.starts_with("#cloud-config"));
-    assert!(layer.contains("BANLIEUE-GUESTREADY"));
-    assert!(layer.contains("X-aws-ec2-metadata-token"), "IMDSv2 token");
-    assert!(layer.contains("/run/cos/active_mode"), "active boots only");
+    assert!(
+        layer.contains("users:"),
+        "Kairos runs no configured stage without a user"
+    );
+    for builder_owned in ["GuestReady", "169.254.169.254", "growpart"] {
+        assert!(
+            !layer.contains(builder_owned),
+            "{builder_owned}: the image builder's EC2 layer does this (ADR-0175)"
+        );
+    }
     assert!(
         !layer.contains("encrypted_partitions"),
         "the sealing policy comes from firstBootSealing, not this layer"

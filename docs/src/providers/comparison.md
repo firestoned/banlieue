@@ -137,8 +137,8 @@ harness's rows above, so they do not compare row for row.
 
 **Amazon EC2: trial measurement.** EC2 has no column in the table above:
 banlieue's harness has not run against it. What exists besides the pool
-numbers is the roadmap 24 investigation's measurement, from `RunInstances` to `GuestReady` with the guest
-layer of [`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml),
+numbers is the roadmap 24 investigation's measurement, from `RunInstances` to `GuestReady` with the trial's
+guest layer (since replaced by banlieue's own),
 taken outside the harness and so not comparable row for row: **144 to 156 s**
 for the first unsealed images' first boot, **49.9 s** for a sealed image
 from a pre-laid 8 GiB template that grows on first boot, and **40 s** for a

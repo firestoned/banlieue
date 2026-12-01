@@ -153,8 +153,9 @@ spec:
       # kind: Url
       # ref: unused-for-url-sources
       # importFrom: quay.io/kairos/ubuntu:24.04-core-amd64-generic-v4.4.0@sha256:<digest>
-      # See examples/32-vmimage-kairos-ec2.yaml for the guest layer an EC2
-      # image needs.
+      # A Url source also needs spec.prelay (the build is refused without
+      # it, Ec2NeedsPrelay); banlieue adds the EC2 guest layer itself. See
+      # examples/32-vmimage-kairos-ec2.yaml.
 ---
 apiVersion: banlieue.io/v1alpha1
 kind: VMClass

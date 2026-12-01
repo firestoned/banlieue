@@ -25,7 +25,7 @@ use std::sync::Arc;
 use banlieue_api::banlieue::{
     Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, ImageSource,
     ImageSourceKind, InstallMode, IsoOverlaySource, OciArtifactPhase, OciArtifactStatus,
-    TrustedBootSource, VMImage, VMImageStatus,
+    PrelaySpec, TrustedBootSource, VMImage, VMImageStatus,
 };
 use banlieue_api::common::{
     CloudConfigSource, DEFAULT_CLOUD_CONFIG_KEY, FirstBootSealing, KeySelector,
@@ -908,6 +908,10 @@ pub const REASON_AZURE_GUEST_IMAGE_UNSET: &str = "AzureGuestImageUnset";
 /// imagebuilder has no `--ec2-guest-image` to put in it (ADR-0175).
 pub const REASON_EC2_GUEST_IMAGE_UNSET: &str = "Ec2GuestImageUnset";
 
+/// `buildArtifact.reason` when a `VMImage` has an `ec2` source but no
+/// `spec.prelay` (ADR-0175 Decision 2, amended 2026-12-01).
+pub const REASON_EC2_NEEDS_PRELAY: &str = "Ec2NeedsPrelay";
+
 /// Which cloud guest layers a build carries: Azure's for an image with an
 /// `azure` source (ADR-0171), EC2's for one with an `ec2` source
 /// (ADR-0175), both for one with both.
@@ -1090,6 +1094,34 @@ pub fn ec2_guest_refused_status(
         "this VMImage has an ec2 source, and an image for EC2 must carry the \
          banlieue-ec2-guest helper, but the imagebuilder has no --ec2-guest-image \
          (BANLIEUE_EC2_GUEST_IMAGE) set (ADR-0175)",
+    )
+}
+
+/// Whether a build must be refused because it has an `ec2` source and is
+/// not pre-laid (ADR-0175 Decision 2, amended 2026-12-01). A raw image
+/// resets itself from recovery on its first boot, which is slow and, on
+/// Kairos releases with the upstream udev race (kairos-io/kairos#6239), can
+/// leave the instance in recovery for good. Pure.
+#[must_use]
+pub fn ec2_build_needs_prelay(guests: CloudGuests, prelay: Option<&PrelaySpec>) -> bool {
+    guests.ec2 && prelay.is_none()
+}
+
+/// `status.buildArtifact` for a build refused before any `OSArtifact`
+/// exists because the image has an `ec2` source and no `spec.prelay`
+/// (ADR-0175 Decision 2, amended 2026-12-01).
+#[must_use]
+pub fn ec2_prelay_refused_status(
+    os_artifact_name: &str,
+    kind: BuildArtifactKind,
+) -> BuildArtifactStatus {
+    guest_refused_status(
+        os_artifact_name,
+        kind,
+        REASON_EC2_NEEDS_PRELAY,
+        "this VMImage has an ec2 source, and an image for EC2 is published pre-laid: \
+         set spec.prelay.diskSizeGiB (a raw image resets itself from recovery on \
+         every instance's first boot; ADR-0175, ADR-0113)",
     )
 }
 
@@ -1332,6 +1364,14 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         warn!("VMImage has an ec2 source but --ec2-guest-image is unset; refusing the build");
         let build_status = ec2_guest_refused_status(&os_name, kind.clone());
         patch_vmimage_status(&ctx, &name, build_status).await?;
+        return Ok(requeue_long());
+    }
+    // ADR-0175 Decision 2: an image for EC2 is published pre-laid.
+    if ec2_build_needs_prelay(guests, image.spec.prelay.as_ref()) {
+        warn!("VMImage has an ec2 source but no spec.prelay; refusing the build");
+        let build_status = ec2_prelay_refused_status(&os_name, kind.clone());
+        patch_vmimage_status(&ctx, &name, build_status).await?;
+        // Nothing changes until the VMImage does, and that is a new event.
         return Ok(requeue_long());
     }
     let bundles = build_bundles(

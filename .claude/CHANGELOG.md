@@ -76,6 +76,49 @@ sealed pools on Trusted Launch, the sealing isolation test, the zone move seen l
 - [ ] Config change only
 - [x] Documentation only
 
+## [2026-12-01 10:30] - EC2 images are always pre-laid; the pre-lay build boot adds no partition (ADR-0175, ADR-0113)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-imagebuilder/src/reconciler/vmimage.rs`: a `VMImage` with an `ec2` source and no `spec.prelay` is
+  refused before any `OSArtifact` exists (`buildArtifact` `Failed`, reason `Ec2NeedsPrelay`;
+  `ec2_build_needs_prelay`, `ec2_prelay_refused_status`). Tests first in `vmimage_tests.rs`.
+- `scripts/prelay-kairos-raw.sh`: before the build boot, lays `COS_STATE` and `COS_PERSISTENT` out on the host as the
+  image's own `01_reset.yaml` asks (`reset_parts`, `reset_layout`: partition names `state` and `persistent`, the state
+  size, ext filesystems; `add_reset_partitions` with `sgdisk`, then `mke2fs`), so yip adds none in the guest. An
+  unrecognized layout fails the build with the layout in the message. AuroraBoot v0.24 asks ext2 for both partitions,
+  later releases ext4 for `COS_PERSISTENT`; both are laid out as asked.
+- `scripts/prelay-kairos-raw-test.sh`: cases for the parser, its refusals and the partition table written (the last
+  need `sgdisk` and are reported as skipped, not passed, without it). Fixed a case that failed wherever
+  `grub-editenv` is installed (its cross-check left `timeout=0` behind).
+- `examples/32-vmimage-kairos-ec2.yaml`: rewritten for what is built now: banlieue adds the EC2 guest layer and helper
+  itself (ADR-0175), the image is pre-laid, and the Secret carries only the site's own config. The `VMImage` is
+  `kairos-hadron-ec2` (no longer clashing with example 33's `kairos-ec2`). `crates/banlieue-api/tests/examples.rs`
+  checks the new shape. `examples/33-virtualmachine-ec2.yaml`: its pointer updated.
+- `docs/adr/0175-ec2-guest-layer.md`, `docs/adr/0113-pre-laid-images-for-fast-sealed-clones.md`: amended.
+- `docs/architecture/calm/architecture.json`: control `ec2-image-is-pre-laid` on the EC2 image publisher.
+- `docs/src/providers/ec2.md` (status, what the image must do, section 7), `docs/src/guides/using-banlieue-imagebuilder.md`
+  (`Ec2NeedsPrelay`, the host-side layout, setting `--build-node-selector` before the first pre-laid build),
+  `docs/src/providers/comparison.md`.
+- `docs/src/security/threat-model.md`: pass for ADR-0175 and ADR-0113 as amended 2026-12-01; stamp advanced to
+  2026-12-01. No component, identity or boundary changes; two TB-5 rows added and one corrected; the §8 EC2 row's
+  first-boot item closed for EC2.
+- `.github/community/24-ec2-provider.md` (phase D, stop condition), `ROADMAPS.md` (row 24).
+
+### Why
+On 2026-11-30, 2 of 26 first boots of banlieue-published raw AMIs failed in Kairos's first-boot layout step, an
+upstream udev race (kairos-io/kairos#6239, mudler/yip#364) not fixed in v4.8.0, the latest release. ADR-0175 already
+said EC2 images are published pre-laid; nothing enforced it. Verified live 2026-12-01 with both EC2 images rebuilt
+pre-laid in-cluster: all four EC2 suites passed (machine 158 s, orphan 116 s, pool 237 s, sealed pool 269 s), and 20 of
+20 first boots reached `GuestReady` (pool warm-up 50 to 110 s, refill 35 to 80 s, against 140 s and 135 s raw).
+
+### Impact
+- [x] Breaking change (an `ec2` `VMImage` without `spec.prelay` is refused; pre-laying needs a build node with KVM)
+- [x] Requires cluster rollout (imagebuilder and the `banlieue-prelay` image)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-11-30 23:30] - EC2 first-boot failures traced to an upstream Kairos race (no code change)
 
 **Author:** Erick Bourgeois

@@ -1,70 +1,45 @@
 # Copyright (c) 2026 Erick Bourgeois, banlieue
 # SPDX-License-Identifier: Apache-2.0
 #
-# DRAFT, roadmap 24 (EC2). A Kairos VMImage with the cloud-config layer an EC2
-# guest needs, measured by the roadmap 22/24 investigation. The `ec2` Provider class
-# and the EC2Machine API exist (roadmap 24 phase B, ADR-0174; a Provider and
-# VirtualMachine are in examples/33-virtualmachine-ec2.yaml), but nothing
-# publishes or consumes this image until the EC2 provider and its publisher
-# land (phases C and D). ADR-0175 has the image builder add this layer and a
-# Rust helper (banlieue-ec2-guest) to every build with an ec2 source.
+# A Kairos VMImage that banlieue builds, pre-lays and publishes as an AMI for
+# every `ec2` Provider (roadmap 24; ADR-0162 Decision 9, ADR-0175). Verified
+# live on 2026-11-30 in a real account: the publish Job, the four EC2 e2e
+# suites, and a sealed pool with a distinct NitroTPM EK per member. A
+# Provider, class and VirtualMachine are in examples/33-virtualmachine-ec2.yaml.
 #
-# WHY A LAYER AND NOT THE AZURE-STYLE HELPER
+# WHAT BANLIEUE ADDS ON ITS OWN (ADR-0175)
 #
-#   ADR-0171 bakes a Rust helper into every image with an `azure` source,
-#   because Azure needs imperative work (XML, HTTP with retries) at boot. EC2
-#   needs only three small steps, all expressible as cloud-config, so the
-#   layer below is enough for the trial's measurements. A Rust helper
-#   (the standing rule for in-guest code) is a decision for ADR-0166/0167.
+#   Every build with an `ec2` source gets the EC2 guest layer and the
+#   `banlieue-ec2-guest` helper (a digest-pinned bundle; the image builder
+#   needs --ec2-guest-image and refuses the build without it,
+#   Ec2GuestImageUnset). On each instance the helper reads user data once
+#   over IMDSv2, grows COS_PERSISTENT to the EBS volume, and writes
+#   `banlieue-ec2-guest: GuestReady instance=<id>` to the console, which the
+#   provider reads with GetConsoleOutput. This file carries none of that.
 #
-# WHAT THE LAYER DOES (each step is gated on the EC2 DMI vendor)
+# WHY spec.prelay (REQUIRED FOR AN ec2 SOURCE)
 #
-#   1. Grows COS_PERSISTENT to the end of the volume after first-boot sealing
-#      (ADR-0088): a template disk is smaller than the EBS volume it lands on.
-#   2. Reads instance user data once over IMDSv2 into /oem, so Kairos applies
-#      it in the same boot (measured: fetched at 20 s, applied at 23 s of
-#      uptime). IMDSv1 is never used; run instances with HttpTokens=required.
-#   3. Writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to
-#      /dev/kmsg once both the network and boot.after stages of an ACTIVE
-#      boot are done (ADR-0175 Decision 5). The instance ID comes from IMDSv2
-#      and is part of the line on purpose: the EC2 provider accepts the line
-#      only with its own instance's ID, so a line naming another instance
-#      (a copied console, a cloned disk) is never taken as ready. The
-#      provider reads it from GetConsoleOutput (the console refreshes about
-#      every 30 s). Recovery boots never report. This layer is the interim
-#      form of ADR-0175's `banlieue-ec2-guest ready` helper and writes the
-#      same line.
+#   A Kairos raw image boots into recovery first and lays out COS_STATE and
+#   COS_PERSISTENT before resetting into the installed system. Pre-laying
+#   (ADR-0113) does that once, at build time, so every instance boots
+#   straight into the installed system: about 50 s to GuestReady instead of
+#   minutes, and none of the first-boot layout step that an upstream udev
+#   race can break (kairos-io/kairos#6239: the instance stays in recovery,
+#   or a sealed one loops on "Encrypt on boot: configured partition not
+#   found"). The image builder refuses an `ec2` build without it
+#   (Ec2NeedsPrelay). The pre-lay Job needs /dev/kvm on the build node
+#   (--build-node-selector). diskSizeGiB is the size the image is laid out
+#   for, not the instance's volume: keep it small (the upload carries it)
+#   and give the class's root volume at least this size; the helper grows
+#   COS_PERSISTENT to fill it on first boot.
 #
-# WHAT THE BASE IMAGE MUST CARRY (cloud-config cannot add these)
+# WHAT THE BASE IMAGE MUST NOT DO (ADR-0175 Decision 7)
 #
-#   - `curl` (IMDS), and `growpart` + `sfdisk` (packages `cloud-guest-utils`
-#     and `fdisk` on Debian): step 1 and 2 use them.
-#   - `systemd-networkd-wait-online.service` masked. Kairos orders its network
-#     stage after network-online.target and the wait held every EC2 boot for
-#     its full 120 s timeout.
-#   - `kairos-splash.service` masked: it lowers the console log level and hid
-#     the /dev/kmsg lines GuestReady depends on.
-#   - Kairos v4.4.0 or later (first-boot sealing). The trial measured v4.7.0:
-#     sealing to NitroTPM works, unlock about 3 s per boot.
-#
-# WHAT IS NOT HERE ON PURPOSE
-#
-#   - The sealing policy: banlieue-imagebuilder appends its own layer from
-#     `firstBootSealing` (ADR-0088). This layer must NOT set
-#     install.encrypted_partitions (the build is refused with
-#     FirstBootSealingConflict).
-#   - The trial's trace and diagnostic stages (BANLIEUE-STAGE, -NET, -TIME,
-#     -SEAL, EK dump): they measured boot time and are not needed to run. The
-#     EK comes from the EC2 API (GetInstanceTpmEkPub), not from the guest.
-#
-# DELIVERING THE DISK (until the EC2 provider publishes it)
-#
-#   EBS direct (ADR-0162) can be denied by an organization SCP. VM Import
-#   works there: raw disk -> streamOptimized VMDK -> S3 (key WITHOUT a
-#   `.vmdk` suffix, some guardrails refuse it) -> `ec2 import-snapshot`
-#   (Format=VMDK, encrypted, tagged) -> `register-image` with
-#   `--boot-mode uefi --tpm-support v2.0 --ena-support`. Instances must set
-#   IMDSv2 only (hop limit 1).
+#   Run another IMDS consumer that reports or applies user data (cloud-init's
+#   EC2 datasource), ship its own /usr/bin/banlieue-ec2-guest, mount COS_OEM
+#   read-only, or drop console=ttyS0 from the kernel command line (the ready
+#   line would not reach the console). Kairos v4.4.0 or later for first-boot
+#   sealing.
 #
 # Every identifier is a placeholder: pin your own image by digest.
 ---
@@ -78,101 +53,37 @@ type: Opaque
 stringData:
   cloud-config.yaml: |
     #cloud-config
-    stages:
-      boot:
-        - name: banlieue-ec2 grow COS_PERSISTENT to the end of the volume
-          if: grep -q "Amazon EC2" /sys/class/dmi/id/sys_vendor && [ -e /run/cos/active_mode ]
-          commands:
-            - |
-              # Runs after sealing (encrypt-pending runs in the initramfs):
-              # partition (growpart also moves the backup GPT), then the
-              # dm-crypt mapping, then ext4, all online. Idempotent: growpart
-              # reports NOCHANGE once the partition already ends at the disk end.
-              log() { echo "<3>BANLIEUE-GROW $*" > /dev/kmsg; }
-              src=$(findmnt -no SOURCE /usr/local)
-              part=$(lsblk -lnpo NAME,FSTYPE | awk '$2=="crypto_LUKS"{print $1}' | head -1)
-              [ -n "$part" ] || part=$(blkid -L COS_PERSISTENT)
-              disk=/dev/$(basename "$(readlink -f /sys/class/block/$(basename "$part")/..)")
-              num=$(cat /sys/class/block/$(basename "$part")/partition)
-              out=$(growpart "$disk" "$num" 2>&1); rc=$?
-              log "growpart $disk $num rc=$rc $(echo "$out" | head -1 | cut -c1-140)"
-              [ $rc -eq 0 ] || exit 0
-              if [ "${src#/dev/mapper/}" != "$src" ]; then
-                m=${src#/dev/mapper/}
-                cryptsetup resize "$m" >/dev/null 2>&1; log "cryptsetup resize $m rc=$?"
-              fi
-              resize2fs "$src" >/dev/null 2>&1; log "resize2fs $src rc=$?"
-      network.after:
-        - name: banlieue-ec2 read user data over IMDSv2 (once)
-          if: grep -q "Amazon EC2" /sys/class/dmi/id/sys_vendor && [ ! -e /oem/91_ec2_userdata.yaml ]
-          commands:
-            - |
-              log() { echo "<3>BANLIEUE-USERDATA $*" > /dev/kmsg; }
-              imds=http://169.254.169.254/latest
-              # Wait for the default route; the network stage can finish first.
-              for i in $(seq 120); do ip -4 route show default | grep -q . && break; sleep 0.5; done
-              tok=$(curl -fsS --retry 30 --retry-delay 1 --retry-connrefused --retry-all-errors \
-                    --max-time 5 -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" "$imds/api/token" 2>/dev/null)
-              [ -n "$tok" ] || { log "no IMDSv2 token"; exit 0; }
-              code=$(curl -sS -o /tmp/ud -w '%{http_code}' --max-time 5 -H "X-aws-ec2-metadata-token: $tok" "$imds/user-data")
-              if [ "$code" = 200 ] && [ -s /tmp/ud ]; then
-                install -m 0600 /tmp/ud /oem/91_ec2_userdata.yaml
-                log "$(wc -c < /oem/91_ec2_userdata.yaml) bytes via IMDSv2"
-              else
-                # Empty marker so a later boot does not fetch again.
-                : > /oem/91_ec2_userdata.yaml; chmod 0600 /oem/91_ec2_userdata.yaml
-                log "none (http=$code)"
-              fi
-              rm -f /tmp/ud
-        - name: banlieue-ec2 GuestReady (network.after side)
-          if: grep -q "Amazon EC2" /sys/class/dmi/id/sys_vendor && [ -e /run/cos/active_mode ]
-          commands:
-            - |
-              touch /run/banlieue-network-after.done
-              report() {
-                imds=http://169.254.169.254/latest
-                tok=$(curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 \
-                      -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" "$imds/api/token" 2>/dev/null)
-                id=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $tok" "$imds/meta-data/instance-id" 2>/dev/null)
-                [ -n "$id" ] || { echo "<3>BANLIEUE-GUESTREADY-NOID" > /dev/kmsg; return; }
-                echo "<3>banlieue-ec2-guest: GuestReady instance=$id" > /dev/kmsg
-              }
-              if [ -e /run/banlieue-boot-after.done ]; then report; fi
-      boot.after:
-        - name: banlieue-ec2 GuestReady (boot.after side)
-          if: grep -q "Amazon EC2" /sys/class/dmi/id/sys_vendor && [ -e /run/cos/active_mode ]
-          commands:
-            - |
-              touch /run/banlieue-boot-after.done
-              report() {
-                imds=http://169.254.169.254/latest
-                tok=$(curl -fsS --retry 10 --retry-delay 1 --retry-connrefused --max-time 5 \
-                      -X PUT -H "X-aws-ec2-metadata-token-ttl-seconds: 60" "$imds/api/token" 2>/dev/null)
-                id=$(curl -fsS --max-time 5 -H "X-aws-ec2-metadata-token: $tok" "$imds/meta-data/instance-id" 2>/dev/null)
-                [ -n "$id" ] || { echo "<3>BANLIEUE-GUESTREADY-NOID" > /dev/kmsg; return; }
-                echo "<3>banlieue-ec2-guest: GuestReady instance=$id" > /dev/kmsg
-              }
-              if [ -e /run/banlieue-network-after.done ]; then report; fi
+    # The site's own configuration. Kairos runs no configured stage without
+    # a user. No sealing policy here: it comes from firstBootSealing, and
+    # the build is refused if this config sets one (FirstBootSealingConflict).
+    users:
+      - name: kairos
+        groups: [admin]
+        lock_passwd: true
 ---
 apiVersion: banlieue.io/v1alpha1
 kind: VMImage
 metadata:
-  name: kairos-debian-13-ec2
+  name: kairos-hadron-ec2
 spec:
   osFamily: linux
-  osDistribution: debian
-  osVersion: "13"
+  osDistribution: hadron
+  osVersion: "0.6.3"
   architecture: amd64
   guestAgent: cloud-init
   sources:
     - providerClass: ec2
       kind: Url
       ref: unused-for-url-sources # required by the schema; ignored for kind: Url
-      importFrom: ghcr.io/example/kairos-debian:13-ec2@sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder: pin your own image's digest
+      importFrom: ghcr.io/example/kairos-hadron:v0.6.3-ec2@sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder: pin your own image's digest
   cloudConfigs:
     - secretRef:
         name: kairos-ec2-cloud-config
         key: cloud-config.yaml
+  # Laid out once at build time for a 10 GiB disk (ADR-0113, ADR-0175
+  # Decision 2); the instance's root volume may be larger.
+  prelay:
+    diskSizeGiB: 10
   # Seal COS_PERSISTENT to the instance's NitroTPM on its first boot
   # (ADR-0088). `{}` takes the defaults: [COS_PERSISTENT], 600 seconds.
   firstBootSealing: {}

@@ -25,17 +25,18 @@ SPDX-License-Identifier: Apache-2.0
       refill, release) and sealed pools on NitroTPM
       (`make ec2-sealed-pool-e2e`: a distinct EK per member).
 
-    **Open:** in that day's runs, 2 of about 20 first boots of
+    **Fixed 2026-12-01:** in that day's runs, 2 of about 20 first boots of
     banlieue-published Kairos AMIs failed in the guest (one stayed in the
     recovery system, one looped on Kairos's "Encrypt on boot: configured
     partition not found"). The cause is upstream: on a raw image's first
     recovery boot, Kairos's layout step can lose the new `COS_STATE` and
     `COS_PERSISTENT` partitions to a udev race before they are formatted
-    (kairos-io/kairos#6239, mudler/yip#363; the fixes are not released in
-    Kairos v4.8.0). It is not specific to EC2. A pool
-    replaces such a member after its provisioning timeout; a single
-    `VirtualMachine` stays not ready, so check `GuestReady` and recreate
-    it if it does not come.
+    (kairos-io/kairos#6239, mudler/yip#364; not released in Kairos v4.8.0).
+    banlieue now publishes EC2 images pre-laid only (`spec.prelay` is
+    required, section 7), so no instance runs that step: after the change
+    all four suites passed again and 20 of 20 first boots reached
+    `GuestReady`, faster than before (pool warm-up 50 to 110 s, refill 35
+    to 80 s).
 
     What has **not** run live yet: the sealing isolation test, the zone
     retry on `InsufficientInstanceCapacity`, and a customer managed KMS
@@ -370,15 +371,13 @@ A line naming another instance is never taken (`ReadyLineMismatch`). The
 image must also read its user data over IMDSv2 itself: Kairos's datasource
 does not, and instances are IMDSv2-only.
 
-**The built-in guest layer and its Rust helper are not built yet**, so an
-image does not get this automatically the way an Azure image does. Until
-they land, carry the layer in the image yourself:
-[`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml)
-is a `cloudConfigs` layer that grows `COS_PERSISTENT` to the volume, reads
-user data once over IMDSv2 into `/oem`, and writes the ready line, with the
-packages and masked units the base image needs (`curl`, `growpart`,
-`sfdisk`; `systemd-networkd-wait-online.service` and `kairos-splash.service`
-masked). Without the line, the instance runs but `GuestReady` stays `False`
+banlieue builds this into every image it builds for an `ec2` source (more
+details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0175-ec2-guest-layer.md)):
+the `banlieue-ec2-guest` helper and a layer that reads user data once over
+IMDSv2 into `/oem`, grows `COS_PERSISTENT` to the volume, and writes the
+ready line (section 7). A hand-published AMI (a `Template` source) must do
+the same itself; the simplest way is to publish it with banlieue. Without
+the line, the instance runs but `GuestReady` stays `False`
 (`AwaitingGuest`), IMDS is never turned off, and a pool with
 `readiness: GuestReady` never fills.
 
@@ -527,28 +526,40 @@ direct APIs, because governed accounts commonly withhold the `ebs:` actions.
 apiVersion: banlieue.io/v1alpha1
 kind: VMImage
 metadata:
-  name: kairos-debian-13-ec2
+  name: kairos-hadron-ec2
 spec:
   osFamily: linux
-  osDistribution: debian
-  osVersion: "13"
+  osDistribution: hadron
+  osVersion: "0.6.3"
   architecture: amd64
   guestAgent: cloud-init
   sources:
     - providerClass: ec2
       kind: Url
       ref: unused-for-url-sources
-      importFrom: ghcr.io/example/kairos-debian:13-ec2@sha256:<digest>
+      importFrom: ghcr.io/example/kairos-hadron:v0.6.3-ec2@sha256:<digest>
   cloudConfigs:
     - secretRef:
         name: kairos-ec2-cloud-config
         key: cloud-config.yaml
+  prelay:
+    diskSizeGiB: 10
   firstBootSealing: {}
 ```
 
 This is
 [`examples/32-vmimage-kairos-ec2.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/32-vmimage-kairos-ec2.yaml),
-which also holds the guest layer the `cloudConfigs` entry names.
+which also holds the site's cloud-config the `cloudConfigs` entry names (a
+user; the EC2 guest layer is banlieue's own and added to every build).
+
+`spec.prelay` is required for an `ec2` source: the image builder refuses
+the build without it (`Ec2NeedsPrelay`). A pre-laid image is installed once
+at build time and every instance boots straight into the installed system,
+instead of laying out its partitions in a recovery boot first, a step an
+upstream Kairos race can break (see *Open* at the top). `diskSizeGiB` sizes
+the upload, not the instance: keep it small and give the class's root
+volume at least that size; the helper grows `COS_PERSISTENT` to fill the
+volume on first boot.
 
 ### What it needs
 
@@ -575,6 +586,10 @@ which also holds the guest layer the `cloudConfigs` entry names.
    the Job grants of `deploy/provider-ec2/rbac/build-role.yaml` bound to its
    identity in `banlieue-imagebuild`. Without a publish image, `Url` sources
    report `PublishNotEnabled`; `Template` sources work either way.
+5. **A build node with `/dev/kvm`** for the pre-lay Job, chosen
+   with `banlieue bootstrap imagebuilder --build-node-selector`. On a
+   management cluster whose nodes are VMs, the hypervisor must expose
+   nested virtualization to that node.
 
 The install wires items 3 and 4: the operator renders an `ec2` workload with
 banlieue's own image as its publish image and a Job `Role` in the build
