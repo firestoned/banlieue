@@ -373,8 +373,9 @@ pub struct ChNicSpec {
 pub enum ChAddressSource {
     /// Known before boot, from IPAM (ADR-0024, ADR-0033).
     Static,
-    /// The host's neighbour table for the NIC's MAC, read over netlink.
-    /// Blind until the guest transmits.
+    /// Observed from the guest's own ARP: the frames it sends on its tap
+    /// (ADR-0179), or the host's neighbour table for the NIC's MAC. Blind
+    /// until the guest transmits.
     Neighbour,
 }
 

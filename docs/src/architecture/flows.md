@@ -243,7 +243,7 @@ flowchart TD
     t2["2. banlieue-controller schedules it onto the host's failure domain and server-side-applies a CloudHypervisorMachine naming a storage class, network classes and the image file from the VMImage's perProvider row."]
     t3["3. The host's provider sees the machine, records a guest uid on status before any host work, sets spec.providerID, and prepares directories, the OS disk, the seed and the tap."]
     t4["4. The provider starts banlieue-ch@<guest uid>.service, then creates and boots the VM through the VMM's API socket."]
-    t5["5. The provider publishes Ready=True and the guest's DHCP address from the host neighbour table; banlieue-controller mirrors it onto the VirtualMachine."]
+    t5["5. The provider publishes Ready=True and the guest's DHCP address, named in the ARP the guest sends on its tap (ADR-0179) or found in the host neighbour table; banlieue-controller mirrors it onto the VirtualMachine."]
     t1 --> t2 --> t3 --> t4 --> t5
 ```
 

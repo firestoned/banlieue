@@ -1,5 +1,59 @@
 # Changelog
 
+## [2026-12-01 19:48] - Cloud Hypervisor: a bridged guest's address from its own ARP on its tap (ADR-0179)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md` (Accepted): amends ADR-0062
+  Decision 5 and ADR-0063 Decision 6.
+- `crates/banlieue-provider-cloud-hypervisor/src/arpwatch.rs`: `Watchers`, one packet socket per tap, keeping the
+  addresses the guest names in the ARP it sends (at most four per NIC, most recent first). A new address wakes the
+  machine reconciler at most once per tap every five seconds (`WAKE_INTERVAL`), log line paced alike. Without
+  `CAP_NET_RAW` it warns once and the neighbour table is all there is.
+- `neigh.rs`: `arp_sender` (the guest's own Ethernet/IPv4 ARP, request or reply, Ethernet source and sender MAC both
+  the NIC's, unicast sender), `parse_mac`, `remember`, `MAX_ADDRESSES_PER_NIC`.
+- `sys.rs`: `open_arp_socket` (`AF_PACKET`, protocol 0, then bound to the tap's index and `ETH_P_ARP`) and
+  `async_reader`; two new audited `unsafe` blocks (`bind_packet`, the tokio registration, whose safe constructor
+  tokio deprecated as unsound), four in all.
+- `HostOps::ensure_address_watch` / `stop_address_watch`: opened after the taps and before the VMM, stopped with the
+  report listener (power-off, teardown); `guest_addresses` lists the tap's addresses first, then the table's.
+- Tests: `neigh_tests.rs` (frames that count and every way one does not, truncation at every length, VLAN tag, MAC
+  parsing, the address list), `arpwatch_tests.rs` (a socketpair as the tap: learning, skipping, wake pacing,
+  `EPERM` once and for all, other errors retried), `machine_tests.rs` (ordering, a guest the host never talked to,
+  both sources, power-off, teardown, provider restart), and `tests/live_arpwatch.rs` (`#[ignore]`d; real taps in a
+  user and network namespace, the test playing the guest through `/dev/net/tun`).
+
+### Changed
+- `deploy/provider-cloud-hypervisor/host/banlieue-provider-cloud-hypervisor.service`: `CAP_NET_RAW` in
+  `AmbientCapabilities` and `CapabilityBoundingSet`. Hosts get it by re-running `install`.
+- `banlieue-api`: the `ChAddressSource::Neighbour` doc names both sources; the value and the API do not change.
+- `docs/architecture/calm/architecture.json`: the provider node (capabilities, the address source) and the
+  Cloud Hypervisor provisioning flow; the `adrs` list gains 0177, 0178 and 0179. `make calm-validate` clean.
+- `docs/src/providers/cloud-hypervisor.md` (new section "Guest addresses (DHCP)", static addresses wording) and
+  `docs/src/providers/cloud-hypervisor-host-systemd.md` (the capability row).
+- `.github/community/09-phase-1f-cloud-hypervisor-provider.md` and `20-firecracker-provider.md`: the address
+  source notes.
+- `docs/src/security/threat-model.md`: full pass for ADR-0179, stamp to ADR-0179. §1 the `unsafe` count (four,
+  all in `sys.rs`) and the provider's capabilities; §2 the provider row; §5 the host diagram (capabilities, the tap
+  ARP read); TB-9 the spoofing row and three new rows (crafted or rotating frames on the provider's socket, frames
+  from another tap or toward the guest, a compromised provider's `CAP_NET_RAW`); §7.11 the capability and its
+  drop-in; §8 the address-source and compromised-provider rows. §3, §4, TB-8 and the other boundaries walked, no
+  change.
+
+### Why
+On a bridged class (a host bridge over the physical NIC, guests taking their address and gateway from the LAN) a
+DHCP guest never talks to the host, so the host's neighbour table never learns it and `status.addresses` stayed
+empty for as long as the guest ran. quartier's first lab run stalled on exactly that until someone swept the subnet
+from the host. Every ARP the guest sends names its address, and every frame it sends crosses its tap.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (re-run `banlieue host cloud-hypervisor install` so the unit grants `CAP_NET_RAW`;
+      without it the provider keeps today's behaviour and says so once)
+- [ ] Documentation only
+
 ## [2026-12-01 18:40] - Azure: a deleted sealed image no longer leaves its definition; Secure Boot needs a signed boot chain
 
 **Author:** Erick Bourgeois
