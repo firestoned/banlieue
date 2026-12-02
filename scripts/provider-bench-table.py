@@ -17,7 +17,7 @@ import statistics
 import sys
 
 # The published columns, in this order; any other label follows.
-COLUMN_ORDER = ["cloud-hypervisor", "libvirt", "vsphere", "proxmox"]
+COLUMN_ORDER = ["cloud-hypervisor", "libvirt", "vsphere", "proxmox", "azure", "ec2"]
 UNITS = {"GB/s": 1000.0, "MB/s": 1.0, "kB/s": 0.001}
 
 # (key, section, label, unit, lower_is_better)
@@ -26,6 +26,7 @@ METRICS = [
     ("provisioned_s", "timings_s", "→ infrastructure provisioned", "s", True),
     ("ready_s", "timings_s", "→ `Ready`", "s", True),
     ("address_s", "timings_s", "→ first address", "s", True),
+    ("guest_ready_s", "timings_s", "→ `GuestReady` (the guest reports, no SSH)", "s", True),
     ("ssh_port_s", "timings_s", "→ sshd answers", "s", True),
     ("login_s", "timings_s", "→ SSH login", "s", True),
     ("settled_s", "timings_s", "→ settled (boot stable 60 s, systemd up)", "s", True),
@@ -52,7 +53,7 @@ def number(v):
 
 def cell(values, unit=""):
     if not values:
-        return "—"
+        return "n/a"
     med = statistics.median(values)
     whole = med >= 100 or unit == "count"
     fmt = (lambda x: f"{x:.0f}") if whole else (lambda x: f"{x:.1f}")
@@ -78,13 +79,13 @@ def main(paths):
         better = "lower is better" if lower else "higher is better"
         cells = []
         for l in labels:
-            vals = [number(r.get(section, {}).get(key)) for r in runs[l]]
+            vals = [number((r.get(section) or {}).get(key)) for r in runs[l]]
             cells.append(cell([v for v in vals if v is not None], unit))
         print(f"| {name} ({unit}, {better}) | " + " | ".join(cells) + " |")
     print("| Runs | " + " | ".join(str(len(runs[l])) for l in labels) + " |")
     print()
     for l in labels:
-        cpu = {r.get("bench", {}).get("guest_cpu_model") for r in runs[l]} - {None}
+        cpu = {(r.get("bench") or {}).get("guest_cpu_model") for r in runs[l]} - {None}
         dates = sorted({r.get("date") for r in runs[l]} - {None})
         cls = sorted({r.get("class") for r in runs[l]})
         print(f"- `{l}`: guest CPU {', '.join(sorted(cpu)) or 'unknown'}; "
