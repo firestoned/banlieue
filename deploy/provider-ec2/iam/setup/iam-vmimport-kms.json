@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "EncryptTheImportedSnapshotThroughEc2Only",
+      "Sid": "EncryptTheImportedSnapshot",
       "Effect": "Allow",
       "Action": [
         "kms:CreateGrant",
@@ -13,12 +13,7 @@
         "kms:ReEncryptFrom",
         "kms:ReEncryptTo"
       ],
-      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID",
-      "Condition": {
-        "StringEquals": {
-          "kms:ViaService": "ec2.REGION.amazonaws.com"
-        }
-      }
+      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID"
     }
   ]
 }
