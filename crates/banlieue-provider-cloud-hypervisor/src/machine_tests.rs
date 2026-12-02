@@ -251,6 +251,124 @@ mod tests {
         assert_eq!(o.addresses, vec![Ipv4Addr::new(192, 0, 2, 44)]);
     }
 
+    // ------------------------------------------------------------------
+    // The guest's own ARP on its tap (ADR-0179)
+    // ------------------------------------------------------------------
+
+    fn position(h: &FakeHost, prefix: &str) -> usize {
+        let s = h.state.lock().unwrap();
+        s.calls
+            .iter()
+            .position(|c| c.starts_with(prefix))
+            .unwrap_or_else(|| panic!("{prefix} not called: {:?}", s.calls))
+    }
+
+    /// The tap is watched once it exists and before the VMM starts, so the
+    /// ARP a guest sends while it takes its DHCP lease is heard.
+    #[tokio::test]
+    async fn the_address_watch_starts_after_the_taps_and_before_the_vmm() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert!(position(&h, "ensure_taps") < position(&h, "ensure_address_watch"));
+        assert!(position(&h, "ensure_address_watch") < position(&h, "start_unit"));
+        assert!(h.state.lock().unwrap().watching.contains(&plan.nics[0].tap));
+    }
+
+    /// A guest on a bridged class never talks to the host, so the neighbour
+    /// table stays empty; the address it announces in its own ARP is enough.
+    #[tokio::test]
+    async fn a_guest_the_host_never_talked_to_gets_its_address_from_its_tap() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        h.state.lock().unwrap().heard.insert(
+            plan.nics[0].tap.clone(),
+            vec![Ipv4Addr::new(198, 51, 100, 23)],
+        );
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.addresses, vec![Ipv4Addr::new(198, 51, 100, 23)]);
+        let st = build_status(None, &o, &plan, "ch-a", 1);
+        assert_eq!(st.address_source, Some(ChAddressSource::Neighbour));
+    }
+
+    /// Both sources: the tap's addresses first, then the table's, once each.
+    #[tokio::test]
+    async fn the_tap_comes_before_the_neighbour_table_without_duplicates() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        {
+            let mut s = h.state.lock().unwrap();
+            s.neighbours.push((
+                plan.nics[0].mac.clone(),
+                "br0".into(),
+                Ipv4Addr::new(192, 0, 2, 44),
+            ));
+            s.neighbours.push((
+                plan.nics[0].mac.clone(),
+                "br0".into(),
+                Ipv4Addr::new(198, 51, 100, 23),
+            ));
+            s.heard.insert(
+                plan.nics[0].tap.clone(),
+                vec![Ipv4Addr::new(198, 51, 100, 23)],
+            );
+        }
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(
+            o.addresses,
+            vec![
+                Ipv4Addr::new(198, 51, 100, 23),
+                Ipv4Addr::new(192, 0, 2, 44)
+            ]
+        );
+    }
+
+    /// A stopped machine is not watched, and what was heard is forgotten: a
+    /// guest booted again may take another lease.
+    #[tokio::test]
+    async fn powering_off_stops_the_address_watch() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        h.state.lock().unwrap().heard.insert(
+            plan.nics[0].tap.clone(),
+            vec![Ipv4Addr::new(198, 51, 100, 23)],
+        );
+        pass(&h, &plan, &PowerState::PoweredOff).await;
+        let o = pass(&h, &plan, &PowerState::PoweredOff).await;
+        assert_eq!(o.phase, Phase::Stopped);
+        let s = h.state.lock().unwrap();
+        assert!(!s.watching.contains(&plan.nics[0].tap));
+        assert!(!s.heard.contains_key(&plan.nics[0].tap));
+    }
+
+    #[tokio::test]
+    async fn teardown_stops_the_address_watch() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        teardown(&h, &plan).await.unwrap();
+        assert!(!h.state.lock().unwrap().watching.contains(&plan.nics[0].tap));
+    }
+
+    /// A restarted provider watches the running guest's tap again.
+    #[tokio::test]
+    async fn a_restarted_provider_watches_the_tap_again() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        h.restart_provider();
+        assert!(!h.state.lock().unwrap().watching.contains(&plan.nics[0].tap));
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert!(h.state.lock().unwrap().watching.contains(&plan.nics[0].tap));
+    }
+
     #[tokio::test]
     async fn without_user_data_no_seed_is_written() {
         let mut s = spec();
