@@ -8,8 +8,9 @@ SPDX-License-Identifier: Apache-2.0
 > reference backend) first. The performance table is complete when every
 > implemented class is measured: Cloud Hypervisor ✅ · vSphere ⏳ ·
 > libvirt ✅ · Proxmox ⏳ (implemented; its column is roadmap 06's last
-> item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ⏳ (alpha, roadmap 24).
-> Last updated **2026-11-30**.
+> item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ✅ (alpha, roadmap 24;
+> control plane and `GuestReady` only, no guest rows). Last updated
+> **2026-12-02**.
 > The open columns are tracked as tasks in roadmaps 05 (vSphere), 06
 > (Proxmox), 23 (Azure) and 24 (Amazon EC2).
 > To add or refresh a column, see [Adding a column](#adding-a-column).
@@ -26,7 +27,7 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 
 | | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 (alpha) |
 | --- | --- | --- | --- | --- | --- | --- |
-| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | **Alpha**, in progress (roadmap 24): client, API, provider, controller dispatch and the AMI publisher in the tree; instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30 |
+| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | **Alpha** (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02; Graviton not yet |
 | Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider |
 | Talks to | The local VMM's REST API on a Unix socket | vCenter VI JSON API via `vim_rs` | Remote `libvirtd`, native RPC over mutual TLS | Proxmox VE REST API with an API token | Azure Resource Manager REST, first-party client `banlieue-azure` | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 |
 | Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** |
@@ -55,29 +56,31 @@ one fixed workload as root, delete it. Each cell is the median, with the
 min–max range, over the runs. Times are from `VirtualMachine` creation.
 
 <!-- provider-bench:begin (scripts/provider-bench-table.py output) -->
-| Metric | `cloud-hypervisor` | `libvirt` | `cloud-hypervisor-kairos` |
-| --- | --- | --- | --- |
-| VirtualMachine created → scheduled (s, lower is better) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) |
-| → infrastructure provisioned (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) |
-| → `Ready` (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) |
-| → first address (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) |
-| → sshd answers (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) |
-| → SSH login (s, lower is better) | 35.3 (34.9–35.3) | 32.7 (32.6–32.8) | 65.9 (65.8–71.5) |
-| → settled (boot stable 60 s, systemd up) (s, lower is better) | 35.0 (35.0–35.0) | 33.0 (33.0–33.0) | 151 (148–159) |
-| Boots before settled (count, lower is better) | 1 (1–1) | 1 (1–1) | 2 (2–2) |
-| delete → VirtualMachine gone (s, lower is better) | 5.7 (5.7–7.9) | 6.6 (1.1–8.1) | 6.8 (6.6–7.2) |
-| CPU: sha256 of 4 GiB (s, lower is better) | 14.1 (14.1–14.2) | 12.3 (11.5–13.2) | 14.4 (14.0–14.5) |
-| CPU: shell loop, 300k (s, lower is better) | 0.5 (0.5–0.5) | 0.4 (0.4–0.4) | 0.5 (0.5–0.5) |
-| Memory: copy 32 GiB (MB/s, higher is better) | 16100 (15600–16200) | 22300 (22200–22300) | 16200 (15900–16400) |
-| Disk: sequential write, 1 GiB, direct (MB/s, higher is better) | 541 (530–643) | 969 (901–1100) | 259 (188–420) |
-| Disk: sequential read, 1 GiB, direct (MB/s, higher is better) | 1400 (1300–2100) | 2200 (2000–3400) | 1500 (1200–1700) |
-| Disk: 4 KiB writes, 64 MiB, direct (MB/s, higher is better) | 8.2 (7.6–15.0) | 53.7 (26.4–70.9) | 50.2 (14.2–56.3) |
-| Disk: 4 KiB reads, 64 MiB, direct (MB/s, higher is better) | 101 (96–124) | 35.7 (7.7–93.0) | 87.1 (78.4–92.0) |
-| Runs | 3 | 3 | 3 |
+| Metric | `cloud-hypervisor` | `libvirt` | `cloud-hypervisor-kairos` | `ec2` |
+| --- | --- | --- | --- | --- |
+| VirtualMachine created → scheduled (s, lower is better) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.5) |
+| → infrastructure provisioned (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.6–7.2) |
+| → `Ready` (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.7–7.2) |
+| → first address (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | 7.2 (6.7–7.2) |
+| → `GuestReady` (the guest reports, no SSH) (s, lower is better) | n/a | n/a | n/a | 42.8 (41.8–79.6) |
+| → sshd answers (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | n/a |
+| → SSH login (s, lower is better) | 35.3 (34.9–35.3) | 32.7 (32.6–32.8) | 65.9 (65.8–71.5) | n/a |
+| → settled (boot stable 60 s, systemd up) (s, lower is better) | 35.0 (35.0–35.0) | 33.0 (33.0–33.0) | 151 (148–159) | n/a |
+| Boots before settled (count, lower is better) | 1 (1–1) | 1 (1–1) | 2 (2–2) | n/a |
+| delete → VirtualMachine gone (s, lower is better) | 5.7 (5.7–7.9) | 6.6 (1.1–8.1) | 6.8 (6.6–7.2) | 24.0 (23.5–26.0) |
+| CPU: sha256 of 4 GiB (s, lower is better) | 14.1 (14.1–14.2) | 12.3 (11.5–13.2) | 14.4 (14.0–14.5) | n/a |
+| CPU: shell loop, 300k (s, lower is better) | 0.5 (0.5–0.5) | 0.4 (0.4–0.4) | 0.5 (0.5–0.5) | n/a |
+| Memory: copy 32 GiB (MB/s, higher is better) | 16100 (15600–16200) | 22300 (22200–22300) | 16200 (15900–16400) | n/a |
+| Disk: sequential write, 1 GiB, direct (MB/s, higher is better) | 541 (530–643) | 969 (901–1100) | 259 (188–420) | n/a |
+| Disk: sequential read, 1 GiB, direct (MB/s, higher is better) | 1400 (1300–2100) | 2200 (2000–3400) | 1500 (1200–1700) | n/a |
+| Disk: 4 KiB writes, 64 MiB, direct (MB/s, higher is better) | 8.2 (7.6–15.0) | 53.7 (26.4–70.9) | 50.2 (14.2–56.3) | n/a |
+| Disk: 4 KiB reads, 64 MiB, direct (MB/s, higher is better) | 101 (96–124) | 35.7 (7.7–93.0) | 87.1 (78.4–92.0) | n/a |
+| Runs | 3 | 3 | 3 | 3 |
 
 - `cloud-hypervisor`: guest CPU Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz; class ch-small; measured 2026-09-27.
 - `libvirt`: guest CPU Intel(R) Core(TM) i5-9400 CPU @ 2.90GHz; class bench-small; measured 2026-09-27.
 - `cloud-hypervisor-kairos`: guest CPU Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz; class ch-small; measured 2026-09-27.
+- `ec2`: no SSH (`BANLIEUE_BENCH_GUEST=none`), so no guest rows; class ec2-small; measured 2026-12-02.
 <!-- provider-bench:end -->
 
 **Environment.**
@@ -95,6 +98,12 @@ min–max range, over the runs. Times are from `VirtualMachine` creation.
   host**: one 6-core Intel Core i5-9400 (no SMT), one WD SN530 NVMe SSD,
   ext4; QEMU/KVM via libvirt. The provider talks to `libvirtd`
   over mutual TLS from outside the host, as it does in a cluster.
+- `ec2`: one region, `t3.small` (2 vCPU, **2 GiB**), 10 GiB `gp3` root, a
+  pre-laid Kairos image published by banlieue; the provider in the
+  cluster, the guests on private addresses only. The runner cannot reach
+  them, so the run used `BANLIEUE_BENCH_GUEST=none`: no login, no settle,
+  no workload, and its timings stop at `GuestReady`, the guest's own report
+  that its user data applied.
 
 **Reading it.** *Ready* is when the provider reports the machine running;
 *first address* and *login* are what a user waits for. CPU and memory rows
@@ -120,6 +129,14 @@ table below is the fair comparison of the hypervisors.
 - libvirt's 4 KiB direct reads varied from 7.7 to 93 MB/s across its three
   runs; treat that row as noise until it is rerun.
 
+**Reading the EC2 column.** EC2 assigns the private address at launch, so
+*first address* comes with *Ready* (7 s), and the useful number is
+`GuestReady` at 42.8 s (one run took 79.6 s, likely EBS loading a fresh
+snapshot's blocks on first read). Deletion takes about 24 s, the time EC2
+takes to terminate the instance and delete its volume, which the provider
+waits for. These rows compare with the other columns; the guest rows do not
+exist for it.
+
 **Amazon EC2: pool numbers through banlieue (2026-11-30).** From roadmap 24's
 e2e suites against a real account, through the provider and controller, one
 suite at a time:
@@ -132,17 +149,16 @@ suite at a time:
 A single machine (`make ec2-e2e`) reached `GuestReady`, provisioned and an
 address 145 s after scheduling, powered off in 10 s, on in 5 s, and deleted
 in 65 s. In the same runs, 2 of about 20 first boots failed in the guest and
-were replaced by the pool (roadmap 24, open). These are e2e timings, not the
-harness's rows above, so they do not compare row for row.
+were replaced by the pool, an upstream Kairos race fixed since 2026-12-01 by
+publishing EC2 images pre-laid (20 of 20 first boots since). These are e2e
+timings, not the harness's rows above, so they do not compare row for row.
 
-**Amazon EC2: trial measurement.** EC2 has no column in the table above:
-banlieue's harness has not run against it. What exists besides the pool
-numbers is the roadmap 24 investigation's measurement, from `RunInstances` to `GuestReady` with the trial's
-guest layer (since replaced by banlieue's own),
-taken outside the harness and so not comparable row for row: **144 to 156 s**
-for the first unsealed images' first boot, **49.9 s** for a sealed image
-from a pre-laid 8 GiB template that grows on first boot, and **40 s** for a
-restart. A harness column is still to come.
+**Amazon EC2: trial measurement.** Before banlieue had its own guest layer,
+the roadmap 24 investigation measured `RunInstances` to `GuestReady` outside
+the harness, with the trial's guest layer: **144 to 156 s** for the first
+unsealed images' first boot, **49.9 s** for a sealed image from a pre-laid
+8 GiB template that grows on first boot, and **40 s** for a restart. They do
+not compare row for row with the column above.
 
 **Sandbox pools.** Stage-by-stage timings for a `tpmEnabled`, `Deferred`
 `VirtualMachinePool` on Cloud Hypervisor, from pool creation through claim,
