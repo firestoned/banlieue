@@ -4,18 +4,24 @@
 //! bridge membership, link state and reflink copies.
 //!
 //! The crate root denies `unsafe`; this module is the one exception, with
-//! exactly two blocks, `ioctl_ifreq` and `ioctl_tun_int`. Each takes its
-//! request number from a closed enum, so no caller can pair a request with
-//! the wrong kind of argument. Everything else goes through `rustix`'s safe
-//! wrappers (sockets, interface index, reflink, ids).
+//! exactly four blocks: `ioctl_ifreq` and `ioctl_tun_int`, and, for the packet
+//! socket that hears a guest's ARP on its tap (ADR-0179), `bind_packet`, which
+//! `rustix` cannot express (it has no link-layer address), and `async_reader`,
+//! which hands that socket to tokio (whose safe constructor is deprecated as
+//! unsound). The first three take their request or protocol from a closed
+//! enum, so no caller can pair one with the wrong kind of argument; the fourth
+//! takes only an `OwnedFd`. Everything else
+//! goes through `rustix`'s safe wrappers (sockets, interface index, reflink,
+//! ids).
 //! Tap devices are created with the tun ioctls rather than `rtnetlink`
 //! (ADR-0063 Decision 4 named rtnetlink): Linux has no netlink call that
 //! creates a tap, and bridge membership and link state are one ioctl each.
 //! No new dependency, and nothing here runs a subprocess.
 
-// The one module allowed `unsafe` (the crate root denies it). Two blocks,
-// both `ioctl` calls whose request numbers come from the closed enums below,
-// so a request can never be paired with the wrong kind of argument.
+// The one module allowed `unsafe` (the crate root denies it). Four blocks:
+// two `ioctl` calls and one `bind`, each taking its request or protocol from a
+// closed enum below, so none can be paired with the wrong kind of argument;
+// and the tokio registration of an `OwnedFd`.
 #![allow(unsafe_code)]
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
@@ -289,6 +295,113 @@ pub fn delete_persistent_tap(name: &str) -> io::Result<()> {
     }
     let tun = attach_tap(name)?;
     ioctl_tun_int(&tun, TunIntIoctl::Persist(false))
+}
+
+/// A packet socket that receives the ARP frames the guest on tap `name`
+/// transmits, and nothing else (ADR-0179 Decision 1). Nonblocking, for an
+/// async reader.
+///
+/// It is created with protocol 0, which receives nothing, and only then bound
+/// to the tap's index and `ETH_P_ARP`, so no frame from another interface is
+/// ever queued on it. A socket bound to one protocol is handed only frames the
+/// interface receives, which on a tap are the frames its guest transmits; what
+/// the host sends toward the guest reaches only `ETH_P_ALL` sockets
+/// (`dev_queue_xmit_nit`). `live_arpwatch` proves both. It is read, never
+/// written. Needs `CAP_NET_RAW`.
+///
+/// # Errors
+/// `InvalidInput` for an invalid name, `NotFound` if the interface does not
+/// exist, or the OS error (`EPERM` without `CAP_NET_RAW`).
+pub fn open_arp_socket(name: &str) -> io::Result<OwnedFd> {
+    if !valid_ifname(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name:?} is not a valid interface name"),
+        ));
+    }
+    let sock = rustix::net::socket_with(
+        AddressFamily::PACKET,
+        SocketType::RAW,
+        SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+        None, // protocol 0: nothing is received until the bind below
+    )?;
+    let index = rustix::net::netdevice::name_to_index(&sock, name).map_err(|e| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("interface {name:?} not found: {e}"),
+        )
+    })?;
+    let index = i32::try_from(index)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "interface index overflow"))?;
+    bind_packet(sock.as_fd(), index, PacketProtocol::Arp)?;
+    Ok(sock)
+}
+
+/// The protocols a packet socket here is bound to. Closed.
+#[derive(Clone, Copy, Debug)]
+enum PacketProtocol {
+    /// `ETH_P_ARP`.
+    Arp,
+}
+
+impl PacketProtocol {
+    /// The protocol as `sll_protocol` wants it: network byte order.
+    fn network_order(self) -> u16 {
+        match self {
+            Self::Arp => u16::try_from(libc::ETH_P_ARP).unwrap_or(0x0806).to_be(),
+        }
+    }
+}
+
+fn bind_packet(fd: BorrowedFd<'_>, ifindex: i32, protocol: PacketProtocol) -> io::Result<()> {
+    let family = libc::c_ushort::try_from(libc::AF_PACKET)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "AF_PACKET overflow"))?;
+    let addr = libc::sockaddr_ll {
+        sll_family: family,
+        sll_protocol: protocol.network_order(),
+        sll_ifindex: ifindex,
+        sll_hatype: 0,
+        sll_pkttype: 0,
+        sll_halen: 0,
+        sll_addr: [0; 8],
+    };
+    let len = libc::socklen_t::try_from(std::mem::size_of::<libc::sockaddr_ll>())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "address length overflow"))?;
+    // SAFETY: `fd` is a live descriptor for the duration of the borrow, and it
+    // is an `AF_PACKET` socket (`open_arp_socket` is the only caller), for
+    // which the kernel reads a `struct sockaddr_ll`. The pointer and length
+    // describe `addr`, a fully initialised `sockaddr_ll` on this stack frame
+    // that outlives the call; the kernel only reads it.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::bind(
+            fd.as_raw_fd(),
+            std::ptr::from_ref(&addr).cast::<libc::sockaddr>(),
+            len,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Register `fd`, a nonblocking socket this process owns, with the tokio
+/// reactor for reads, taking ownership of it.
+///
+/// # Errors
+/// The reactor's error. Panics outside a tokio runtime, as tokio does.
+pub fn async_reader(fd: OwnedFd) -> io::Result<tokio::io::unix::AsyncFd<OwnedFd>> {
+    // SAFETY: tokio requires the descriptor to stay open and to refer to the
+    // same file description for the `AsyncFd`'s lifetime. `fd` is an
+    // `OwnedFd`: it owns a valid open descriptor, its `as_raw_fd` never
+    // changes, and the `AsyncFd` takes it by value, so nothing else can close
+    // or replace it while registered.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let registered = unsafe {
+        tokio::io::unix::AsyncFd::register_with_interest(fd, tokio::io::Interest::READABLE)
+    };
+    Ok(registered?)
 }
 
 /// A datagram socket, the handle `SIOC*` interface ioctls are issued on.

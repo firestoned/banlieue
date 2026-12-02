@@ -305,7 +305,10 @@ and reports through the provider's own `VMImage.status.perProvider[]` row
   the machine and removed by its finalizer.
 - Addresses: a static address from IPAM is known before boot (ADR-0024,
   ADR-0033). For DHCP, read the host's neighbour table for the guest's MAC over
-  netlink, the equivalent of libvirt's ARP source.
+  netlink, the equivalent of libvirt's ARP source. *Amended 2026-12-01
+  (ADR-0179):* the table never learns a guest on a bridged class whose gateway
+  is not the host, so the provider also reads the ARP each guest sends on its
+  tap, and lists those addresses first.
 
 **Exit:** the roadmap's stop condition.
 

@@ -10,6 +10,12 @@
 //! `/proc/net/arp` is that table as text, so no netlink dependency is needed
 //! (ADR-0062 named netlink). It is IPv4 only; IPv6 guests need the netlink
 //! route: a follow-up, recorded in the changelog.
+//!
+//! The table only knows a guest that has talked to the host. On a bridged
+//! class whose gateway is the LAN's router, it never does (ADR-0179). So the
+//! guest's own ARP, read from its tap (`arpwatch`), is the other source:
+//! [`arp_sender`] decides whether a frame is the guest naming its address,
+//! and [`remember`] keeps what each NIC has named.
 
 use std::net::Ipv4Addr;
 use std::path::Path;
@@ -70,6 +76,83 @@ pub fn addresses_for(neighbours: &[Neighbour], mac: &str, bridge: &str) -> Vec<I
         }
     }
     out
+}
+
+/// At most this many addresses are kept per NIC (ADR-0179 Decision 2).
+pub const MAX_ADDRESSES_PER_NIC: usize = 4;
+/// Ethernet header: destination, source, type.
+const ETH_HEADER: usize = 14;
+/// The ARP payload for Ethernet and IPv4 (RFC 826): 28 bytes.
+const ARP_PAYLOAD: usize = 28;
+/// `ETH_P_ARP`, the Ethernet type of an ARP frame.
+const ETHERTYPE_ARP: u16 = 0x0806;
+/// ARP hardware type Ethernet.
+const ARP_HTYPE_ETHERNET: u16 = 1;
+/// ARP protocol type IPv4.
+const ARP_PTYPE_IPV4: u16 = 0x0800;
+/// ARP request and reply opcodes.
+const ARP_OP_REQUEST: u16 = 1;
+const ARP_OP_REPLY: u16 = 2;
+
+/// The IPv4 address the guest with `mac` claims in `frame`, an Ethernet frame
+/// it sent on its tap; `None` when the frame does not count (ADR-0179 Decision 2).
+///
+/// It counts only when it is Ethernet/IPv4 ARP, a request or a reply, whose
+/// Ethernet source and ARP sender hardware address are both `mac`, and whose
+/// sender address is unicast: an RFC 5227 probe (`0.0.0.0`) names no address
+/// yet, and broadcast, multicast or loopback is nobody's. A tap carries
+/// untagged frames, so a VLAN tag is not unwrapped. Never panics on any input.
+#[must_use]
+pub fn arp_sender(frame: &[u8], mac: &[u8; 6]) -> Option<Ipv4Addr> {
+    let frame = frame.get(..ETH_HEADER + ARP_PAYLOAD)?;
+    let be16 = |at: usize| u16::from_be_bytes([frame[at], frame[at + 1]]);
+    let eth_src = &frame[6..12];
+    let arp = &frame[ETH_HEADER..];
+    let (htype, ptype, hlen, plen, op) = (be16(14), be16(16), arp[4], arp[5], be16(20));
+    let sha = &arp[8..14];
+    let spa = Ipv4Addr::new(arp[14], arp[15], arp[16], arp[17]);
+    let counts = be16(12) == ETHERTYPE_ARP
+        && htype == ARP_HTYPE_ETHERNET
+        && ptype == ARP_PTYPE_IPV4
+        && hlen == 6
+        && plen == 4
+        && (op == ARP_OP_REQUEST || op == ARP_OP_REPLY)
+        && eth_src == mac
+        && sha == mac
+        && !spa.is_unspecified()
+        && !spa.is_broadcast()
+        && !spa.is_multicast()
+        && !spa.is_loopback();
+    counts.then_some(spa)
+}
+
+/// `02:7d:4e:2a:9c:00`, in either case, as bytes; `None` for anything else.
+#[must_use]
+pub fn parse_mac(text: &str) -> Option<[u8; 6]> {
+    let mut out = [0_u8; 6];
+    let mut parts = text.split(':');
+    for byte in &mut out {
+        let part = parts.next()?;
+        // Two hex digits exactly: `from_str_radix` alone would take "+f".
+        if part.len() != 2 || !part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        *byte = u8::from_str_radix(part, 16).ok()?;
+    }
+    parts.next().is_none().then_some(out)
+}
+
+/// Fold `ip` into a NIC's addresses, most recent first, without duplicates,
+/// keeping at most [`MAX_ADDRESSES_PER_NIC`]. `true` when that changed them:
+/// a guest repeating its current address is not news.
+pub fn remember(seen: &mut Vec<Ipv4Addr>, ip: Ipv4Addr) -> bool {
+    if seen.first() == Some(&ip) {
+        return false;
+    }
+    seen.retain(|known| *known != ip);
+    seen.insert(0, ip);
+    seen.truncate(MAX_ADDRESSES_PER_NIC);
+    true
 }
 
 /// Read and parse the host's table.

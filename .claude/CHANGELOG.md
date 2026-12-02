@@ -1,6 +1,139 @@
 # Changelog
 
-<<<<<<< HEAD
+## [2026-12-01 19:48] - Cloud Hypervisor: a bridged guest's address from its own ARP on its tap (ADR-0179)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md` (Accepted): amends ADR-0062
+  Decision 5 and ADR-0063 Decision 6.
+- `crates/banlieue-provider-cloud-hypervisor/src/arpwatch.rs`: `Watchers`, one packet socket per tap, keeping the
+  addresses the guest names in the ARP it sends (at most four per NIC, most recent first). A new address wakes the
+  machine reconciler at most once per tap every five seconds (`WAKE_INTERVAL`), log line paced alike. Without
+  `CAP_NET_RAW` it warns once and the neighbour table is all there is.
+- `neigh.rs`: `arp_sender` (the guest's own Ethernet/IPv4 ARP, request or reply, Ethernet source and sender MAC both
+  the NIC's, unicast sender), `parse_mac`, `remember`, `MAX_ADDRESSES_PER_NIC`.
+- `sys.rs`: `open_arp_socket` (`AF_PACKET`, protocol 0, then bound to the tap's index and `ETH_P_ARP`) and
+  `async_reader`; two new audited `unsafe` blocks (`bind_packet`, the tokio registration, whose safe constructor
+  tokio deprecated as unsound), four in all.
+- `HostOps::ensure_address_watch` / `stop_address_watch`: opened after the taps and before the VMM, stopped with the
+  report listener (power-off, teardown); `guest_addresses` lists the tap's addresses first, then the table's.
+- Tests: `neigh_tests.rs` (frames that count and every way one does not, truncation at every length, VLAN tag, MAC
+  parsing, the address list), `arpwatch_tests.rs` (a socketpair as the tap: learning, skipping, wake pacing,
+  `EPERM` once and for all, other errors retried), `machine_tests.rs` (ordering, a guest the host never talked to,
+  both sources, power-off, teardown, provider restart), and `tests/live_arpwatch.rs` (`#[ignore]`d; real taps in a
+  user and network namespace, the test playing the guest through `/dev/net/tun`).
+
+### Changed
+- `deploy/provider-cloud-hypervisor/host/banlieue-provider-cloud-hypervisor.service`: `CAP_NET_RAW` in
+  `AmbientCapabilities` and `CapabilityBoundingSet`. Hosts get it by re-running `install`.
+- `banlieue-api`: the `ChAddressSource::Neighbour` doc names both sources; the value and the API do not change.
+- `docs/architecture/calm/architecture.json`: the provider node (capabilities, the address source) and the
+  Cloud Hypervisor provisioning flow; the `adrs` list gains 0177, 0178 and 0179. `make calm-validate` clean.
+- `docs/src/providers/cloud-hypervisor.md` (new section "Guest addresses (DHCP)", static addresses wording) and
+  `docs/src/providers/cloud-hypervisor-host-systemd.md` (the capability row).
+- `.github/community/09-phase-1f-cloud-hypervisor-provider.md` and `20-firecracker-provider.md`: the address
+  source notes.
+- `docs/src/security/threat-model.md`: full pass for ADR-0179, stamp to ADR-0179. §1 the `unsafe` count (four,
+  all in `sys.rs`) and the provider's capabilities; §2 the provider row; §5 the host diagram (capabilities, the tap
+  ARP read); TB-9 the spoofing row and three new rows (crafted or rotating frames on the provider's socket, frames
+  from another tap or toward the guest, a compromised provider's `CAP_NET_RAW`); §7.11 the capability and its
+  drop-in; §8 the address-source and compromised-provider rows. §3, §4, TB-8 and the other boundaries walked, no
+  change.
+
+### Why
+On a bridged class (a host bridge over the physical NIC, guests taking their address and gateway from the LAN) a
+DHCP guest never talks to the host, so the host's neighbour table never learns it and `status.addresses` stayed
+empty for as long as the guest ran. quartier's first lab run stalled on exactly that until someone swept the subnet
+from the host. Every ARP the guest sends names its address, and every frame it sends crosses its tap.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (re-run `banlieue host cloud-hypervisor install` so the unit grants `CAP_NET_RAW`;
+      without it the provider keeps today's behaviour and says so once)
+- [ ] Documentation only
+
+## [2026-12-01 18:40] - Azure: a deleted sealed image no longer leaves its definition; Secure Boot needs a signed boot chain
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-azure/src/reconciler/gallery.rs`: `decide_superseded` keeps tracking a version that is
+  already gone at ARM while its delete Job is still running. Before, it dropped the version at once, the finalizer
+  went, the `VMImage` was deleted, and garbage collection stopped the Job (owned by the `VMImage`) before it deleted
+  the now empty image definition. Seen live: a deleted sealed image left its `-tl` definition in the gallery, and the
+  activity log shows no definition delete ever attempted. Test
+  `a_gone_version_is_kept_while_its_delete_job_still_runs` (`gallery_tests.rs`).
+
+### Changed
+- `docs/src/providers/azure.md`: the alpha note says what is verified live (lifecycle, publishing, pools, orphan
+  sweep) and what is not (sealing and sealed pools); new section "Trusted Launch needs a signed boot chain"
+  (Secure Boot is always on for `tpmEnabled`, Kairos Hadron's boot chain is not signed under the Microsoft UEFI CA,
+  a sealed image for Azure needs a Debian or Ubuntu base with `kairos-init` v4.4.0 or later); troubleshooting row for
+  `SecureBootClientError`.
+- `.github/community/23-azure-provider.md`, `ROADMAPS.md` row 23: the sealed pool tried live on 2026-12-01 (the
+  sealed image built in about 7 min and published as Trusted Launch in about 18 min; every member refused by Secure
+  Boot), the fix above, and a pool holding such a failed member for its whole `provisioningTimeoutSeconds`.
+
+### Why
+Test 5 of the Azure live verification (a sealed pool on Trusted Launch) stopped at the first boot, and its clean-up
+found the leftover definition.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the Azure provider, for the fix)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-01 16:00] - k0s bootstrap: nested virtualization per Cloud Hypervisor node (ADR-0099 amended)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `scripts/bootstrap-k0s-cluster.sh`: `NESTED_VIRT` (`imagebuild` by default, `all`, `none`, or node names) picks the
+  Cloud Hypervisor nodes whose guest gets VMX/SVM, so the image pre-lay Job (and EC2 publishing) has `/dev/kvm`.
+  `render_ch_vm_unit` writes `--cpus boot=<n>,nested=on` for a chosen node and `nested=off` for every other, always
+  explicit: Cloud Hypervisor v50 to v53 leave nested on unless told off, v54 turned the default off
+  (cloud-hypervisor `vmm/src/config.rs`, `CpusConfig::parse`; upstream commit d5ad36699).
+  `ensure_ch_nested` corrects an existing node's `--cpus` line in place on `vms` (reload only, never a restart;
+  it names any drop-in that replaces `ExecStart=`). `label_nested_virt_nodes` labels the chosen nodes
+  `banlieue.io/kvm=true` (no taint) and removes it from the other CH nodes. `check_host_nested_virt` refuses when the
+  host's `kvm_intel`/`kvm_amd` has `nested` off. libvirt nodes: passed over by `imagebuild`/`all` (logged), refused
+  when named. vSphere: ignored with a log line. `imagebuild_nodes` and `wait_for_apiserver` factored out of
+  `label_imagebuild_node`. `--print-env-template` and the usage text list the setting.
+- `Makefile`: `K0S_NESTED_VIRT` (empty: the script's default), passed by `K0S_ENV` and `K0S_REMOTE_ENV`.
+- `scripts/bootstrap-k0s-cluster-test.sh`: selection (`imagebuild`, `all`, `none`, lists, retired, libvirt, vSphere),
+  rendering, the in-place unit edit, the host preflight, the label step, usage and env template.
+
+### Changed
+- `docs/adr/0099-…`: amendment 2026-12-01 (nested virtualization for the image-build nodes).
+- `docs/architecture/calm/architecture.json`: `service-k0s-bootstrap-ch-node` describes the explicit `nested=` and the
+  label; `make calm-validate` clean, diagrams unchanged.
+- `docs/src/guides/end-to-end-setup.md` (new section "Nested virtualization for image builds", settings row),
+  `docs/src/guides/host-bootstrap.md` (KVM on the image-build nodes, host `nested` check),
+  `docs/src/guides/using-banlieue-imagebuilder.md` and `docs/src/providers/ec2.md`: select build nodes with
+  `--build-node-selector banlieue.io/kvm=true` before the first pre-laid build.
+- `docs/src/security/threat-model.md`: full pass for the ADR-0099 amendment. §2 CH node row, §5 diagram, TB-9 four
+  rows (nested KVM surface from privileged pods on the chosen nodes, nested nobody chose under CH before v54, a
+  label that lies, a host with nested off), §7.4 hardening note, §8 a new accepted risk (nested KVM on the build
+  nodes, revisit when pre-lay no longer needs in-cluster KVM) and the pre-lay row. §3, §4, §9 and the other
+  boundaries walked, no change. The `Last full pass` line already reads 2026-12-01 against ADR-0001 to ADR-0178
+  (no newer ADR), so it stands as is.
+
+### Why
+EC2 images must be pre-laid, and the pre-lay Job needs KVM on its build node; on Cloud Hypervisor nodes that was a
+hand-written `ExecStart=` override and a hand-set label. The repository default is `imagebuild` because those nodes
+are the ones that run privileged builds and are already tainted against everything else; a cluster whose builds
+can land on any node sets `all` in its own configuration.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (existing CH nodes pick up `nested=on|off` at their next restart; on a host running
+  Cloud Hypervisor before v54, nodes not chosen lose the nested virtualization they had by default)
+- [x] Config change only
+- [ ] Documentation only
+
 ## [2026-12-01 15:00] - PCI passthrough: Cloud Hypervisor guests get a whole GPU through VFIO (ADR-0136, roadmap 21)
 
 **Author:** Daniel Guns
@@ -106,88 +239,6 @@ still sandboxed as its own uid.
 - [ ] Config change only
 - [ ] Documentation only
 
-=======
-## [2026-12-01 18:40] - Azure: a deleted sealed image no longer leaves its definition; Secure Boot needs a signed boot chain
-
-**Author:** Erick Bourgeois
-
-### Fixed
-- `crates/banlieue-provider-azure/src/reconciler/gallery.rs`: `decide_superseded` keeps tracking a version that is
-  already gone at ARM while its delete Job is still running. Before, it dropped the version at once, the finalizer
-  went, the `VMImage` was deleted, and garbage collection stopped the Job (owned by the `VMImage`) before it deleted
-  the now empty image definition. Seen live: a deleted sealed image left its `-tl` definition in the gallery, and the
-  activity log shows no definition delete ever attempted. Test
-  `a_gone_version_is_kept_while_its_delete_job_still_runs` (`gallery_tests.rs`).
-
-### Changed
-- `docs/src/providers/azure.md`: the alpha note says what is verified live (lifecycle, publishing, pools, orphan
-  sweep) and what is not (sealing and sealed pools); new section "Trusted Launch needs a signed boot chain"
-  (Secure Boot is always on for `tpmEnabled`, Kairos Hadron's boot chain is not signed under the Microsoft UEFI CA,
-  a sealed image for Azure needs a Debian or Ubuntu base with `kairos-init` v4.4.0 or later); troubleshooting row for
-  `SecureBootClientError`.
-- `.github/community/23-azure-provider.md`, `ROADMAPS.md` row 23: the sealed pool tried live on 2026-12-01 (the
-  sealed image built in about 7 min and published as Trusted Launch in about 18 min; every member refused by Secure
-  Boot), the fix above, and a pool holding such a failed member for its whole `provisioningTimeoutSeconds`.
-
-### Why
-Test 5 of the Azure live verification (a sealed pool on Trusted Launch) stopped at the first boot, and its clean-up
-found the leftover definition.
-
-### Impact
-- [ ] Breaking change
-- [x] Requires cluster rollout (the Azure provider, for the fix)
-- [ ] Config change only
-- [ ] Documentation only
-
-## [2026-12-01 16:00] - k0s bootstrap: nested virtualization per Cloud Hypervisor node (ADR-0099 amended)
-
-**Author:** Erick Bourgeois
-
-### Added
-- `scripts/bootstrap-k0s-cluster.sh`: `NESTED_VIRT` (`imagebuild` by default, `all`, `none`, or node names) picks the
-  Cloud Hypervisor nodes whose guest gets VMX/SVM, so the image pre-lay Job (and EC2 publishing) has `/dev/kvm`.
-  `render_ch_vm_unit` writes `--cpus boot=<n>,nested=on` for a chosen node and `nested=off` for every other, always
-  explicit: Cloud Hypervisor v50 to v53 leave nested on unless told off, v54 turned the default off
-  (cloud-hypervisor `vmm/src/config.rs`, `CpusConfig::parse`; upstream commit d5ad36699).
-  `ensure_ch_nested` corrects an existing node's `--cpus` line in place on `vms` (reload only, never a restart;
-  it names any drop-in that replaces `ExecStart=`). `label_nested_virt_nodes` labels the chosen nodes
-  `banlieue.io/kvm=true` (no taint) and removes it from the other CH nodes. `check_host_nested_virt` refuses when the
-  host's `kvm_intel`/`kvm_amd` has `nested` off. libvirt nodes: passed over by `imagebuild`/`all` (logged), refused
-  when named. vSphere: ignored with a log line. `imagebuild_nodes` and `wait_for_apiserver` factored out of
-  `label_imagebuild_node`. `--print-env-template` and the usage text list the setting.
-- `Makefile`: `K0S_NESTED_VIRT` (empty: the script's default), passed by `K0S_ENV` and `K0S_REMOTE_ENV`.
-- `scripts/bootstrap-k0s-cluster-test.sh`: selection (`imagebuild`, `all`, `none`, lists, retired, libvirt, vSphere),
-  rendering, the in-place unit edit, the host preflight, the label step, usage and env template.
-
-### Changed
-- `docs/adr/0099-…`: amendment 2026-12-01 (nested virtualization for the image-build nodes).
-- `docs/architecture/calm/architecture.json`: `service-k0s-bootstrap-ch-node` describes the explicit `nested=` and the
-  label; `make calm-validate` clean, diagrams unchanged.
-- `docs/src/guides/end-to-end-setup.md` (new section "Nested virtualization for image builds", settings row),
-  `docs/src/guides/host-bootstrap.md` (KVM on the image-build nodes, host `nested` check),
-  `docs/src/guides/using-banlieue-imagebuilder.md` and `docs/src/providers/ec2.md`: select build nodes with
-  `--build-node-selector banlieue.io/kvm=true` before the first pre-laid build.
-- `docs/src/security/threat-model.md`: full pass for the ADR-0099 amendment. §2 CH node row, §5 diagram, TB-9 four
-  rows (nested KVM surface from privileged pods on the chosen nodes, nested nobody chose under CH before v54, a
-  label that lies, a host with nested off), §7.4 hardening note, §8 a new accepted risk (nested KVM on the build
-  nodes, revisit when pre-lay no longer needs in-cluster KVM) and the pre-lay row. §3, §4, §9 and the other
-  boundaries walked, no change. The `Last full pass` line already reads 2026-12-01 against ADR-0001 to ADR-0178
-  (no newer ADR), so it stands as is.
-
-### Why
-EC2 images must be pre-laid, and the pre-lay Job needs KVM on its build node; on Cloud Hypervisor nodes that was a
-hand-written `ExecStart=` override and a hand-set label. The repository default is `imagebuild` because those nodes
-are the ones that run privileged builds and are already tainted against everything else; a cluster whose builds
-can land on any node sets `all` in its own configuration.
-
-### Impact
-- [ ] Breaking change
-- [x] Requires cluster rollout (existing CH nodes pick up `nested=on|off` at their next restart; on a host running
-  Cloud Hypervisor before v54, nodes not chosen lose the nested virtualization they had by default)
-- [x] Config change only
-- [ ] Documentation only
-
->>>>>>> main
 ## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines
 
 **Author:** Erick Bourgeois

@@ -71,6 +71,11 @@ pub struct State {
     pub env_files: BTreeMap<std::path::PathBuf, String>,
     /// Machines (by UID) with a report listener.
     pub listening: BTreeSet<String>,
+    /// Taps whose guest ARP is being read (ADR-0179).
+    pub watching: BTreeSet<String>,
+    /// What each tap's guest has named in its ARP, most recent first: tests
+    /// seed it as the guest's frames. Reported only while the tap is watched.
+    pub heard: BTreeMap<String, Vec<Ipv4Addr>>,
     /// Machines (by UID) with a running attestation signer, and the subject
     /// each signs for (ADR-0146).
     pub signing: BTreeMap<String, String>,
@@ -215,6 +220,9 @@ impl FakeHost {
         let mut s = self.lock();
         s.listening.clear();
         s.signing.clear();
+        // In memory, as on a host: what was heard goes with the process.
+        s.watching.clear();
+        s.heard.clear();
         s.calls.clear();
     }
 
@@ -773,10 +781,40 @@ impl HostOps for FakeHost {
         Ok(())
     }
 
+    async fn ensure_address_watch(&self, plan: &MachinePlan) {
+        let mut s = self.lock();
+        s.calls.push("ensure_address_watch".into());
+        for nic in &plan.nics {
+            // As the real socket: binding needs the tap to exist, and a
+            // failure is logged, not returned.
+            if s.taps.contains_key(&nic.tap) {
+                s.watching.insert(nic.tap.clone());
+            }
+        }
+    }
+
+    async fn stop_address_watch(&self, plan: &MachinePlan) {
+        let mut s = self.lock();
+        for nic in &plan.nics {
+            s.watching.remove(&nic.tap);
+            s.heard.remove(&nic.tap);
+        }
+    }
+
     async fn guest_addresses(&self, plan: &MachinePlan) -> Result<Vec<Ipv4Addr>> {
         let s = self.lock();
         let mut out = Vec::new();
         for nic in &plan.nics {
+            let heard = if s.watching.contains(&nic.tap) {
+                s.heard.get(&nic.tap).cloned().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            for ip in heard {
+                if !out.contains(&ip) {
+                    out.push(ip);
+                }
+            }
             for (mac, bridge, ip) in &s.neighbours {
                 if *mac == nic.mac && *bridge == nic.bridge && !out.contains(ip) {
                     out.push(*ip);

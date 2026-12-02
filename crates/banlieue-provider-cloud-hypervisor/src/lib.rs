@@ -28,18 +28,23 @@
 //! - [`attestation`]: the per-guest certificate signer a host offers once
 //!   it opts in (ADR-0146).
 //! - [`report`]: the guest's `phase` report over vsock (ADR-0065).
-//! - [`sys`]: tap, bridge and reflink syscalls; the crate's only `unsafe`.
+//! - [`arpwatch`]: a guest's address from the ARP it sends on its tap
+//!   (ADR-0179).
+//! - [`sys`]: tap, bridge, packet-socket and reflink syscalls; the crate's
+//!   only `unsafe`.
 
 // Every `unsafe` block carries a `// SAFETY:` justification (this lint), and
 // each carries a per-line `nosemgrep` for Semgrep's blanket `unsafe-usage`
 // note, placed only after that block was audited. The SAST job itself
 // excludes nothing.
 #![deny(clippy::undocumented_unsafe_blocks)]
-// `unsafe` is denied everywhere but `sys` (which allows it for exactly two
-// audited `ioctl` blocks), so the claim above is checked by the compiler.
+// `unsafe` is denied everywhere but `sys` (which allows it for exactly four
+// audited blocks: two `ioctl`s, a `bind` and a tokio fd registration), so the
+// claim above is checked by the compiler.
 #![deny(unsafe_code)]
 
 pub mod app;
+pub mod arpwatch;
 pub mod attestation;
 pub mod devices;
 pub mod error;

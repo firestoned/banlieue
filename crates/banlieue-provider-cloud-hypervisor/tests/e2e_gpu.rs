@@ -72,29 +72,40 @@ const OS_DISK_GIB: u32 = 30;
 const MEMORY_MIB: u32 = 4096;
 const HOST_CONFIG: &str = "/etc/banlieue/cloud-hypervisor.toml";
 const PROVIDER_UNIT: &str = "banlieue-provider-cloud-hypervisor.service";
-/// The NVIDIA driver series the guest installs, unless overridden.
-const DEFAULT_DRIVER: &str = "550-server";
+/// The NVIDIA driver series the guest installs, unless overridden: Ubuntu's
+/// current server series. Older series (550, 570) are now transitional
+/// packages pointing here, which a mirror can catch mid-change.
+const DEFAULT_DRIVER: &str = "580-server";
 /// The vendor id the guest's lspci must show.
 const NVIDIA_VENDOR: &str = "10de";
 /// Lines the guest writes to its serial console.
 const MARK_LSPCI: &str = "BANLIEUE-GPU lspci";
 const MARK_SMI: &str = "BANLIEUE-GPU nvidia-smi";
+const MARK_KERNEL: &str = "BANLIEUE-GPU kernel";
+/// `BANLIEUE-GPU install rc=<n>`: the driver install's exit code.
+const MARK_INSTALL: &str = "BANLIEUE-GPU install rc=";
+/// How much of a guest's serial console a failure prints.
+const SERIAL_TAIL_LINES: usize = 60;
 /// What `nvidia-smi -L` prints for a working GPU.
 const SMI_GPU: &str = "GPU 0:";
 /// A group node's mode while a guest holds it.
 const HELD_MODE: u32 = 0o600;
 const PERMISSION_BITS: u32 = 0o7777;
 
-/// The guest reports what it sees on its serial console at every boot: the
-/// NVIDIA functions, and `nvidia-smi -L`. With `install_driver`, the first
-/// boot installs the current kernel with the archive's precompiled NVIDIA
-/// module for it (the archive builds them only for the newest kernel, which a
-/// cloud image's is not) and reboots into it, so the report after that
-/// reboot is the driver working, across a guest reboot with the device held.
+/// The guest reports what it sees on its serial console at every boot: its
+/// kernel, the NVIDIA functions, and `nvidia-smi -L`. With `install_driver`,
+/// the first boot installs the series' precompiled NVIDIA module package and
+/// its userspace. The module package depends on the exact kernel it was built
+/// for, so the guest gets a matching kernel, module and userspace however the
+/// archive moves; nothing else pulls a newer kernel. The guest reports the
+/// install's exit code and reboots into that kernel only if it succeeded, so
+/// the report after the reboot is the driver working, across a guest reboot
+/// with the device held, and a failed install fails the test at once.
 fn user_data(install_driver: Option<&str>) -> String {
     let report = [
         "#!/bin/sh".to_string(),
         "exec > /dev/ttyS0 2>&1".to_string(),
+        format!("echo \"{MARK_KERNEL} $(uname -r)\""),
         format!("echo \"{MARK_LSPCI} $(lspci -nn -d {NVIDIA_VENDOR}: | tr '\\n' ';')\""),
         "modprobe nvidia 2>/dev/null".to_string(),
         format!("echo \"{MARK_SMI} $(nvidia-smi -L 2>&1 | tr '\\n' ';')\""),
@@ -118,19 +129,84 @@ fn user_data(install_driver: Option<&str>) -> String {
         "#!/bin/sh".to_string(),
         "exec > /dev/ttyS0 2>&1".to_string(),
         "export DEBIAN_FRONTEND=noninteractive".to_string(),
-        "apt-get update -q".to_string(),
+        "apt-get -q -o Acquire::Retries=5 update".to_string(),
         format!(
-            "apt-get install -y -q linux-generic linux-modules-nvidia-{series}-generic \
+            "apt-get -y -q -o Acquire::Retries=5 install linux-modules-nvidia-{series}-generic \
              nvidia-utils-{series}"
         ),
+        "rc=$?".to_string(),
+        format!("echo \"{MARK_INSTALL}$rc\""),
+        "[ \"$rc\" -eq 0 ] && touch /run/banlieue-gpu-reboot".to_string(),
     ];
     out.push_str(&format!(
         "  - path: /usr/local/sbin/banlieue-gpu-install\n    permissions: '0755'\n    \
          content: |\n{}\nruncmd:\n  - /usr/local/sbin/banlieue-gpu-install\npower_state:\n  \
-         mode: reboot\n  condition: true\n",
+         mode: reboot\n  condition: [test, -f, /run/banlieue-gpu-reboot]\n",
         indent(&install)
     ));
     out
+}
+
+/// What a guest's serial console says about its driver: `Some(Ok(line))`
+/// once `nvidia-smi` lists the GPU, `Some(Err(why))` once the install has
+/// failed, `None` while neither.
+fn driver_outcome(serial: &str) -> Option<Result<String, String>> {
+    if let Some(line) = serial
+        .lines()
+        .find(|l| l.contains(MARK_SMI) && l.contains(SMI_GPU))
+    {
+        return Some(Ok(line.to_string()));
+    }
+    let rc = serial
+        .lines()
+        .find_map(|l| l.split(MARK_INSTALL).nth(1))
+        .map(str::trim)?;
+    (rc != "0").then(|| Err(format!("the guest's driver install exited {rc}")))
+}
+
+/// The last lines of a guest's serial console, for a failure's report.
+fn serial_tail(serial: &str) -> String {
+    let lines: Vec<&str> = serial.lines().collect();
+    lines[lines.len().saturating_sub(SERIAL_TAIL_LINES)..].join("\n")
+}
+
+/// Wait for the driver in the guest whose serial console is `serial`; on a
+/// failed install, fail at once with the console's tail.
+async fn wait_for_driver(what: &str, serial: &Path) -> String {
+    let outcome = wait_for_logged(POLL, what, DRIVER_TIMEOUT, || async {
+        driver_outcome(&std::fs::read_to_string(serial).unwrap_or_default())
+    })
+    .await;
+    match outcome {
+        Ok(line) => line,
+        Err(why) => panic!(
+            "{why}; the guest's serial console:\n{}",
+            serial_tail(&std::fs::read_to_string(serial).unwrap_or_default())
+        ),
+    }
+}
+
+/// Print each guest's console tail before a failed test deletes it, so the
+/// failure says why.
+fn report_consoles(storage_dir: &Path, uids: &[String]) {
+    for uid in uids {
+        let serial =
+            std::fs::read_to_string(storage_dir.join(uid).join("serial.log")).unwrap_or_default();
+        println!("--- serial console of machine {uid} (last {SERIAL_TAIL_LINES} lines) ---");
+        println!("{}", serial_tail(&serial));
+    }
+}
+
+#[test]
+fn the_driver_outcome_is_read_from_the_console() {
+    assert_eq!(driver_outcome(""), None);
+    assert_eq!(driver_outcome("BANLIEUE-GPU install rc=0\n"), None);
+    assert!(matches!(
+        driver_outcome("BANLIEUE-GPU install rc=100\n"),
+        Some(Err(ref why)) if why.contains("100")
+    ));
+    let ok = "BANLIEUE-GPU install rc=0\nBANLIEUE-GPU nvidia-smi GPU 0: NVIDIA X (UUID: u);";
+    assert!(matches!(driver_outcome(ok), Some(Ok(ref l)) if l.contains("GPU 0:")));
 }
 
 /// The recipe the live run proved: a report at every boot, and with a
@@ -145,8 +221,16 @@ fn the_guest_recipe_reports_every_boot_and_installs_then_reboots() {
         "no reboot without an install"
     );
     let driver = user_data(Some(DEFAULT_DRIVER));
-    assert!(driver.contains("linux-modules-nvidia-550-server-generic nvidia-utils-550-server"));
-    assert!(driver.contains("power_state:\n  mode: reboot"));
+    assert!(
+        driver.contains("install linux-modules-nvidia-580-server-generic nvidia-utils-580-server")
+    );
+    assert!(
+        !driver.contains("linux-generic"),
+        "the module package picks the kernel"
+    );
+    assert!(driver.contains(
+        "power_state:\n  mode: reboot\n  condition: [test, -f, /run/banlieue-gpu-reboot]"
+    ));
     if std::env::var_os("BANLIEUE_E2E_PRINT_USER_DATA").is_some() {
         println!("{driver}");
     }
@@ -360,12 +444,10 @@ async fn a_gpu_is_granted_used_shared_in_turn_and_released() {
         );
 
         let machine_uid = s.machines.get(&a).await.expect("A").uid().expect("A's UID");
-        let smi = wait_for_logged(POLL, "nvidia-smi in A's guest", DRIVER_TIMEOUT, || async {
-            let log = s.serial_log(&machine_uid);
-            log.lines()
-                .find(|l| l.contains(MARK_SMI) && l.contains(SMI_GPU))
-                .map(str::to_string)
-        })
+        let smi = wait_for_driver(
+            "nvidia-smi in A's guest",
+            &s.storage_dir.join(&machine_uid).join("serial.log"),
+        )
         .await;
         println!("A: {smi}");
         let lspci = s.serial_log(&machine_uid);
@@ -484,6 +566,15 @@ async fn a_gpu_is_granted_used_shared_in_turn_and_released() {
     // Delete whatever happened, then report: a failed check must not leave a
     // machine holding the GPU.
     let checked = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(outcome)).await;
+    if checked.is_err() {
+        let mut uids = Vec::new();
+        for name in [&a, &b] {
+            if let Ok(Some(m)) = s.machines.get_opt(name).await {
+                uids.extend(m.uid());
+            }
+        }
+        report_consoles(&s.storage_dir, &uids);
+    }
     for name in [&a, &b] {
         s.delete(name).await;
     }
@@ -601,14 +692,7 @@ async fn a_virtual_machine_gets_a_gpu_through_its_class() {
         );
         let uid = machine.uid().expect("the machine's UID");
         let serial = storage_dir.join(&uid).join("serial.log");
-        let smi = wait_for_logged(POLL, "nvidia-smi in VM A", DRIVER_TIMEOUT, || async {
-            std::fs::read_to_string(&serial)
-                .ok()?
-                .lines()
-                .find(|l| l.contains(MARK_SMI) && l.contains(SMI_GPU))
-                .map(str::to_string)
-        })
-        .await;
+        let smi = wait_for_driver("nvidia-smi in VM A", &serial).await;
         println!("VM A: {smi}");
 
         // The scheduler never assumes a device: with the GPU taken, a second
@@ -637,6 +721,24 @@ async fn a_virtual_machine_gets_a_gpu_through_its_class() {
         );
     };
     let checked = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(outcome)).await;
+    if checked.is_err() {
+        let mut uids = Vec::new();
+        for name in [&a, &b] {
+            let machine = vms
+                .get_opt(name)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|v| v.status?.infrastructure_ref)
+                .map(|r| r.name);
+            if let Some(m) = machine
+                && let Ok(Some(m)) = machines.get_opt(&m).await
+            {
+                uids.extend(m.uid());
+            }
+        }
+        report_consoles(&storage_dir, &uids);
+    }
     for name in [&a, &b] {
         let _ = vms.delete(name, &DeleteParams::default()).await;
     }

@@ -860,6 +860,33 @@ the unit files and restarts `banlieue-provider-cloud-hypervisor` (see
 guests are their own `banlieue-ch@` units and keep running, and the new
 process adopts them. `make ch-restart-e2e` checks exactly that on a host.
 
+## Guest addresses (DHCP)
+
+A guest on a DHCP interface has no address until it takes a lease, and it runs
+no agent to ask. The provider learns it two ways and publishes both in
+`status.addresses` with `addressSource: Neighbour`
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md)):
+
+1. **The guest's own ARP on its tap**, listed first. Every ARP a guest sends
+   names its own address, and every frame it sends crosses its tap. The provider
+   keeps one packet socket per tap, bound to that tap and to ARP alone, opened
+   before the VMM starts, so the ARP the guest sends while it takes its lease is
+   heard. A frame counts only when both its Ethernet source and its ARP sender
+   are the NIC's MAC. The provider sends nothing.
+2. **The host's neighbour table** for the NIC's MAC on its bridge, which knows a
+   guest once it has talked to the host.
+
+The first is what makes a **bridged class** work: a class on a bridge over the
+physical NIC, whose guests take their address and gateway from the LAN. Such a
+guest never talks to the host, so the table alone never learns it. On a NAT
+bridge, where the host is the gateway, both sources agree.
+
+The first needs `CAP_NET_RAW`, which the provider unit grants. A host whose unit
+predates it logs `cannot read guests' ARP on their taps without CAP_NET_RAW`
+once and falls back to the table; re-run `install` to update the unit. A running
+guest keeps the addresses last published while the provider restarts, and a
+guest that renumbers shows its new address first.
+
 ## Static addresses
 
 A guest on a static interface (`ipam.static`, `networkOverrides`, or a pool's
@@ -870,9 +897,9 @@ seed for that even when the machine has no user-data
 Kairos guests apply no `network-config`; they take the address from the
 `${IP}`/`${PREFIX}` placeholders in their user-data. Both cases, with
 examples: [cloud-init on libvirt, Static addresses](cloud-init-on-libvirt.md#static-addresses).
-Until the host's neighbour table sees the guest, a running static machine
-reports its declared address with `addressSource: Static`; the first
-neighbour observation replaces it.
+Until the provider observes the guest (its ARP on its tap, or the host's
+neighbour table), a running static machine reports its declared address with
+`addressSource: Static`; the first observation replaces it.
 
 ## Images from a registry (`Url` sources)
 
