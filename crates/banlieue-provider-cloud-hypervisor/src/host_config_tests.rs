@@ -516,6 +516,9 @@ default = "br-test"
             "\"192.0.2.12\"",
             "\"host.example:7443\"",
             "\"192.0.2.12:0\"",
+            // The provider holds no CAP_NET_BIND_SERVICE: a privileged port would fail only
+            // at the first move.
+            "\"192.0.2.12:443\"",
             "\"\"",
         ] {
             let text = format!("{FROM_BOOTSTRAP}\n[move]\nlisten = {bad}\n");

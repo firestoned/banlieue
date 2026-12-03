@@ -90,7 +90,10 @@ pub struct MoveSection {
     /// The address and port the destination listens on, on the zone network. An address, not a
     /// name: the peer is pinned by certificate, and a name would add a resolver to the path.
     pub listen: std::net::SocketAddr,
-    /// How long the link may stay idle before it is closed, seconds.
+    /// How long either side waits for its peer at each step of a move, seconds: the source for
+    /// the link to connect, the destination for the source to connect and, at cutover, for its
+    /// VMM's migration socket. The cutover itself is bounded separately
+    /// (`moving::CUTOVER_LIMIT`).
     #[serde(default = "MoveSection::default_idle_timeout_secs")]
     pub idle_timeout_secs: u64,
 }
@@ -413,6 +416,10 @@ impl HostConfig {
         if let Some(m) = &self.r#move {
             if m.listen.port() == 0 {
                 return invalid("move.listen needs a port");
+            }
+            // The provider holds no CAP_NET_BIND_SERVICE; refused here, not at the first move.
+            if m.listen.port() < 1024 {
+                return invalid("move.listen needs a port of 1024 or above");
             }
             if !(1..=MoveSection::MAX_IDLE_TIMEOUT_SECS).contains(&m.idle_timeout_secs) {
                 return invalid(format!(

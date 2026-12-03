@@ -72,6 +72,8 @@ pub struct Context {
     /// The scope plus the gate over the selector; answers "is this namespace
     /// served" for a reconcile.
     pub serving: SharedServing,
+    /// The host's moves in progress and its move listener (ADR-0127).
+    pub moves: crate::moving::Moves,
 }
 
 impl Context {
@@ -281,6 +283,36 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
                 .uids_in_use(&ctx.config.paths.run_root, ctx.config.guests)
                 .await?,
         );
+        // A move's destination runs the guest as the source did (ADR-0127 Decision 6,
+        // amended): exactly that uid, or the move fails here before anything is laid out.
+        if let Some(mi) = &machine.spec.move_in {
+            let exact = mi.host_uid.and_then(|want| {
+                ctx.uids
+                    .assign_exactly(&uid, want, &used, ctx.config.guests)
+            });
+            let Some(host_uid) = exact else {
+                let why = match mi.host_uid {
+                    Some(want) => format!("guest uid {want} is taken or out of range on this host"),
+                    None => "the move names no guest uid".to_string(),
+                };
+                warn!(machine = %name, %why, "cannot receive the move");
+                let mut st = previous.cloned().unwrap_or_default();
+                st.move_in = Some(banlieue_api::infrastructure::ChMoveInStatus {
+                    phase: banlieue_api::infrastructure::ChMoveInPhase::Failed,
+                    message: Some(why),
+                    ..crate::moving::initial_in(&mi.move_id)
+                });
+                patch_status(&api, &name, &st, &field_manager).await?;
+                return Ok(Action::await_change());
+            };
+            let st = CloudHypervisorMachineStatus {
+                host_uid: Some(host_uid),
+                ..previous.cloned().unwrap_or_default()
+            };
+            patch_status(&api, &name, &st, &field_manager).await?;
+            info!(machine = %name, host_uid, "guest uid taken from the move's source");
+            return Ok(Action::requeue(Duration::ZERO));
+        }
         let Some(host_uid) = ctx.uids.assign(&uid, &used, ctx.config.guests) else {
             let st = failure_status(
                 previous,
@@ -330,6 +362,41 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
         patch_provider_id(&api, &name, &plan.provider_id, &field_manager).await?;
     }
 
+    // The guest's own name, carried across moves (ADR-0127 Decision 6): its seed's hostname.
+    let (hostname, _) = machine.spec.derived_identity(&name, &uid);
+
+    // A move (ADR-0127): the source's or the destination's step, before any converge.
+    let pass = if let Some(mo) = &machine.spec.move_out {
+        Some(crate::machine_move::source_pass(&ctx, &uid, mo, &plan, previous).await?)
+    } else if let Some(mi) = &machine.spec.move_in {
+        Some(
+            crate::machine_move::destination_pass(
+                &ctx,
+                &uid,
+                mi,
+                &plan,
+                hostname,
+                machine.spec.user_data.as_deref(),
+                previous,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut reported = None;
+    if let Some(pass) = pass {
+        if let Some(st) = &pass.status {
+            patch_status(&api, &name, st, &field_manager).await?;
+        }
+        if let Some(action) = pass.action {
+            return Ok(action);
+        }
+        reported = pass.status;
+    }
+    // Converge from what was just published, so the move report is carried, not undone.
+    let previous = reported.as_ref().or(previous);
+
     // A vTPM whose state is gone is lost, whatever the desired power state:
     // checked before converging, so nothing is restarted or re-manufactured
     // for it (ADR-0065 amendment 2026-11-25).
@@ -339,7 +406,7 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
             converge(
                 ctx.host.as_ref(),
                 &plan,
-                &name,
+                hostname,
                 machine.spec.user_data.as_deref(),
                 &machine.spec.desired_power_state,
             )
@@ -388,6 +455,8 @@ async fn finalize(
     ctx: &Context,
     uid: &str,
 ) -> Result<Action> {
+    // A move streaming into or out of this machine's files stops before they are removed.
+    ctx.moves.forget(uid);
     // No guest uid recorded means nothing was ever created on the host.
     if let Some(host_uid) = machine.status.as_ref().and_then(|s| s.host_uid) {
         match plan_machine(

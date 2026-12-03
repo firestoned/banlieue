@@ -14,7 +14,8 @@ SPDX-License-Identifier: Apache-2.0
   without it); 2026-12-03 (Decision 7: the pre-Stage-1 experiments measured the precopy pause,
   which is not milliseconds under writes; the provider flushes before pausing); 2026-12-03
   (Decisions 3, 4 and 11: how the controller side is built, below Decision 11); 2026-12-04
-  (Decision 6: the destination takes the source's guest uid)
+  (Decision 6: the destination takes the source's guest uid); 2026-12-03 (Decision 10: how the
+  provider side is built, the listener, timeouts and an open check, below Decision 10)
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -320,6 +321,45 @@ must keep the VM there, not send it back.
     "opens no listening socket" is amended to "opens no control-plane listener; a data listener
     exists only for the duration of one move, for one pinned peer".
 
+    *Amended 2026-12-03, as the provider side is built:*
+
+    - **One listener per host, open only while a move is expected.** A host may receive several
+      moves at once, so the destination does not open a port per move: the provider binds
+      `[move] listen` when a move first expects a link and closes it once none does
+      (`moving.rs`, `Listener`). The source names its move in the TLS SNI,
+      `<move id>.move.banlieue.invalid`; the listener hands a connection to that move only
+      after the handshake against that move's pinned certificate succeeds, and a failed one
+      leaves the expectation in place, so a stranger who learns a move id cannot take the
+      source's place. A handshake has 10 s. Each move gets one link.
+    - **Timeouts.** `[move] idle_timeout_secs` (default 120, at most 3600) bounds each wait for
+      the peer: the source's connection, the destination's wait for it and for its VMM's
+      migration socket. The cutover, with the guest paused, is bounded separately at 30
+      minutes (`CUTOVER_LIMIT`), past which the source resumes the guest and fails the move.
+    - **`move` is advertised** only by a host with `[move]` whose every storage class can
+      reflink (`provider.rs`, `can_move`): on other storage Decision 7's clone would be a full
+      copy with the guest paused. `listen` must be an address (not a name) with a port of 1024
+      or above, since the provider holds no `CAP_NET_BIND_SERVICE`; both are refused when the
+      host config is loaded.
+    - **The VMM's migration socket** is `<run dir>/move.sock`, the one directory its sandbox may
+      write. On the source the provider listens there and the VMM connects (the socket is
+      `0666` inside the `0770` run directory, which only the guest's uid and the provider's
+      group may enter); on the destination the VMM listens and the provider opens its socket
+      to its group with the checks it applies to the API socket.
+    - **A provider restart mid-move fails the move**, closed: the run, its key and its link are
+      gone and nothing records how far a cutover got. The source resumes a guest it finds
+      paused and reports `Failed`; a source already `Sent` stays stopped, and the destination
+      reports `Failed` unless it already holds the guest `Received`. Commit was never written,
+      so the controller aborts.
+    - **Open: the destination's endpoint is not yet checked by the controller.** A host
+      provider's token may patch any `CloudHypervisorMachine` status in its namespace (the
+      threat model's accepted risk), so it could publish a certificate and endpoint on another
+      host's destination machine during a move, and the controller would copy them to the
+      source. The fix is for each host to publish its `[move] listen` on its own `Provider`
+      status, which only it can write, and for the controller to require the destination's
+      `moveIn.endpoint` to match; a forged certificate then fails the pinned handshake at the
+      real host. It changes the API and the controller, so it is its own ADR, and Stage 1 is
+      not released before it (roadmap 14).
+
 ### Status and failure
 
 11. **The VM shows the move.** `Migrating=True` (the condition ADR-0036 Decision 3 reserved)
@@ -409,7 +449,7 @@ must keep the VM there, not send it back.
   reach any host in its zone, not only the one it was born on. ADR-0065's "the TPM state is
   never copied" becomes "moved, and never running twice". Host root could always read its own
   guests; now a compromised host in a zone can receive another host's guests if the
-  controller sends them there. The threat model gains a host-to-host boundary (TB-10) and an
+  controller sends them there. The threat model gains a host-to-host boundary (TB-26) and an
   accepted risk for this.
 - **Verifiers of EK certificates must trust every host CA in the zone**, not only the birth
   host's, since a moved guest's certificate is re-issued by its new host.

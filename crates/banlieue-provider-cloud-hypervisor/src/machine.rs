@@ -194,6 +194,73 @@ pub async fn converge(
     Ok(o)
 }
 
+/// Lay out a move's destination (ADR-0127 Decisions 6 and 7): everything a start lays out,
+/// but an empty disk for the move to fill instead of a clone of the image, and an empty VMM
+/// (its unit, no VM) for `receive-migration`. One step per call; `true` once the VMM answers
+/// with no VM. A guest with a vTPM moves from Stage 2, so a plan with one is refused.
+///
+/// # Errors
+/// A host failure; a VMM that already holds a VM; a plan with a vTPM.
+pub async fn prepare_move_in(
+    host: &dyn HostOps,
+    plan: &MachinePlan,
+    hostname: &str,
+    user_data: Option<&str>,
+) -> Result<bool> {
+    if plan.tpm.is_some() {
+        return Err(Error::Io(std::io::Error::other(
+            "a guest with a vTPM cannot move yet (ADR-0127 Stage 2)",
+        )));
+    }
+    host.prepare_dirs(plan).await?;
+    match host.unit_state(&plan.unit).await? {
+        Some(state) if state.is_running() => {}
+        Some(UnitState::Failed) => {
+            let why = host
+                .unit_failure(&plan.unit)
+                .await?
+                .unwrap_or_else(|| "failed, reason unknown".to_string());
+            host.stop_unit(&plan.unit).await?;
+            return Err(Error::VmmExited(why));
+        }
+        other => {
+            if other.is_some() {
+                host.stop_unit(&plan.unit).await?;
+            }
+            // The disk and the rest once, before the VMM: it opens nothing until it receives.
+            host.empty_disk_for_move(plan).await?;
+            host.ensure_install_media(plan).await?;
+            if plan.needs_seed() {
+                let iso = build_seed_iso(
+                    hostname,
+                    &plan.uid,
+                    user_data,
+                    plan.network_config.as_deref(),
+                )
+                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                host.write_seed(plan, iso).await?;
+            }
+            host.ensure_taps(plan).await?;
+            host.ensure_address_watch(plan).await;
+            host.ensure_report_listener(plan).await?;
+            host.ensure_attestation_signer(plan).await?;
+            info!(unit = %plan.unit, "starting an empty VMM to receive a moved guest");
+            host.start_unit(&vmm_unit(plan)).await?;
+            return Ok(false);
+        }
+    }
+    if !host.api_socket_ready(plan).await? {
+        return Ok(false);
+    }
+    check_version(&host.vmm_ping(plan).await?)?;
+    if host.vm_info(plan).await?.is_some() {
+        return Err(Error::Io(std::io::Error::other(
+            "the VMM already holds a VM; a move's destination receives into an empty one",
+        )));
+    }
+    Ok(true)
+}
+
 /// Bring the vTPM up, one step per call; `true` once swtpm is serving.
 ///
 /// Manufacture runs once, in its own unit as the provider's user
