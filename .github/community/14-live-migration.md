@@ -281,9 +281,17 @@ would undo a move.
       reconciler's hold and switch; ADR-0127 amended 2026-12-03 with how).
       The Cloud Hypervisor provider withholds `move` until the provider side
       ships, so until then every move is `Rejected`.
-- [ ] Provider: `[move] listen`, the `move` feature, per-move keys, the
+- [x] Provider: `[move] listen`, the `move` feature, per-move keys, the
       TLS 1.3 link (`X25519MLKEM768` only, pinned peer), reflink precopy and
-      delta, VMM relay, resume on commit, abort paths.
+      delta, VMM relay, resume on commit, abort paths (`moving.rs`,
+      `machine_move.rs`, `move_link.rs`, `move_stream.rs`, `delta.rs`; ADR-0127
+      Decision 10 amended 2026-12-03 with how). `move` is advertised only with
+      `[move]` and reflink storage; `install --move-listen` writes the section.
+- [ ] Controller: check the destination's `moveIn.endpoint` against the
+      `[move] listen` its host publishes on its own `Provider` status, so a
+      stolen host token cannot redirect a move by forging the destination's
+      report (threat model §8, TB-26). Needs its own ADR. **Stage 1 is not
+      released before this.**
 - [ ] Tests: unit (admission, single-runner state machine, delta
       computation over a fake extent map); live tier on two real hosts
       (same MAC and address after a move, abort at every phase leaves one
@@ -291,7 +299,11 @@ would undo a move.
       admission and the state machine, and `make move-live-test`, which runs a
       move through both reconcilers against a real API server with the hosts
       played by hand (admitted to switched, abort before commit, the policy
-      gate). Open: the delta computation (provider side) and the two-host tier.
+      gate). Provider side: the delta, the FIEMAP read (ext4 and XFS reflink),
+      the link, the stream, and a whole move between two runs over a pinned
+      link on loopback with a fake VMM (disk byte for byte, state received
+      paused, failed send resumes, abort before cutover, stranger refused,
+      listener closes when idle). Open: the two-host tier.
 - [ ] Docs: a guide (zone networking promise, `[move] listen`, firewall),
       CHANGELOG, threat-model pass (TB-10 host to host, the zone as a trust
       unit).

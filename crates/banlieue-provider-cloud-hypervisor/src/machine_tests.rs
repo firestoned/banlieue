@@ -1630,4 +1630,54 @@ mod tests {
         let after = build_status(Some(&before), &o, &plan_for(&spec()), "ch-a", 2);
         assert_eq!(after.attestation_subject, None);
     }
+
+    // ------------------------------------------------------------------
+    // A move's destination (ADR-0127): laid out as a start, filled by the move
+    // ------------------------------------------------------------------
+
+    async fn prepare(host: &FakeHost, plan: &MachinePlan) -> Result<bool> {
+        prepare_move_in(host, plan, "db-01", Some("#cloud-config\n")).await
+    }
+
+    /// The first pass lays out the host side with an empty disk, never the image, and starts the
+    /// VMM; the second finds it answering with no VM, and creates none.
+    #[tokio::test]
+    async fn a_destination_gets_an_empty_disk_and_an_empty_vmm() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        assert!(!prepare(&h, &plan).await.unwrap(), "the VMM is starting");
+        {
+            let s = h.state.lock().unwrap();
+            assert!(s.calls.contains(&"empty_disk_for_move".to_string()));
+            assert!(!s.calls.contains(&"ensure_os_disk".to_string()));
+            assert!(s.seeds.contains_key(&plan.seed));
+            assert!(s.taps.contains_key(&plan.nics[0].tap));
+            assert_eq!(s.units.get(&plan.unit), Some(&UnitState::Active));
+        }
+        assert!(prepare(&h, &plan).await.unwrap(), "the VMM answers");
+        assert_eq!(vm_state(&h, &plan), None, "no VM: the move brings it");
+        let calls = h.state.lock().unwrap().calls.clone();
+        assert_eq!(
+            calls.iter().filter(|c| *c == "empty_disk_for_move").count(),
+            1,
+            "the disk is emptied once, before the VMM, never under it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_destination_whose_vmm_holds_a_vm_is_refused() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        prepare(&h, &plan).await.unwrap();
+        h.vm_create(&plan).await.unwrap();
+        assert!(prepare(&h, &plan).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_guest_with_a_vtpm_is_not_received() {
+        let plan = tpm_plan();
+        let h = host(&plan);
+        assert!(prepare(&h, &plan).await.is_err());
+        assert!(h.state.lock().unwrap().calls.is_empty(), "nothing laid out");
+    }
 }

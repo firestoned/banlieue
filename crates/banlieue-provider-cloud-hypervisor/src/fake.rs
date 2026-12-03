@@ -591,6 +591,77 @@ impl HostOps for FakeHost {
         })
     }
 
+    async fn vm_pause(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_pause".into());
+        Self::require_vmm(&s, plan)?;
+        match s.vms.get(&plan.unit) {
+            Some(VmState::Running) => {
+                s.vms.insert(plan.unit.clone(), VmState::Paused);
+                Ok(())
+            }
+            _ => Err(Self::api_error(&["Error from API", "VM is not running"])),
+        }
+    }
+
+    async fn vm_resume(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_resume".into());
+        Self::require_vmm(&s, plan)?;
+        match s.vms.get(&plan.unit) {
+            Some(VmState::Paused) => {
+                s.vms.insert(plan.unit.clone(), VmState::Running);
+                Ok(())
+            }
+            _ => Err(Self::api_error(&["Error from API", "VM is not paused"])),
+        }
+    }
+
+    async fn vm_send_migration(&self, plan: &MachinePlan, _url: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_send_migration".into());
+        Self::require_vmm(&s, plan)?;
+        // The VM leaves; the VMM stays up with none (as Cloud Hypervisor v53 does).
+        s.vms.remove(&plan.unit);
+        Ok(())
+    }
+
+    async fn vm_receive_migration(&self, plan: &MachinePlan, _url: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_receive_migration".into());
+        Self::require_vmm(&s, plan)?;
+        if s.vms.contains_key(&plan.unit) {
+            return Err(Self::api_error(&[
+                "Error from API",
+                "VM is already created",
+            ]));
+        }
+        // Restored paused (ADR-0127 Decision 5).
+        s.vms.insert(plan.unit.clone(), VmState::Paused);
+        Ok(())
+    }
+
+    async fn migration_socket_ready(
+        &self,
+        _plan: &MachinePlan,
+        path: &std::path::Path,
+    ) -> Result<bool> {
+        Ok(path.exists())
+    }
+
+    async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("empty_disk_for_move".into());
+        if !s.dirs.contains(&plan.machine_dir) {
+            return Err(io_err(
+                std::io::ErrorKind::NotFound,
+                "machine directory missing".into(),
+            ));
+        }
+        s.disks.insert(plan.os_disk.clone());
+        Ok(())
+    }
+
     async fn vm_info(&self, plan: &MachinePlan) -> Result<Option<VmInfo>> {
         let s = self.lock();
         Self::require_vmm(&s, plan)?;

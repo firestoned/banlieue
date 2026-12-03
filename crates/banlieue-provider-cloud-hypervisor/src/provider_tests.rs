@@ -341,20 +341,51 @@ mod tests {
         );
     }
 
-    /// ADR-0127 Decisions 3 and 10: `move` is advertised only by a host that can receive and
-    /// send a guest. This provider cannot yet, so a declared `move` is withheld: the controller
-    /// would otherwise create a destination machine here, which this provider would boot as a
-    /// fresh guest from the image, a second copy of the VM.
+    fn with_move(mut c: crate::host_config::HostConfig) -> crate::host_config::HostConfig {
+        c.r#move = Some(crate::host_config::MoveSection {
+            listen: "192.0.2.12:7443".parse().unwrap(),
+            idle_timeout_secs: 120,
+        });
+        c
+    }
+
+    fn features(c: &crate::host_config::HostConfig, facts: &HostFacts) -> Vec<String> {
+        compute_status(&provider(&["move", "hugepages"]), c, facts, 1).failure_domains[0]
+            .attributes
+            .features
+            .clone()
+    }
+
+    /// ADR-0127 Decisions 3 and 10: `move` is advertised only by a host that can send and
+    /// receive a guest. A host without `[move]` has no listener, so a declared `move` is
+    /// withheld: the controller would otherwise send it a destination machine it cannot fill.
     #[test]
-    fn move_is_never_advertised_before_the_host_can_move() {
+    fn move_is_withheld_without_a_move_section() {
+        assert_eq!(
+            features(&config(), &healthy()),
+            vec!["hugepages".to_string()]
+        );
+    }
+
+    #[test]
+    fn move_is_advertised_by_a_host_with_a_move_section_and_reflink_storage() {
+        assert_eq!(
+            features(&with_move(config()), &healthy()),
+            vec!["move".to_string(), "hugepages".to_string()]
+        );
+    }
+
+    /// The precopy is a reflink clone taken while the guest is paused: on storage without
+    /// reflink it would be a full copy with the guest paused, so such a host is no party to a
+    /// move (ADR-0127 Decision 7).
+    #[test]
+    fn move_is_withheld_when_a_storage_class_cannot_reflink() {
         let facts = HostFacts {
-            vtpm: true,
-            ek_ca_pem: Some("CA-PEM".into()),
+            storage_without_reflink: ["fast".to_string()].into(),
             ..healthy()
         };
-        let status = compute_status(&provider(&["move", "hugepages"]), &config(), &facts, 1);
         assert_eq!(
-            status.failure_domains[0].attributes.features,
+            features(&with_move(config()), &facts),
             vec!["hugepages".to_string()]
         );
     }

@@ -230,6 +230,16 @@ pub fn ensure_install_media(plan: &MachinePlan, group: u32) -> io::Result<()> {
 
 /// An empty, sparse OS disk of the requested size, through a temporary
 /// name created `O_EXCL` and acted on by handle.
+/// Replace the OS disk with an empty one, owned as [`ensure_os_disk`] owns it: what a move's
+/// destination receives the guest's disk into (ADR-0127 Decision 7). Never a clone of the
+/// image: the precopy sends only the source's data, so every other byte must read as zero.
+///
+/// # Errors
+/// The I/O error.
+pub fn empty_disk_for_move(plan: &MachinePlan, group: u32) -> io::Result<()> {
+    create_empty_os_disk(plan, group).map(drop)
+}
+
 fn create_empty_os_disk(plan: &MachinePlan, group: u32) -> io::Result<DiskOutcome> {
     let tmp = tmp_path(&plan.os_disk);
     remove_if_present(&tmp)?;
