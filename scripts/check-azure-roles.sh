@@ -5,8 +5,9 @@
 # check-azure-roles.sh: prove the Azure custom roles in deploy/provider-azure/
 # hold what ADR-0159 Decision 3 says they hold (`make azure-roles-check`).
 #
-#   scripts/check-azure-roles.sh [<role directory>]
+#   scripts/check-azure-roles.sh [<deploy/provider-azure directory>]
 #
+# runtime/ holds what banlieue's identities hold every day:
 # 1. Every *.json role definition parses and carries the placeholder
 #    subscription only (rules/no-real-infrastructure.md).
 # 2. No role holds a wildcard, a NotAction or a data action.
@@ -18,17 +19,38 @@
 #    needs, and nothing assigned that the base, which a cloud team approves,
 #    does not name.
 #
+# setup/ holds what a cloud team's pipeline (Terraform, say) uses once to
+# create what banlieue assumes exists; banlieue never holds it:
+# 5. Every setup role (SETUP below) exists, parses, carries the placeholder
+#    subscription only, and holds no wildcard and no NotAction.
+# 6. Its only data actions are the Key Vault key ones (SETUP_DATA_ACTIONS).
+# 7. It holds no runtime action but a read: setting up never runs VMs or
+#    publishes images.
+#
 # The directory argument exists for scripts/check-azure-roles-test.sh.
 
 set -euo pipefail
 
-ROLE_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)/deploy/provider-azure}"
-readonly ROLE_DIR
+ROOT="${1:-$(cd "$(dirname "$0")/.." && pwd)/deploy/provider-azure}"
+readonly ROOT
+readonly ROLE_DIR="$ROOT/runtime"
+readonly SETUP_DIR="$ROOT/setup"
 readonly BASE="base-role-definition.json"
 readonly ASSIGNED=(
-  role-definition.json
+  provider-role-definition.json
   publisher-role-definition.json
   disk-encryption-set-reader-role-definition.json
+)
+readonly SETUP=(
+  admin-foundation-role-definition.json
+  admin-network-role-definition.json
+  admin-compute-role-definition.json
+  admin-identity-role-definition.json
+  admin-keyvault-role-definition.json
+)
+readonly SETUP_DATA_ACTIONS=(
+  Microsoft.KeyVault/vaults/keys/read
+  Microsoft.KeyVault/vaults/keys/create/action
 )
 readonly PLACEHOLDER_SUBSCRIPTION="/subscriptions/00000000-0000-0000-0000-000000000000/"
 
@@ -97,6 +119,44 @@ check_role() {
   done < <(actions "$f")
 }
 
+# check_setup_role <file> <runtime base actions>: rules 5 to 7.
+check_setup_role() {
+  local f="$1" base="$2" name a allowed
+  name="setup/$(basename "$f")"
+  if ! jq -e . "$f" >/dev/null 2>&1; then
+    err "$name: not valid JSON"
+    return
+  fi
+  if [[ "$(jq -r '.IsCustom' "$f")" != "true" ]]; then
+    err "$name: IsCustom must be true"
+  fi
+  if [[ "$(jq '[.NotActions, .NotDataActions] | map(length) | add' "$f")" != "0" ]]; then
+    err "$name: NotActions and NotDataActions must be empty"
+  fi
+  while IFS= read -r a; do
+    if [[ "$a" != "$PLACEHOLDER_SUBSCRIPTION"* && "$a" != "${PLACEHOLDER_SUBSCRIPTION%/}" ]]; then
+      err "$name: AssignableScopes entry is not under the placeholder subscription: $a"
+    fi
+  done < <(jq -r '.AssignableScopes[]' "$f")
+  while IFS= read -r a; do
+    if [[ "$a" == *"*"* ]]; then
+      err "$name: wildcard action: $a"
+    fi
+    if [[ "$a" != */read ]] && echo "$base" | grep -Fxqi -- "$a"; then
+      err "$name: holds a runtime action: $a"
+    fi
+  done < <(jq -r '.Actions[]' "$f")
+  while IFS= read -r a; do
+    allowed=0
+    for d in "${SETUP_DATA_ACTIONS[@]}"; do
+      [[ "$a" == "$d" ]] && allowed=1
+    done
+    if [[ "$a" == *"*"* || "$allowed" -eq 0 ]]; then
+      err "$name: data action outside the Key Vault key allowlist: $a"
+    fi
+  done < <(jq -r '.DataActions[]' "$f")
+}
+
 main() {
   local f union base extra missing
   for f in "$BASE" "${ASSIGNED[@]}"; do
@@ -125,7 +185,16 @@ main() {
     err "$BASE lists an action twice"
   fi
   [[ "$fail" -eq 0 ]] || exit 1
-  echo "check-azure-roles: ok ($(echo "$base" | wc -l | tr -d ' ') actions in $BASE, the union of ${#ASSIGNED[@]} assigned roles)"
+
+  for f in "${SETUP[@]}"; do
+    if [[ ! -f "$SETUP_DIR/$f" ]]; then
+      err "missing setup/$f in $ROOT"
+      continue
+    fi
+    check_setup_role "$SETUP_DIR/$f" "$base"
+  done
+  [[ "$fail" -eq 0 ]] || exit 1
+  echo "check-azure-roles: ok ($(echo "$base" | wc -l | tr -d ' ') actions in runtime/$BASE, the union of ${#ASSIGNED[@]} assigned roles; ${#SETUP[@]} setup roles hold no runtime action)"
 }
 
 main

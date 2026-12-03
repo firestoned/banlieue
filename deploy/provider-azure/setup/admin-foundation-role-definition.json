@@ -1,0 +1,19 @@
+{
+  "Name": "banlieue Azure setup: resource groups and features",
+  "IsCustom": true,
+  "Description": "Setup, never held by banlieue: creates the resource groups banlieue works in (VMs, network, images, keys) and registers the subscription features it needs (Microsoft.Compute/EncryptionAtHost, then the Microsoft.Compute resource provider). For a cloud team (a CCoE) pipeline such as Terraform, or a site where the banlieue administrator does the setup.",
+  "Actions": [
+    "Microsoft.Resources/subscriptions/resourceGroups/read",
+    "Microsoft.Resources/subscriptions/resourceGroups/write",
+    "Microsoft.Features/features/read",
+    "Microsoft.Features/providers/features/read",
+    "Microsoft.Features/providers/features/register/action",
+    "Microsoft.Compute/register/action"
+  ],
+  "NotActions": [],
+  "DataActions": [],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/00000000-0000-0000-0000-000000000000"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "Name": "banlieue Azure setup: gallery and disk encryption set",
+  "IsCustom": true,
+  "Description": "Setup, never held by banlieue: creates the Compute Gallery images are published into and, for customer-managed keys, the disk encryption set. banlieue writes image definitions and versions inside the gallery and only reads the set.",
+  "Actions": [
+    "Microsoft.Compute/galleries/read",
+    "Microsoft.Compute/galleries/write",
+    "Microsoft.Compute/diskEncryptionSets/read",
+    "Microsoft.Compute/diskEncryptionSets/write",
+    "Microsoft.KeyVault/vaults/read"
+  ],
+  "NotActions": [],
+  "DataActions": [],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-images",
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-keys"
+  ]
+}
