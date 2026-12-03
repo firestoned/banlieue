@@ -416,7 +416,7 @@ the ADR is written, not that anything is built.
 - [ ] Create: ~~per-member disk copy~~ (superseded by ADR-0142 Decision 4: the
       root is shared read-only, nothing to clone), seed, tap, config file, unit
       start, boot.
-- [ ] Observe: address from the neighbour table, `GuestReady` over vsock
+- [ ] Observe: address from the neighbour table and the guest's own ARP on its tap (ADR-0179, shared host layer), `GuestReady` over vsock
       (`_1024`), and the attestation signer on `_1025` (ADR-0143). *A signer
       library exists in `banlieue-provider-firecracker` (#224), unlinked; use
       `banlieue-attestation-ca` (ADR-0146) instead, see the status note above.*

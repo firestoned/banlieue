@@ -21,6 +21,7 @@ use async_trait::async_trait;
 use banlieue_cloud_hypervisor::{Client, ExpectedSocket, VmInfo, VmmPing};
 use std::net::Ipv4Addr;
 use std::time::Duration;
+use tracing::warn;
 
 /// Timeout for one VMM API call.
 const VMM_CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -121,7 +122,15 @@ pub trait HostOps: Send + Sync {
     /// Stop the guest's signer and remove its socket.
     async fn stop_attestation_signer(&self, plan: &MachinePlan);
 
-    /// Guest IPv4 addresses per NIC, from the neighbour table.
+    /// Start hearing each NIC's guest name its address in the ARP it sends
+    /// on its tap (ADR-0179). Idempotent. Never fails the pass: discovery is
+    /// not a gate, so a failure is logged and the neighbour table remains.
+    async fn ensure_address_watch(&self, plan: &MachinePlan);
+    /// Stop it, and forget what was heard.
+    async fn stop_address_watch(&self, plan: &MachinePlan);
+
+    /// Guest IPv4 addresses: per NIC, what the guest named on its tap (most
+    /// recent first), then the neighbour table's, each once (ADR-0179).
     async fn guest_addresses(&self, plan: &MachinePlan) -> Result<Vec<Ipv4Addr>>;
 }
 
@@ -131,6 +140,7 @@ pub struct RealHost {
     group: u32,
     arp_table: std::path::PathBuf,
     reports: crate::report::Listeners,
+    addresses: crate::arpwatch::Watchers,
     signers: Option<crate::attestation::Signers>,
 }
 
@@ -146,14 +156,17 @@ impl RealHost {
             group,
             arp_table: neigh::PROC_NET_ARP.into(),
             reports: crate::report::Listeners::default(),
+            addresses: crate::arpwatch::Watchers::default(),
             signers: None,
         })
     }
 
     /// Wake the machine reconciler through `wake` when a guest first
-    /// reports, instead of leaving the report for its next periodic pass.
+    /// reports, or names a new address in its ARP (ADR-0179), instead of
+    /// leaving either for its next periodic pass.
     #[must_use]
     pub fn with_report_wake(mut self, wake: crate::report::Wake) -> Self {
+        self.addresses = crate::arpwatch::Watchers::waking(wake.clone());
         self.reports = crate::report::Listeners::waking(wake);
         self
     }
@@ -385,11 +398,29 @@ impl HostOps for RealHost {
         crate::attestation::stop_for_plan(self.signers.as_ref(), plan);
     }
 
+    async fn ensure_address_watch(&self, plan: &MachinePlan) {
+        for nic in &plan.nics {
+            if let Err(e) = self.addresses.ensure(&nic.tap, &nic.mac) {
+                warn!(tap = %nic.tap, error = %e, "cannot watch the guest's ARP on its tap");
+            }
+        }
+    }
+
+    async fn stop_address_watch(&self, plan: &MachinePlan) {
+        for nic in &plan.nics {
+            self.addresses.stop(&nic.tap);
+        }
+    }
+
     async fn guest_addresses(&self, plan: &MachinePlan) -> Result<Vec<Ipv4Addr>> {
         let table = neigh::read_arp(&self.arp_table)?;
         let mut out = Vec::new();
         for nic in &plan.nics {
-            for ip in neigh::addresses_for(&table, &nic.mac, &nic.bridge) {
+            let heard = self.addresses.addresses(&nic.tap);
+            for ip in heard
+                .into_iter()
+                .chain(neigh::addresses_for(&table, &nic.mac, &nic.bridge))
+            {
                 if !out.contains(&ip) {
                     out.push(ip);
                 }

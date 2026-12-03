@@ -120,6 +120,9 @@ pub async fn converge(
         host.write_seed(plan, iso).await?;
     }
     host.ensure_taps(plan).await?;
+    // Before the VMM, like the report listener: the ARP a guest sends while
+    // it takes its DHCP lease names its address (ADR-0179).
+    host.ensure_address_watch(plan).await;
     if plan.tpm.is_some() && !ensure_tpm(host, plan).await? {
         return Ok(observed(Phase::StartingTpm, vec![]));
     }
@@ -316,6 +319,7 @@ async fn power_off(host: &dyn HostOps, plan: &MachinePlan) -> Result<Observed> {
         host.stop_unit(&plan.unit).await?;
         stop_tpm(host, plan).await?;
         host.stop_report_listener(plan).await;
+        host.stop_address_watch(plan).await;
         host.stop_attestation_signer(plan).await;
         return Ok(observed(Phase::Stopped, vec![]));
     }
@@ -335,6 +339,7 @@ async fn power_off(host: &dyn HostOps, plan: &MachinePlan) -> Result<Observed> {
     host.stop_unit(&plan.unit).await?;
     stop_tpm(host, plan).await?;
     host.stop_report_listener(plan).await;
+    host.stop_address_watch(plan).await;
     host.stop_attestation_signer(plan).await;
     Ok(observed(Phase::Stopped, vec![]))
 }
@@ -359,6 +364,7 @@ pub async fn teardown(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
     host.stop_unit(&plan.unit).await?;
     stop_tpm(host, plan).await?;
     host.stop_report_listener(plan).await;
+    host.stop_address_watch(plan).await;
     host.stop_attestation_signer(plan).await;
     if host.unit_state(&plan.unit).await?.is_some() {
         return Err(Error::Systemd(format!(
