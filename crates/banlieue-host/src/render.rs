@@ -292,6 +292,8 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .as_ref()
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
             .map(|a| attestation::section(a.ttl)),
+        // A move's link (ADR-0127 Decision 10): the flag's, or the kept section whole.
+        r#move: s.r#move.clone(),
     };
     serialize(&config)
 }

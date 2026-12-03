@@ -178,6 +178,11 @@ pub struct VirtualMachineMoveStatus {
     /// The Provider chosen to receive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
+    /// The placement admission chose on the destination, as the scheduler resolved it. At
+    /// commit the VM's `status.scheduled` becomes exactly this (Decision 11), so the next
+    /// scheduling pass, which keeps a placement that still fits, finds no drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_placement: Option<super::virtualmachine::ScheduledPlacement>,
     /// Bytes the source has to send (disk extents and VMM state), once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_total: Option<u64>,

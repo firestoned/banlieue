@@ -667,6 +667,20 @@ address-live-test: ## Run duplicate-address blocking (ADR-0083) against a REAL A
 	cargo test -p banlieue-controller --test live_duplicate_address -- \
 	  --ignored --nocapture --test-threads=1
 
+.PHONY: move-live-test
+move-live-test: ## Run a VirtualMachineMove through both reconcilers against a REAL API server (needs KUBECONFIG; no hosts)
+	@# What the move unit tests cannot prove: admission, the move fields, the destination
+	@# machine past the move-fields policy, the VM held and switched at commit, abort and
+	@# the policy gate, with the controller's own RBAC. Each host is played by writing its
+	@# machine's status. Needs the CRDs, the controller ServiceAccount and RBAC, the
+	@# move-fields policy, and NO controller running (see live_move.rs).
+	@test -n "$$KUBECONFIG" -o -f "$$HOME/.kube/config" || { \
+	  echo "No kubeconfig. Point KUBECONFIG at a cluster with the banlieue CRDs."; \
+	  exit 1; }
+	@echo "Running the move suite against $$(kubectl config current-context) ..."
+	cargo test -p banlieue-controller --test live_move -- \
+	  --ignored --nocapture --test-threads=1
+
 .PHONY: recreate-live-test
 recreate-live-test: ## Run the migrationPolicy recreate round trip against a REAL API server (needs KUBECONFIG; no libvirt)
 	@# What migration_tests.rs cannot prove: reconcile records the new

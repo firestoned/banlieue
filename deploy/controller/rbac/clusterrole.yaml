@@ -75,6 +75,33 @@ rules:
       - virtualmachineclaims/finalizers
     verbs: ["update"]
 
+  # VirtualMachineMove (ADR-0127, Stage 1). The controller admits or rejects a move and drives
+  # it through each CloudHypervisorMachine's move fields; it never writes a move's spec. `patch`
+  # is for the move's own finalizer (banlieue.io/virtualmachinemove), which keeps a move deleted
+  # mid-flight until it is aborted or, once handing over, finished.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - virtualmachinemoves
+    verbs: ["get", "list", "watch", "patch"]
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - virtualmachinemoves/status
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - virtualmachinemoves/finalizers
+    verbs: ["update"]
+
+  # The mover admits nothing unless the policy that keeps a CloudHypervisorMachine's move fields
+  # to this controller is bound in Deny (ADR-0127 Decision 4), so it reads that one policy and
+  # its binding, by name, and nothing else of admission's.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources:
+      - validatingadmissionpolicies
+      - validatingadmissionpolicybindings
+    resourceNames: ["banlieue-cloudhypervisormachine-move-fields"]
+    verbs: ["get"]
+
   # Finalizer subresources — required when the controller writes
   # blockOwnerDeletion=true on owned objects' ownerReferences.
   - apiGroups: ["banlieue.io"]

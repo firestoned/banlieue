@@ -10,7 +10,7 @@ use crate::error::Error;
 use crate::hardening;
 use crate::ops::{CgroupMode, Probe};
 use crate::paths::HOST_CONFIG;
-use banlieue_provider_cloud_hypervisor::host_config::HostConfig;
+use banlieue_provider_cloud_hypervisor::host_config::{HostConfig, MoveSection};
 use clap::Args;
 use std::collections::BTreeMap;
 use std::io;
@@ -120,6 +120,12 @@ pub struct HostArgs {
     /// Superseded pulls to keep for a rollback.
     #[arg(long, env = "BANLIEUE_HOST_REGISTRY_KEEP_UNREFERENCED", default_value_t = DEFAULT_KEEP_UNREFERENCED)]
     pub registry_keep_unreferenced: u32,
+    /// Take part in moving guests between hosts of a zone: the address and
+    /// port this host listens on for a move, on the zone network. Unset: the
+    /// kept host config's, else none, and this host neither sends nor
+    /// receives a guest.
+    #[arg(long, env = "BANLIEUE_HOST_MOVE_LISTEN")]
+    pub move_listen: Option<std::net::SocketAddr>,
     /// Accept a host that is itself a VM (nested virtualization): a lab
     /// only, unsupported.
     #[arg(long, env = "BANLIEUE_HOST_ALLOW_VIRTUALIZED_HOST")]
@@ -399,6 +405,8 @@ pub struct Settings {
     pub uid_count: u32,
     /// The registry, if any.
     pub registry: Option<Registry>,
+    /// Where a move's link listens, if this host takes part in moves (ADR-0127).
+    pub r#move: Option<MoveSection>,
     /// Accept a virtualized host.
     pub allow_virtualized: bool,
     /// The guests' shared budget.
@@ -889,6 +897,22 @@ fn resolve_with(
     } else {
         given_registry
     };
+    let given_move = args.move_listen.map(|listen| MoveSection {
+        listen,
+        idle_timeout_secs: MoveSection::DEFAULT_IDLE_TIMEOUT_SECS,
+    });
+    let kept_move = kept.and_then(|c| c.r#move.clone());
+    let r#move = match (given_move, kept_move) {
+        (Some(g), Some(k)) if g.listen != k.listen => {
+            return Err(contradicts(
+                "--move-listen",
+                &g.listen.to_string(),
+                &k.listen.to_string(),
+            ));
+        }
+        (_, Some(k)) => Some(k),
+        (g, None) => g,
+    };
     let (guest_accounts, accounts_reason) = accounts::choose(args.guest_accounts, probe)?;
     let accepted_reduced = accepted_hardening(args, probe, kept)?;
     let attestation = attestation_plan(args, probe)?;
@@ -901,6 +925,7 @@ fn resolve_with(
         uid_base,
         uid_count,
         registry,
+        r#move,
         allow_virtualized: args.allow_virtualized_host,
         guest_slice: guest_slice(args, probe)?,
         guest_accounts,

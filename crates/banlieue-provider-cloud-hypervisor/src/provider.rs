@@ -25,8 +25,8 @@ use crate::reconciler::Context;
 use crate::sys;
 use banlieue_api::banlieue::provider::ProviderAttestation;
 use banlieue_api::banlieue::{
-    FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider, ProviderStatus,
-    RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, StorageCapacity,
+    FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider,
+    ProviderStatus, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, StorageCapacity,
 };
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, available_memory_mib, min_known};
 use banlieue_provider_sdk::reconciler::requeue_long;
@@ -523,6 +523,10 @@ pub fn compute_status(
                 .features
                 .iter()
                 .filter(|f| f.as_str() != FEATURE_VTPM || facts.vtpm)
+                // `move` is advertised only by a host that can send and receive a guest
+                // (ADR-0127 Decisions 3 and 10). This provider cannot yet, so a declared `move`
+                // is withheld: a destination machine sent here would boot a second copy.
+                .filter(|f| f.as_str() != FEATURE_MOVE)
                 .cloned()
                 .collect(),
             raw,

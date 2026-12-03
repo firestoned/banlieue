@@ -12,7 +12,9 @@ SPDX-License-Identifier: Apache-2.0
   (Decision 4) settled before acceptance.
 - **Amended:** 2026-11-14 (Decision 4: the move-fields policy ships, and the mover fails closed
   without it); 2026-12-03 (Decision 7: the pre-Stage-1 experiments measured the precopy pause,
-  which is not milliseconds under writes; the provider flushes before pausing)
+  which is not milliseconds under writes; the provider flushes before pausing); 2026-12-03
+  (Decisions 3, 4 and 11: how the controller side is built, below Decision 11); 2026-12-04
+  (Decision 6: the destination takes the source's guest uid)
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -206,8 +208,19 @@ must keep the VM there, not send it back.
    its EK certificate would no longer match ADR-0045's `<name>:<uid>` check. A machine with no
    `spec.identity` derives from itself, as today. A VM moved a second time keeps its first
    identity: the controller copies the source machine's own `spec.identity` when it has one,
-   and its name and UID only when it has none. The guest uid is the destination host's own
-   (allocated there); nothing outside the host depends on it.
+   and its name and UID only when it has none. ~~The guest uid is the destination host's own
+   (allocated there); nothing outside the host depends on it.~~
+
+   *Amended 2026-12-04, while building the provider side:* **the destination takes the source's
+   guest uid.** Cloud Hypervisor restores the migrated VM config as it was, and that config
+   names the guest's vsock socket in its run directory, `<run_root>/<guest uid>/`; the VMM runs
+   as that uid and systemd confines it to that directory. So the destination must run the guest
+   as the same uid. The controller copies the source machine's `status.hostUid` into
+   `spec.moveIn.hostUid` (immutable, controller-only like the rest of `moveIn`), and the
+   destination provider allocates exactly that uid, or reports `Failed` before any byte is
+   copied, which aborts the move with the guest untouched. The identity also covers the SMBIOS
+   UUID and the seed's instance-id, which the guest reads: either changing would make cloud-init
+   treat the moved guest as a new instance. The machine's own UID stays in its CAPI providerID.
 
 ### Data plane: the host provider copies
 
@@ -314,6 +327,32 @@ must keep the VM there, not send it back.
     at cutover; `status.scheduled` and `status.infrastructureRef` switch to the destination
     together, in one status write, at commit and only then. The
     `VirtualMachineMove` records `downtimeMilliseconds` (cutover pause to resume).
+
+    *Amended 2026-12-03, as the controller side is built:*
+
+    - **The VM reconciler is the switch's only writer.** It already writes the VM's status by
+      server-side apply on every pass, so a second writer of `scheduled` and
+      `infrastructureRef` could be overwritten by a pass that read the VM before the switch,
+      leaving the VM on a machine about to be deleted. So while an admitted, unfinished move
+      names a VM, the VM reconciler holds it: it mirrors the current machine, shows
+      `Migrating` (and `Ready=False`, `Moving`, from cutover until the switch), and neither
+      schedules nor applies. When the destination machine is committed and `Running`, it
+      writes the switch itself. The move reconciler never writes the VM; it waits for the
+      switch, then deletes the source.
+    - **The move records the destination's placement.** Admission writes the scheduler's
+      decision for the destination to `status.destinationPlacement`, and the switch copies it
+      verbatim: the next pass, which keeps a placement that still fits (ADR-0125), then finds
+      no drift.
+    - **The move fields have their own field manager**, `banlieue.io/mover`, so the VM
+      reconciler's applies of the destination machine after the switch never remove
+      `identity` or `moveIn`.
+    - **A host advertises `move` only once it can move.** Features are passed through from
+      `spec.capabilities.features`; until the host provider implements the move path, it
+      withholds a declared `move`, since a destination machine sent to it would boot as a
+      fresh guest, a second copy of the VM. Admission requires `move` on both sides, so
+      until then every move is `Rejected`.
+    - **The policy check reads one policy and one binding by name**: the controller's RBAC
+      gains `get` on exactly those two objects.
 
 12. **Failure before commit leaves the VM where it was.** The controller sets
     `spec.moveOut.abort`: the source resumes its guest (its disk and vTPM are untouched), the

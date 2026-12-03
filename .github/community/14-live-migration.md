@@ -246,7 +246,8 @@ would undo a move.
       immutable, CEL), `spec.moveIn`/`moveOut` (move ids immutable, one-way
       `commit`, `cutover`, `abort`), `status.moveIn`/`moveOut` with their
       phases; `derived_identity()`. CEL rules proven on a kind apiserver.
-- [ ] Released in a `banlieue-api` version faubourg can depend on.
+- [x] Released in a `banlieue-api` version faubourg can depend on (from v0.5.7;
+      faubourg's drain depends on it).
 
 ### Stage 1: VMs without a vTPM
 
@@ -258,26 +259,39 @@ would undo a move.
       it controls. `deploy/admission/cloudhypervisormachine-move-fields.yaml`;
       `make move-fields-policy-live-test` (red without the policy, green with
       it, on kind).
-- [ ] The mover admits no move while that policy's binding is missing or not
-      in `Deny` (`Rejected`, `MoveFieldsUnguarded`): the policies are opt-in.
-- [ ] Examples for `VirtualMachineMove` once a controller acts on it.
-- [ ] Provider: derive MAC, taps, machine dir and EK subject from
-      `derived_identity()`.
+- [x] The mover admits no move while that policy's binding is missing or not
+      in `Deny` (`Rejected`, `MoveFieldsUnguarded`): the policies are opt-in
+      (`reconciler/virtualmachinemove.rs`, `binding_guards`; live-tested).
+- [x] Examples for `VirtualMachineMove` once a controller acts on it
+      (`examples/35-virtualmachinemove.yaml`, checked by `banlieue-api`'s
+      examples test).
+- [x] Provider: derive MAC, taps, machine dir and EK subject from
+      `derived_identity()` (also the SMBIOS UUID, the seed instance-id and the
+      attestation subject; the destination takes the source's guest uid,
+      ADR-0127 Decision 6 amended 2026-12-04).
 - [x] Controller: the VM reconciler addresses its machine by
       `status.infrastructureRef.name` (create, recreate, status mirror,
       finalizer), falling back to the VM's name only while it is unset
       (`reconciler/infra.rs`, `machine_name`; every builder names that machine,
       and the status write never resets the reference to the VM's name).
-- [ ] Controller: admission checks (zone label, `move` feature, VMM and
+- [x] Controller: admission checks (zone label, `move` feature, VMM and
       CPU model, capacity, placement, policy, no vTPM), orchestration,
-      `Migrating` and `Ready=False/Moving`, commit and abort.
+      `Migrating` and `Ready=False/Moving`, commit and abort
+      (`move_admission.rs`, `move_plan.rs`, `virtualmachinemove.rs`, the VM
+      reconciler's hold and switch; ADR-0127 amended 2026-12-03 with how).
+      The Cloud Hypervisor provider withholds `move` until the provider side
+      ships, so until then every move is `Rejected`.
 - [ ] Provider: `[move] listen`, the `move` feature, per-move keys, the
       TLS 1.3 link (`X25519MLKEM768` only, pinned peer), reflink precopy and
       delta, VMM relay, resume on commit, abort paths.
 - [ ] Tests: unit (admission, single-runner state machine, delta
       computation over a fake extent map); live tier on two real hosts
       (same MAC and address after a move, abort at every phase leaves one
-      running guest); e2e through faubourg's drain.
+      running guest); e2e through faubourg's drain. Done so far: unit tests for
+      admission and the state machine, and `make move-live-test`, which runs a
+      move through both reconcilers against a real API server with the hosts
+      played by hand (admitted to switched, abort before commit, the policy
+      gate). Open: the delta computation (provider side) and the two-host tier.
 - [ ] Docs: a guide (zone networking promise, `[move] listen`, firewall),
       CHANGELOG, threat-model pass (TB-10 host to host, the zone as a trust
       unit).

@@ -77,6 +77,39 @@ pub struct HostConfig {
     /// changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation: Option<AttestationSection>,
+    /// Where this host listens for a move's link (ADR-0127 Decision 10). Absent means the host
+    /// takes part in no move: it does not advertise `move`, so no move is admitted to or from it.
+    #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<MoveSection>,
+}
+
+/// `[move]`: the host's listener for a move's link (ADR-0127 Decision 10).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveSection {
+    /// The address and port the destination listens on, on the zone network. An address, not a
+    /// name: the peer is pinned by certificate, and a name would add a resolver to the path.
+    pub listen: std::net::SocketAddr,
+    /// How long the link may stay idle before it is closed, seconds.
+    #[serde(default = "MoveSection::default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+}
+
+impl MoveSection {
+    /// The default idle timeout, seconds.
+    pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 120;
+    /// The longest idle timeout, seconds.
+    pub const MAX_IDLE_TIMEOUT_SECS: u64 = 3600;
+
+    fn default_idle_timeout_secs() -> u64 {
+        Self::DEFAULT_IDLE_TIMEOUT_SECS
+    }
+
+    /// [`Self::idle_timeout_secs`] as a duration.
+    #[must_use]
+    pub fn idle_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.idle_timeout_secs)
+    }
 }
 
 /// `[attestation]`: the host opts in to the guest certificate signer
@@ -374,6 +407,18 @@ impl HostConfig {
                     a.certificate_ttl_secs,
                     banlieue_attestation_ca::MIN_CERTIFICATE_TTL.as_secs(),
                     banlieue_attestation_ca::MAX_CERTIFICATE_TTL.as_secs(),
+                ));
+            }
+        }
+        if let Some(m) = &self.r#move {
+            if m.listen.port() == 0 {
+                return invalid("move.listen needs a port");
+            }
+            if !(1..=MoveSection::MAX_IDLE_TIMEOUT_SECS).contains(&m.idle_timeout_secs) {
+                return invalid(format!(
+                    "move.idle_timeout_secs = {} is outside 1 to {} seconds",
+                    m.idle_timeout_secs,
+                    MoveSection::MAX_IDLE_TIMEOUT_SECS
                 ));
             }
         }

@@ -90,6 +90,7 @@ mod tests {
                 endpoint: None,
             }),
             commit: false,
+            host_uid: None,
         });
         m.status.as_mut().unwrap().move_in = phase.map(|phase| ChMoveInStatus {
             move_id: ID.into(),
@@ -452,5 +453,262 @@ mod tests {
             panic!("not an abort")
         };
         assert!(message.contains("no space left"), "{message}");
+    }
+
+    // --- The VM reconciler's hold (Decision 11) -----------------------------
+
+    use banlieue_api::banlieue::{
+        MigrationPolicy, PlacementSpec, ScheduledPlacement, VirtualMachine, VirtualMachineSpec,
+        VirtualMachineStatus,
+    };
+    use banlieue_api::common::{PowerState, TypedObjectReference};
+
+    fn placement(provider: &str) -> ScheduledPlacement {
+        ScheduledPlacement {
+            provider_name: provider.into(),
+            provider_class: "cloud-hypervisor".into(),
+            failure_domain: provider.into(),
+            resolved_storage: vec![],
+            resolved_networks: vec![],
+            scheduled_at: None,
+        }
+    }
+
+    /// `web-0` with its machine `machine`.
+    fn vm_on(machine: &str) -> VirtualMachine {
+        let mut vm = VirtualMachine::new(
+            "web-0",
+            VirtualMachineSpec {
+                class_ref: LocalObjectReference { name: "c".into() },
+                image_ref: LocalObjectReference { name: "i".into() },
+                placement: PlacementSpec::default(),
+                desired_power_state: PowerState::PoweredOn,
+                user_data: None,
+                migration_policy: MigrationPolicy::Automatic,
+                paused: false,
+                network_overrides: Vec::new(),
+                hardware_override: None,
+                folder: None,
+            },
+        );
+        vm.status = Some(VirtualMachineStatus {
+            scheduled: Some(placement("src")),
+            infrastructure_ref: Some(TypedObjectReference {
+                api_group: "infrastructure.banlieue.io".into(),
+                kind: "CloudHypervisorMachine".into(),
+                name: machine.into(),
+                namespace: None,
+            }),
+            ..Default::default()
+        });
+        vm
+    }
+
+    fn admitted(phase: MovePhase) -> VirtualMachineMove {
+        let mut m = a_move(phase);
+        m.status.as_mut().unwrap().destination_placement = Some(placement("dst"));
+        m
+    }
+
+    #[test]
+    fn no_admitted_unfinished_move_holds_nothing() {
+        let vm = vm_on("web-0");
+        assert_eq!(move_hold(&vm, &[], None), Hold::None);
+        for phase in [
+            MovePhase::Pending,
+            MovePhase::Succeeded,
+            MovePhase::Failed,
+            MovePhase::Rejected,
+        ] {
+            assert_eq!(
+                move_hold(&vm, &[a_move(phase)], None),
+                Hold::None,
+                "{phase:?}"
+            );
+        }
+        let mut other = admitted(MovePhase::Copying);
+        other.spec.vm_ref.name = "web-1".into();
+        assert_eq!(move_hold(&vm, &[other], None), Hold::None);
+    }
+
+    #[test]
+    fn an_admitted_move_holds_the_vm_where_it_is() {
+        let vm = vm_on("web-0");
+        for phase in [MovePhase::Preparing, MovePhase::Copying] {
+            assert_eq!(
+                move_hold(&vm, &[admitted(phase)], None),
+                Hold::Moving { paused: false },
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_guest_is_paused_from_cutover_until_the_switch() {
+        let vm = vm_on("web-0");
+        let d = destination(Some(ChMoveInPhase::Received), true);
+        assert_eq!(
+            move_hold(&vm, &[admitted(MovePhase::HandingOver)], Some(&d)),
+            Hold::Moving { paused: true }
+        );
+    }
+
+    #[test]
+    fn the_vm_switches_to_the_recorded_placement_once_committed_and_running() {
+        let vm = vm_on("web-0");
+        let mut d = destination(Some(ChMoveInPhase::Running), true);
+        d.spec.move_in.as_mut().unwrap().commit = true;
+        assert_eq!(
+            move_hold(&vm, &[admitted(MovePhase::HandingOver)], Some(&d)),
+            Hold::Switch {
+                placement: placement("dst"),
+                machine: "web-0-0f1e2d3c".into(),
+            }
+        );
+        // Running without commit is not a switch: commit is the controller's alone.
+        let d = destination(Some(ChMoveInPhase::Running), true);
+        assert_eq!(
+            move_hold(&vm, &[admitted(MovePhase::HandingOver)], Some(&d)),
+            Hold::Moving { paused: true }
+        );
+    }
+
+    #[test]
+    fn once_switched_the_vm_is_held_but_not_paused() {
+        let vm = vm_on("web-0-0f1e2d3c");
+        let mut d = destination(Some(ChMoveInPhase::Running), true);
+        d.spec.move_in.as_mut().unwrap().commit = true;
+        assert_eq!(
+            move_hold(&vm, &[admitted(MovePhase::HandingOver)], Some(&d)),
+            Hold::Moving { paused: false }
+        );
+    }
+
+    #[test]
+    fn a_move_without_a_recorded_placement_never_switches() {
+        let vm = vm_on("web-0");
+        let mut m = a_move(MovePhase::HandingOver);
+        m.status.as_mut().unwrap().destination_placement = None;
+        let mut d = destination(Some(ChMoveInPhase::Running), true);
+        d.spec.move_in.as_mut().unwrap().commit = true;
+        assert_eq!(
+            move_hold(&vm, &[m], Some(&d)),
+            Hold::Moving { paused: true }
+        );
+    }
+
+    // --- The destination machine (Decisions 4 and 6) -------------------------
+
+    #[test]
+    fn the_destination_takes_the_source_identity_and_its_move() {
+        let built = machine("web-0");
+        let src = machine("web-0");
+        let d = into_destination(built, &src, "web-0", ID);
+        assert_eq!(d.metadata.name.as_deref(), Some("web-0-0f1e2d3c"));
+        let id = d.spec.identity.as_ref().unwrap();
+        assert_eq!((id.name.as_str(), id.uid.as_str()), ("web-0", "uid-web-0"));
+        let m = d.spec.move_in.as_ref().unwrap();
+        assert_eq!(m.move_id, ID);
+        assert!(m.peer.is_none() && !m.commit);
+        assert!(d.spec.move_out.is_none());
+        assert!(d.metadata.uid.is_none() && d.metadata.resource_version.is_none());
+    }
+
+    #[test]
+    fn the_destination_takes_the_source_guest_uid() {
+        // ADR-0127 Decision 6, amended: the migrated VM config names the source's run
+        // directory, keyed by its guest uid, so the destination must run as that uid.
+        let mut src = machine("web-0");
+        src.status.as_mut().unwrap().host_uid = Some(2_000_007);
+        let d = into_destination(machine("web-0"), &src, "web-0", ID);
+        assert_eq!(d.spec.move_in.unwrap().host_uid, Some(2_000_007));
+    }
+
+    #[test]
+    fn a_guest_moved_twice_keeps_its_first_identity() {
+        let mut src = machine("web-0-aaaaaaaa");
+        src.spec.identity = Some(banlieue_api::infrastructure::ChMachineIdentity {
+            name: "web-0".into(),
+            uid: "uid-web-0".into(),
+        });
+        let d = into_destination(machine("web-0"), &src, "web-0", ID);
+        let id = d.spec.identity.as_ref().unwrap();
+        assert_eq!((id.name.as_str(), id.uid.as_str()), ("web-0", "uid-web-0"));
+    }
+
+    // --- The VM's status while held (Decision 11) ----------------------------
+
+    use banlieue_api::common::{condition_reasons, condition_types};
+
+    fn cond<'a>(
+        s: &'a VirtualMachineStatus,
+        t: &str,
+    ) -> Option<&'a k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition> {
+        s.conditions.iter().find(|c| c.type_ == t)
+    }
+
+    #[test]
+    fn a_held_vm_is_migrating_and_ready_unless_paused() {
+        let base = vm_on("web-0").status.unwrap();
+        let s = held_status(base.clone(), &Hold::Moving { paused: false }, 4);
+        let m = cond(&s, condition_types::MIGRATING).unwrap();
+        assert_eq!(
+            (m.status.as_str(), m.reason.as_str()),
+            ("True", condition_reasons::MOVING)
+        );
+        assert_eq!(m.observed_generation, Some(4));
+        assert!(
+            cond(&s, condition_types::READY).is_none(),
+            "Ready is the mirror's, not the hold's"
+        );
+        assert_eq!(s.scheduled, base.scheduled);
+        let s = held_status(base, &Hold::Moving { paused: true }, 4);
+        let r = cond(&s, condition_types::READY).unwrap();
+        assert_eq!(
+            (r.status.as_str(), r.reason.as_str()),
+            ("False", condition_reasons::MOVING)
+        );
+    }
+
+    #[test]
+    fn the_switch_writes_placement_and_machine_together() {
+        let base = vm_on("web-0").status.unwrap();
+        let s = held_status(
+            base,
+            &Hold::Switch {
+                placement: placement("dst"),
+                machine: "web-0-0f1e2d3c".into(),
+            },
+            4,
+        );
+        assert_eq!(s.scheduled.as_ref().unwrap().provider_name, "dst");
+        let r = s.infrastructure_ref.as_ref().unwrap();
+        assert_eq!(r.name, "web-0-0f1e2d3c");
+        assert_eq!(r.kind, "CloudHypervisorMachine");
+        assert_eq!(cond(&s, condition_types::MIGRATING).unwrap().status, "True");
+    }
+
+    #[test]
+    fn a_finished_move_leaves_no_migrating_condition() {
+        // Found against a real API server: the normal path carries conditions forward, so
+        // Migrating stayed True after the move succeeded.
+        let base = vm_on("web-0-0f1e2d3c").status.unwrap();
+        let mut s = held_status(base, &Hold::Moving { paused: false }, 4);
+        assert!(clear_finished_move(&mut s));
+        assert!(cond(&s, condition_types::MIGRATING).is_none());
+        assert!(!clear_finished_move(&mut s), "nothing left to clear");
+        // A Migrating condition that is not a move's is not ours to remove.
+        s.conditions
+            .push(k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition {
+                type_: condition_types::MIGRATING.into(),
+                status: "True".into(),
+                reason: "Relocating".into(),
+                message: String::new(),
+                observed_generation: None,
+                last_transition_time: k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                    k8s_openapi::jiff::Timestamp::UNIX_EPOCH,
+                ),
+            });
+        assert!(!clear_finished_move(&mut s));
     }
 }

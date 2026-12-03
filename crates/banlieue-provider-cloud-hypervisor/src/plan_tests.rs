@@ -605,6 +605,43 @@ mod tests {
         assert_eq!(ledger.assign(MACHINE_B, &BTreeSet::new(), g), None);
     }
 
+    /// A move's destination takes its source's guest uid (ADR-0127 Decision 6, amended): the
+    /// migrated VM config names the source's run directory, which is keyed by that uid.
+    #[test]
+    fn a_destination_gets_exactly_the_uid_it_asks_for_or_none() {
+        let g = config().guests;
+        let ledger = UidLedger::default();
+        assert_eq!(
+            ledger.assign_exactly(MACHINE_A, 2_000_007, &BTreeSet::new(), g),
+            Some(2_000_007)
+        );
+        // Asked again, the same.
+        assert_eq!(
+            ledger.assign_exactly(MACHINE_A, 2_000_007, &BTreeSet::new(), g),
+            Some(2_000_007)
+        );
+        // Taken by another machine's status, or already given by this process: none.
+        let recorded: BTreeSet<u32> = [2_000_009].into();
+        assert_eq!(
+            ledger.assign_exactly(MACHINE_B, 2_000_009, &recorded, g),
+            None
+        );
+        assert_eq!(
+            ledger.assign_exactly(MACHINE_B, 2_000_007, &BTreeSet::new(), g),
+            None
+        );
+        // Outside this host's range: none.
+        assert_eq!(
+            ledger.assign_exactly(MACHINE_B, 1_000, &BTreeSet::new(), g),
+            None
+        );
+        // And a normal assignment never hands it out afterwards.
+        assert_ne!(
+            ledger.assign(MACHINE_B, &BTreeSet::new(), g),
+            Some(2_000_007)
+        );
+    }
+
     /// The reconciler runs machines concurrently; allocation is atomic.
     #[test]
     fn concurrent_assignments_never_collide() {
@@ -680,5 +717,94 @@ mod tests {
             p.attestation_socket.as_deref(),
             Some(p.report_socket.as_path())
         );
+    }
+
+    // ------------------------------------------------------------------
+    // A moved guest keeps its identity (ADR-0127 Decision 6)
+    // ------------------------------------------------------------------
+
+    /// The destination of a move is a new machine with its own name and UID, but
+    /// carries the source's identity: everything the guest can see, or that its
+    /// network knows it by, is derived from that identity, so it is identical.
+    #[test]
+    fn a_destination_plans_the_same_guest_as_its_source() {
+        let source = plan();
+        let mut s = spec();
+        s.identity = Some(banlieue_api::infrastructure::ChMachineIdentity {
+            name: MACHINE_NAME.into(),
+            uid: UID.into(),
+        });
+        s.storage_class = spec().storage_class;
+        let dest = plan_machine(
+            "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            "m1-0f1e2d3c",
+            "ch-b",
+            &s,
+            &config(),
+            HOST_UID + 1,
+        )
+        .expect("plan");
+        assert_eq!(
+            dest.uid, source.uid,
+            "seed instance-id and attestation subject"
+        );
+        assert_eq!(
+            dest.machine_dir, source.machine_dir,
+            "migration needs the same disk path"
+        );
+        assert_eq!(dest.os_disk, source.os_disk);
+        assert_eq!(
+            dest.nics
+                .iter()
+                .map(|n| (&n.tap, &n.mac))
+                .collect::<Vec<_>>(),
+            source
+                .nics
+                .iter()
+                .map(|n| (&n.tap, &n.mac))
+                .collect::<Vec<_>>(),
+        );
+        assert_eq!(dest.guest.system_uuid, source.guest.system_uuid);
+        // The machine's own identity stays its own: the CAPI providerID names it.
+        assert_ne!(dest.provider_id, source.provider_id);
+        assert!(
+            dest.provider_id
+                .contains("7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f")
+        );
+    }
+
+    #[test]
+    fn a_destination_keeps_the_ek_subject_of_its_identity() {
+        let mut c = config();
+        c.tpm = test_fixtures::with_tpm(test_fixtures::config()).tpm;
+        let mut s = spec();
+        s.tpm_enabled = true;
+        let source = plan_machine(UID, MACHINE_NAME, "ch-a", &s, &c, HOST_UID).unwrap();
+        s.identity = Some(banlieue_api::infrastructure::ChMachineIdentity {
+            name: MACHINE_NAME.into(),
+            uid: UID.into(),
+        });
+        let dest = plan_machine(
+            "7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f",
+            "m1-0f1e2d3c",
+            "ch-b",
+            &s,
+            &c,
+            HOST_UID + 1,
+        )
+        .unwrap();
+        let (src_tpm, dst_tpm) = (source.tpm.unwrap(), dest.tpm.unwrap());
+        assert_eq!(dst_tpm.vmid, src_tpm.vmid);
+        assert_eq!(dst_tpm.ek_dir, src_tpm.ek_dir);
+    }
+
+    #[test]
+    fn an_identity_that_is_not_a_uuid_is_refused() {
+        let mut s = spec();
+        s.identity = Some(banlieue_api::infrastructure::ChMachineIdentity {
+            name: MACHINE_NAME.into(),
+            uid: "../../etc".into(),
+        });
+        assert!(plan_machine(UID, MACHINE_NAME, "ch-a", &s, &config(), HOST_UID).is_err());
     }
 }

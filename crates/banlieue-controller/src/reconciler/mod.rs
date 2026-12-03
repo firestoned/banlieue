@@ -20,5 +20,6 @@ pub mod provider_lookup;
 pub mod scheduler;
 pub mod status_mirror;
 pub mod virtualmachine;
+pub mod virtualmachinemove;
 pub mod vmimage;
 pub mod vsphere_cluster;

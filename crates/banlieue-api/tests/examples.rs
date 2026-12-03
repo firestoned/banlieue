@@ -13,7 +13,7 @@
 //! default, so merely deserializing an example proves nothing about a
 //! misspelled key. Re-serializing and comparing key sets does.
 
-use banlieue_api::banlieue::{ClaimPhase, Provider, VirtualMachineClaim};
+use banlieue_api::banlieue::{ClaimPhase, Provider, VirtualMachineClaim, VirtualMachineMove};
 
 /// Repo-relative path to `examples/`, resolved from this crate.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
@@ -797,4 +797,20 @@ fn ec2_vmimage_example_matches_the_types() {
         !layer.contains("encrypted_partitions"),
         "the sealing policy comes from firstBootSealing, not this layer"
     );
+}
+
+/// A move names its VM and, optionally, the host to go to (ADR-0127 Decision 2).
+#[test]
+fn virtualmachinemove_example_matches_the_type() {
+    let doc = read_example("35-virtualmachinemove.yaml");
+    let mv: VirtualMachineMove =
+        serde_json::from_value(doc.clone()).expect("example must parse as a VirtualMachineMove");
+    assert_eq!(mv.spec.vm_ref.name, "web-0");
+    let target = mv.spec.target.as_ref().expect("the example names a target");
+    assert!(
+        target.provider_name.is_some() != target.provider_selector.is_some(),
+        "exactly one of providerName and providerSelector"
+    );
+    let spec_doc = doc.get("spec").expect("example has a spec");
+    assert_no_dropped_keys(spec_doc, &mv.spec);
 }

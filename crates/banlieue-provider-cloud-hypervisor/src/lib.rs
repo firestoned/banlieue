@@ -25,6 +25,7 @@
 //! - [`vmimage`]: this host's `VMImage.status.perProvider[]` row
 //!   (`BackingFile` and registry `Url` sources, ADR-0064).
 //! - [`import`]: the `import` subcommand an import unit runs.
+//! - [`delta`]: a move's disk delta at cutover, from the disk's extents (ADR-0127).
 //! - [`attestation`]: the per-guest certificate signer a host offers once
 //!   it opts in (ADR-0146).
 //! - [`report`]: the guest's `phase` report over vsock (ADR-0065).
@@ -46,6 +47,7 @@
 pub mod app;
 pub mod arpwatch;
 pub mod attestation;
+pub mod delta;
 pub mod error;
 pub mod fake;
 pub mod host;
@@ -53,6 +55,8 @@ pub mod host_config;
 pub mod hostfs;
 pub mod import;
 pub mod machine;
+pub mod move_link;
+pub mod move_stream;
 pub mod neigh;
 mod netlink;
 pub mod plan;

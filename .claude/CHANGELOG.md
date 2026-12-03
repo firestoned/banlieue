@@ -1,5 +1,76 @@
 # Changelog
 
+## [2026-12-04 12:00] - CH moves: the provider's building blocks (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `banlieue-provider-cloud-hypervisor`: `plan_machine` derives the guest's MAC, taps, machine
+  directory, SMBIOS UUID, seed instance-id, EK subject and attestation subject from
+  `spec.derived_identity()`, so a move's destination plans the guest its source ran; the CAPI
+  providerID stays the machine's own. `UidLedger::assign_exactly` for a destination's guest uid.
+- `delta.rs`: the cutover delta from the disk's extents (copy what is no longer shared with the
+  precopy clone, punch what was discarded); `sys::extents`, the `FS_IOC_FIEMAP` read (the module's
+  fifth `unsafe` block). Tested on ext4 and on an XFS reflink host.
+- `move_link.rs`: a move's link, TLS 1.3 with `X25519MLKEM768` as the only key exchange, each side
+  pinned to the other's per-move Ed25519 certificate (rcgen); refuses a wrong pin, a peer without
+  ML-KEM and TLS 1.2.
+- `move_stream.rs`: the disk stream over that link, precopy then delta, bounded to the declared
+  size, refusing oversized chunks and a stream for another move.
+- `host_config`: `[move] listen` and `idle_timeout_secs`; `banlieue host cloud-hypervisor install
+  --move-listen` writes it and a re-run keeps it.
+- `banlieue-cloud-hypervisor`: `pause`, `resume`, `send_migration`, `receive_migration`, their
+  bodies checked against the pinned v53 spec.
+- `CloudHypervisorMachine.spec.moveIn.hostUid` (CRDs regenerated); the controller copies the
+  source's guest uid into it.
+
+### Changed
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: Decision 6 amended, the
+  destination takes the source's guest uid (the migrated VM config names its run directory).
+- Not yet wired: the provider still withholds `move`, so no move reaches a host.
+
+## [2026-12-03 21:00] - CH moves: the controller admits and drives a VirtualMachineMove (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/virtualmachinemove.rs` (new): the `VirtualMachineMove`
+  controller. A `Pending` move is admitted (`move_admission::admit`) or `Rejected` with its reason; an
+  admitted one is driven one step per reconcile (`move_plan::next_step`) through each
+  `CloudHypervisorMachine`'s move fields, written under the field manager `banlieue.io/mover`. It admits
+  nothing unless the move-fields policy is bound in `Deny` (`MoveFieldsUnguarded`), reading that one
+  policy and binding by name. Registered in `app.rs`, woken by machines whose move fields name it.
+- The VM reconciler holds a VM an admitted move is moving (no scheduling, no apply), shows `Migrating`
+  and, from cutover until the switch, `Ready=False/Moving`, and at commit switches `status.scheduled`
+  and `status.infrastructureRef` to the destination itself: one writer
+  (`virtualmachine.rs`, `hold_for_move`; `move_plan.rs`, `move_hold`, `held_status`,
+  `clear_finished_move`). The destination machine is built by the normal builder and made the move's
+  (`into_destination`: the source's identity, `moveIn`).
+- `VirtualMachineMove.status.destinationPlacement`: admission records the destination's placement,
+  and the switch copies it, so the next pass finds no drift (CRD regenerated).
+- `condition_reasons::MOVING`; `move_admission::admit_to` and `image_for_destination`.
+- `crates/banlieue-controller/tests/live_move.rs` and `make move-live-test`: a move through both
+  reconcilers against a real API server, as the controller's ServiceAccount, with the hosts played by
+  hand: admitted to switched (the identity survives the VM reconciler's apply), abort before commit,
+  and the policy gate. It found that a moved VM kept `Migrating=True`, fixed by
+  `clear_finished_move`.
+- `examples/35-virtualmachinemove.yaml`, checked by the examples test.
+
+### Changed
+- The Cloud Hypervisor provider withholds a declared `move` feature until it implements the move
+  path: a destination machine sent to it would boot as a second copy of the VM
+  (`move_is_never_advertised_before_the_host_can_move`). Until the provider side ships, every move
+  is `Rejected`.
+- `deploy/controller/rbac/clusterrole.yaml`: `virtualmachinemoves` (get, list, watch, patch for the
+  finalizer), its status and finalizers; `get` on the move-fields `ValidatingAdmissionPolicy` and its
+  binding, by `resourceNames`.
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: amended with the
+  implementation choices (one writer for the switch, the recorded placement, the field manager, `move`
+  withheld until a host can move, the named policy read). CALM: the move CRD node and the
+  controller-reconciles-move relationship. Threat model: the move rows walked (TB-1 admission and the
+  one-writer switch, TB-8 the policy gate now enforced and the duplicate-guest hazard), hardening
+  requirement 7. Roadmap 14: the controller items done.
+
 ## [2026-12-03 18:30] - CH moves: the steps of an admitted move (ADR-0127 Decisions 4, 5, 11 and 12, roadmap 14)
 
 **Author:** Erick Bourgeois
