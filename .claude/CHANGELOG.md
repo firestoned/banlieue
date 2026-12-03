@@ -15,14 +15,16 @@
 - `docs/src/security/threat-model.md`: §8's accepted risk narrowed to the publish Job's customer-key shapes; the VM
   side (OS disk set, its tags, `encryptionAtHost`) ran live. No boundary change; not a full pass, so the
   `Last full pass` line is unchanged.
-- `.github/community/23-azure-provider.md` phase H and `ROADMAPS.md` row 23: VM side verified; publish path and a
-  federated run open.
+- `.github/community/23-azure-provider.md` phase H and `ROADMAPS.md` row 23: VM side verified, with a workstation
+  token and as the provider; the publish path open.
 
 ### Why
 Phase H's live run: three `deny` assignments of Azure built-ins (required tag, allowed disk encryption set,
 encryption at host) on a dedicated resource group. With the three settings the VM was created and deleted
 (191 s, 200 s) and its OS disk carried the tags and the key from the create; without any one of them ARM refused
-the create naming the assignment.
+the create naming the assignment. Then as the provider's own federated identity: the token exchange, the read
+tests and the lifecycle (304 s) passed with the provider role and the disk encryption set reader role (ARM's linked
+check on a set in another resource group).
 
 ### Impact
 - [ ] Breaking change
