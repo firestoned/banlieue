@@ -40,6 +40,8 @@ pub const ACTION_DESCRIBE_SNAPSHOTS: &str = "DescribeSnapshots";
 pub const ACTION_DEREGISTER_IMAGE: &str = "DeregisterImage";
 /// `DeleteSnapshot`.
 pub const ACTION_DELETE_SNAPSHOT: &str = "DeleteSnapshot";
+/// `CreateSnapshot`.
+pub const ACTION_CREATE_SNAPSHOT: &str = "CreateSnapshot";
 
 /// The disk format banlieue uploads (ADR-0162 Decision 9).
 const DISK_FORMAT: &str = "VMDK";
@@ -540,6 +542,34 @@ pub fn delete_snapshot(snapshot_id: &str) -> Result<Ec2Request> {
     Ok(Ec2Request::new(ACTION_DELETE_SNAPSHOT).with("SnapshotId", snapshot_id))
 }
 
+/// `CreateSnapshot` of one EBS volume, tagged at creation.
+///
+/// Not a publisher call: no banlieue role holds `ec2:CreateSnapshot`. The
+/// EC2 sealing isolation e2e copies a sealed member's root volume with it,
+/// under its own test-only identity
+/// (`deploy/provider-ec2/iam/e2e/sealing-isolation-actor.json`).
+///
+/// # Errors
+/// [`Error::Invalid`] for an ID that is not a volume ID, a description EC2
+/// would refuse, or no tags.
+pub fn create_snapshot(
+    volume_id: &str,
+    description: &str,
+    tags: &BTreeMap<String, String>,
+) -> Result<Ec2Request> {
+    if !crate::volume::is_volume_id(volume_id) {
+        return Err(invalid("volume ID", "is not vol-<hex>"));
+    }
+    check_description(description)?;
+    check_tags(tags)?;
+    let mut r = Ec2Request::new(ACTION_CREATE_SNAPSHOT)
+        .with("VolumeId", volume_id)
+        .with("Description", description);
+    r.params
+        .extend(tag_specification_params(1, TagResourceType::Snapshot, tags));
+    Ok(r)
+}
+
 // ----- responses -----------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -644,6 +674,26 @@ pub fn parse_import_snapshot_tasks(body: &str) -> Result<Vec<ImportSnapshotTask>
                 .to_string(),
         })
         .collect())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawCreateSnapshotResponse {
+    #[serde(default)]
+    snapshot_id: String,
+}
+
+/// The snapshot ID of a `CreateSnapshot` response.
+///
+/// # Errors
+/// [`Error::Decode`] for malformed XML or no `snapshotId`.
+pub fn parse_create_snapshot(body: &str) -> Result<String> {
+    let raw: RawCreateSnapshotResponse = decode("CreateSnapshot", body)?;
+    let id = raw.snapshot_id.trim();
+    if id.is_empty() {
+        return Err(Error::Decode("CreateSnapshot: no snapshotId".to_string()));
+    }
+    Ok(id.to_string())
 }
 
 #[derive(Deserialize)]

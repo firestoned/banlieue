@@ -4,7 +4,7 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Amazon EC2 Provider
 
-!!! warning "New and alpha: verified live, with an open first-boot failure"
+!!! warning "New and alpha: verified live"
     The `ec2` provider class is new (roadmap 24) and **alpha**: its API and
     behaviour may still change between releases. What has run against a real
     account, in the production topology (an operator-rendered `Provider` and
@@ -38,9 +38,15 @@ SPDX-License-Identifier: Apache-2.0
     `GuestReady`, faster than before (pool warm-up 50 to 110 s, refill 35
     to 80 s).
 
-    What has **not** run live yet: the sealing isolation test, the zone
-    retry on `InsufficientInstanceCapacity`, and a customer managed KMS
-    key.
+    **Run live 2026-12-02:** the sealing isolation test (a sealed member's
+    volume, copied into an instance with another NitroTPM, does not unlock:
+    section 8), a customer managed KMS key on every volume and on the
+    imported snapshot (section 5), and both NetworkPolicies on a cluster
+    that enforces them.
+
+    The zone retry on `InsufficientInstanceCapacity` is verified against
+    banlieue's EC2 fake only: EC2 cannot be made to refuse capacity on
+    demand.
 
     Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
     profiles, data disks, a second network interface, `installMode: Deferred`
@@ -270,7 +276,7 @@ spec:
 | `region` | yes | The region; its availability zones are the failure domains. Only the `aws`, `aws-cn` and `aws-us-gov` partitions |
 | `roleArn` | yes | The `banlieue-provider` role, in the region's partition |
 | `stsEndpoint` | no | Where the ServiceAccount token is exchanged. Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region |
-| `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way |
+| `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `runtime/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
 
@@ -475,10 +481,11 @@ kubectl get virtualmachine,ec2m -n banlieue-system
 kubectl get ec2m -n banlieue-system -o wide          # adds the providerID
 ```
 
-**Measured in the roadmap 24 investigation, not by banlieue's harness:** from
-`RunInstances` to `GuestReady`, 144 to 156 s for the first unsealed images,
-49.9 s for a sealed image from a pre-laid 8 GiB template, 40 s for a
-restart.
+**Measured by banlieue's harness (2026-12-02, three runs, a pre-laid image
+on `t3.small`):** from creating the `VirtualMachine`, `Ready` and the private
+address in 7.2 s, `GuestReady` in 42.8 s (41.8 to 79.6 s), and deletion in
+24 s; the other providers' numbers are in the
+[provider comparison](comparison.md#performance-through-banlieue).
 
 ### Power off, power on
 
@@ -603,8 +610,9 @@ banlieue's own image as its publish image and a Job `Role` in the build
 namespace, and `banlieue bootstrap imagebuilder` ships the
 `banlieue-ec2-publisher` ServiceAccount
 (`deploy/imagebuilder/rbac/serviceaccount-ec2-publisher.yaml`). This path ran
-live in-cluster on 2026-11-30 with the account's default EBS key; a customer
-managed KMS key has not run live yet.
+live in-cluster on 2026-11-30 with the account's default EBS key, and on
+2026-12-02 with a customer managed key (the imported snapshot encrypted with
+it) under the publish Job's NetworkPolicy, publish and delete both.
 
 ### What happens
 
@@ -655,15 +663,23 @@ kubectl -n banlieue-imagebuild logs job/<job>
 
 ## 8. A first pool
 
-!!! note "Verified live, with one open finding"
+!!! note "Verified live"
     Pools on EC2 ran live on 2026-11-30 (roadmap 24 phase F): a
     `GuestReady` pool warmed two members across two zones in 140 s, bound a
     claim in 5 s and refilled in 135 s; a sealed pool warmed in 145 s with a
     distinct NitroTPM EK per member and refilled in 115 s. Members created
-    together land in different zones while one is free. Not yet verified:
-    the sealing isolation test (a sealed volume attached to another instance
-    does not unlock) is not written for EC2, and the first-boot failure
-    above is open.
+    together land in different zones while one is free.
+
+    **Sealing isolation, run live 2026-12-02** (`make
+    ec2-sealing-isolation-e2e`): a sealed member unlocked its persistent
+    partition; its stopped root volume was copied by snapshot into a new
+    NitroTPM AMI, and an instance of that copy, under its own NitroTPM,
+    never unlocked it (it rebooted in a loop and never reported
+    `GuestReady`); the original unlocked again on its next boot. A sealed
+    member's data is bound to its own NitroTPM: a copy of its volume is
+    useless elsewhere. The copy is made by a test-only role
+    ([`iam/e2e/`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md#test-only-the-sealing-isolation-e2e)):
+    no banlieue role can snapshot a volume.
 
 A pool is a set of `VirtualMachine`s built from one template; the scheduler
 spreads its members across the `Provider`'s zones. The general
@@ -703,6 +719,55 @@ spec:
 - The scheduler places members only within the published vCPU headroom,
   which counts every On-Demand instance in the region, banlieue's or not; a
   member EC2 still refuses over quota is `QuotaExceeded`.
+
+## 9. Attesting a node with its EK public key
+
+NitroTPM has no EK certificate, so there is no CA to trust and
+`spec.attestation.ekTrustBundle` is refused on an `ec2` `Provider`. What
+banlieue publishes instead is each instance's EK public keys, read by the
+provider from the EC2 API (`GetInstanceTpmEkPub`), never from the guest:
+`status.tpmEndorsementPublicKeys` on the `EC2Machine`, mirrored to the
+`VirtualMachine` and a bound `VirtualMachineClaim`. There are two, RSA-2048
+and ECC P-384, each a PEM `SubjectPublicKeyInfo`. Only an EC2 provider
+identity may write them (`deploy/admission/ec2machine-attestation-keys.yaml`).
+
+banlieue does not attest nodes; a verifier does, and on EC2 an
+**allowlist of EK public-key hashes** is sound, because the hash comes from
+the cloud's API through banlieue and not from the machine that is asking to
+be trusted. A verifier that wants proof the guest holds the key can also
+encrypt a challenge to the published EK (`TPM2_ActivateCredential`).
+
+The SPIRE TPM node attestor (`NodeAttestor "tpm"`, from
+[`bloomberg/spire-tpm-plugin`](https://github.com/bloomberg/spire-tpm-plugin))
+takes such an allowlist as `hash_path`: a directory holding one empty file
+per trusted EK, named by the lowercase hex SHA-256 of the key's DER
+`SubjectPublicKeyInfo`. That is exactly the PEM banlieue publishes, so the
+hash is one pipe away:
+
+```sh
+kubectl -n banlieue-system get virtualmachine ec2-vm-1 \
+  -o jsonpath='{range .status.tpmEndorsementPublicKeys[*]}{@}{"\n"}{end}' \
+  | awk '/BEGIN/{f="ek-" ++n ".pem"} {print > f}'
+for pem in ek-*.pem; do
+  openssl pkey -pubin -in "$pem" -outform DER | sha256sum | cut -d' ' -f1
+done
+# on the SPIRE server, for each hash printed:
+touch /opt/spire/.data/hashes/<hash>
+```
+
+- **Allow both keys.** The plugin's agent attests with whichever EK the TPM
+  lists first, so put both hashes in `hash_path`.
+- **Add the hashes when a member is claimed, remove them when it is
+  released.** A released member's instance is terminated and its NitroTPM
+  is gone, so a stale hash names nothing, but an allowlist that only grows
+  stops saying who is trusted. The agent's SPIFFE ID is
+  `spiffe://<trust domain>/spire/agent/tpm/<hash>`, with selector
+  `tpm:pub_hash:<hash>`.
+- The plugin repository was archived in 2025; test it against your SPIRE
+  version. The hash rule above is not the plugin's alone: any verifier that
+  pins a TPM by its public key can use the same DER and the same digest.
+
+More details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md).
 
 ## Status, conditions and reasons
 

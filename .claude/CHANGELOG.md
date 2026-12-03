@@ -27,6 +27,72 @@ can make). The test separates them.
 - [ ] Config change only
 - [x] Documentation only (a test; no runtime change)
 
+## [2026-12-02 13:00] - EC2: roadmap 24 closed but for Graviton (sealing isolation live, CMK, NetworkPolicies, guest release job)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/tests/e2e_sealing_isolation.rs`, `make ec2-sealing-isolation-e2e` (in `ec2-e2e-all`):
+  ADR-0167 Decision 4 on EC2. A sealed member unlocks `COS_PERSISTENT` (a boot-stage probe on the console reports its
+  device-mapper source); once stopped, its root volume is copied by snapshot into a new NitroTPM AMI; a `VirtualMachine`
+  from that copy, under its own NitroTPM (checked to differ from the member's EK), must never unlock it nor report
+  `GuestReady`, with positive evidence (Kairos's unlock failure, a probe from a plain device, or a kernel restart
+  loop), and the member must unlock again in a new boot. Teardown deregisters and deletes everything the run tagged.
+  **Passed live 2026-12-02 in 966 s.**
+- `crates/banlieue-aws/src/publish.rs`: `create_snapshot` and `parse_create_snapshot` (tags at creation, volume ID and
+  description checked); three tests. Used only by the test: no banlieue role holds `ec2:CreateSnapshot`.
+- `crates/banlieue-provider-ec2/tests/common/mod.rs`: `Actor`, a second web-identity session for the test-only role
+  (`BANLIEUE_E2E_ACTOR_ROLE_ARN`, `BANLIEUE_E2E_ACTOR_TOKEN_FILE`), and the run tag `banlieue-e2e-run`.
+- `deploy/provider-ec2/iam/e2e/sealing-isolation-actor.json`: that role's policy (snapshot only provider-tagged
+  `EC2Machine` volumes, register only from run-tagged snapshots, tags only at creation, delete only what carries the
+  run tag, nothing that shares a snapshot or image); documented in `deploy/provider-ec2/README.md`.
+- `.github/workflows/build.yaml`: `docker-ec2-guest`, the twin of `docker-azure-guest`: builds
+  `ghcr.io/firestoned/banlieue-ec2-guest` from `make ec2-guest-binary`, pushes, Cosign-signs by digest, attests and
+  records the digest in the release's `ec2-guest-image.txt` (ADR-0175). `deploy/imagebuilder/configmap.yaml` and the
+  imagebuilder guide point at the published image.
+- `crates/banlieue-controller/tests/bench_provider.rs`: `BANLIEUE_BENCH_GUEST=none` for a backend whose guests the
+  runner cannot reach: the control-plane rows and the guest's own `GuestReady` (`guest_ready_s`), no SSH, settle or
+  workload. Runs are now pinned to the Provider's published failure domains (a cloud Provider has one per zone, so
+  `name=<Provider>` matched none). `scripts/provider-bench-table.py` gains the `GuestReady` row and the `azure` and `ec2`
+  columns. Tests for both.
+- `docs/src/providers/ec2.md` section 9: attesting a node with its EK public key (the SPIRE `tpm` attestor's
+  `hash_path` allowlist), ADR-0167 Decision 3.
+
+### Changed
+- `crates/banlieue-provider-ec2/tests/e2e_machine.rs`: when the connection sets `kmsKeyId`, every volume must be
+  encrypted with that key (`BANLIEUE_E2E_KMS_KEY_ARN` when the connection names an alias). Passed live 2026-12-02
+  (148 s) with a customer managed key and `deploy/network-policies/provider-ec2.yaml` enforced.
+- `deploy/provider-ec2/iam/setup/iam-vmimport-kms.json`: no `kms:ViaService` condition (same actions, the one key).
+  Found live 2026-12-02: VM Import's role check refuses `ImportSnapshot` when the role's key grant is conditioned on
+  it. With the fix, a publish under `deploy/network-policies/ec2-publish.yaml` registered an image whose snapshot is
+  encrypted with the customer managed key, and its delete Job removed the AMI and snapshot.
+- `crates/banlieue-aws/tests/live_ec2.rs`: the not-found half reads a deregistered AMI from
+  `BANLIEUE_LIVE_GONE_AMI_ID` (EC2 answers `InvalidAMIID.Malformed`, not an empty set, for an altered real ID).
+  Passed live as the provider role.
+- `docs/adr/0167-nitrotpm-and-the-ek-public-key.md`: implemented (Decisions 3 and 4 built). `docs/adr/0175-ec2-guest-layer.md`:
+  CI publishes the bundle; only `aarch64` is not built.
+- `docs/src/providers/ec2.md`, `docs/src/providers/comparison.md`, `deploy/provider-ec2/README.md`: what ran live on
+  2026-12-02 (sealing isolation, the key on volumes and imports, both NetworkPolicies), the harness rows, what a
+  customer managed key needs.
+- `.github/community/24-ec2-provider.md`, `ROADMAPS.md` rows 22 and 24: phases C, E, F and G done; phase 0 and D
+  open only for Graviton and the `aarch64` bundle; definition of done ticked (`cargo deny` clean in CI, the three ADRs
+  with their passes); the zone retry on `InsufficientInstanceCapacity` closed as verified against `FakeEc2` (EC2
+  cannot be made to refuse capacity on demand); row E's stray cell merged.
+- `docs/src/security/threat-model.md`, full pass (last full pass 2026-12-02, ADR-0001 to ADR-0179). Trigger
+  questions: a new identity (the test-only actor role: TB-4 EC2 row, §7.38 (o)); a new CI job writing to the registry
+  (the EC2 guest image, §3 and A-5 rows); no new component, namespace, boundary or CRD, so §2 and the §5 diagram are
+  unchanged. TB-5 gains the sealed-copy row, proven on EC2; TB-4 EC2 and TB-25 record the key and the NetworkPolicies
+  run live; the §8 EC2 row now covers only the zone retry (fake only), Graviton and raw images on other backends.
+
+### Why
+Roadmap 24's open items, closed in one change at the maintainer's request; Graviton is a separate change.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only (tests, CI and docs; no runtime code changes but `banlieue-aws`'s unused-at-runtime call)
+
 ## [2026-12-02 09:30] - Azure guide: a first pool; roadmap 23 phase G done
 
 **Author:** Erick Bourgeois

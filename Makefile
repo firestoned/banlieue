@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -719,12 +719,13 @@ pool-claim-e2e: ## Pool -> real libvirt domains -> claim -> release (LOCAL ONLY,
 
 provider-bench: ## Benchmark one provider through the VirtualMachine API (docs/src/providers/comparison.md; LOCAL ONLY)
 	@# Creates VirtualMachines on the cluster in KUBECONFIG and logs in over
-	@# SSH; the runner must reach the guests' addresses. Results are appended
+	@# SSH; the runner must reach the guests' addresses, or set
+	@# BANLIEUE_BENCH_GUEST=none to stop at GuestReady. Results are appended
 	@# to target/provider-bench/<label>.jsonl; render them with
 	@# scripts/provider-bench-table.py.
 	@test -n "$$BANLIEUE_BENCH_PROVIDER" -a -n "$$BANLIEUE_BENCH_IMAGE" -a -n "$$BANLIEUE_BENCH_CLASS" -a -n "$$BANLIEUE_BENCH_LABEL" || { \
 	  echo "Set BANLIEUE_BENCH_PROVIDER, BANLIEUE_BENCH_IMAGE, BANLIEUE_BENCH_CLASS and"; \
-	  echo "BANLIEUE_BENCH_LABEL (cloud-hypervisor | libvirt | vsphere | proxmox)."; \
+	  echo "BANLIEUE_BENCH_LABEL (cloud-hypervisor | libvirt | vsphere | proxmox | azure | ec2)."; \
 	  echo "See crates/banlieue-controller/tests/bench_provider.rs."; \
 	  exit 1; }
 	cargo test -p banlieue-controller --test bench_provider -- --ignored --nocapture
@@ -849,7 +850,13 @@ ec2-orphan-e2e: ## EC2: kill the provider mid-create, restart it -> one instance
 	  cargo test -p banlieue-provider-ec2 --test e2e_orphan -- \
 	  --ignored --nocapture --test-threads=1
 
-ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new instance does not unlock under its NitroTPM; the original still does (ADR-0167 Decision 4; needs the actor role; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_TPM_CLASS" -a -n "$$BANLIEUE_E2E_ACTOR_ROLE_ARN" || { \
+	  echo "Also set BANLIEUE_E2E_ACTOR_ROLE_ARN (deploy/provider-ec2/iam/e2e/)."; $(call EC2_E2E_HELP,BANLIEUE_E2E_TPM_CLASS,ec2-sealing-isolation-e2e,e2e_sealing_isolation); }
+	cargo test -p banlieue-provider-ec2 --test e2e_sealing_isolation -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
 
 provider-connection-policy-test: ## Evaluate the Provider connection admission policy's ec2 and azure token-destination rules offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-connection-policy.py
@@ -1183,8 +1190,10 @@ azure-guest-release-ref: ## Write AZURE_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to
 EC2_GUEST_TRIPLE ?= x86_64-unknown-linux-musl
 EC2_GUEST_IMAGE  ?= $(REGISTRY)$(if $(strip $(ORG)),/$(ORG),)/banlieue-ec2-guest:$(IMAGE_TAG)
 EC2_GUEST_TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
-# The published image by digest, `<repository>@sha256:<64 hex>`, for the
-# release notes and EC2_GUEST_REF_FILE (as azure-guest-release-ref).
+# The published image by digest, `<repository>@sha256:<64 hex>`: the release
+# workflow passes the `docker-ec2-guest` job's push (ADR-0175 Decision 3).
+# `ec2-guest-release-ref` writes it to EC2_GUEST_REF_FILE and appends it to
+# the release notes, as azure-guest-release-ref does.
 EC2_GUEST_IMAGE_REF ?=
 EC2_GUEST_REF_FILE  ?= release/ec2-guest-image.txt
 
@@ -1210,7 +1219,8 @@ ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to $(E
 	  echo "### EC2 guest helper image (ADR-0175)"; \
 	  echo; \
 	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle,"; \
-	  echo "and the image builder takes it by digest only:"; \
+	  echo "and the image builder takes it by digest only. This release's image, signed"; \
+	  echo "with Cosign (keyless) by the release workflow:"; \
 	  echo; \
 	  echo '```sh'; \
 	  echo "banlieue bootstrap imagebuilder --ec2-guest-image $(EC2_GUEST_IMAGE_REF)"; \

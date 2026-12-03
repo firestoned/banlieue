@@ -141,7 +141,7 @@ images) does not need the publisher role at all.
 | `iam/setup/iam-vmimport-trust.json` | Trust policy of the VM Import service role: `vmie.amazonaws.com`, `sts:ExternalId` = `vmimport`. |
 | `iam/setup/iam-vmimport-s3.json` | The VM Import role's S3 permissions: read the staging bucket only. |
 | `iam/setup/iam-vmimport-ec2.json` | The VM Import role's EC2 permissions: `CopySnapshot` in the region and `DescribeSnapshots`, nothing else. |
-| `iam/setup/iam-vmimport-kms.json` | Optional: the VM Import role's use of the customer managed key, through EC2 only. |
+| `iam/setup/iam-vmimport-kms.json` | Optional: the VM Import role's use of the customer managed key, on that key only. No `kms:ViaService` condition: VM Import refuses a role whose key grant carries one. |
 
 ### Setup: if the banlieue administrator does it
 
@@ -159,6 +159,14 @@ Not attached to anything banlieue runs.
 | File | What it is |
 | --- | --- |
 | `iam/incident/revoke-sessions.json` | Ends every session of a role issued before a given moment ([below](#revocation-incident-step)). |
+
+### Test only: the sealing isolation e2e
+
+Never attached to anything banlieue runs, and not needed to run banlieue.
+
+| File | What it is |
+| --- | --- |
+| `iam/e2e/sealing-isolation-actor.json` | The inline policy of a test-only role that `make ec2-sealing-isolation-e2e` assumes (`BANLIEUE_E2E_ACTOR_ROLE_ARN`) to copy a sealed member's stopped root volume into a new NitroTPM AMI, which no banlieue role can do: `ec2:CreateSnapshot` of a volume tagged with the `Provider` and `owner-kind=EC2Machine`, `ec2:RegisterImage` from a snapshot carrying the run's `banlieue-e2e-run` tag, tags only at creation and only `Name`, `banlieue-provider` and `banlieue-e2e-run`, and `ec2:DeregisterImage`/`ec2:DeleteSnapshot` only on what carries the run tag. Give the role its own trust (`iam-role-trust.json` rendered for the test's ServiceAccount), never the provider's or the publisher's. |
 
 ## Placeholders
 
@@ -305,7 +313,11 @@ from the same documents.
 
    With a customer managed key, also `iam-vmimport-kms.json` on the VM
    Import role, `kms.json` on the publisher role, and the key's own policy
-   must allow both roles. The VM Import role is narrower than AWS's
+   must allow both roles. `iam-vmimport-kms.json` names the key and carries
+   no `kms:ViaService` condition: found live, VM Import's role check refuses
+   `ImportSnapshot` ("does not exist or does not have sufficient
+   permissions") when the role's key grant is conditioned on it. The role
+   stays assumable only by VM Import, with the external ID. The VM Import role is narrower than AWS's
    sample `vmimport` role: banlieue uses `ImportSnapshot` and registers the
    image itself, so the role needs no `RegisterImage`, no
    `ModifySnapshotAttribute` and no `ec2:Describe*` beyond snapshots. Found
@@ -527,15 +539,23 @@ bucket policy or the VM Import trust, and only the expected
   role holding exactly `iam-vmimport-s3.json` and `iam-vmimport-ec2.json`
   completed. With `iam-vmimport-s3.json` alone, VM Import refuses the role.
 
-Not yet run live:
+**A customer managed key, run live 2026-12-02**: a symmetric key whose
+key policy defers to IAM, `kms.json` on both roles and
+`iam-vmimport-kms.json` on the VM Import role, all Access Analyzer clean,
+with `connection.ec2.kmsKeyId` and `connection.ec2.publisher.kmsKeyId` set
+to the key's ARN. `make ec2-e2e` passed with every volume encrypted with that
+key (the test checks each volume's `KmsKeyId`), and the publish Job imported and registered an image whose root snapshot is
+encrypted with that key. That run found that VM Import refuses the role when
+`iam-vmimport-kms.json` carries a `kms:ViaService` condition; the shipped file
+has none and names only the key.
 
-- `kms.json` and `iam-vmimport-kms.json`: `kms:DescribeKey` and
-  `kms:ReEncryptFrom`/`ReEncryptTo` are listed by AWS's EBS encryption
-  requirements for using a customer managed key, and needed when an AMI's
-  snapshot key differs from the launch's key. The live run used the
-  account's default EBS key.
-- `deploy/network-policies/ec2-publish.yaml`: the cluster the run used
-  enforces no NetworkPolicy.
+**The NetworkPolicies, run live 2026-12-02** on a cluster whose CNI
+enforces them (kube-router with its firewall on):
+`deploy/network-policies/provider-ec2.yaml` in the provider's namespace and
+`ec2-publish.yaml` in the build namespace. The `Provider` stayed Ready and
+`make ec2-e2e` passed under the first; a `VMImage` published under the
+second (the provider's automatic retry after the import failure above), and
+its delete Job removed the AMI and the snapshot.
 
 The pool and sealed-pool e2e suites passed under the same files on
 2026-11-30, so all four suites of `make ec2-e2e-all` have passed live.

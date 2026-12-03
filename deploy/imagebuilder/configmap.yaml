@@ -53,4 +53,4 @@ data:
   # image unpacked into every build of a VMImage with an ec2 source. Must be
   # <repository>@sha256:<digest>; a tag refuses to start. Empty: such a
   # VMImage fails with Ec2GuestImageUnset.
-  # BANLIEUE_EC2_GUEST_IMAGE: "registry.internal:5000/banlieue-ec2-guest@sha256:<digest>"
+  # BANLIEUE_EC2_GUEST_IMAGE: "ghcr.io/firestoned/banlieue-ec2-guest@sha256:<digest>"
