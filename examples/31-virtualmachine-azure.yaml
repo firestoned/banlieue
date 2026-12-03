@@ -17,7 +17,7 @@
 #        audience: api://AzureADTokenExchange
 #      The subject is the ServiceAccount the operator creates for this Provider:
 #      banlieue-provider-<providerClassRef.name>-<Provider name>.
-#   3. Create the custom role in deploy/provider-azure/role-definition.json and
+#   3. Create the custom role in deploy/provider-azure/runtime/provider-role-definition.json and
 #      assign it to that identity on the resource group below; grant subnet
 #      join and gallery read where those live.
 #

@@ -192,7 +192,7 @@ removed, with the role's `Microsoft.Resources/tags/write`;
   ARM-named disk, tagged by Azure the same way.
 - The provider's role holds no `Microsoft.Resources/tags/write` (removed by
   the amendment). A role created from v0.6.1's
-  `deploy/provider-azure/role-definition.json` still has it and should be
+  `deploy/provider-azure/runtime/provider-role-definition.json` still has it and should be
   updated; the extra grant is unused.
 - A pool member reaped by its pool's `provisioningTimeoutSeconds` takes its
   failure history with it; its replacement starts with none. Re-placement

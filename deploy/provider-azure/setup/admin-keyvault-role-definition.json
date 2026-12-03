@@ -1,0 +1,19 @@
+{
+  "Name": "banlieue Azure setup: Key Vault and key",
+  "IsCustom": true,
+  "Description": "Setup, never held by banlieue, only for customer-managed keys: creates the Key Vault (purge protection on) and the key the disk encryption set wraps disk keys with. banlieue never reads the vault or the key.",
+  "Actions": [
+    "Microsoft.KeyVault/vaults/read",
+    "Microsoft.KeyVault/vaults/write",
+    "Microsoft.KeyVault/vaults/keys/read"
+  ],
+  "NotActions": [],
+  "DataActions": [
+    "Microsoft.KeyVault/vaults/keys/read",
+    "Microsoft.KeyVault/vaults/keys/create/action"
+  ],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-keys"
+  ]
+}

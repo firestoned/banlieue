@@ -112,7 +112,7 @@ definition. Admission cannot read ARM, so the provider checks it: before the
 NIC `PUT` of a create, it reads the definition behind
 `spec.imageVersionId` (`GET .../galleries/{g}/images/{def}`, which needs
 `Microsoft.Compute/galleries/images/read` on the gallery, now in
-`deploy/provider-azure/role-definition.json`) and refuses, with
+`deploy/provider-azure/runtime/provider-role-definition.json`) and refuses, with
 `VMCreated=False` and `Ready=False`, reason `ImageSecurityTypeMismatch`,
 retried on ADR-0173's back-off:
 

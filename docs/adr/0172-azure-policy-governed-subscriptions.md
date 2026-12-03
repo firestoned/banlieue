@@ -181,7 +181,7 @@ Both identities (runtime and publisher) need
 `Microsoft.Compute/diskEncryptionSets/read` **on the DES**, and nothing else
 new. Rather than widening the two existing roles to the DES's resource
 group, a third custom role,
-`deploy/provider-azure/disk-encryption-set-reader-role-definition.json`, holds
+`deploy/provider-azure/runtime/disk-encryption-set-reader-role-definition.json`, holds
 that one action and is assigned on the DES resource to each identity.
 Encryption at host needs no permission beyond `virtualMachines/write`; it
 needs the subscription feature, which the admin registers

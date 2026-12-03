@@ -1,5 +1,40 @@
 # Changelog
 
+## [2026-12-03 13:30] - Azure roles: setup (the cloud team's) split from runtime (banlieue's) (ADR-0159 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-azure/runtime/`: the four runtime roles, moved unchanged (`role-definition.json` renamed
+  `provider-role-definition.json`; `publisher-`, `disk-encryption-set-reader-` and `base-role-definition.json`).
+- `deploy/provider-azure/setup/` (new): `admin-foundation` (resource groups, `EncryptionAtHost` and the
+  `Microsoft.Compute` registration), `admin-network` (VNet, subnet, NSG), `admin-compute` (gallery, disk encryption
+  set), `admin-identity` (managed identities, federated credentials, role definitions and assignments),
+  `admin-keyvault` (vault, key; the only data actions). Every action checked against Azure's operation list.
+- `deploy/provider-azure/README.md`: the two halves; "Setup: what banlieue assumes exists", each prerequisite with
+  its Terraform (`azurerm`) type and setup role; `admin-identity` granted under a role assignment condition.
+- `scripts/check-azure-roles.sh` and its test: the argument is `deploy/provider-azure/`; runtime rules unchanged on
+  `runtime/`; new setup rules (every setup role present and parsing, placeholder scopes, no wildcard or NotActions,
+  data actions only Key Vault key read and create, no runtime action but a read), test cases first.
+- `docs/adr/0159-cloud-credentials-by-workload-identity-federation.md`: Decision 3 amended.
+- `docs/src/providers/azure.md`: prerequisites point a cloud team at `setup/`; paths updated.
+- `docs/src/security/threat-model.md`: §1 states the two halves; §7 hardening says never to give banlieue a setup
+  role and to grant `admin-identity` under a condition. No boundary change: no new identity banlieue holds.
+- CALM `azure-rg-scoped-role` control, ADR-0165, ADR-0172, ADR-0173, ADR-0176, `examples/31-virtualmachine-azure.yaml`,
+  `ROADMAPS.md`, roadmap 23 phase H: paths and the split.
+
+### Why
+In a regulated organisation banlieue's identities are roles the cloud team (CCoE) defines and banlieue assumes, and
+what they act on is created beforehand by the cloud team's pipeline (Terraform). The runtime roles said what banlieue
+may do; nothing said what it assumes exists or what that pipeline needs. EC2 already split `iam/setup/` from
+`iam/runtime/`; Azure now matches.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (role files moved: re-point any automation at `deploy/provider-azure/runtime/`)
+- [ ] Documentation only
+
 ## [2026-12-03 12:10] - Azure: governed subscription, VM side verified live (roadmap 23 phase H)
 
 **Author:** Erick Bourgeois

@@ -4102,7 +4102,7 @@
           ]
         },
         "azure-rg-scoped-role": {
-          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls.",
+          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30 and 2026-12-03): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/runtime/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls. The prerequisites (resource groups, network, gallery, identities, role assignments, Key Vault and disk encryption set) are created beforehand by the cloud team with the roles in deploy/provider-azure/setup/, which banlieue never holds; deploy/provider-azure/runtime/ is what it holds.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4150,7 +4150,7 @@
           ]
         },
         "azure-customer-managed-keys": {
-          "description": "IMPLEMENTED (ADR-0172 Decision 2): when the Provider names a disk encryption set, the OS disk is created with storageProfile.osDisk.managedDisk.diskEncryptionSet.id. The ID must be a Microsoft.Compute/diskEncryptionSets resource in the Provider's own subscription; the provider's identity holds only diskEncryptionSets/read on that set (deploy/provider-azure/disk-encryption-set-reader-role-definition.json).",
+          "description": "IMPLEMENTED (ADR-0172 Decision 2): when the Provider names a disk encryption set, the OS disk is created with storageProfile.osDisk.managedDisk.diskEncryptionSet.id. The ID must be a Microsoft.Compute/diskEncryptionSets resource in the Provider's own subscription; the provider's identity holds only diskEncryptionSets/read on that set (deploy/provider-azure/runtime/disk-encryption-set-reader-role-definition.json).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4181,7 +4181,7 @@
           ]
         },
         "azure-image-security-type-check": {
-          "description": "IMPLEMENTED (ADR-0165 Decision 5, amended 2026-11-30): before the NIC PUT of a create, the provider reads the gallery image definition behind spec.imageVersionId (GET .../galleries/{g}/images/{def}; Microsoft.Compute/galleries/images/read in deploy/provider-azure/role-definition.json) and refuses a SecurityType that does not fit tpmEnabled, in both directions (a Trusted Launch VM needs TrustedLaunch, TrustedLaunchSupported or TrustedLaunchAndConfidentialVmSupported; a Standard VM is refused on TrustedLaunch or ConfidentialVM), as VMCreated=False/ImageSecurityTypeMismatch with ADR-0173's back-off (crates/banlieue-azure/src/gallery.rs check_security_type, crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs). A usability guard, not a security boundary: ARM enforces the same rule, so a definition the provider cannot read (another subscription, absent, read refused) is left for ARM to decide.",
+          "description": "IMPLEMENTED (ADR-0165 Decision 5, amended 2026-11-30): before the NIC PUT of a create, the provider reads the gallery image definition behind spec.imageVersionId (GET .../galleries/{g}/images/{def}; Microsoft.Compute/galleries/images/read in deploy/provider-azure/runtime/provider-role-definition.json) and refuses a SecurityType that does not fit tpmEnabled, in both directions (a Trusted Launch VM needs TrustedLaunch, TrustedLaunchSupported or TrustedLaunchAndConfidentialVmSupported; a Standard VM is refused on TrustedLaunch or ConfidentialVM), as VMCreated=False/ImageSecurityTypeMismatch with ADR-0173's back-off (crates/banlieue-azure/src/gallery.rs check_security_type, crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs). A usability guard, not a security boundary: ARM enforces the same rule, so a definition the provider cannot read (another subscription, absent, read refused) is left for ARM to decide.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
