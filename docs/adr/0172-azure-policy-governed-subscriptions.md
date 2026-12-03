@@ -209,14 +209,19 @@ group.
   threat model as such: banlieue cannot recover a VM whose key is revoked.
 - The upload disk and snapshot with a DES are not yet exercised against live
   ARM; the request shapes follow the Disks and Snapshots REST APIs. The live
-  run is an open item on roadmap 23.
+  run is an open item on roadmap 23. (The VM side, the OS disk's set and
+  `encryptionAtHost`, ran live on 2026-12-03.)
 - **The OS disk carries the extra tags from the create** (Decision 1, as
   amended 2026-11-27): Azure creates it with the VM's tags, so a required-tag
   `deny` policy covering managed disks judges it with them, and audit and
   `modify` policies and cost reports see them. This rests on Azure's
-  observed behaviour, not on a documented contract: the first VM under such
-  a policy is the test, and a refused create reports the policy's name in
-  its `CreateRefused` message. Should Azure stop copying the tags, creating
+  observed behaviour, not on a documented contract. **Confirmed
+  2026-12-03** (`live_arm.rs`, compute API 2024-07-01): under `deny`
+  assignments of the built-in required-tag, allowed-disk-encryption-set and
+  encryption-at-host policies, a VM with the extra tags, the set and
+  `encryptionAtHost` was created, and its OS disk carried the tags and the
+  set from the create; without any one of them ARM refused the create with
+  `RequestDisallowedByPolicy`, naming the assignment. Should Azure stop copying the tags, creating
   the OS disk as a resource of its own, tagged before the VM, is the fix,
   and stays open on roadmap 23.
 - **Out of scope: `DeployIfNotExists` extensions** (monitoring agents,
