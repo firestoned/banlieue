@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-12-02 10:40] - Azure: sealing isolation test, fresh vTPM and snapshot routes (roadmap 23)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-azure/tests/e2e_sealing_isolation.rs` (`#[ignore]`d, not yet run live): member A is
+  created through banlieue from a sealed image on a `tpmEnabled` class and its serial-log probe shows
+  `COS_PERSISTENT` unlocked; A is deallocated through banlieue and its OS disk snapshotted as the `az` principal;
+  (3) the snapshot's bytes alone, copied by `azcopy` into a new Trusted Launch upload disk (a fresh guest state),
+  must never unlock; (4) a disk created from the snapshot, which may carry A's VM guest state, is booted and its
+  outcome recorded, not asserted; (5) A powered on again unlocks. Offline checks of the verdict logic run in
+  `cargo test`. Everything is named by a run prefix and torn down, leftovers reported.
+- `Makefile`: `azure-sealing-isolation-e2e` (local only, never CI).
+- `.github/community/23-azure-provider.md`: phase F notes the test.
+
+### Why
+ADR-0165 Decision 4 requires the isolation test on Azure before sealed pools are offered there. Microsoft ties a
+Trusted Launch VM's guest state (its vTPM) to the OS disk's lifecycle, so a disk copy can mean two things: a copy
+of the bytes (another member's situation) or a copy with the guest state (what a principal with snapshot rights
+can make). The test separates them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (a test; no runtime change)
+
 ## [2026-12-02 13:00] - EC2: roadmap 24 closed but for Graviton (sealing isolation live, CMK, NetworkPolicies, guest release job)
 
 **Author:** Erick Bourgeois
