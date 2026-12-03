@@ -4585,7 +4585,7 @@
           ]
         },
         "ec2-launch-hardening-by-iam-condition": {
-          "description": "IMPLEMENTED, unit tested against FakeEc2 and RUN LIVE 2026-11-30 (ADR-0174 Decision 3, amended 2026-11-28): the provider holding these exact files under the runtime-base.json boundary launched a hardened instance whose launch tags, the network interface's included, passed the policy; the KMS actions for a customer managed key (kms.json) are not yet verified live. Every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split per AWS resource in deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, optional kms.json, source-binding.json), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The trial's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
+          "description": "IMPLEMENTED, unit tested against FakeEc2 and RUN LIVE 2026-11-30 (ADR-0174 Decision 3, amended 2026-11-28): the provider holding these exact files under the runtime-base.json boundary (since 2026-12-03 runtime-base.json plus bootstrap-base.json, rendered as one boundary.json) launched a hardened instance whose launch tags, the network interface's included, passed the policy; the KMS actions for a customer managed key (bootstrap/kms.json) ran live 2026-12-02. Every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split by owner (ADR-0174 amended 2026-12-03) into deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, source-binding.json: what banlieue creates) and iam/bootstrap/ (provider-network.json for the site's subnets and tagged security groups, optional kms.json: what the site creates first), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The trial's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4709,7 +4709,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-publisher-separate-identity": {
-          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 1, ADR-0159 Decision 3; deploy/provider-ec2/iam/runtime/publisher-*.json): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 1, ADR-0159 Decision 3; deploy/provider-ec2/iam/runtime/publisher-ami.json, iam/bootstrap/publisher-*.json): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4725,7 +4725,7 @@
           ]
         },
         "ec2-passrole-scoped": {
-          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-iam.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/bootstrap/publisher-iam.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4775,7 +4775,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-staging-write-only": {
-          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-s3.json, iam/setup/s3-staging-bucket-policy.json, s3-staging-bucket-lifecycle.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9; Access Analyzer reported no finding on the bucket policy): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/bootstrap/publisher-s3.json, iam/setup/s3-staging-bucket-policy.json, s3-staging-bucket-lifecycle.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9; Access Analyzer reported no finding on the bucket policy): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
