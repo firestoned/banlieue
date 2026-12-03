@@ -478,4 +478,71 @@ default = "br-test"
             assert!(HostConfig::parse(&text).is_ok(), "{ok} refused");
         }
     }
+
+    // ------------------------------------------------------------------
+    // [move] (ADR-0127 Decision 10): where a move's link listens
+    // ------------------------------------------------------------------
+
+    const MOVE: &str = "\n[move]\nlisten = \"192.0.2.12:7443\"\n";
+
+    #[test]
+    fn the_move_section_is_optional_and_absent_means_no_moves() {
+        assert!(parsed().r#move.is_none());
+        let text = toml::to_string(&parsed()).unwrap();
+        assert!(!text.contains("[move]"), "{text}");
+    }
+
+    #[test]
+    fn a_move_section_is_read_back_with_its_default_idle_timeout() {
+        let c = HostConfig::parse(&format!("{FROM_BOOTSTRAP}{MOVE}")).unwrap();
+        let m = c.r#move.expect("can move");
+        assert_eq!(
+            m.listen,
+            "192.0.2.12:7443".parse::<std::net::SocketAddr>().unwrap()
+        );
+        assert_eq!(m.idle_timeout(), std::time::Duration::from_secs(120));
+        let text = toml::to_string(&HostConfig::parse(&format!("{FROM_BOOTSTRAP}{MOVE}")).unwrap())
+            .unwrap();
+        assert!(text.contains("[move]"), "{text}");
+        assert_eq!(
+            HostConfig::parse(&text).unwrap().r#move.unwrap().listen,
+            m.listen
+        );
+    }
+
+    #[test]
+    fn a_move_listen_address_must_be_an_address_with_a_port() {
+        for bad in [
+            "\"192.0.2.12\"",
+            "\"host.example:7443\"",
+            "\"192.0.2.12:0\"",
+            "\"\"",
+        ] {
+            let text = format!("{FROM_BOOTSTRAP}\n[move]\nlisten = {bad}\n");
+            assert!(HostConfig::parse(&text).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_move_idle_timeout_is_bounded() {
+        for secs in [0, 3601] {
+            let text = format!("{FROM_BOOTSTRAP}{MOVE}idle_timeout_secs = {secs}\n");
+            assert!(HostConfig::parse(&text).is_err(), "{secs}");
+        }
+        let text = format!("{FROM_BOOTSTRAP}{MOVE}idle_timeout_secs = 300\n");
+        assert_eq!(
+            HostConfig::parse(&text)
+                .unwrap()
+                .r#move
+                .unwrap()
+                .idle_timeout(),
+            std::time::Duration::from_secs(300)
+        );
+    }
+
+    #[test]
+    fn an_unknown_move_key_is_refused() {
+        let text = format!("{FROM_BOOTSTRAP}{MOVE}port = 7443\n");
+        assert!(HostConfig::parse(&text).is_err());
+    }
 }

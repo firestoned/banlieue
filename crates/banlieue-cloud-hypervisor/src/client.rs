@@ -123,6 +123,53 @@ impl Client {
         self.call(Endpoint::VmDelete, None).await.map(drop)
     }
 
+    /// `vm.pause`.
+    ///
+    /// # Errors
+    /// Any [`Error`] from the call; [`Error::Api`] if the VM is not running.
+    #[instrument(name = "cloud_hypervisor.pause", skip_all)]
+    pub async fn pause(&self) -> Result<()> {
+        self.call(Endpoint::VmPause, None).await.map(drop)
+    }
+
+    /// `vm.resume`.
+    ///
+    /// # Errors
+    /// Any [`Error`] from the call; [`Error::Api`] if the VM is not paused.
+    #[instrument(name = "cloud_hypervisor.resume", skip_all)]
+    pub async fn resume(&self) -> Result<()> {
+        self.call(Endpoint::VmResume, None).await.map(drop)
+    }
+
+    /// `vm.send-migration` to `url` (a `unix:` socket): returns once the state is sent. A paused
+    /// VM arrives paused (ADR-0127 Decision 5).
+    ///
+    /// # Errors
+    /// Any [`Error`] from the call.
+    #[instrument(name = "cloud_hypervisor.send_migration", skip_all)]
+    pub async fn send_migration(&self, url: &str) -> Result<()> {
+        self.call(
+            Endpoint::VmSendMigration,
+            Some(wire::encode_send_migration(url)),
+        )
+        .await
+        .map(drop)
+    }
+
+    /// `vm.receive-migration` at `url` (a `unix:` socket): returns once the state is received.
+    ///
+    /// # Errors
+    /// Any [`Error`] from the call.
+    #[instrument(name = "cloud_hypervisor.receive_migration", skip_all)]
+    pub async fn receive_migration(&self, url: &str) -> Result<()> {
+        self.call(
+            Endpoint::VmReceiveMigration,
+            Some(wire::encode_receive_migration(url)),
+        )
+        .await
+        .map(drop)
+    }
+
     /// `vmm.shutdown`: end the VMM process.
     ///
     /// # Errors

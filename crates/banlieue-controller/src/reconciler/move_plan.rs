@@ -21,10 +21,16 @@
 //!
 //! A machine's report counts only for this move: its `moveId` must be the move's UID.
 
-use banlieue_api::banlieue::{MovePhase, VirtualMachineMove};
+use banlieue_api::common::{condition_reasons, condition_types};
+use banlieue_provider_sdk::status::set_condition;
+use kube::ResourceExt;
+
+use banlieue_api::banlieue::{
+    MovePhase, ScheduledPlacement, VirtualMachine, VirtualMachineMove, VirtualMachineStatus,
+};
 use banlieue_api::infrastructure::{
-    ChMoveInPhase, ChMoveInStatus, ChMoveOutPhase, ChMoveOutStatus, ChMovePeer,
-    CloudHypervisorMachine,
+    ChMachineIdentity, ChMoveIn, ChMoveInPhase, ChMoveInStatus, ChMoveOutPhase, ChMoveOutStatus,
+    ChMovePeer, CloudHypervisorMachine,
 };
 
 /// Everything the next step depends on.
@@ -237,6 +243,168 @@ fn peers(out: Option<&ChMoveOutStatus>, inn: Option<&ChMoveInStatus>) -> Option<
             endpoint: None,
         },
     })
+}
+
+/// What an admitted move asks of the VM reconciler (Decision 11).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hold {
+    /// No admitted, unfinished move: reconcile as usual.
+    None,
+    /// Keep the VM where its status says, without scheduling or applying.
+    Moving {
+        /// The guest is paused at cutover: `Ready=False`, reason `Moving`.
+        paused: bool,
+    },
+    /// Switch the VM to the destination in one status write.
+    Switch {
+        /// The placement admission recorded.
+        placement: ScheduledPlacement,
+        /// The destination machine's name, for `infrastructureRef`.
+        machine: String,
+    },
+}
+
+/// What the VM reconciler does about an admitted move of `vm` (Decision 11).
+///
+/// An admitted, unfinished move holds the VM where its status says: the VM reconciler mirrors
+/// status and neither schedules nor applies, so drift never answers a move with a recreate.
+/// Once the destination machine is committed and `Running`, the VM switches to the placement
+/// admission recorded, in the VM reconciler's own status write: one writer of `scheduled` and
+/// `infrastructureRef`. `destination` is the move's destination machine, if it exists.
+#[must_use]
+pub fn move_hold(
+    vm: &VirtualMachine,
+    moves: &[VirtualMachineMove],
+    destination: Option<&CloudHypervisorMachine>,
+) -> Hold {
+    let name = vm.name_any();
+    let Some((mv, status)) = moves
+        .iter()
+        .filter(|m| m.spec.vm_ref.name == name)
+        .filter_map(|m| Some((m, m.status.as_ref()?)))
+        .find(|(_, s)| {
+            !s.phase.is_terminal() && s.phase != MovePhase::Pending && s.destination.is_some()
+        })
+    else {
+        return Hold::None;
+    };
+    let id = mv.metadata.uid.as_deref().unwrap_or_default();
+    let machine = destination_machine_name(&name, id);
+    let current = vm
+        .status
+        .as_ref()
+        .and_then(|s| s.infrastructure_ref.as_ref())
+        .map(|r| r.name.as_str());
+    if current == Some(machine.as_str()) {
+        return Hold::Moving { paused: false };
+    }
+    let committed_and_running = destination
+        .filter(|d| d.name_any() == machine)
+        .is_some_and(|d| {
+            d.spec
+                .move_in
+                .as_ref()
+                .is_some_and(|m| m.move_id == id && m.commit)
+                && d.status
+                    .as_ref()
+                    .and_then(|s| s.move_in.as_ref())
+                    .is_some_and(|s| s.move_id == id && s.phase == ChMoveInPhase::Running)
+        });
+    if committed_and_running && let Some(placement) = status.destination_placement.clone() {
+        return Hold::Switch { placement, machine };
+    }
+    Hold::Moving {
+        paused: status.phase == MovePhase::HandingOver,
+    }
+}
+
+/// `built`, the machine the normal builder made for the destination, as the move's destination
+/// (Decisions 4 and 6): named after the VM and the move, with the source's identity (its own,
+/// or the one it carried from an earlier move) so the guest keeps its MAC, taps, directory and
+/// EK subject, and with `moveIn` so the destination provider prepares to receive.
+#[must_use]
+pub fn into_destination(
+    built: CloudHypervisorMachine,
+    source: &CloudHypervisorMachine,
+    vm: &str,
+    move_id: &str,
+) -> CloudHypervisorMachine {
+    let source_name = source.name_any();
+    let source_uid = source.metadata.uid.clone().unwrap_or_default();
+    let (identity_name, identity_uid) = source.spec.derived_identity(&source_name, &source_uid);
+    let identity = ChMachineIdentity {
+        name: identity_name.to_string(),
+        uid: identity_uid.to_string(),
+    };
+    let mut d = built;
+    d.metadata.name = Some(destination_machine_name(vm, move_id));
+    d.metadata.uid = None;
+    d.metadata.resource_version = None;
+    d.metadata.creation_timestamp = None;
+    d.metadata.generation = None;
+    d.metadata.managed_fields = None;
+    d.spec.identity = Some(identity);
+    d.spec.move_in = Some(ChMoveIn {
+        move_id: move_id.to_string(),
+        peer: None,
+        commit: false,
+        // The migrated VM config names the source's run directory, keyed by its guest uid.
+        host_uid: source.status.as_ref().and_then(|s| s.host_uid),
+    });
+    d.spec.move_out = None;
+    d.status = None;
+    d
+}
+
+/// The VM's status while a move holds it: `base` (the mirror of its current machine) with
+/// `Migrating=True`, `Ready=False` while the guest is paused, and at the switch the recorded
+/// placement and the destination machine, together (Decision 11).
+#[must_use]
+pub fn held_status(
+    mut base: VirtualMachineStatus,
+    hold: &Hold,
+    generation: i64,
+) -> VirtualMachineStatus {
+    if matches!(hold, Hold::None) {
+        return base;
+    }
+    set_condition(
+        &mut base.conditions,
+        condition_types::MIGRATING,
+        "True",
+        condition_reasons::MOVING,
+        "a VirtualMachineMove is moving this VM to another host of its zone",
+        generation,
+    );
+    match hold {
+        Hold::Moving { paused: true } => set_condition(
+            &mut base.conditions,
+            condition_types::READY,
+            "False",
+            condition_reasons::MOVING,
+            "the guest is paused while it is handed to its new host",
+            generation,
+        ),
+        Hold::Switch { placement, machine } => {
+            base.scheduled = Some(placement.clone());
+            if let Some(r) = base.infrastructure_ref.as_mut() {
+                r.name.clone_from(machine);
+            }
+        }
+        Hold::Moving { paused: false } | Hold::None => {}
+    }
+    base
+}
+
+/// Removes the `Migrating` condition a move's hold wrote, once nothing holds the VM. The VM
+/// reconciler's normal path carries conditions forward, so without this a moved VM would show
+/// `Migrating=True` for good. Returns whether there was one.
+pub fn clear_finished_move(status: &mut VirtualMachineStatus) -> bool {
+    let before = status.conditions.len();
+    status.conditions.retain(|c| {
+        !(c.type_ == condition_types::MIGRATING && c.reason == condition_reasons::MOVING)
+    });
+    status.conditions.len() != before
 }
 
 #[cfg(test)]

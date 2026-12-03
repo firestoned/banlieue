@@ -30,8 +30,8 @@ use std::fmt::Write as _;
 
 use banlieue_api::banlieue::{
     FEATURE_MOVE, FailureDomain, Heartbeat, ImagePerProviderStatus, InstallMode, LABEL_ZONE,
-    MigrationPolicy, Provider, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, VMClass,
-    VMImage, VirtualMachine, VirtualMachineMove, move_reasons,
+    MigrationPolicy, MoveTarget, Provider, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
+    VMClass, VMImage, VirtualMachine, VirtualMachineMove, move_reasons,
 };
 use banlieue_api::common::{PowerState, condition_types};
 use banlieue_provider_sdk::status::is_condition_true;
@@ -43,6 +43,7 @@ use super::infra::{
 use super::scheduler::{Decision, label_selector_matches, schedule, usage_on};
 
 /// Everything admission reads.
+#[derive(Clone, Copy)]
 pub struct MoveInputs<'a> {
     /// The move being admitted.
     pub mv: &'a VirtualMachineMove,
@@ -192,6 +193,20 @@ pub fn admit(i: &MoveInputs<'_>) -> Result<Admitted, Rejection> {
     })
 }
 
+/// [`admit`], with the destination pinned to `destination`: the check a move repeats when it
+/// builds the destination machine, against the destination it was admitted to.
+///
+/// # Errors
+/// The [`Rejection`], as from [`admit`].
+pub fn admit_to(i: &MoveInputs<'_>, destination: &str) -> Result<Admitted, Rejection> {
+    let mut mv = i.mv.clone();
+    mv.spec.target = Some(MoveTarget {
+        provider_name: Some(destination.to_string()),
+        provider_selector: None,
+    });
+    admit(&MoveInputs { mv: &mv, ..*i })
+}
+
 /// The name of an unfinished move of the same VM created before this one (ties broken by
 /// name), if any. The one that came first runs; the later ones are rejected.
 fn earlier_unfinished_move(i: &MoveInputs<'_>) -> Option<String> {
@@ -251,7 +266,8 @@ fn storage_without_reflink<'c>(class: &'c VMClass, fd: &FailureDomain) -> Option
         .find(|sc| listed.split(',').map(str::trim).any(|l| l == *sc))
 }
 
-fn ready_and_alive(p: &Provider) -> bool {
+/// `Ready=True` with an `Alive` heartbeat, as a move needs of both hosts.
+pub(crate) fn ready_and_alive(p: &Provider) -> bool {
     let Some(status) = p.status.as_ref() else {
         return false;
     };
@@ -378,6 +394,19 @@ fn destination(
 
 /// The image, marked ready on `p`: the VM's disk is copied with the move.
 fn image_ready_on(image: &VMImage, p: &Provider) -> VMImage {
+    image_for_destination(image, p, None)
+}
+
+/// The image as a move's destination sees it: ready on `p`, since the VM's disk is copied there
+/// with the move. An entry for `p` that has no resolved reference gets `resolved_ref` (the
+/// source machine's boot reference), so the destination machine builds like any other; one
+/// that has its own keeps it.
+#[must_use]
+pub(crate) fn image_for_destination(
+    image: &VMImage,
+    p: &Provider,
+    resolved_ref: Option<&str>,
+) -> VMImage {
     let mut image = image.clone();
     let status = image.status.get_or_insert_with(Default::default);
     let name = p.name_any();
@@ -387,12 +416,15 @@ fn image_ready_on(image: &VMImage, p: &Provider) -> VMImage {
         .find(|e| e.provider_name == name)
     {
         e.ready = true;
+        if e.resolved_ref.is_none() {
+            e.resolved_ref = resolved_ref.map(str::to_string);
+        }
     } else {
         status.per_provider.push(ImagePerProviderStatus {
             provider_name: name,
             provider_namespace: p.namespace().unwrap_or_default(),
             ready: true,
-            resolved_ref: None,
+            resolved_ref: resolved_ref.map(str::to_string),
             reason: None,
             message: None,
             zones: Vec::new(),

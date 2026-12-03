@@ -674,6 +674,9 @@ pub mod condition_reasons {
     pub const PLACEMENT_DRIFT: &str = "PlacementDrift";
     pub const PLACEMENT_VALID: &str = "PlacementValid";
     pub const MIGRATING: &str = "Migrating";
+    /// A VM's `Ready=False` while a move holds its guest paused at cutover, and its
+    /// `Migrating=True` while the move runs (ADR-0127 Decision 11).
+    pub const MOVING: &str = "Moving";
     pub const IMAGE_PENDING: &str = "ImagePending";
     pub const IMAGE_READY: &str = "ImageReady";
     pub const IMAGE_IMPORT_FAILED: &str = "ImageImportFailed";

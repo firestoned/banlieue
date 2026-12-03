@@ -40,11 +40,19 @@ pub enum Endpoint {
     VmmShutdown,
     /// `PUT vm.remove-device`: hot-unplug a device by id (ADR-0065).
     VmRemoveDevice,
+    /// `PUT vm.pause`: a move's precopy clone and cutover (ADR-0127).
+    VmPause,
+    /// `PUT vm.resume`: a move's commit, or its abort on the source (ADR-0127).
+    VmResume,
+    /// `PUT vm.send-migration`: hand a paused VM's state over (ADR-0127).
+    VmSendMigration,
+    /// `PUT vm.receive-migration`: receive it into an empty VMM (ADR-0127).
+    VmReceiveMigration,
 }
 
 impl Endpoint {
     /// Every endpoint, for tests that walk them all.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 13] = [
         Self::VmmPing,
         Self::VmCreate,
         Self::VmBoot,
@@ -54,6 +62,10 @@ impl Endpoint {
         Self::VmDelete,
         Self::VmmShutdown,
         Self::VmRemoveDevice,
+        Self::VmPause,
+        Self::VmResume,
+        Self::VmSendMigration,
+        Self::VmReceiveMigration,
     ];
 
     /// HTTP method.
@@ -78,6 +90,10 @@ impl Endpoint {
             Self::VmDelete => "/api/v1/vm.delete",
             Self::VmmShutdown => "/api/v1/vmm.shutdown",
             Self::VmRemoveDevice => "/api/v1/vm.remove-device",
+            Self::VmPause => "/api/v1/vm.pause",
+            Self::VmResume => "/api/v1/vm.resume",
+            Self::VmSendMigration => "/api/v1/vm.send-migration",
+            Self::VmReceiveMigration => "/api/v1/vm.receive-migration",
         }
     }
 }
@@ -87,6 +103,20 @@ impl Endpoint {
 pub fn encode_vm_create(plan: &GuestPlan) -> Vec<u8> {
     // Serializing a struct of strings, paths, numbers and bools cannot fail.
     serde_json::to_vec(&VmConfigRequest::for_guest(plan)).unwrap_or_default()
+}
+
+/// `vm.send-migration` body: send the paused VM's state to `url`, a `unix:` socket the host
+/// provider relays over its own link (ADR-0127 Decision 9). Precopy, the default.
+#[must_use]
+pub fn encode_send_migration(url: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "destination_url": url })).unwrap_or_default()
+}
+
+/// `vm.receive-migration` body: receive a VM's state at `url`, a `unix:` socket the host
+/// provider relays to (ADR-0127 Decision 9).
+#[must_use]
+pub fn encode_receive_migration(url: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "receiver_url": url })).unwrap_or_default()
 }
 
 /// `vm.remove-device` body.

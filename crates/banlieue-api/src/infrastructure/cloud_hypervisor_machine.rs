@@ -240,6 +240,17 @@ pub struct ChMoveIn {
     /// `abort`. One way.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub commit: bool,
+    /// The guest uid the destination must run the guest as: the source's
+    /// (ADR-0127 Decision 6, amended 2026-12-04). The migrated VM config names
+    /// paths in the source's run directory, which is keyed by that uid, so the
+    /// destination allocates exactly it, or fails before anything moves.
+    /// Immutable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "moveIn.hostUid is immutable",
+    }]))]
+    pub host_uid: Option<u32>,
 }
 
 /// The source side of a move, written by `banlieue-controller`.

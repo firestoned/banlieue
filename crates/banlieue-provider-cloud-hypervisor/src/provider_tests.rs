@@ -341,6 +341,24 @@ mod tests {
         );
     }
 
+    /// ADR-0127 Decisions 3 and 10: `move` is advertised only by a host that can receive and
+    /// send a guest. This provider cannot yet, so a declared `move` is withheld: the controller
+    /// would otherwise create a destination machine here, which this provider would boot as a
+    /// fresh guest from the image, a second copy of the VM.
+    #[test]
+    fn move_is_never_advertised_before_the_host_can_move() {
+        let facts = HostFacts {
+            vtpm: true,
+            ek_ca_pem: Some("CA-PEM".into()),
+            ..healthy()
+        };
+        let status = compute_status(&provider(&["move", "hugepages"]), &config(), &facts, 1);
+        assert_eq!(
+            status.failure_domains[0].attributes.features,
+            vec!["hugepages".to_string()]
+        );
+    }
+
     /// A host config without `[tpm]` has no vTPM, whatever is installed.
     #[test]
     fn no_tpm_section_means_no_vtpm_fact() {

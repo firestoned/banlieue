@@ -32,7 +32,7 @@ use std::sync::Arc;
 use banlieue_api::banlieue::DEFAULT_USER_DATA_KEY;
 use banlieue_api::banlieue::{
     InstallMode, Provider, ScheduledPlacement, VMClass, VMImage, VirtualMachine,
-    VirtualMachineStatus,
+    VirtualMachineMove, VirtualMachineStatus,
 };
 use banlieue_api::common::{
     InitializationStatus, LocalObjectReference as _PlaceholderLocalRef, TypedObjectReference,
@@ -74,6 +74,9 @@ use super::infra::{
 use super::migration::{
     MESSAGE_PLACEMENT_INVALID, MigrationAction, PlacementDriftReason, REASON_PLACEMENT_INVALID,
     evaluate, recreate_status,
+};
+use super::move_plan::{
+    Hold, clear_finished_move, destination_machine_name, held_status, move_hold,
 };
 use super::placement_failure::{
     allocation_failure, merge_exclusions, moves, record_failure, replaced_status,
@@ -285,6 +288,35 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     }
 
     ensure_finalizer(&vm_api, vm.as_ref(), VM_FINALIZER).await?;
+
+    // ---- A move holds the VM where it is (ADR-0127 Decision 11) ---------
+    // While an admitted move runs, this pass neither schedules nor applies: the move owns
+    // where the VM is, and drift answered with a recreate would undo it. This pass mirrors
+    // the current machine, shows the move, and at commit switches the VM to the destination
+    // in its own status write, so `scheduled` and `infrastructureRef` keep one writer.
+    if let Some(action) = hold_for_move(
+        &ctx,
+        &vm_api,
+        &infra_apis,
+        &vm,
+        &namespace,
+        &name,
+        generation,
+    )
+    .await?
+    {
+        return Ok(action);
+    }
+    // Nothing holds the VM: a move that held it is over, so its `Migrating` goes with this
+    // pass's status write.
+    let vm = {
+        let mut released = (*vm).clone();
+        if released.status.as_mut().is_some_and(clear_finished_move) {
+            Arc::new(released)
+        } else {
+            vm
+        }
+    };
 
     // ---- Resolve refs ---------------------------------------------------
     let class_api: Api<VMClass> = Api::all(ctx.client.clone());
@@ -819,6 +851,56 @@ async fn mirror_only_path(
     let next_status = mirror_onto_vm(vm, infra.as_ref());
     patch_status(vm_api, name, &next_status).await?;
     Ok(requeue_default())
+}
+
+/// Holds a VM an admitted move is moving (ADR-0127 Decision 11): writes the mirror of its
+/// current machine with the move's conditions, or the switch to the destination, and returns
+/// the action. `None` when no admitted, unfinished move names the VM, or when the cluster serves
+/// no `VirtualMachineMove`.
+async fn hold_for_move(
+    ctx: &Context,
+    vm_api: &Api<VirtualMachine>,
+    apis: &InfraApis,
+    vm: &VirtualMachine,
+    namespace: &str,
+    name: &str,
+    generation: i64,
+) -> Result<Option<Action>> {
+    let move_api: Api<VirtualMachineMove> = Api::namespaced(ctx.client.clone(), namespace);
+    let all = match move_api.list(&ListParams::default()).await {
+        Ok(list) => list.items,
+        Err(e) if is_not_found(&e) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    if !all.iter().any(|m| m.spec.vm_ref.name == name) {
+        return Ok(None);
+    }
+    let destination = match all.iter().find(|m| {
+        m.spec.vm_ref.name == name
+            && m.status
+                .as_ref()
+                .is_some_and(|s| !s.phase.is_terminal() && s.destination.is_some())
+    }) {
+        Some(m) => {
+            let machine =
+                destination_machine_name(name, m.metadata.uid.as_deref().unwrap_or_default());
+            apis.cloud_hypervisor.get_opt(&machine).await?
+        }
+        None => None,
+    };
+    let hold = move_hold(vm, &all, destination.as_ref());
+    if hold == Hold::None {
+        return Ok(None);
+    }
+    let base = match get_infra(apis, InfraKind::CloudHypervisor, &machine_name(vm)).await? {
+        Some(infra) => mirror_onto_vm(vm, infra.as_ref()),
+        None => vm.status.clone().unwrap_or_default(),
+    };
+    if let Hold::Switch { machine, .. } = &hold {
+        info!(destination = %machine, "move committed and running; switching the VM to its new host");
+    }
+    patch_status(vm_api, name, &held_status(base, &hold, generation)).await?;
+    Ok(Some(requeue_default()))
 }
 
 /// Every infra kind, in the order the controller checks them.

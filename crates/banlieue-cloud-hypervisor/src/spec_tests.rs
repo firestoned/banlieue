@@ -174,6 +174,26 @@ mod tests {
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
+    #[test]
+    fn the_migration_bodies_exist_in_the_pinned_spec() {
+        let schemas = schemas();
+        let mut bad = Vec::new();
+        for (bytes, schema) in [
+            (
+                crate::wire::encode_send_migration("unix:/run/move-out.sock"),
+                "SendMigrationData",
+            ),
+            (
+                crate::wire::encode_receive_migration("unix:/run/move-in.sock"),
+                "ReceiveMigrationData",
+            ),
+        ] {
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            check(&schemas, &schemas[schema], &body, schema, &mut bad);
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Every endpoint path the client calls is declared by the spec.
     #[test]
     fn every_endpoint_path_exists_in_the_pinned_spec() {

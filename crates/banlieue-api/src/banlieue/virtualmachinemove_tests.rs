@@ -247,4 +247,27 @@ mod tests {
             .collect();
         assert!(kinds.iter().any(|k| k == "VirtualMachineMove"), "{kinds:?}");
     }
+
+    #[test]
+    fn the_destination_placement_is_recorded_for_the_switch() {
+        // ADR-0127 Decision 11: the VM reconciler switches status.scheduled to exactly the
+        // placement admission chose, so the next scheduling pass finds no drift.
+        let placement = crate::banlieue::ScheduledPlacement {
+            provider_name: "dst".into(),
+            provider_class: "cloud-hypervisor".into(),
+            failure_domain: "dst".into(),
+            resolved_storage: vec![],
+            resolved_networks: vec![],
+            scheduled_at: None,
+        };
+        let status = VirtualMachineMoveStatus {
+            destination: Some("dst".into()),
+            destination_placement: Some(placement.clone()),
+            ..Default::default()
+        };
+        let v = serde_json::to_value(&status).unwrap();
+        assert_eq!(v["destinationPlacement"]["providerName"], "dst");
+        let back: VirtualMachineMoveStatus = serde_json::from_value(v).unwrap();
+        assert_eq!(back.destination_placement, Some(placement));
+    }
 }

@@ -34,6 +34,7 @@ mod tests {
             accounts_reason: "test".into(),
             accepted_reduced: vec![],
             attestation: None,
+            r#move: None,
         }
     }
 
@@ -367,5 +368,22 @@ mod tests {
         let h = FakeHost::debian();
         let text = host_config(&settings(), &h, &Release::pinned()).unwrap();
         assert!(!text.contains("isolate_ports"), "{text}");
+    }
+
+    #[test]
+    fn a_move_setting_writes_the_move_section_and_none_writes_none() {
+        let h = FakeHost::debian();
+        let none =
+            HostConfig::parse(&host_config(&settings(), &h, &Release::pinned()).unwrap()).unwrap();
+        assert!(none.r#move.is_none());
+        let mut s = settings();
+        s.r#move = Some(
+            banlieue_provider_cloud_hypervisor::host_config::MoveSection {
+                listen: "192.0.2.12:7443".parse().unwrap(),
+                idle_timeout_secs: 300,
+            },
+        );
+        let c = HostConfig::parse(&host_config(&s, &h, &Release::pinned()).unwrap()).unwrap();
+        assert_eq!(c.r#move, s.r#move);
     }
 }

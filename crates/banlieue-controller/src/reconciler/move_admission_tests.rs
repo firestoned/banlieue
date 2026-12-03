@@ -648,4 +648,76 @@ mod tests {
         assert!(r.message.contains("roomy"), "{}", r.message);
         assert!(r.message.contains("tight"), "{}", r.message);
     }
+
+    #[test]
+    fn admit_to_rebuilds_the_decision_for_the_recorded_destination() {
+        // CreateDestination re-checks the destination admission chose, not the best one now.
+        let w = world();
+        let classes = [w.class.clone()];
+        let i = MoveInputs {
+            mv: &w.mv,
+            vm: &w.vm,
+            class: &w.class,
+            image: &w.image,
+            providers: &w.providers,
+            existing_vms: std::slice::from_ref(&w.vm),
+            classes: &classes,
+            moves: &w.moves,
+            move_fields_guarded: w.guarded,
+        };
+        assert_eq!(
+            admit_to(&i, "tight").unwrap().destination.provider_name,
+            "tight"
+        );
+        assert_eq!(
+            admit_to(&i, "gone").unwrap_err().reason,
+            move_reasons::NO_DESTINATION
+        );
+    }
+
+    #[test]
+    fn the_destination_image_carries_the_source_boot_reference() {
+        // The destination machine is built like any other, and the builder needs a resolved
+        // reference on the destination; the disk itself is copied, so it is the source's.
+        let w = world();
+        let roomy = w
+            .providers
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("roomy"))
+            .unwrap();
+        let img =
+            image_for_destination(&w.image, roomy, Some("/srv/banlieue/images/debian-13.raw"));
+        let e = img
+            .status
+            .as_ref()
+            .unwrap()
+            .per_provider
+            .iter()
+            .find(|e| e.provider_name == "roomy")
+            .unwrap();
+        assert!(e.ready);
+        assert_eq!(
+            e.resolved_ref.as_deref(),
+            Some("/srv/banlieue/images/debian-13.raw")
+        );
+        // A provider the image is already ready on keeps its own reference.
+        let src = w
+            .providers
+            .iter()
+            .find(|p| p.metadata.name.as_deref() == Some("src"))
+            .unwrap();
+        let img = image_for_destination(&w.image, src, Some("/elsewhere.raw"));
+        let e = img
+            .status
+            .as_ref()
+            .unwrap()
+            .per_provider
+            .iter()
+            .find(|e| e.provider_name == "src")
+            .unwrap();
+        assert_eq!(
+            e.resolved_ref.as_deref(),
+            Some("/srv/banlieue/images/debian-13.raw")
+        );
+    }
 }

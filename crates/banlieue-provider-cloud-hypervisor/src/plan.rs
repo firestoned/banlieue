@@ -173,7 +173,8 @@ pub struct TpmPlan {
 /// Everything the provider does for one machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachinePlan {
-    /// The machine's UID, validated.
+    /// The guest's identity UID, validated: the machine's own, or the one a move's
+    /// destination carries (ADR-0127 Decision 6). The CAPI `provider_id` names the machine's own.
     pub uid: String,
     /// The unprivileged uid the guest's units run as.
     pub host_uid: u32,
@@ -264,6 +265,14 @@ pub fn plan_machine(
     host_uid: u32,
 ) -> Result<MachinePlan, PlanError> {
     require_uuid(uid)?;
+    // The guest's identity: its own machine's, or the one a move's destination carries from
+    // the machine the guest was created as (ADR-0127 Decision 6). Everything the guest sees or
+    // is known by on its network derives from it, so a moved guest keeps all of it: MAC, taps,
+    // machine directory (a migration needs the disk at the same path), SMBIOS UUID, the seed's
+    // instance-id, the EK subject and the attestation subject. Only the CAPI providerID names
+    // the machine itself.
+    let (identity_name, identity_uid) = spec.derived_identity(machine_name, uid);
+    require_uuid(identity_uid)?;
     if spec.tpm_enabled && config.tpm.is_none() {
         return Err(PlanError::Unsupported(
             "vTPM: this host has no [tpm] section (ADR-0065)".into(),
@@ -280,7 +289,7 @@ pub fn plan_machine(
     let storage = config
         .storage_path(&spec.storage_class)
         .ok_or_else(|| PlanError::UnknownStorageClass(spec.storage_class.clone()))?;
-    let machine_dir = storage.join(uid);
+    let machine_dir = storage.join(identity_uid);
     // Keyed by the guest's host uid, not the machine UID: the templates
     // derive their paths from their instance, which is that uid.
     let host_uid_str = host_uid.to_string();
@@ -303,7 +312,7 @@ pub fn plan_machine(
             .state_root
             .join(TPM_STATE_ROOT)
             .join(&host_uid_str),
-        ek_dir: config.paths.state_root.join(TPM_EK_ROOT).join(uid),
+        ek_dir: config.paths.state_root.join(TPM_EK_ROOT).join(identity_uid),
         socket: run_dir.join(SWTPM_SOCKET),
         unit: instance_unit(SWTPM_TEMPLATE, &host_uid_str),
         setup_unit: instance_unit(SWTPM_SETUP_TEMPLATE, &host_uid_str),
@@ -312,10 +321,10 @@ pub fn plan_machine(
             .state_root
             .join(UNITS_ENV_DIR)
             .join(format!("{SWTPM_SETUP_ENV_PREFIX}{host_uid_str}.env")),
-        vmid: banlieue_provider_sdk::ek::expected_ek_cn(machine_name, uid),
+        vmid: banlieue_provider_sdk::ek::expected_ek_cn(identity_name, identity_uid),
     });
 
-    let hex: String = uid.chars().filter(|c| *c != '-').collect();
+    let hex: String = identity_uid.chars().filter(|c| *c != '-').collect();
     let mut nics = Vec::with_capacity(spec.nics.len());
     for (index, nic) in spec.nics.iter().enumerate() {
         let bridge = config
@@ -389,13 +398,13 @@ pub fn plan_machine(
         tpm_socket: tpm.as_ref().map(|t| t.socket.clone()),
         vsock_socket: Some(vsock_socket),
         // The guest reads its machine's uid as product_uuid, as on libvirt.
-        system_uuid: Some(uid.to_string()),
+        system_uuid: Some(identity_uid.to_string()),
         serial_file: serial_log.clone(),
         landlock: true,
     };
 
     Ok(MachinePlan {
-        uid: uid.to_string(),
+        uid: identity_uid.to_string(),
         host_uid,
         unit: instance_unit(VMM_TEMPLATE, &host_uid_str),
         machine_dir,
@@ -515,6 +524,30 @@ impl UidLedger {
         let mut used = recorded.clone();
         used.extend(given.values());
         let uid = allocate_host_uid(&used, guests)?;
+        given.insert(machine.to_string(), uid);
+        Some(uid)
+    }
+
+    /// Exactly `uid` for `machine` (a move's destination, which must run its guest as the
+    /// source did, ADR-0127 Decision 6): the uid already given to it, else `uid` if it is in
+    /// range and neither in `recorded` nor given by this process. `None` otherwise: the move
+    /// then fails before anything is copied.
+    pub fn assign_exactly(
+        &self,
+        machine: &str,
+        uid: u32,
+        recorded: &BTreeSet<u32>,
+        guests: GuestsSection,
+    ) -> Option<u32> {
+        let mut given = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(given_uid) = given.get(machine) {
+            return (*given_uid == uid).then_some(uid);
+        }
+        let free =
+            guests.contains(uid) && !recorded.contains(&uid) && !given.values().any(|g| *g == uid);
+        if !free {
+            return None;
+        }
         given.insert(machine.to_string(), uid);
         Some(uid)
     }
