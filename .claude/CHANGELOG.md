@@ -1,5 +1,30 @@
 # Changelog
 
+## [2026-12-03 23:45] - Rule: all cryptography is post-quantum; roadmap 26 to get there
+
+**Author:** Erick Bourgeois
+
+### Added
+- `.claude/rules/post-quantum-crypto.md`: every crypto library must do ML-KEM and ML-DSA (aws-lc-rs; no `ring`, OpenSSL
+  bindings or RustCrypto signature crates in new code); `X25519MLKEM768` on every link, ML-KEM only between banlieue
+  components; ML-DSA where banlieue verifies, ECDSA P-384 as the floor where others do; hybrid ML-KEM recipients at rest;
+  scripts name their key algorithm; every post-quantum claim measured.
+- `.github/community/26-post-quantum-cryptography.md`: the audit (key exchange done by ADR-0170; signatures classical in the
+  attestation CAs, move-link certificates, Azure SSH key and the libvirt, Proxmox and dev OIDC scripts) and phases 0 to E.
+  Reserves ADR-0181 to ADR-0183.
+- `ROADMAPS.md`, `.github/community/README.md`: roadmap 26's row, reading-order entry and dependency-graph line.
+- `.claude/CLAUDE.md`: the rule in the critical coding patterns.
+
+### Why
+Erick's standing requirement that all cryptography be post-quantum, written down as a repo rule. The audit found it is
+not true of the tree yet, so roadmap 26 tracks the gap.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-03 23:59] - A move's endpoint comes from the destination host's Provider (ADR-0180, roadmap 14)
 
 **Author:** Erick Bourgeois
