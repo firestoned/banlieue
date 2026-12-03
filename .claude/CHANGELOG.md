@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-12-03 23:30] - Azure: phase H and the Trusted Launch definition check verified live (roadmap 23)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/community/23-azure-provider.md`: phase B's `tpmEnabled` definition check verified live (`ImageSecurityTypeMismatch`
+  before any NIC); phase H done, with the governed publish verified live (a `Provider` with a disk encryption set, encryption
+  at host and extra tags published an image version encrypted with the set and carrying the tags).
+- `ROADMAPS.md`: roadmap 23's row records phase H done.
+- `docs/src/security/threat-model.md` §8: the customer-key request-shapes risk narrowed to what the run could not observe, the
+  staging disk's and snapshot's own encryption, with a new *Revisit when*.
+- `deploy/provider-azure/runtime/provider-role-definition.json`: the description no longer says the provider merges tags onto OS
+  disks (the action was removed with ADR-0173 as amended 2026-11-27).
+
+### Why
+v0.7.0 rolled out to the maintainer's cluster, which unblocked both live checks.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-03 23:30] - CH moves: the host provider sends and receives a guest (ADR-0127 Stage 1, roadmap 14)
 
 **Author:** Erick Bourgeois
