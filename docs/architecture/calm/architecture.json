@@ -2879,7 +2879,7 @@
     },
     {
       "unique-id": "rel-provider-cloud-hypervisor-move-peer",
-      "description": "ACCEPTED (ADR-0127), not yet implemented: the source host's provider connects to the destination host's provider for one move and sends the disk (precopy, then the delta at cutover) and the relayed VMM migration stream. Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
+      "description": "ACCEPTED (ADR-0127), implemented (Stage 1, provider side; the two-host live tier and the controller's endpoint check are open, roadmap 14): the source host's provider connects to the destination host's provider for one move and sends the disk (a reflink precopy, then the FIEMAP delta at cutover) and the relayed VMM migration stream (crates/banlieue-provider-cloud-hypervisor/src/moving.rs). Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2908,7 +2908,7 @@
           ]
         },
         "move-listener-scoped": {
-          "description": "The listener exists only between the destination's preparation and commit, accepts one connection from the pinned peer, closes on an idle timeout, and is never a control-plane endpoint; a host without `[move] listen` does not advertise `move`. docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md Decision 10.",
+          "description": "One listener per host on [move] listen, bound only while a move expects a link and closed once none does; a connection is handed to the move its SNI names only after that move's pinned handshake succeeds, with a 10 s handshake limit; each wait for the peer is bounded by [move] idle_timeout_secs and the paused cutover by 30 minutes; never a control-plane endpoint; a host without [move], or with storage that cannot reflink, does not advertise move. docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md Decision 10 (amended 2026-12-03).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",

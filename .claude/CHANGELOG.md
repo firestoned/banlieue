@@ -23,6 +23,38 @@ v0.7.0 rolled out to the maintainer's cluster, which unblocked both live checks.
 - [ ] Config change only
 - [x] Documentation only
 
+## [2026-12-03 23:30] - CH moves: the host provider sends and receives a guest (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `banlieue-provider-cloud-hypervisor/src/moving.rs`: the runs. The source reflinks the disk to a
+  precopy clone with the guest paused only for the flush and clone, streams it over the pinned
+  link, and at `cutover` pauses, sends the FIEMAP delta, relays the VMM's `send-migration` and
+  stops the VMM (`Sent`); any failure before that resumes the guest. The destination receives
+  into an empty disk and relays the stream into `receive-migration`, the guest paused until
+  `commit`. One listener per host on `[move] listen`, bound only while a move expects a link,
+  routing by SNI (`<move id>.move.banlieue.invalid`) and handing a connection over only after
+  that move's pinned handshake. The step rules (`out_step`, `in_step`) are pure.
+- `machine_move.rs`: the reconciler's pass for `spec.moveOut` and `spec.moveIn`, before any
+  converge; `machine.rs::prepare_move_in` lays out a destination with an empty disk and an empty
+  VMM; the destination takes exactly `moveIn.hostUid`; finalize stops a machine's runs first.
+- `HostOps`: `vm_pause`, `vm_resume`, `vm_send_migration`, `vm_receive_migration` (bounded by the
+  30 min cutover limit), `migration_socket_ready`, `empty_disk_for_move`; the fake host follows.
+- `docs/src/providers/cloud-hypervisor.md`: Moving guests between hosts.
+
+### Changed
+- `provider.rs`: `move` is advertised when declared, on a host with `[move]` whose every storage
+  class can reflink (`can_move`), instead of never.
+- `host_config.rs`: `move.listen` needs a port of 1024 or above (no `CAP_NET_BIND_SERVICE`).
+- The seed's hostname is the guest's identity name, so a moved guest keeps it.
+- ADR-0127 Decision 10 amended (the listener, timeouts, the migration socket, restart, and an
+  open check); threat model: TB-26 (host to host), A-37, two accepted risks; CALM.
+
+### Open
+- The controller does not yet check the destination's endpoint against its host's `Provider`
+  status (threat model §8); Stage 1 is not released before it. The two-host live tier.
+
 ## [2026-12-04 12:00] - CH moves: the provider's building blocks (ADR-0127 Stage 1, roadmap 14)
 
 **Author:** Erick Bourgeois

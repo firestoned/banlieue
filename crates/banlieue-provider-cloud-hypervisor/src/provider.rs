@@ -373,6 +373,13 @@ fn gather_capacity(config: &HostConfig) -> HostCapacity {
     }
 }
 
+/// Whether this host can take part in a move (ADR-0127 Decisions 7 and 10): it has a `[move]`
+/// listener, and no storage class whose clones are full copies.
+#[must_use]
+pub fn can_move(config: &HostConfig, facts: &HostFacts) -> bool {
+    config.r#move.is_some() && facts.storage_without_reflink.is_empty()
+}
+
 /// Look at the host. Nothing visible is created: apart from existence checks,
 /// the only probe is the reflink one, which clones between unnamed files.
 #[must_use]
@@ -524,9 +531,9 @@ pub fn compute_status(
                 .iter()
                 .filter(|f| f.as_str() != FEATURE_VTPM || facts.vtpm)
                 // `move` is advertised only by a host that can send and receive a guest
-                // (ADR-0127 Decisions 3 and 10). This provider cannot yet, so a declared `move`
-                // is withheld: a destination machine sent here would boot a second copy.
-                .filter(|f| f.as_str() != FEATURE_MOVE)
+                // (ADR-0127 Decisions 3, 7 and 10): one with a `[move]` listener, whose every
+                // storage class can reflink (the precopy clone is taken with the guest paused).
+                .filter(|f| f.as_str() != FEATURE_MOVE || can_move(config, facts))
                 .cloned()
                 .collect(),
             raw,

@@ -288,6 +288,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         uids: UidLedger::default(),
         serving: SharedServing::new(scope.clone(), gate),
         scope: scope.clone(),
+        moves: crate::moving::Moves::default(),
     });
 
     let provider_api: Api<Provider> = Api::namespaced(client.clone(), &config.provider.namespace);
