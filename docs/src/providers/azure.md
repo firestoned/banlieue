@@ -483,7 +483,7 @@ spec:
 
 | Policy | Setting | What banlieue does |
 | --- | --- | --- |
-| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too, but only once the VM exists (merged through the Tags API): enough for audit and `modify` policies and cost reports, but a `deny` policy covering `Microsoft.Compute/disks` sees the disk created untagged with the VM and refuses the create (see below). |
+| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too: Azure creates it with the VM's tags in the same write, so a `deny` policy covering `Microsoft.Compute/disks` judges it with them. |
 | Customer-managed keys | `diskEncryptionSetId` | Names the disk encryption set on the OS disk (`storageProfile.osDisk.managedDisk.diskEncryptionSet`), the upload disk and snapshot (`encryption`), and the image version's replica. |
 | Encryption at host | `encryptionAtHost` | Sets `securityProfile.encryptionAtHost` on every VM, beside Trusted Launch when the class asks for it. |
 
@@ -517,15 +517,16 @@ not re-tagged, re-keyed or moved to host encryption, and an image version
 published with a customer-managed key stays encrypted with it (Azure does not
 allow going back).
 
-Not handled, and a conversation with whoever owns the policies:
+Checked against Azure on 2026-12-03, in a resource group with three `deny`
+assignments of Azure's built-in policies ("Require a tag on resources",
+"Managed disks should use a specific set of disk encryption sets for the
+customer-managed key encryption", "Virtual machines and virtual machine scale
+sets should have encryption at host enabled"): with the three settings, a
+Trusted Launch VM was created, booted and deleted, and its OS disk carried the
+extra tags and the customer-managed key from the create; without any one of
+them, Azure refused the create and named the assignment.
 
-- **Required tags on managed disks**: the OS disk is created by Azure from
-  the VM's create and carries none of its tags, so a required-tag `deny`
-  policy that covers `Microsoft.Compute/disks` still refuses the VM. Exempt
-  disks in the `Provider`'s resource group from that assignment, or assign
-  Azure's `modify` built-in "Inherit a tag from the resource group if missing"
-  there (set the tags on the resource group), which tags the disk as it is
-  created.
+Not handled, and a conversation with whoever owns the policies:
 
 - **`DeployIfNotExists` VM extensions** (monitoring agents, Defender): VMs are
   created with `provisionVMAgent: false` because the image reports readiness
