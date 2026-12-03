@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-12-02 09:30] - Azure guide: a first pool; roadmap 23 phase G done
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/providers/azure.md`: new section "A first pool": a `GuestReady` pool spread one member per zone with
+  preferred anti-affinity on `zone`, a claim, what to expect (members take minutes; no static address overrides;
+  quota bounds placement, `QuotaExceeded` otherwise; release deletes the VM, NIC and OS disk; deleting the pool keeps
+  claimed members; a permanently failed member waits out `provisioningTimeoutSeconds`), with the 2026-11-30 live
+  timings and the note that sealed pools are not yet verified.
+- `.github/community/23-azure-provider.md`: phase G done; definition of done ticks ADR-0164/0165 with their
+  threat-model pass (the 2026-12-01 full pass runs to ADR-0178), `cargo deny` (CI green on main) and the comparison
+  column. `ROADMAPS.md` row 23 says what is left.
+
+### Why
+The guide's first pool was phase G's last open item; the pool had already run live.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-01 19:48] - Cloud Hypervisor: a bridged guest's address from its own ARP on its tap (ADR-0179)
 
 **Author:** Erick Bourgeois

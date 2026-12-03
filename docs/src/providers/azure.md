@@ -912,6 +912,101 @@ compute billing stops and the disk and NIC are kept. A stopped but still
 allocated VM is not yet `PoweredOff`. `Suspended` is refused
 (`Ready=False`, reason `InvalidSpec`).
 
+## A first pool
+
+!!! note "Verified live, sealed pools not yet"
+    A `GuestReady` pool ran live on 2026-11-30: two members warmed in about
+    seven minutes in two zones, a claim bound at once, the pool was warm
+    again within four minutes (the replacement in a third zone), and a
+    released member's VM, NIC and OS disk were gone from ARM about 30 s
+    later. Deleting a pool under a claim removed the unclaimed members and
+    left the claimed VM running. A sealed pool on Trusted Launch is not yet
+    verified (see [Trusted Launch needs a signed boot chain](#trusted-launch-needs-a-signed-boot-chain)).
+
+A pool is a set of `VirtualMachine`s built from one template; the scheduler
+spreads its members across the `Provider`'s zones. The general guide is
+[VirtualMachine Pools](../guides/virtualmachine-pools.md). On Azure, with the
+image and class from section 6:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachinePool
+metadata:
+  name: azure-pool
+  namespace: banlieue-system
+spec:
+  warmReplicas: 2
+  maxReplicas: 4
+  maxSurge: 2
+  readiness: GuestReady          # the guest's ready report (see below)
+  provisioningTimeoutSeconds: 1800
+  template:
+    labels:
+      app.kubernetes.io/part-of: azure-pool
+    spec:
+      classRef:
+        name: azure-small
+      imageRef:
+        name: kairos-azure
+      placement:
+        providerSelector:
+          matchLabels:
+            env: cloud
+        antiAffinity:             # one member per zone while zones are free
+          - topologyKey: zone
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/part-of: azure-pool
+            mode: preferred
+      desiredPowerState: PoweredOn
+      migrationPolicy: never
+```
+
+Then claim a member:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachineClaim
+metadata:
+  name: sandbox-for-alice
+  namespace: banlieue-system
+spec:
+  poolRef:
+    name: azure-pool
+  subject:
+    issuer: https://issuer.example.com
+    id: 0c3b7f2e-1d4a-4b6c-9e8f-5a2d1c0b9e7f
+  ttlSeconds: 900
+```
+
+```sh
+kubectl -n banlieue-system get virtualmachinepool azure-pool          # AVAILABLE, PROVISIONING, CLAIMED
+kubectl -n banlieue-system get virtualmachineclaim sandbox-for-alice   # VM: the member it bound
+```
+
+- **`readiness: GuestReady`** is the right choice. `InfrastructureReady`
+  fires when ARM reports the VM created, before the guest has booted;
+  `GuestReady` waits for the guest's own ready report (see
+  [`GuestReady` on Azure](#guestready-on-azure-and-what-the-image-must-do)).
+  A banlieue-built image sends it with no work of yours.
+- **Members take minutes, not seconds.** Each is a full VM create and first
+  boot, so size `warmReplicas` for the claims you expect while a refill is
+  running, and keep `provisioningTimeoutSeconds` well above a cold create.
+- **Leave addressing alone.** Azure assigns the NIC's private address from
+  the subnet, and a static address override (`networkOverrides`) is
+  refused. The address appears on the machine once the NIC has it.
+- **Quota bounds the pool.** The scheduler places members within each
+  zone's published vCPU headroom ([Failure domains and
+  capacity](#failure-domains-and-capacity)); a member ARM still refuses for
+  quota fails its create with `QuotaExceeded` and is retried with back-off.
+- **Releasing a claim destroys the member:** deleting the claim deletes the
+  `VirtualMachine`, and with it the VM, its NIC and its OS disk (all three
+  go by `deleteOption: Delete`). Deleting the pool deletes its unclaimed
+  members only; a claimed member keeps running until its claim goes.
+- A member whose create fails for good (a Secure Boot refusal, for one) is
+  held until `provisioningTimeoutSeconds` runs out before it is replaced:
+  fix the image or delete the pool rather than wait.
+
 ## Status, conditions and reasons
 
 ### Failure domains and capacity
