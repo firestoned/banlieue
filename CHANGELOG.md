@@ -8,6 +8,62 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
+## [0.7.0](https://github.com/firestoned/banlieue/releases/tag/v0.7.0) (2026-12-03)
+
+### Features
+
+- **azure:** OpenBao signs the federation assertion for clusters without a public issuer (ADR-0176) ([#260](https://github.com/firestoned/banlieue/pull/260))
+- **aws:** banlieue-aws EC2 client core (ADR-0174, roadmap 24) ([#259](https://github.com/firestoned/banlieue/pull/259))
+- **ec2:** EC2Machine API and the EC2 provider (ADR-0174, roadmap 24 phases B and C) ([#262](https://github.com/firestoned/banlieue/pull/262))
+- **ec2:** dispatch, scheduling, operator workload and DescribeImages (roadmap 24 phase E) ([#268](https://github.com/firestoned/banlieue/pull/268))
+- **azure:** dev ARM token file, full transport error chain, stop the Provider status hot loop (roadmap 23) ([#276](https://github.com/firestoned/banlieue/pull/276))
+- **ec2:** split IAM into setup and per-resource runtime policies (ADR-0174) ([#277](https://github.com/firestoned/banlieue/pull/277))
+- **ec2:** publish a Url VMImage as an AMI through a Job (ADR-0162 Decision 9, roadmap 24 phase D) ([#275](https://github.com/firestoned/banlieue/pull/275))
+- **azure:** base runtime role a cloud team approves (ADR-0159, roadmap 23) ([#280](https://github.com/firestoned/banlieue/pull/280))
+- **ec2:** runtime base policy, live-verified EC2 provider, placement fixes ([#281](https://github.com/firestoned/banlieue/pull/281))
+- **azure:** Trusted Launch checked against the image definition; user data refused at admission (ADR-0164, ADR-0165, roadmap 23) ([#283](https://github.com/firestoned/banlieue/pull/283))
+- **azure:** a zone that refuses a size is skipped for every placement (ADR-0178, roadmap 23) ([#284](https://github.com/firestoned/banlieue/pull/284))
+- **bootstrap:** nested virtualization per CH node for pre-laid builds (ADR-0099 amended) ([#289](https://github.com/firestoned/banlieue/pull/289))
+- **cloud-hypervisor:** learn a bridged guest's address from its own ARP on its tap (ADR-0179) ([#291](https://github.com/firestoned/banlieue/pull/291))
+- **azure:** setup roles for the cloud team, split from runtime (ADR-0159 amended, roadmap 23) ([#298](https://github.com/firestoned/banlieue/pull/298))
+- **ec2:** split IAM into bootstrap and runtime by resource owner (ADR-0174 amended) ([#299](https://github.com/firestoned/banlieue/pull/299))
+
+### Bug fixes
+
+- **build:** make the el8 toolchain image with docker run and commit ([#261](https://github.com/firestoned/banlieue/pull/261))
+- **azure:** keep running VMs Ready through a republish; drop the OS-disk tag merge (ADR-0172, ADR-0173) ([#263](https://github.com/firestoned/banlieue/pull/263))
+- **firecracker:** attestation CA is pathlen 0, keyCertSign only (ADR-0143) ([#265](https://github.com/firestoned/banlieue/pull/265))
+- Cargo.lock records futures for the EC2 provider; operator drops vmimages/finalizers ([#282](https://github.com/firestoned/banlieue/pull/282))
+- **ec2:** require pre-laid EC2 images, host-side pre-lay layout (ADR-0175, ADR-0113) ([#287](https://github.com/firestoned/banlieue/pull/287))
+- **azure:** a deleted image removes its empty definition; Secure Boot needs a signed boot chain ([#290](https://github.com/firestoned/banlieue/pull/290))
+
+### Refactoring
+
+- **ec2:** remove the experimental static access key mode (ADR-0174 amended) ([#288](https://github.com/firestoned/banlieue/pull/288))
+
+### Documentation
+
+- accept eight ADRs as not implemented and audit roadmaps against the tree ([#266](https://github.com/firestoned/banlieue/pull/266))
+- **adr:** widen the ADR-0174 and ADR-0175 partial-implementation notes ([#267](https://github.com/firestoned/banlieue/pull/267))
+- keep ADR citations out of user-facing docs; threat model header is five lines ([#285](https://github.com/firestoned/banlieue/pull/285))
+- **azure:** a first pool in the guide; phase G done (roadmap 23) ([#292](https://github.com/firestoned/banlieue/pull/292))
+
+### Tests
+
+- **aws:** tag live-test instances banlieue-purpose=banlieue-aws-provider ([#269](https://github.com/firestoned/banlieue/pull/269))
+- exclusive temp files instead of std::env::temp_dir (Semgrep) ([#278](https://github.com/firestoned/banlieue/pull/278))
+- **azure:** pool claim e2e checked at ARM (roadmap 23 phase F) ([#279](https://github.com/firestoned/banlieue/pull/279))
+- **azure:** sealing isolation, fresh vTPM and snapshot routes (roadmap 23) ([#295](https://github.com/firestoned/banlieue/pull/295))
+- **azure:** governed subscription, VM side verified live (ADR-0172, roadmap 23) ([#296](https://github.com/firestoned/banlieue/pull/296))
+
+### Build and CI
+
+- **release:** ship a glibc 2.28 binary for RHEL 8 hosts (ADR-0177) ([#264](https://github.com/firestoned/banlieue/pull/264))
+
+### Other
+
+- close roadmap 24 but for Graviton (ADR-0167, ADR-0175) ([#294](https://github.com/firestoned/banlieue/pull/294))
+
 ## [0.6.1](https://github.com/firestoned/banlieue/releases/tag/v0.6.1) (2026-11-27)
 
 ### Features
