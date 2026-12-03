@@ -54,6 +54,11 @@ pub mod move_reasons {
     /// The move was aborted before commit; the VM runs where it was
     /// (Decision 12).
     pub const ABORTED: &str = "Aborted";
+    /// The admission policy that keeps the move fields of a
+    /// `CloudHypervisorMachine` to the controller is not bound in `Deny`, so
+    /// nothing moves (Decision 4: the policies are opt-in, and the mover fails
+    /// closed without this one).
+    pub const MOVE_FIELDS_UNGUARDED: &str = "MoveFieldsUnguarded";
 }
 
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
