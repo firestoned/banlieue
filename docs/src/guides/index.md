@@ -32,6 +32,11 @@ Bring up a management cluster and install banlieue.
     Then set up a backend: what a `Provider` is, how to choose a class, and
     one page per class, from the Cloud Hypervisor host installer to Azure.
 
+- :material-update: **[Upgrading from 0.6.1 to 0.7.0](upgrading-to-0.7.md)**
+
+    The EC2 provider's new objects, the Azure role and admission changes,
+    and `CAP_NET_RAW` for Cloud Hypervisor hosts.
+
 - :material-update: **[Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md)**
 
     The Azure provider's new objects, a `migrationPolicy` recreate that now

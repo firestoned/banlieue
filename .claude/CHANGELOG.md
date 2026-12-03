@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-12-03 18:30] - Release v0.7.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `Cargo.lock`, `crates/banlieue-libvirt/fuzz/Cargo.lock`: workspace version 0.7.0.
+- `config/clusterctl/metadata.yaml`: the 0.7 release series (contract v1beta2).
+- `deploy/{controller,operator,imagebuilder,provider-vsphere}/deployment.yaml`, `examples/10-providerclass-vsphere.yaml`,
+  `examples/11-providerclass-libvirt.yaml`, `docs/src/developer/rust-api-crate.md`: pinned to v0.7.0 (the canary
+  example to v0.7.1).
+- `CHANGELOG.md`: regenerated with git-cliff for v0.7.0.
+
+### Added
+- `docs/src/guides/upgrading-to-0.7.md`: the 0.6.1 to 0.7.0 guide (EC2 CRDs, RBAC and admission; the Azure provider
+  role change and moved role files, the security type check, the user data limit, zone skips, OpenBao federation;
+  `CAP_NET_RAW` on Cloud Hypervisor hosts; nested virtualization in the k0s bootstrap; order of operations; rollback),
+  linked from the nav and the guides index.
+
+### Why
+Cut v0.7.0: the EC2 provider and the Azure provider's roadmap 23 work since v0.6.1.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-03 13:30] - Azure roles: setup (the cloud team's) split from runtime (banlieue's) (ADR-0159 amended)
 
 **Author:** Erick Bourgeois
