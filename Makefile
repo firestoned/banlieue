@@ -331,8 +331,11 @@ azure-roles-check: ## Check deploy/provider-azure/ roles: runtime/ holds nothing
 azure-roles-check-test: ## Test scripts/check-azure-roles.sh against broken copies of the roles (needs jq)
 	@scripts/check-azure-roles-test.sh
 
-ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
+ec2-iam-check: ## Check deploy/provider-ec2/iam/: templates parse with known placeholders; runtime/ grants only on what banlieue creates, bootstrap/ only on what the site pre-creates; each covered by its base (ADR-0174)
 	@scripts/render-ec2-iam.sh --check
+
+ec2-iam-check-test: ## Test scripts/render-ec2-iam.sh against broken copies of deploy/provider-ec2/iam/ (needs jq)
+	@scripts/render-ec2-iam-test.sh
 
 ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_ID, REGION, ... from the environment) into EC2_IAM_OUT outside the repo; EC2_IAM_FILES picks files
 	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }

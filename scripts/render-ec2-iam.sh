@@ -11,21 +11,33 @@
 #     scripts/render-ec2-iam.sh --check
 #
 # With file arguments (e.g. runtime/provider-ec2.json runtime/provider-ami.json),
-# only those are rendered: a site without a KMS key leaves out kms.json.
+# only those are rendered: a site without a KMS key leaves out
+# bootstrap/kms.json. When runtime-base.json and bootstrap-base.json are both
+# rendered, boundary.json is written beside them: their statements in one
+# policy, since a role's permissions boundary is a single managed policy.
 #
 # Only the placeholders a file uses must be set: a value left unset leaves
 # that placeholder in place, and the script fails when any rendered file
 # still holds one, naming the file and the placeholder. Every rendered JSON
 # file must still parse. --check renders into a temporary directory with
 # dummy values and exits: it proves every template parses and uses only the
-# placeholders listed below (`make ec2-iam-check`).
+# placeholders listed below (`make ec2-iam-check`), and checks the split by
+# owner: runtime/ and runtime-base.json grant only on what banlieue creates
+# (instances, volumes, network interfaces, import tasks, snapshots, images);
+# bootstrap/ and bootstrap-base.json only on what the site creates before
+# banlieue starts (subnets, security groups, the staging bucket, the VM Import
+# role, the KMS key); each file is covered by its base; no template names a
+# role except through a placeholder. EC2_IAM_DIR points it at another copy of
+# the templates (`make ec2-iam-check-test`).
 #
 # The output is real infrastructure: keep it out of the repository
 # (rules/no-real-infrastructure.md).
 
 set -euo pipefail
 
-IAM_DIR="$(cd "$(dirname "$0")/.." && pwd)/deploy/provider-ec2/iam"
+REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+readonly REPO_DIR
+IAM_DIR="${EC2_IAM_DIR:-$REPO_DIR/deploy/provider-ec2/iam}"
 readonly IAM_DIR
 
 # IAM's limit on a customer managed policy, whitespace not counted.
@@ -36,6 +48,8 @@ readonly MANAGED_POLICY_MAX_CHARS=6144
 readonly PLACEHOLDERS=(
   SERVICEACCOUNT_NAMESPACE
   SERVICEACCOUNT_NAME
+  PUBLISHER_ROLE_NAME
+  PROVIDER_ROLE_NAME
   PROVIDER_TAG_VALUE
   VMIMPORT_ROLE_NAME
   ISSUER_HOST_PATH
@@ -119,45 +133,104 @@ check() {
     echo "a template uses a placeholder this script does not list" >&2
     return 1
   fi
-  check_base
-  echo "ec2 IAM templates: all parse, every placeholder known, runtime-base.json covers runtime/"
+  check_layout
+  echo "ec2 IAM templates: all parse, every placeholder known, runtime and bootstrap split by owner, each covered by its base"
 }
 
-# check_base: runtime-base.json is the one runtime document a cloud team
-# reviews and attaches as a permissions boundary. A boundary that lacks an
-# action silently refuses it, so every action runtime/*.json allows must be in
-# it. It must also fit a managed policy (a boundary is always one).
-check_base() {
-  python3 -I - "$IAM_DIR" "$MANAGED_POLICY_MAX_CHARS" <<'PY'
+# check_layout: the split by owner, and the bases. A boundary that lacks an
+# action silently refuses it, so every action a file allows must be in its
+# base; the boundary (both bases in one policy) must fit a managed policy.
+check_layout() {
+  python3 -I - "$IAM_DIR" "$MANAGED_POLICY_MAX_CHARS" "${PLACEHOLDERS[@]}" <<'PY'
 import glob, json, re, sys
 
-iam_dir, limit = sys.argv[1], int(sys.argv[2])
-base_path = f"{iam_dir}/runtime-base.json"
-
-
-def allowed(path):
-    actions = set()
-    for st in json.load(open(path))["Statement"]:
-        if st["Effect"] != "Allow":
-            continue
-        a = st["Action"]
-        actions |= {a} if isinstance(a, str) else set(a)
-    return actions
-
-
-base = allowed(base_path)
+iam_dir, limit, placeholders = sys.argv[1], int(sys.argv[2]), set(sys.argv[3:])
+# Resources the site creates before banlieue starts (CCoE, Terraform): only
+# bootstrap/ and bootstrap-base.json may grant on them.
+SITE_OWNED = re.compile(
+    r"^arn:aws:ec2:[^:]*:[^:]*:(subnet|security-group)/"
+    r"|^arn:aws:s3:::"
+    r"|^arn:aws:iam::[^:]*:role/"
+    r"|^arn:aws:kms:"
+)
 failed = False
-for f in sorted(glob.glob(f"{iam_dir}/runtime/*.json")):
-    missing = allowed(f) - base
-    if missing:
-        name = f.rsplit("/", 1)[1]
-        print(f"runtime-base.json lacks {sorted(missing)}, allowed by runtime/{name}", file=sys.stderr)
-        failed = True
-size = len(re.sub(r"\s", "", open(base_path).read()))
-if size > limit:
-    print(f"runtime-base.json is {size} characters; a managed policy allows {limit}", file=sys.stderr)
+
+
+def fail(msg):
+    global failed
+    print(msg, file=sys.stderr)
     failed = True
+
+
+def load(path):
+    return json.load(open(path))
+
+
+def listed(v):
+    return [v] if isinstance(v, str) else list(v)
+
+
+def allows(doc):
+    return [s for s in doc["Statement"] if s["Effect"] == "Allow"]
+
+
+def actions(doc):
+    return {a for s in allows(doc) for a in listed(s["Action"])}
+
+
+def check_owner(rel, doc, site_owned):
+    for s in allows(doc):
+        for r in listed(s.get("Resource", [])):
+            if bool(SITE_OWNED.search(r)) != site_owned:
+                where = "bootstrap" if not site_owned else "runtime"
+                fail(f"{rel}: {s.get('Sid')} grants on {r}, which belongs in {where}")
+
+
+bases = {}
+for kind, site_owned in (("runtime", False), ("bootstrap", True)):
+    base_rel = f"{kind}-base.json"
+    base = load(f"{iam_dir}/{base_rel}")
+    bases[kind] = base
+    check_owner(base_rel, base, site_owned)
+    for path in sorted(glob.glob(f"{iam_dir}/{kind}/*.json")):
+        rel = path[len(iam_dir) + 1:]
+        doc = load(path)
+        if kind == "runtime" and all(s["Effect"] == "Deny" for s in doc["Statement"]):
+            continue
+        check_owner(rel, doc, site_owned)
+        missing = actions(doc) - actions(base)
+        if missing:
+            fail(f"{base_rel} lacks {sorted(missing)}, allowed by {rel}")
+
+sids = [s.get("Sid") for b in bases.values() for s in b["Statement"]]
+dups = sorted({x for x in sids if sids.count(x) > 1})
+if dups:
+    fail(f"runtime-base.json and bootstrap-base.json share statement IDs {dups}; boundary.json merges them")
+boundary = {"Version": "2012-10-17", "Statement": [s for b in bases.values() for s in b["Statement"]]}
+size = len(re.sub(r"\s", "", json.dumps(boundary)))
+if size > limit:
+    fail(f"the boundary (both bases) is {size} characters; a managed policy allows {limit}")
+
+for path in sorted(glob.glob(f"{iam_dir}/**/*.json", recursive=True)):
+    for role in re.findall(r":role/([^\"]+)", open(path).read()):
+        if role not in placeholders:
+            fail(f"{path[len(iam_dir) + 1:]} names role {role}; use a role placeholder")
 sys.exit(1 if failed else 0)
+PY
+}
+
+# boundary <out-dir>: when both bases were rendered, write boundary.json,
+# their statements in one policy.
+boundary() {
+  local out="$1"
+  [[ -f "$out/runtime-base.json" && -f "$out/bootstrap-base.json" ]] || return 0
+  python3 -I - "$out" <<'PY'
+import json, sys
+
+out = sys.argv[1]
+docs = [json.load(open(f"{out}/{n}-base.json")) for n in ("runtime", "bootstrap")]
+merged = {"Version": "2012-10-17", "Statement": [s for d in docs for s in d["Statement"]]}
+open(f"{out}/boundary.json", "w").write(json.dumps(merged, indent=2) + "\n")
 PY
 }
 
@@ -175,7 +248,7 @@ for f in "$@"; do
   [[ -f "$IAM_DIR/$f" ]] || { echo "no template $f under deploy/provider-ec2/iam/" >&2; exit 2; }
 done
 case "$(cd "$(dirname "$out")" 2>/dev/null && pwd)/" in
-  "$(cd "$IAM_DIR/../../.." && pwd)/"*)
+  "$REPO_DIR/"*)
     echo "refusing to render inside the repository: $out" >&2
     exit 1
     ;;
@@ -183,4 +256,5 @@ esac
 mkdir -p "$out"
 render "$out" "$@"
 verify "$out"
+boundary "$out"
 echo "rendered into $out"
