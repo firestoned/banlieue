@@ -67,6 +67,54 @@ check on a set in another resource group).
 - [ ] Config change only
 - [x] Documentation only
 
+## [2026-12-03 11:00] - EC2 IAM split by owner: bootstrap and runtime; role names are the site's (ADR-0174 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-ec2/iam/`: grants split by who owns the resource. New `iam/bootstrap/` holds every grant on what
+  the site creates before banlieue starts (a CCoE provides the roles, Terraform the bucket): `provider-network.json`
+  (new: a launch into a tagged security group and a subnet without a public IP, out of `runtime/provider-ec2.json`),
+  `publisher-s3.json`, `publisher-iam.json` and `kms.json` (moved, unchanged). `iam/runtime/` keeps only what banlieue
+  creates. `runtime-base.json` is split, its bootstrap half now `bootstrap-base.json`; the subnet half of the
+  no-public-IP statement is its own statement. No permission is added or removed.
+- `setup/s3-staging-bucket-policy.json`, `setup/admin-iam.json`: role names are placeholders,
+  `PUBLISHER_ROLE_NAME` and `PROVIDER_ROLE_NAME` (with a path, when the site uses one); nothing in the code named them.
+- `scripts/render-ec2-iam.sh`: the two placeholders; writes `boundary.json` (both bases in one policy, since a
+  boundary is one managed policy) when both bases are rendered; `--check` now fails on a runtime grant on a subnet,
+  security group, S3 bucket, IAM role or KMS key, a bootstrap grant on anything else, a file its base does not cover,
+  a statement ID shared by the bases, a boundary over 6,144 characters, or a role named other than by placeholder.
+  `EC2_IAM_DIR` points it at another copy.
+- `docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md`: amendment 2026-12-03.
+- `deploy/provider-ec2/README.md`, `docs/src/providers/ec2.md`: setup, bootstrap and runtime; the base policies and
+  `boundary.json`; the roles named by the site; setup commands strip a role path for `--role-name`.
+- `docs/architecture/calm/architecture.json`: the EC2 role and publisher descriptions name the new paths.
+- `.github/community/24-ec2-provider.md` row C, `ROADMAPS.md` row 24.
+- `docs/src/security/threat-model.md`, full pass (last full pass 2026-12-03, ADR-0001 to ADR-0179). Trigger
+  questions: no new component, credential, identity, namespace or boundary; the IAM of the existing identities moves
+  and the role names leave the templates. §2 intro and the §5 diagram name the two bases and `boundary.json`; A-34,
+  A-35 and TB-25 drop the fixed role names; TB-4 EC2 gains a row for a site-owned grant hidden among runtime grants
+  (control: `make ec2-iam-check`); §7.38 (b) and the §8 boundary row describe the split and a CCoE's own boundary.
+
+### Added
+- `scripts/render-ec2-iam-test.sh`, `make ec2-iam-check-test` (in CI beside `ec2-iam-check`): 18 cases, the shipped templates, 15
+  broken copies, and two on the rendered `boundary.json`.
+
+### Verified live (2026-12-03)
+- Applied to the account: `provider-network` added to the provider role, `provider-ec2` trimmed, the boundary's new
+  version is the rendered `boundary.json`; Access Analyzer clean. `make ec2-e2e` passed in 148 s. Every live document
+  matches its template (a local check that binds each placeholder consistently across files).
+
+### Why
+At the target deployment, a CCoE provides and names the IAM roles and Terraform pre-creates resources such as the
+staging bucket; the grants on those resources must ship as their own documents, apart from banlieue's runtime.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (a site re-attaches its IAM: add `provider-network`, trim `provider-ec2`, new boundary)
+- [ ] Documentation only
+
 ## [2026-12-02 10:40] - Azure: sealing isolation test, fresh vTPM and snapshot routes (roadmap 23)
 
 **Author:** Erick Bourgeois

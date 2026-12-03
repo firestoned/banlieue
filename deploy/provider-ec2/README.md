@@ -2,32 +2,52 @@
 Copyright (c) 2026 Erick Bourgeois, banlieue
 SPDX-License-Identifier: Apache-2.0
 -->
-# EC2 provider: IAM policies, setup and runtime
+# EC2 provider: IAM policies, setup, bootstrap and runtime
 
-The IAM for an `ec2` `Provider` comes in two halves, held by different people:
+The IAM for an `ec2` `Provider` is split by **who owns the resource**, so a
+cloud team (a CCoE) that provides the roles and creates shared resources
+with its own pipeline (Terraform, CloudFormation) can review, approve and
+attach each part on its own:
 
-- **Setup** (`iam/setup/`): what someone with authority over the account
-  creates **once**: the staging bucket, the VM Import service role, the
-  cluster's OIDC provider, banlieue's two roles and their trust, and the
-  `banlieue-provider` tag on the security groups and hand-published AMIs the
-  provider may use. In a regulated organisation this is the cloud team's
-  work, through its own pipeline: banlieue never needs, and never holds, a
-  permission to create a bucket, a role or an OIDC provider. Give the cloud
-  team the resource documents in `iam/setup/`; the `admin-*.json` policies
-  are only for a site where the banlieue administrator is allowed to do the
-  setup themselves.
-- **Runtime** (`iam/runtime/`): what banlieue's own two roles hold, every
-  day: the **provider** role (the `banlieue provider ec2` workload) and the
-  **publisher** role (the publish Job, [ADR-0162](../../docs/adr/0162-publishing-a-vmimage-into-a-cloud.md)
-  Decision 9, on a separate role per [ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)
-  Decision 3). Each role's grant is split by AWS resource, so each file can
-  be reviewed, approved and attached on its own.
+- **Setup** (`iam/setup/`): the documents **of** what someone with
+  authority over the account creates **once**: the staging bucket's policy
+  and lifecycle, the VM Import service role, the cluster's OIDC provider,
+  banlieue's two roles and their trust, and the `banlieue-provider` tag on
+  the security groups and hand-published AMIs the provider may use. In a
+  regulated organisation this is the cloud team's work: banlieue never
+  needs, and never holds, a permission to create a bucket, a role or an
+  OIDC provider. The `admin-*.json` policies are only for a site where the
+  banlieue administrator is allowed to do the setup themselves.
+- **Bootstrap** (`iam/bootstrap/`): banlieue's grants **on** those
+  resources, which exist before banlieue starts and which banlieue never
+  creates: launching into the site's subnets and tagged security groups,
+  writing to the staging bucket, passing the VM Import role, using the KMS
+  key. A cloud team can ship this half with the resources its pipeline
+  creates.
+- **Runtime** (`iam/runtime/`): banlieue's grants on what it **creates and
+  operates** itself: instances, volumes, network interfaces, import tasks,
+  snapshots and images, plus the source-binding deny.
+
+Bootstrap and runtime are attached to banlieue's two roles: the
+**provider** role (the `banlieue provider ec2` workload) and the
+**publisher** role (the publish Job, [ADR-0162](../../docs/adr/0162-publishing-a-vmimage-into-a-cloud.md)
+Decision 9, on a separate role per [ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)
+Decision 3). The roles' names are the cloud team's choice
+(`PROVIDER_ROLE_NAME`, `PUBLISHER_ROLE_NAME`, with a path if it uses one):
+banlieue only reads their ARNs from the `Provider`
+(`spec.connection.ec2.roleArn`, `spec.connection.ec2.publisher.roleArn`).
+`make ec2-iam-check` (run in CI) fails when a runtime grant names a subnet,
+security group, bucket, role or key, when a bootstrap grant names anything
+else, and when a template names a role other than through a placeholder
+([ADR-0174](../../docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md),
+amendment 2026-12-03).
 
 `iam/incident/` holds the one policy attached only during an incident.
 
-**Start with `iam/runtime-base.json`** ([below](#the-runtime-base-policy)):
-the whole runtime grant of both roles in one document, for a cloud team to
-review and to attach as a permissions boundary.
+**Start with `iam/runtime-base.json` and `iam/bootstrap-base.json`**
+([below](#the-base-policies)): the whole grant of both roles, one document
+per owner, for a cloud team to review and to attach as a permissions
+boundary.
 
 The Kubernetes side, `rbac/clusterrole.yaml`, is unchanged by any of this:
 the provider's ClusterRole reads `Provider`s and owns their status, realises
@@ -37,19 +57,27 @@ rows. It grants no Secret and no Job. The publish Job's ServiceAccount, in
 `banlieue-imagebuild`, holds no Kubernetes RBAC and mounts no API server
 token.
 
-## The runtime base policy
+## The base policies
 
-`iam/runtime-base.json` is every action banlieue takes against AWS at run
-time, in one file: launching, starting, stopping and terminating instances,
+`iam/runtime-base.json` is every action banlieue takes at run time on what
+it creates: launching, starting, stopping and terminating instances,
 reading their console and NitroTPM endorsement key, turning IMDS off,
 importing a disk and registering, deregistering and deleting AMIs and their
-snapshots, writing the staged disk to the staging bucket, using an EBS key
-through EC2, and the region's reads. It is the document to hand a cloud
-team (a CCoE) for review, and it is meant to be attached to **both** of
-banlieue's roles as their **permissions boundary**: whatever inline policy
-a role later carries, it can never do more than this.
+snapshots, and the region's reads. `iam/bootstrap-base.json` is every action
+on what the site created first: a launch's subnet (no public IP) and
+banlieue-tagged security group, `iam:PassRole` of the VM Import role,
+object writes to the staging bucket, and use of an EBS key through EC2.
+Together they are the document to hand a cloud team for review, and they
+are meant to be the **permissions boundary** of **both** of banlieue's
+roles: whatever inline policy a role later carries, it can never do more
+than this.
 
-It is deliberately free of everything a cloud team owns. It grants **no**:
+A boundary is one managed policy, so `make ec2-iam-render` writes
+`boundary.json` beside the two bases whenever both are rendered: their
+statements in one policy. A site whose cloud team sets its own boundary
+uses the two bases as review documents instead.
+
+They are deliberately free of everything a cloud team owns. They grant **no**:
 
 - bucket create, configure, policy or delete (only object writes, into the
   one staging bucket, in the one account, and no object read);
@@ -57,7 +85,7 @@ It is deliberately free of everything a cloud team owns. It grants **no**:
   created, to `vmie.amazonaws.com` only (VM Import refuses an import without
   it); no role, policy, user, access key or OIDC provider action;
 - STS: `AssumeRoleWithWebIdentity` needs no permission (the role's trust
-  policy governs it), so the boundary does not mention STS;
+  policy governs it), so the bases do not mention STS;
 - secrets (Secrets Manager, SSM Parameter Store) of any kind;
 - KMS key create, policy, rotation or delete (only use of a key, only
   through EC2, grants only to AWS resources);
@@ -78,28 +106,30 @@ the provider role's own policies grant no publish action and the publisher
 role's grant no instance action, so the boundary's union is never what
 either role can do.
 
-Every action in the base is a call banlieue makes. `make ec2-iam-check`
-(run in CI) fails when any action a `runtime/` file allows is missing from
-the base, since a boundary silently refuses what it lacks, and when the
-base outgrows a managed policy's 6,144 characters.
+Every action in the bases is a call banlieue makes. `make ec2-iam-check`
+fails when any action a `runtime/` file allows is missing from
+`runtime-base.json`, or a `bootstrap/` file's from `bootstrap-base.json`,
+since a boundary silently refuses what it lacks, and when the boundary
+outgrows a managed policy's 6,144 characters.
 
-Its placeholders are `REGION`, `ACCOUNT_ID`, `STAGING_BUCKET` and
+Their placeholders are `REGION`, `ACCOUNT_ID`, `STAGING_BUCKET` and
 `VMIMPORT_ROLE_NAME`. A site that publishes no AMIs sets the last two to a
 name that does not exist (`none`): the statements naming them then match
-nothing. Attach it:
+nothing. Attach the boundary:
 
 ```sh
-make ec2-iam-render EC2_IAM_OUT=/tmp/banlieue-ec2-iam EC2_IAM_FILES=runtime-base.json
+make ec2-iam-render EC2_IAM_OUT=/tmp/banlieue-ec2-iam \
+  EC2_IAM_FILES="runtime-base.json bootstrap-base.json"
 aws iam create-policy --policy-name banlieue-ec2-runtime-base \
-  --policy-document file:///tmp/banlieue-ec2-iam/runtime-base.json
-for r in banlieue-provider banlieue-publisher; do
-  aws iam put-role-permissions-boundary --role-name "$r" \
+  --policy-document file:///tmp/banlieue-ec2-iam/boundary.json
+for r in "$PROVIDER_ROLE_NAME" "$PUBLISHER_ROLE_NAME"; do
+  aws iam put-role-permissions-boundary --role-name "${r##*/}" \
     --permissions-boundary "arn:aws:iam::$ACCOUNT_ID:policy/banlieue-ec2-runtime-base"
 done
 ```
 
 A site that prefers one role per `Provider` with no separate publisher may
-attach the base as that role's identity policy instead: it keeps every
+attach `boundary.json` as that role's identity policy instead: it keeps every
 hardening condition (IMDSv2 with hop limit 1, encrypted volumes, no public
 IP, no instance profile, tags on create), but scopes to banlieue's tag
 rather than one `Provider`'s, and it gives up ADR-0159 Decision 3's split
@@ -107,29 +137,35 @@ between launching instances and publishing images.
 
 ## Files
 
-### Runtime: the provider role
+### The provider role
 
-Attach all of these to the provider role, `banlieue-provider`. The name is fixed: its ARN, `arn:aws:iam::<account>:role/banlieue-provider`, is `Provider.spec.connection.ec2.roleArn`.
+Attach all of these to the provider role (`PROVIDER_ROLE_NAME`); its ARN is
+`Provider.spec.connection.ec2.roleArn`. A launch needs the runtime and the
+bootstrap file both: `RunInstances` is authorised on every resource it
+touches, the instance and the subnet alike.
 
 | File | Resource | Grants |
 | --- | --- | --- |
-| `iam/runtime/provider-ec2.json` | EC2 instances, volumes, network interfaces, subnets, security groups | `RunInstances` with every hardening rule required by a condition key (IMDSv2, hop limit 1, encrypted volumes, no public IP, no instance profile, ownership tags on the request, tagged security groups); `CreateTags` only as part of `RunInstances`; stop, start, terminate, console output, NitroTPM EK read and IMDS disable on instances tagged as this `Provider`'s; the region's instance, zone and instance-type reads. |
+| `iam/runtime/provider-ec2.json` | EC2 instances, volumes, network interfaces | `RunInstances` with every hardening rule required by a condition key (IMDSv2, hop limit 1, encrypted volumes, no public IP, no instance profile, ownership tags on the request); `CreateTags` only as part of `RunInstances`; stop, start, terminate, console output, NitroTPM EK read and IMDS disable on instances tagged as this `Provider`'s; the region's instance, zone and instance-type reads. |
 | `iam/runtime/provider-ami.json` | AMIs | `RunInstances` only from an AMI the account owns **and** tagged as this `Provider`'s; `DescribeImages` in the region (a `Template` `VMImage`'s hand-published AMI). |
-| `iam/runtime/kms.json` | KMS (optional) | Only with a customer managed EBS key: that key, only through EC2 (`kms:ViaService`), grants only for AWS resources. Attach to both roles, or to neither. |
 | `iam/runtime/source-binding.json` | every action (deny) | Refuses any request not from the site's egress or the site's VPC endpoint ([below](#source-binding-on-by-default)). On by default. |
+| `iam/bootstrap/provider-network.json` | subnets, security groups | `RunInstances` into a security group tagged as this `Provider`'s, and into a subnet without a public IP. |
+| `iam/bootstrap/kms.json` | KMS (optional) | Only with a customer managed EBS key: that key, only through EC2 (`kms:ViaService`), grants only for AWS resources. Attach to both roles, or to neither. |
 
-### Runtime: the publisher role
+### The publisher role
 
-Attach these to the publisher role, `banlieue-publisher`, plus `kms.json`
-when a key is used and `source-binding.json`. The publish Job (roadmap 24
-phase D) makes these calls; a site that publishes no AMIs (only `Template`
-images) does not need the publisher role at all.
+Attach these to the publisher role (`PUBLISHER_ROLE_NAME`; its ARN is
+`Provider.spec.connection.ec2.publisher.roleArn`), plus
+`bootstrap/kms.json` when a key is used and `runtime/source-binding.json`.
+The publish Job (roadmap 24 phase D) makes these calls; a site that
+publishes no AMIs (only `Template` images) does not need the publisher role
+at all.
 
 | File | Resource | Grants |
 | --- | --- | --- |
-| `iam/runtime/publisher-s3.json` | the staging bucket | Write, multipart, abort and delete objects, list in-flight uploads (to adopt one a restarted Job left). **No read.** Only when the bucket is in `ACCOUNT_ID` (`s3:ResourceAccount`). |
 | `iam/runtime/publisher-ami.json` | import tasks, snapshots, AMIs | `ImportSnapshot` with the task tagged at creation; `CreateTags` on the imported snapshot; `RegisterImage` tagged at creation from a snapshot tagged as this `Provider`'s; deregister and delete only images and snapshots tagged as this `Provider`'s; the region's import-task, snapshot and image reads. No sharing (`ModifyImageAttribute`, `ModifySnapshotAttribute`). |
-| `iam/runtime/publisher-iam.json` | the VM Import role | `iam:PassRole` on `VMIMPORT_ROLE_NAME` only, only to `vmie.amazonaws.com`. |
+| `iam/bootstrap/publisher-s3.json` | the staging bucket | Write, multipart, abort and delete objects, list in-flight uploads (to adopt one a restarted Job left). **No read.** Only when the bucket is in `ACCOUNT_ID` (`s3:ResourceAccount`). |
+| `iam/bootstrap/publisher-iam.json` | the VM Import role | `iam:PassRole` on `VMIMPORT_ROLE_NAME` only, only to `vmie.amazonaws.com`. |
 
 ### Setup: resources the cloud team creates
 
@@ -151,7 +187,7 @@ Not attached to anything banlieue runs.
 | File | Resource | Grants |
 | --- | --- | --- |
 | `iam/setup/admin-s3.json` | the staging bucket | Create it and set its policy, lifecycle, public access block, encryption, ownership controls and tags. That bucket only. |
-| `iam/setup/admin-iam.json` | OIDC provider, three roles | Register the cluster's issuer; create the provider, publisher and VM Import roles and manage their inline policies and trust. Those three roles only; no `PassRole`, no managed-policy attach. |
+| `iam/setup/admin-iam.json` | OIDC provider, three roles | Register the cluster's issuer; create the provider, publisher and VM Import roles (`PROVIDER_ROLE_NAME`, `PUBLISHER_ROLE_NAME`, `VMIMPORT_ROLE_NAME`) and manage their inline policies and trust. Those three roles only; no `PassRole`, no managed-policy attach. |
 | `iam/setup/admin-ec2.json` | security groups, AMIs | Add the `banlieue-provider` = `PROVIDER_TAG_VALUE` tag (and no other) to security groups and AMIs; find them in the region. |
 
 ### Incident
@@ -180,9 +216,10 @@ longer parses:
 | `ACCOUNT_ID` | The 12-digit account the `Provider` runs in. |
 | `REGION` | The `Provider`'s region, e.g. `ca-central-1`. Also inside `ec2.REGION.amazonaws.com`. |
 | `PROVIDER_TAG_VALUE` | The `Provider`'s `banlieue-provider` tag value, `<namespace>.<name>` ([ADR-0158](../../docs/adr/0158-shape-of-a-cloud-provider-class.md) Decision 4), e.g. `banlieue-system.ec2-cc`. |
-| `VMIMPORT_ROLE_NAME` | The VM Import service role's name. |
+| `PROVIDER_ROLE_NAME`, `PUBLISHER_ROLE_NAME` | The names the cloud team gave banlieue's two roles, with the path when it uses one (`ccoe/app-provider`): the part of the role ARN after `role/`. |
+| `VMIMPORT_ROLE_NAME` | The VM Import service role's name, with its path if any. |
 | `STAGING_BUCKET` | The staging bucket named on the `Provider`. |
-| `KMS_KEY_ID` | Only with a customer managed key: its key ID. Otherwise leave out `kms.json` and `iam-vmimport-kms.json`. |
+| `KMS_KEY_ID` | Only with a customer managed key: its key ID. Otherwise leave out `bootstrap/kms.json` and `setup/iam-vmimport-kms.json`. |
 | `SITE_EGRESS_CIDR` | The site's public egress address(es), as CIDRs. Add entries to the list for more than one. |
 | `SITE_VPCE_ID` | The site's VPC endpoint ID (`vpce-...`), when calls go through one. |
 | `ISSUER_HOST_PATH` | The cluster's ServiceAccount issuer URL without `https://`, e.g. `oidc.example.com/cluster`. |
@@ -196,7 +233,7 @@ export ACCOUNT_ID=111122223333 REGION=ca-central-1 \
   PROVIDER_TAG_VALUE=banlieue-system.ec2-cc \
   SITE_EGRESS_CIDR=203.0.113.0/24 SITE_VPCE_ID=vpce-0123456789abcdef0
 make ec2-iam-render EC2_IAM_OUT=/tmp/banlieue-ec2-iam \
-  EC2_IAM_FILES="runtime/provider-ec2.json runtime/provider-ami.json runtime/source-binding.json"
+  EC2_IAM_FILES="runtime/provider-ec2.json runtime/provider-ami.json runtime/source-binding.json bootstrap/provider-network.json"
 ```
 
 With no `EC2_IAM_FILES` every file is rendered, so every placeholder must
@@ -204,7 +241,7 @@ be set. `make ec2-iam-check` (run in CI) proves every template parses and
 uses only the placeholders above. Validate before creating anything:
 
 ```sh
-for f in /tmp/banlieue-ec2-iam/runtime/*.json; do
+for f in /tmp/banlieue-ec2-iam/runtime/*.json /tmp/banlieue-ec2-iam/bootstrap/*.json; do
   aws accessanalyzer validate-policy --policy-type IDENTITY_POLICY \
     --policy-document "file://$f"
 done
@@ -248,18 +285,20 @@ from the same documents.
    ```
 
 2. **The provider role**, trusting the provider's ServiceAccount, with its
-   runtime policies:
+   runtime and bootstrap policies (a cloud team that provides the role
+   attaches the same documents its own way):
 
    ```sh
-   aws iam create-role --role-name banlieue-provider \
+   aws iam create-role --role-name "${PROVIDER_ROLE_NAME##*/}" \
      --assume-role-policy-document file:///tmp/banlieue-ec2-iam/trust-provider.json
-   for p in provider-ec2 provider-ami source-binding; do
-     aws iam put-role-policy --role-name banlieue-provider --policy-name "$p" \
-       --policy-document "file:///tmp/banlieue-ec2-iam/runtime/$p.json"
+   for p in runtime/provider-ec2 runtime/provider-ami runtime/source-binding \
+            bootstrap/provider-network; do
+     aws iam put-role-policy --role-name "${PROVIDER_ROLE_NAME##*/}" --policy-name "${p#*/}" \
+       --policy-document "file:///tmp/banlieue-ec2-iam/$p.json"
    done
    ```
 
-   Add `kms` the same way when a customer managed key is used.
+   Add `bootstrap/kms.json` the same way when a customer managed key is used.
 
 3. **Tag what the provider may use.** `RunInstances` is allowed only in a
    security group tagged `banlieue-provider` = `PROVIDER_TAG_VALUE`, and only
@@ -275,7 +314,8 @@ from the same documents.
 
    Subnets are scoped to the account: a subnet shared from another account
    (AWS RAM) has that account's ARN, so widen the `subnet` resource of
-   `RunInstancesWithoutPublicIp` to its owner when you use one. Keep
+   `RunInstancesIntoSubnetWithoutPublicIp` (`bootstrap/provider-network.json`)
+   to its owner when you use one. Keep
    auto-assign public IP off on the subnets.
 
 4. **Only to publish AMIs** (roadmap 24 phase D): the staging bucket, the VM
@@ -292,18 +332,19 @@ from the same documents.
    aws s3api put-bucket-lifecycle-configuration --bucket "$STAGING_BUCKET" \
      --lifecycle-configuration file:///tmp/banlieue-ec2-iam/setup/s3-staging-bucket-lifecycle.json
 
-   aws iam create-role --role-name "$VMIMPORT_ROLE_NAME" \
+   aws iam create-role --role-name "${VMIMPORT_ROLE_NAME##*/}" \
      --assume-role-policy-document file:///tmp/banlieue-ec2-iam/setup/iam-vmimport-trust.json
    for p in s3 ec2; do
-     aws iam put-role-policy --role-name "$VMIMPORT_ROLE_NAME" --policy-name "$p" \
+     aws iam put-role-policy --role-name "${VMIMPORT_ROLE_NAME##*/}" --policy-name "$p" \
        --policy-document "file:///tmp/banlieue-ec2-iam/setup/iam-vmimport-$p.json"
    done
 
-   aws iam create-role --role-name banlieue-publisher \
+   aws iam create-role --role-name "${PUBLISHER_ROLE_NAME##*/}" \
      --assume-role-policy-document file:///tmp/banlieue-ec2-iam/trust-publisher.json
-   for p in publisher-s3 publisher-ami publisher-iam source-binding; do
-     aws iam put-role-policy --role-name banlieue-publisher --policy-name "$p" \
-       --policy-document "file:///tmp/banlieue-ec2-iam/runtime/$p.json"
+   for p in runtime/publisher-ami runtime/source-binding \
+            bootstrap/publisher-s3 bootstrap/publisher-iam; do
+     aws iam put-role-policy --role-name "${PUBLISHER_ROLE_NAME##*/}" --policy-name "${p#*/}" \
+       --policy-document "file:///tmp/banlieue-ec2-iam/$p.json"
    done
 
    # Last: the bucket policy names both roles, which must exist first.
@@ -312,7 +353,7 @@ from the same documents.
    ```
 
    With a customer managed key, also `iam-vmimport-kms.json` on the VM
-   Import role, `kms.json` on the publisher role, and the key's own policy
+   Import role, `bootstrap/kms.json` on the publisher role, and the key's own policy
    must allow both roles. `iam-vmimport-kms.json` names the key and carries
    no `kms:ViaService` condition: found live, VM Import's role check refuses
    `ImportSnapshot` ("does not exist or does not have sufficient
@@ -329,8 +370,9 @@ from the same documents.
    EBS key needs no KMS grant on the role.
 
 `trust-provider.json` and `trust-publisher.json` above are
-`iam-role-trust.json` rendered with each role's ServiceAccount. Role names
-are fixed: `banlieue-provider` and `banlieue-publisher`. Each policy also fits a customer managed policy (6,144
+`iam-role-trust.json` rendered with each role's ServiceAccount. `create-role`
+takes the name without its path (pass `--path` for one); `put-role-policy`
+and the commands above take the bare name. Each policy also fits a customer managed policy (6,144
 characters) if you prefer `create-policy` and `attach-role-policy`; a
 role's inline policies together may not exceed 10,240 characters, and the
 provider role's come to under half of that.
@@ -556,6 +598,14 @@ enforces them (kube-router with its firewall on):
 `make ec2-e2e` passed under the first; a `VMImage` published under the
 second (the provider's automatic retry after the import failure above), and
 its delete Job removed the AMI and the snapshot.
+
+**The bootstrap and runtime split, run live 2026-12-03**: the provider
+role's `provider-ec2` policy replaced by the trimmed `runtime/provider-ec2.json`
+plus a new `provider-network` policy from `bootstrap/provider-network.json`,
+and the boundary replaced by the rendered `boundary.json`, all Access
+Analyzer clean. `make ec2-e2e` passed (148 s): a launch is authorised
+across the two files. The publisher role's documents only moved directory;
+their content is unchanged.
 
 The pool and sealed-pool e2e suites passed under the same files on
 2026-11-30, so all four suites of `make ec2-e2e-all` have passed live.

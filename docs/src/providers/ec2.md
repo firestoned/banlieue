@@ -137,19 +137,20 @@ pipeline; banlieue never holds a permission to create an OIDC provider.
 
 ## 3. Two IAM roles, and the boundary a cloud team attaches
 
-banlieue acts as **two roles with fixed names**, split so the identity that
-launches instances cannot publish images and the reverse:
+banlieue acts as **two roles**, split so the identity that launches
+instances cannot publish images and the reverse. Their names are yours, or
+your cloud team's (a CCoE that provides roles names them by its own
+convention, with a path if it uses one); banlieue only reads their ARNs
+from the `Provider`:
 
-| Role | Assumed by | Trusts the ServiceAccount |
-| --- | --- | --- |
-| `banlieue-provider` | the provider workload (`banlieue provider ec2`) | `system:serviceaccount:<provider namespace>:banlieue-provider-ec2-<provider name>` |
-| `banlieue-publisher` | the publish Job (only to publish `Url` images) | `system:serviceaccount:banlieue-imagebuild:banlieue-ec2-publisher` |
+| Role | Assumed by | Trusts the ServiceAccount | ARN on the `Provider` |
+| --- | --- | --- | --- |
+| provider role | the provider workload (`banlieue provider ec2`) | `system:serviceaccount:<provider namespace>:banlieue-provider-ec2-<provider name>` | `spec.connection.ec2.roleArn` |
+| publisher role | the publish Job (only to publish `Url` images) | `system:serviceaccount:banlieue-imagebuild:banlieue-ec2-publisher` | `spec.connection.ec2.publisher.roleArn` |
 
-`Provider.spec.connection.ec2.roleArn` is
-`arn:aws:iam::<account>:role/banlieue-provider`, and
-`connection.ec2.publisher.roleArn` is
-`arn:aws:iam::<account>:role/banlieue-publisher`. A site that publishes no
-AMIs (only `Template` images) needs no publisher role.
+The examples on this page call them `banlieue-provider` and
+`banlieue-publisher`. A site that publishes no AMIs (only `Template`
+images) needs no publisher role.
 
 The provider's ServiceAccount is created by the operator when you apply the
 `Provider`, named after the class and the `Provider`: for a `Provider`
@@ -166,25 +167,43 @@ rendered once per role: one ServiceAccount of one cluster, audience
 `sts.amazonaws.com`. `AssumeRoleWithWebIdentity` needs no permission on the
 role; only that trust policy governs it.
 
-**The permissions boundary.** A cloud team attaches
-`deploy/provider-ec2/iam/runtime-base.json` to **both** roles as their
-permissions boundary. It holds every action banlieue takes at run time and
-nothing a cloud team controls: no bucket create or configuration, no IAM
-beyond `iam:PassRole` of the one VM Import role (to `vmie.amazonaws.com`
-only), no STS, no secrets, no KMS administration, and no network create.
-Whatever inline policy a role later carries, it can never do more than
-that. Each role's own grant then narrows it to its `Provider`'s tag value
-and its own job: the provider role's files (`runtime/provider-ec2.json`,
-`provider-ami.json`) grant no publish action, the publisher role's
-(`runtime/publisher-s3.json`, `publisher-ami.json`, `publisher-iam.json`) no
-instance action. Optional `runtime/kms.json` (a customer managed EBS key, on
-both roles or neither) and `runtime/source-binding.json` (on by default: a
-session works only from the site's egress or VPC endpoint) apply to both.
+**Bootstrap and runtime.** Each role's grant comes in two halves, split by
+who owns the resource, so a cloud team can review and attach each on its
+own:
+
+- **bootstrap** (`deploy/provider-ec2/iam/bootstrap/`): grants on what
+  exists before banlieue starts, created by the cloud team or its pipeline
+  (Terraform): launching into the site's subnets and tagged security groups
+  (`provider-network.json`), writing to the staging bucket
+  (`publisher-s3.json`), passing the VM Import role (`publisher-iam.json`)
+  and, optionally, using a customer managed EBS key (`kms.json`, on both
+  roles or neither);
+- **runtime** (`deploy/provider-ec2/iam/runtime/`): grants on what banlieue
+  creates and operates: instances, volumes and network interfaces
+  (`provider-ec2.json`), images (`provider-ami.json`, `publisher-ami.json`),
+  and `source-binding.json` (on by default: a session works only from the
+  site's egress or VPC endpoint).
+
+The provider role holds `provider-*` from both halves, the publisher role
+`publisher-*`; so the provider role grants no publish action and the
+publisher role no instance action. Each narrows to its `Provider`'s tag
+value.
+
+**The permissions boundary.** `runtime-base.json` and `bootstrap-base.json`
+hold every action banlieue takes, one document per owner, and nothing a
+cloud team controls: no bucket create or configuration, no IAM beyond
+`iam:PassRole` of the one VM Import role (to `vmie.amazonaws.com` only), no
+STS, no secrets, no KMS administration, and no network create. Rendered
+together they give `boundary.json`, one managed policy to attach to
+**both** roles as their permissions boundary: whatever inline policy a role
+later carries, it can never do more than that. A cloud team with its own
+boundary uses the two bases to review against it.
 
 Render, validate and attach them as
 [`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md)
 describes (`make ec2-iam-render`, `aws accessanalyzer validate-policy`, then
-`create-role`, `put-role-policy` and `put-role-permissions-boundary`). That
+`create-role`, `put-role-policy` and `put-role-permissions-boundary`);
+a cloud team's own pipeline attaches the same documents its own way. That
 README is also the reference for the extra-tag keys a site must append to
 the launch policy, the source binding's variants and the session revocation
 step.
@@ -276,7 +295,7 @@ spec:
 | `region` | yes | The region; its availability zones are the failure domains. Only the `aws`, `aws-cn` and `aws-us-gov` partitions |
 | `roleArn` | yes | The `banlieue-provider` role, in the region's partition |
 | `stsEndpoint` | no | Where the ServiceAccount token is exchanged. Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region |
-| `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `runtime/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
+| `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
 

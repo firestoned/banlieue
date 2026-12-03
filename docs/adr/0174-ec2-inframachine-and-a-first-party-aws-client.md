@@ -11,6 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-28 (the shipped IAM of Decisions 3 and 6 is split into `deploy/provider-ec2/iam/setup/`, the account resources and trust a site's cloud team creates once, never held by banlieue, and `iam/runtime/`, each role's grant split by AWS resource (EC2, AMI, S3, IAM, KMS); runtime grants only what the code calls today, so `DescribeVolumes`, `DeleteVolume`, `GetServiceQuota` and `tag:GetResources` return with the code that calls them; the provider's launch-time `CreateTags` covers the network interface it tags, and KMS gains `DescribeKey` and re-encrypt per AWS's EBS encryption requirements)
 - **Amended:** 2026-12-01 (Decision 5: the EC2 provider has no static access key mode; the experimental flags, the `credentialsRef` key path, the publish Job's Secret-sourced key and `banlieue-aws`'s `AssumeRole` are removed; see "Amendment 2026-12-01")
+- **Amended:** 2026-12-03 (Decision 3's shipped IAM is split by who owns the resource: `iam/bootstrap/` grants only on what the site creates before banlieue starts (subnets, security groups, the staging bucket, the VM Import role, the KMS key), `iam/runtime/` only on what banlieue creates; `bootstrap-base.json` beside `runtime-base.json`, rendered together as one `boundary.json`; the role names are placeholders, not fixed; see "Amendment 2026-12-03")
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
   decision; that number went to
   [ADR-0166](0166-fleet-wide-unique-sandbox-addresses.md), so this ADR takes
@@ -281,6 +282,67 @@ deployment that one day shows federation unworkable needs a new ADR, not a
 flag. `--access-key-secret` and `--publish-credentials-secret` are now
 unknown flags, so a hand-written manifest that still passes them fails at
 start-up, loudly.
+
+## Amendment 2026-12-03: bootstrap and runtime IAM split by owner
+
+**Context.** In a regulated organisation, banlieue does not create its own
+AWS identities or shared resources. A cloud team (a CCoE) provides the IAM
+roles, which banlieue assumes, under names and often a permissions boundary
+of the team's choosing, and its own pipeline (Terraform) creates resources
+such as the staging bucket before banlieue starts. The 2026-11-28 amendment
+already kept those resources' own documents in `iam/setup/`, but the grants
+**on** them sat in `iam/runtime/` beside the grants on what banlieue creates:
+a launch's subnet and security group in `provider-ec2.json`, the staging
+bucket in `publisher-s3.json`, `PassRole` of the VM Import role, the KMS key.
+A cloud team that provisions a bucket with its access cannot hand that access
+over as one document, and a reviewer cannot see at a glance which grants
+reach resources banlieue never made. And the role names were fixed
+(`banlieue-provider`, `banlieue-publisher`), in the bucket policy, the
+administrator's policy and the documentation, which a CCoE's naming cannot
+follow.
+
+**Decision.**
+
+1. The IAM in `deploy/provider-ec2/iam/` is split by **who owns the
+   resource**. `iam/bootstrap/` holds every grant on a resource the site
+   creates before banlieue starts: `provider-network.json` (a launch into a
+   tagged security group and a subnet, without a public IP), `publisher-s3.json`
+   (the staging bucket), `publisher-iam.json` (`PassRole` of the VM Import
+   role) and `kms.json` (the EBS key). `iam/runtime/` holds only grants on
+   what banlieue creates and operates: instances, volumes, network
+   interfaces, import tasks, snapshots and images (`provider-ec2.json`,
+   `provider-ami.json`, `publisher-ami.json`), plus the source-binding deny.
+   No grant changes: statements move, and the subnet half of the no-public-IP
+   statement becomes its own statement with the same condition. A launch
+   needs both files of the provider role, since `RunInstances` is authorised
+   on every resource it touches.
+2. `runtime-base.json` keeps the runtime half of the review document, and
+   `bootstrap-base.json` takes the bootstrap half. A permissions boundary is
+   one managed policy, so `scripts/render-ec2-iam.sh` writes `boundary.json`,
+   both bases' statements in one policy, whenever both are rendered; a site
+   whose CCoE sets its own boundary uses the two bases as review documents.
+3. Role names are placeholders, `PROVIDER_ROLE_NAME` and
+   `PUBLISHER_ROLE_NAME` (with a path, when the CCoE uses one), like
+   `VMIMPORT_ROLE_NAME` already was. Nothing in the code named them: both
+   ARNs were already fields of the `Provider` (`roleArn`,
+   `publisher.roleArn`).
+4. `make ec2-iam-check` enforces the split: a runtime file or
+   `runtime-base.json` that grants on a subnet, a security group, an S3
+   bucket, an IAM role or a KMS key fails, as does a bootstrap file that
+   grants on anything else; each file must be covered by its own base; the
+   bases must not share a statement ID; the boundary must fit a managed
+   policy; and no template may name a role other than through a placeholder.
+   `make ec2-iam-check-test` runs the check against broken copies (CI runs
+   both).
+
+**Consequences.** A CCoE reviews and attaches two documents per role, each
+with one owner, and can ship the bootstrap half with the resources its
+pipeline creates. Image launches stay under `runtime/` even for a
+hand-published `Template` AMI, which the site tags: the grant is on the
+`banlieue-provider` tag, not on who registered the image. A site already
+running the 2026-11-28 layout changes no permission: it moves the
+subnet and security-group statements into a `provider-network` policy and
+replaces its boundary with the rendered `boundary.json`.
 
 ## Consequences
 

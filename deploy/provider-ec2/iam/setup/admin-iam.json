@@ -25,8 +25,8 @@
         "iam:DeleteRolePolicy"
       ],
       "Resource": [
-        "arn:aws:iam::ACCOUNT_ID:role/banlieue-provider",
-        "arn:aws:iam::ACCOUNT_ID:role/banlieue-publisher",
+        "arn:aws:iam::ACCOUNT_ID:role/PROVIDER_ROLE_NAME",
+        "arn:aws:iam::ACCOUNT_ID:role/PUBLISHER_ROLE_NAME",
         "arn:aws:iam::ACCOUNT_ID:role/VMIMPORT_ROLE_NAME"
       ]
     }

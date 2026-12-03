@@ -160,8 +160,11 @@ jobs:
       - name: Check tracked files
         run: make check-infra-identifiers
 
-      - name: EC2 IAM templates carry only known placeholders
+      - name: EC2 IAM templates carry only known placeholders, runtime and bootstrap split by owner
         run: make ec2-iam-check
+
+      - name: Test the EC2 IAM check
+        run: make ec2-iam-check-test
 
       - name: Azure roles hold only runtime actions, base is their union
         run: make azure-roles-check
