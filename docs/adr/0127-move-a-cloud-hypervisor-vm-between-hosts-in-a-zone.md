@@ -11,7 +11,8 @@ SPDX-License-Identifier: Apache-2.0
   members (Decision 1), the API milestone (Decision 13) and who may write the move fields
   (Decision 4) settled before acceptance.
 - **Amended:** 2026-11-14 (Decision 4: the move-fields policy ships, and the mover fails closed
-  without it)
+  without it); 2026-12-03 (Decision 7: the pre-Stage-1 experiments measured the precopy pause,
+  which is not milliseconds under writes; the provider flushes before pausing)
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -222,6 +223,33 @@ must keep the VM there, not send it back.
       `os.raw` that is **no longer shared** with the clone (`FIEMAP_EXTENT_SHARED` clear), and
       every range it discarded is a hole in `os.raw` that is data in the clone. Send those
       extents and punch those holes. That delta is what the pause pays for.
+
+   *Amended 2026-12-03, after the experiments roadmap 14 required before Stage 1 code* (one
+   XFS `reflink=1` host, the pinned `v53.0` VMM build, a Debian guest with 2 vCPUs and 1 GiB):
+
+   - **The delta is exact.** With the guest writing 264 MiB, rewriting in place, deleting
+     128 MiB and running `fstrim` after the clone, copying `os.raw`'s extents with
+     `FIEMAP_EXTENT_SHARED` clear and punching its unmapped ranges into the destination's copy
+     of the clone gave a file byte-identical (sha256) to the paused original.
+   - **Step 1's pause is not "milliseconds" under writes.** Idle, the pause was about 105 ms
+     (`FICLONE` alone 75 to 112 ms). With the guest writing continuously (`O_DIRECT`), `fsync`
+     dominated: paused for a median of 0.9 s and up to 2.4 s over ten runs. An `fsync` while the
+     guest still runs, then the pause, `fsync` and `FICLONE`, cut the median to 0.33 s but not the
+     tail (3.9 s). So the provider flushes once before pausing, and step 3's pause, which pays the
+     same `fsync`, counts toward `downtimeMilliseconds`: a write-heavy guest's cutover includes
+     seconds of flush, and the guide says so.
+   - **Nothing else may reflink `os.raw` between the clone and cutover.** An extent written after
+     the clone and then shared again (a snapshot, a second move, an image export) would read as
+     shared and be skipped. The provider holds one move per machine and takes no snapshot of a
+     machine with a move in flight.
+   - **The paused-to-paused handover works over a relay.** A paused source sent its VMM state
+     through a userspace relay between two UNIX sockets (standing in for the TLS link) to an empty
+     VMM, which arrived `Paused`, never resumed by itself, and after `resume` continued the guest
+     without a reboot. The source VMM's API answers with errors but the process stays: the
+     provider stops it (Decision 12).
+   - **`preserve_source=on` needs `memory_mode=memfds`** (one host's shared memory), so across
+     hosts the source cannot keep the guest after a send. This confirms Decision 12: an abort
+     after `Sent` boots the source again from its disk.
 
    A source storage class that does not reflink is rejected in this ADR
    (`StorageWithoutReflink`): a full copy inside the pause is a cold migration with the

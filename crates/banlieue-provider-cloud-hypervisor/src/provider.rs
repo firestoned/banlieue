@@ -26,7 +26,7 @@ use crate::sys;
 use banlieue_api::banlieue::provider::ProviderAttestation;
 use banlieue_api::banlieue::{
     FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider, ProviderStatus,
-    RAW_CPU_MODEL, RAW_VMM, StorageCapacity,
+    RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, StorageCapacity,
 };
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, available_memory_mib, min_known};
 use banlieue_provider_sdk::reconciler::requeue_long;
@@ -46,9 +46,6 @@ use tracing::{info, warn};
 pub const TARGET_KEY_HOST_CLASS: &str = "hostClass";
 /// The feature string the scheduler matches for vTPM.
 const FEATURE_VTPM: &str = "vtpm";
-/// Failure-domain `raw` key naming the storage classes whose filesystem
-/// cannot reflink (each clone there is a full copy).
-const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
 /// The KVM device.
 const DEV_KVM: &str = "/dev/kvm";
 /// Where the host's CPUs and memory are read from.

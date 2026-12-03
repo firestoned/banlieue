@@ -1115,7 +1115,7 @@ pub struct Usage {
 /// What VMs other than `vm` scheduled on `(provider, failure_domain)` use,
 /// from their classes with their `hardwareOverride` applied. A VM whose class is not in `classes` counts at zero
 /// (and is logged): a deleted class must not block every placement.
-fn usage_on(
+pub(crate) fn usage_on(
     vm: &VirtualMachine,
     existing_vms: &[VirtualMachine],
     classes: &HashMap<String, &VMClass>,

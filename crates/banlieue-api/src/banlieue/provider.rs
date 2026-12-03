@@ -45,6 +45,11 @@ pub const RAW_VMM: &str = "vmm";
 /// hosts publishing the identical value, since the guest sees the host CPU (ADR-0127 Decision 3).
 pub const RAW_CPU_MODEL: &str = "cpuModel";
 
+/// `raw` attribute key on a failure domain: the storage classes, comma-separated, whose
+/// filesystem cannot reflink, so each clone there is a full copy. A move is not admitted for a
+/// VM with a disk on one of them (ADR-0127 Decision 7).
+pub const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
+
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "banlieue.io",

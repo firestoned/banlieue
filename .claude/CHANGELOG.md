@@ -1,5 +1,54 @@
 # Changelog
 
+## [2026-12-03 18:30] - CH moves: the steps of an admitted move (ADR-0127 Decisions 4, 5, 11 and 12, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/move_plan.rs` (new, pure, not yet wired): `next_step` drives
+  an admitted move one step per reconcile: `moveOut` on the source, the destination machine
+  (`<vm>-<first 8 of the move UID>`), the pinned peers once both sides published, `Copying`,
+  `cutover` at `Precopied`, `commit` only after `Sent` and `Received`, then the VM switched, the source
+  deleted and `Succeeded`. Before commit any failure aborts (a side `Failed`, the source resumed, a host
+  not Ready and Alive, a machine gone, the move deleted while cancellable); once committed nothing
+  aborts. A report counts only when its `moveId` is the move's UID. 18 unit tests, written first.
+
+## [2026-12-03 17:30] - CH moves: the controller admits a VirtualMachineMove (ADR-0127 Decisions 2 and 3, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/move_admission.rs` (new, pure, not yet wired): `admit`
+  checks a move in the ADR's order and rejects with a named reason: the move-fields policy bound in
+  Deny (`MoveFieldsUnguarded`), an earlier unfinished move of the VM (`MoveInProgress`),
+  `migrationPolicy: Never`, a non cloud-hypervisor VM, a vTPM, a VM not running or mid `Deferred`
+  install, a source in no zone, without `move`, or with a storage class that cannot reflink. A
+  destination is another Provider in the zone, inside the request's target, Ready and Alive, that
+  the scheduler itself would place the VM on (with `move` required and the image counted as ready,
+  since the disk travels), with the source's VMM version and CPU model (`HostsDiffer` when only that
+  stops every candidate); ranked by memory left after the move, then free vCPUs, then name.
+  24 unit tests, written first.
+- `banlieue-api`: `move_reasons::MOVE_FIELDS_UNGUARDED`; `RAW_STORAGE_WITHOUT_REFLINK` exported
+  (the Cloud Hypervisor provider's private copy removed).
+
+### Changed
+- `scheduler::usage_on` is `pub(crate)`, for the move ranking.
+
+## [2026-12-03 16:00] - CH moves: the pre-Stage-1 experiments, ADR-0127 Decision 7 amended (roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: Decision 7 amended with the
+  experiments roadmap 14 required before Stage 1 code. The reflink delta is byte-identical after guest
+  writes and discards; the precopy pause is about 0.1 s idle but a median of 0.9 s and up to 2.4 s
+  under writes (0.33 s median with a flush first), so the provider flushes before pausing and the
+  cutover's `fsync` counts toward `downtimeMilliseconds`; nothing may reflink `os.raw` between the
+  clone and cutover; the paused-to-paused handover works over a relay; `preserve_source` needs
+  `memfds`, confirming Decision 12.
+- `.github/community/14-live-migration.md`: the experiments item done, with the results and the
+  nested matching pair the live tier will use.
+
 ## [2026-12-03 18:30] - Release v0.7.0
 
 **Author:** Erick Bourgeois

@@ -222,11 +222,15 @@ would undo a move.
       settling which machine a moved VM uses (`status.infrastructureRef`),
       the destination ranking (most free memory after the move), pool
       members (moved like any VM) and the API-first milestone.
-- [ ] Experiments before Stage 1 code: reflink delta on XFS (`FIEMAP_EXTENT_SHARED`
-      after guest writes and discards, against a running Cloud Hypervisor
-      guest); a paused-to-paused `send-migration` over a relayed UNIX socket
-      on the pinned VMM; the pause cost of `fsync` plus `FICLONE` on a busy
-      disk.
+- [x] Experiments before Stage 1 code (2026-12-03): reflink delta on XFS
+      (`FIEMAP_EXTENT_SHARED` after guest writes and discards, against a running
+      Cloud Hypervisor guest: byte-identical); a paused-to-paused `send-migration`
+      over a relayed UNIX socket on the pinned VMM (arrives paused, resumes
+      without a reboot); the pause cost of `fsync` plus `FICLONE` on a busy disk
+      (median 0.9 s, up to 2.4 s; 0.33 s median with a flush before the pause).
+      Results and their consequences are ADR-0127's 2026-12-03 amendment to
+      Decision 7. Live tier and faubourg's drain run on a matching nested pair:
+      no two of the available hosts share a CPU model.
 
 ### API first (ADR-0127 Decision 13)
 
