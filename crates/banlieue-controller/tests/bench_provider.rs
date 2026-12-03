@@ -32,6 +32,14 @@
 //! the VM running after one run, for debugging). The runner must reach the
 //! guests' addresses on port 22. Or `make provider-bench`; render the table
 //! with `scripts/provider-bench-table.py`.
+//!
+//! `BANLIEUE_BENCH_GUEST=none` is for a backend whose guests the runner
+//! cannot reach (a cloud instance with only a private address in a VPC): no
+//! SSH, no settle and no workload. After the address it waits for the
+//! guest's own `GuestReady` condition, which the provider reads from the
+//! guest without a network path from the runner, records it as
+//! `guest_ready_s`, and deletes the VM. The table then has the control-plane
+//! rows and `GuestReady` for that column, and no guest rows.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream};
@@ -106,6 +114,31 @@ struct Settings {
     user: String,
     /// Pin to the Provider's failure domain (`name=`), or place anywhere.
     pin: bool,
+    /// Log in to the guest and run the workload, or stop at `GuestReady`.
+    guest: GuestAccess,
+}
+
+/// How the runner reaches the guest (`BANLIEUE_BENCH_GUEST`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum GuestAccess {
+    /// SSH to the guest's address on port 22: every row (the default).
+    Ssh,
+    /// No path to the guest: the control-plane rows and `GuestReady` only.
+    None,
+}
+
+const GUEST_ACCESS_NONE: &str = "none";
+const GUEST_ACCESS_SSH: &str = "ssh";
+const GUEST_READY: &str = "GuestReady";
+
+fn guest_access(value: Option<&str>) -> GuestAccess {
+    match value {
+        None | Some(GUEST_ACCESS_SSH) => GuestAccess::Ssh,
+        Some(GUEST_ACCESS_NONE) => GuestAccess::None,
+        Some(other) => panic!(
+            "BANLIEUE_BENCH_GUEST={other:?}: use {GUEST_ACCESS_SSH:?} (the default) or {GUEST_ACCESS_NONE:?}"
+        ),
+    }
 }
 
 fn required(name: &str) -> String {
@@ -135,6 +168,7 @@ fn settings() -> Settings {
         ),
         user: std::env::var("BANLIEUE_BENCH_SSH_USER").unwrap_or_else(|_| DEFAULT_USER.into()),
         pin: std::env::var("BANLIEUE_BENCH_PLACEMENT").as_deref() != Ok("any"),
+        guest: guest_access(std::env::var("BANLIEUE_BENCH_GUEST").ok().as_deref()),
         label,
     }
 }
@@ -289,6 +323,7 @@ async fn one_run(
     client: &Client,
     key: &Path,
     public_key: &str,
+    domains: &[String],
 ) -> Result<Value, String> {
     let name = format!("bench-{}-{}-{run}", s.label, std::process::id());
     // A Secret, not a ConfigMap: every API version accepts `secretRef`, and
@@ -304,11 +339,14 @@ async fn one_run(
         .create(&PostParams::default(), &secret)
         .await
         .map_err(|e| format!("creating Secret: {e}"))?;
-    // Every current provider labels its failure domains `name=<Provider>`;
-    // `BANLIEUE_BENCH_PLACEMENT=any` is for an older one that does not, on
-    // a cluster where it is the only Provider.
+    // Pinned to the Provider's own failure domains, by their `name=` label:
+    // one named after the Provider on a host backend, one per zone on a
+    // cloud. `BANLIEUE_BENCH_PLACEMENT=any` is for an older provider that
+    // does not label them, on a cluster where it is the only Provider.
     let placement = if s.pin {
-        json!({"failureDomainSelector": {"matchLabels": {"name": s.provider}}})
+        json!({"failureDomainSelector": {"matchExpressions": [
+            {"key": "name", "operator": "In", "values": domains}
+        ]}})
     } else {
         json!({})
     };
@@ -369,6 +407,14 @@ async fn one_run(
         })
         .await?;
         timings.insert("address_s".into(), since(t0).into());
+        if s.guest == GuestAccess::None {
+            wait_for(GUEST_READY, READY_TIMEOUT, || async {
+                condition_true(&get().await?, GUEST_READY).then_some(())
+            })
+            .await?;
+            timings.insert("guest_ready_s".into(), since(t0).into());
+            return Ok(());
+        }
         let sock: SocketAddr = format!("{address}:{SSH_PORT}")
             .parse()
             .map_err(|e| format!("address {address:?}: {e}"))?;
@@ -463,6 +509,20 @@ async fn one_run(
     }))
 }
 
+/// The names of the Provider's published failure domains, or the Provider's
+/// own name before it has published any (a host backend's one domain).
+fn failure_domain_names(provider: &Provider) -> Vec<String> {
+    let names: Vec<String> = provider
+        .status
+        .iter()
+        .flat_map(|st| st.failure_domains.iter().map(|fd| fd.name.clone()))
+        .collect();
+    if names.is_empty() {
+        return vec![provider.name_any()];
+    }
+    names
+}
+
 #[tokio::test]
 #[ignore = "creates VirtualMachines on a real cluster: see the module docs"]
 async fn benchmark_a_provider() {
@@ -480,6 +540,7 @@ async fn benchmark_a_provider() {
         .clone()
         .or_else(|| provider.namespace())
         .expect("a namespace");
+    let domains = failure_domain_names(&provider);
     let dir = tempfile::tempdir().expect("a temporary directory");
     let (key, public_key) = keypair(dir.path());
     if let Some(parent) = s.out.parent() {
@@ -488,7 +549,7 @@ async fn benchmark_a_provider() {
 
     let mut failures = Vec::new();
     for run in 1..=s.runs {
-        match one_run(&s, run, &ns, &client, &key, &public_key).await {
+        match one_run(&s, run, &ns, &client, &key, &public_key, &domains).await {
             Ok(mut line) => {
                 line["provider_class"] = Value::from(provider.spec.provider_class_ref.name.clone());
                 println!("{line}");
@@ -507,4 +568,42 @@ async fn benchmark_a_provider() {
     }
     println!("results appended to {}", s.out.display());
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+#[test]
+fn guest_access_defaults_to_ssh_and_takes_none_for_an_unreachable_guest() {
+    assert_eq!(guest_access(None), GuestAccess::Ssh);
+    assert_eq!(guest_access(Some(GUEST_ACCESS_SSH)), GuestAccess::Ssh);
+    assert_eq!(guest_access(Some(GUEST_ACCESS_NONE)), GuestAccess::None);
+}
+
+#[test]
+#[should_panic(expected = "BANLIEUE_BENCH_GUEST")]
+fn an_unknown_guest_access_fails_loudly() {
+    guest_access(Some("telnet"));
+}
+
+#[test]
+fn a_run_is_pinned_to_every_zone_of_a_cloud_provider_or_to_a_host_providers_name() {
+    let cloud: Provider = serde_json::from_value(json!({
+        "apiVersion": "banlieue.io/v1alpha1", "kind": "Provider",
+        "metadata": {"name": "ca-central-1", "namespace": "banlieue-system"},
+        "spec": {"providerClassRef": {"name": "ec2"}, "connection": {"endpoint": "https://bar.foo.io"}},
+        "status": {"failureDomains": [
+            {"name": "ca-central-1-ca-central-1a"},
+            {"name": "ca-central-1-ca-central-1b"}
+        ]}
+    }))
+    .expect("a Provider");
+    assert_eq!(
+        failure_domain_names(&cloud),
+        ["ca-central-1-ca-central-1a", "ca-central-1-ca-central-1b"]
+    );
+    let host: Provider = serde_json::from_value(json!({
+        "apiVersion": "banlieue.io/v1alpha1", "kind": "Provider",
+        "metadata": {"name": "bar", "namespace": "banlieue-system"},
+        "spec": {"providerClassRef": {"name": "libvirt"}, "connection": {"endpoint": "https://bar.foo.io"}}
+    }))
+    .expect("a Provider");
+    assert_eq!(failure_domain_names(&host), ["bar"]);
 }

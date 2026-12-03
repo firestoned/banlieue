@@ -664,6 +664,58 @@ impl Observer {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The AWS account, written by the sealing isolation suite only
+// ---------------------------------------------------------------------------
+
+/// Required by the sealing isolation suite: the role the [`Actor`] assumes,
+/// holding `deploy/provider-ec2/iam/e2e/sealing-isolation-actor.json`.
+pub const ENV_ACTOR_ROLE_ARN: &str = "BANLIEUE_E2E_ACTOR_ROLE_ARN";
+/// Optional: the actor's web identity token, default the observer's
+/// (`AWS_WEB_IDENTITY_TOKEN_FILE`).
+pub const ENV_ACTOR_TOKEN_FILE: &str = "BANLIEUE_E2E_ACTOR_TOKEN_FILE";
+/// The actor's STS session name.
+const ACTOR_SESSION_NAME: &str = "banlieue-e2e-actor";
+/// The tag every resource the actor creates carries: the run's prefix. The
+/// actor's policy lets it delete only what carries it.
+pub const TAG_E2E_RUN: &str = "banlieue-e2e-run";
+
+/// Copies a sealed member's root volume into an AMI, and removes the copy.
+/// The only write identity in the EC2 suites, separate from the observer
+/// (which stays read-only) and from the provider (which never snapshots).
+pub struct Actor {
+    pub ec2: Ec2Client,
+}
+
+impl Actor {
+    /// An actor in `region`, by web identity: [`ENV_ACTOR_ROLE_ARN`] and
+    /// [`ENV_ACTOR_TOKEN_FILE`] (or the observer's token file). Fails at
+    /// once, naming the variable, when either is missing.
+    pub fn new(region: &str) -> Self {
+        let _ = banlieue_tls::install_default_crypto_provider();
+        let role = required(ENV_ACTOR_ROLE_ARN);
+        let token = optional(ENV_ACTOR_TOKEN_FILE)
+            .or_else(|| optional(ENV_TOKEN_FILE))
+            .unwrap_or_else(|| {
+                panic!("the actor needs a web identity token: set {ENV_ACTOR_TOKEN_FILE}")
+            });
+        let region_owned = region.to_string();
+        let lookup = move |name: &str| match name {
+            ENV_REGION => Some(region_owned.clone()),
+            ENV_ROLE_ARN => Some(role.clone()),
+            ENV_TOKEN_FILE => Some(token.clone()),
+            _ => None,
+        };
+        let config = WebIdentityConfig::from_lookup(&lookup, ACTOR_SESSION_NAME)
+            .expect("actor web identity settings");
+        let source: Arc<dyn CredentialSource> =
+            Arc::new(WebIdentitySource::new(config).expect("actor web identity"));
+        Self {
+            ec2: Ec2Client::new(region, source).expect("actor EC2 client"),
+        }
+    }
+}
+
 /// Characters of an AWS resource ID printed: enough to tell two apart in a
 /// log, not the whole ID.
 const SHOWN_ID_CHARS: usize = 8;

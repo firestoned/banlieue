@@ -1,0 +1,101 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "SnapshotOnlyTheProvidersMachineVolumes",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:volume/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE",
+          "aws:ResourceTag/banlieue-owner-kind": "EC2Machine"
+        }
+      }
+    },
+    {
+      "Sid": "CreateOnlyRunTaggedSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:CreateSnapshot",
+      "Resource": "arn:aws:ec2:REGION::snapshot/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "Null": {
+          "aws:RequestTag/banlieue-e2e-run": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["Name", "banlieue-provider", "banlieue-e2e-run"]
+        }
+      }
+    },
+    {
+      "Sid": "RegisterOnlyRunTaggedImages",
+      "Effect": "Allow",
+      "Action": "ec2:RegisterImage",
+      "Resource": "arn:aws:ec2:REGION::image/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "Null": {
+          "aws:RequestTag/banlieue-e2e-run": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["Name", "banlieue-provider", "banlieue-e2e-run"]
+        }
+      }
+    },
+    {
+      "Sid": "RegisterOnlyFromRunTaggedSnapshots",
+      "Effect": "Allow",
+      "Action": "ec2:RegisterImage",
+      "Resource": "arn:aws:ec2:REGION::snapshot/*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/banlieue-e2e-run": "false"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyAtCreation",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": [
+        "arn:aws:ec2:REGION::snapshot/*",
+        "arn:aws:ec2:REGION::image/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": ["CreateSnapshot", "RegisterImage"]
+        }
+      }
+    },
+    {
+      "Sid": "DeleteOnlyRunTaggedCopies",
+      "Effect": "Allow",
+      "Action": ["ec2:DeregisterImage", "ec2:DeleteSnapshot"],
+      "Resource": [
+        "arn:aws:ec2:REGION::snapshot/*",
+        "arn:aws:ec2:REGION::image/*"
+      ],
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/banlieue-e2e-run": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DescribeInRegion",
+      "Effect": "Allow",
+      "Action": ["ec2:DescribeSnapshots", "ec2:DescribeImages"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        }
+      }
+    }
+  ]
+}

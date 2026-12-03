@@ -33,8 +33,11 @@ SPDX-License-Identifier: Apache-2.0
   refuses an `ec2` source without it (`Ec2NeedsPrelay`, see *Amendment:
   pre-laying is required*). Decision 7 is documentation
   (`docs/src/guides/using-banlieue-imagebuilder.md`); nothing checks a base
-  image for it. Not built: CI publishing of the bundle image (Azure's
-  `docker-azure-guest` job has no EC2 twin yet) and the `aarch64` build.
+  image for it. Since 2026-12-01 CI publishes the bundle (Decision 3): the
+  `docker-ec2-guest` job pushes `ghcr.io/firestoned/banlieue-ec2-guest`,
+  Cosign-signed with provenance and an SBOM, and a release names its digest
+  in `ec2-guest-image.txt` (`make ec2-guest-release-ref`). Not built: the
+  `aarch64` build.
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-12-01 (Decision 2 is enforced: the image builder
   refuses an `ec2` build without `spec.prelay`; see *Amendment: pre-laying

@@ -51,6 +51,11 @@
 //! `Provider`'s), `BANLIEUE_E2E_USER_DATA` (a user-data file containing
 //! `BANLIEUE_E2E_MARKER`; the default is a Kairos cloud-config that writes
 //! the marker to `/dev/kmsg`). Or `make ec2-e2e`.
+//!
+//! **A customer managed key.** When the `Provider` sets
+//! `connection.ec2.kmsKeyId`, the run also checks every volume is encrypted
+//! with that key (`DescribeVolumes`' `kmsKeyId`). Give the key's ARN in
+//! `BANLIEUE_E2E_KMS_KEY_ARN` when `kmsKeyId` is a key ID or an alias.
 
 mod common;
 
@@ -62,7 +67,7 @@ use banlieue_api::infrastructure::{EC2Machine, ec2_provider_id};
 use banlieue_aws::tags::TAG_PROVIDER;
 use banlieue_aws::types::InstanceState;
 use common::{
-    ENV_CLASS, Fixture, condition_true, hardening_violations, imds_endpoint, marker_line,
+    ENV_CLASS, Fixture, condition_true, hardening_violations, imds_endpoint, marker_line, optional,
     run_prefix, short, wait_for, wait_for_opt, xml_values,
 };
 use futures::FutureExt as _;
@@ -70,6 +75,12 @@ use k8s_openapi::api::core::v1::ConfigMap;
 use kube::ResourceExt;
 use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
 use serde_json::json;
+
+/// Optional: the ARN of the `Provider`'s customer managed key, when
+/// `connection.ec2.kmsKeyId` is a key ID or an alias.
+const ENV_KMS_KEY_ARN: &str = "BANLIEUE_E2E_KMS_KEY_ARN";
+const KMS_ARN_PREFIX: &str = "arn:aws:kms:";
+const KMS_KEY_RESOURCE: &str = ":key/";
 
 /// `RunInstances` to `GuestReady`: 144 to 156 s in the trial for unsealed
 /// images, 413 s for a raw sealed one. Scheduling and the console's 30 s
@@ -295,6 +306,15 @@ async fn run(fx: &Fixture, name: &str, owner: &mut Option<String>) {
         "  ok one hardened instance, {} tagged volume(s)",
         volumes.len()
     );
+    if let Some(key) = expected_kms_key(fx) {
+        let keys = xml_values(&volumes_raw, "kmsKeyId");
+        assert!(
+            !keys.is_empty() && keys.iter().all(|k| *k == key),
+            "connection.ec2.kmsKeyId is set, but the volumes are encrypted with {keys:?}, \
+             not the customer managed key"
+        );
+        eprintln!("  ok every volume encrypted with the customer managed key");
+    }
 
     // --- IMDS off once the guest is ready ---------------------------------
     wait_for(POLL, "IMDS to be turned off", CREATE_TIMEOUT, || async {
@@ -380,6 +400,30 @@ async fn run(fx: &Fixture, name: &str, owner: &mut Option<String>) {
         "the owner had more than one instance over its life (a duplicate create): {ever:?}"
     );
     eprintln!("  ok deleted; nothing left in the account");
+}
+
+/// The key ARN the volumes must carry when the `Provider` names a customer
+/// managed key: the key ARN itself, or [`ENV_KMS_KEY_ARN`] for a key ID or
+/// an alias (`DescribeVolumes` reports the key's ARN, and resolving an
+/// alias needs `kms:DescribeKey`, which the observer does not hold).
+fn expected_kms_key(fx: &Fixture) -> Option<String> {
+    let configured = fx
+        .provider
+        .spec
+        .connection
+        .ec2
+        .as_ref()?
+        .kms_key_id
+        .clone()?;
+    if let Some(arn) = optional(ENV_KMS_KEY_ARN) {
+        return Some(arn);
+    }
+    assert!(
+        configured.starts_with(KMS_ARN_PREFIX) && configured.contains(KMS_KEY_RESOURCE),
+        "connection.ec2.kmsKeyId is {configured:?}, not a key ARN: set {ENV_KMS_KEY_ARN} to \
+         the key's ARN"
+    );
+    Some(configured)
 }
 
 async fn set_power(fx: &Fixture, name: &str, state: &str) {
