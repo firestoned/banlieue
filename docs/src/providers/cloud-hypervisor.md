@@ -1464,8 +1464,7 @@ A `VirtualMachineMove` asks for one; faubourg creates them when it drains a host
 (`examples/35-virtualmachinemove.yaml`).
 
 > **Status:** Stage 1, guests without a vTPM. The host side is built and unit tested; the
-> two-host live tier and one controller check (the destination's endpoint, threat model §8) are
-> still open, and Stage 1 is not released before them. Guests with a vTPM move from Stage 2.
+> two-host live tier is still open, and Stage 1 is not released before it. Guests with a vTPM move from Stage 2.
 
 ```mermaid
 sequenceDiagram
@@ -1512,7 +1511,9 @@ listen = "192.0.2.12:7443"   # an address on the zone network, port 1024 or abov
 idle_timeout_secs = 120      # each wait for the peer; the paused cutover is bounded at 30 min
 ```
 
-A re-run keeps the section, and a `--move-listen` that contradicts it is refused. Open that TCP
+A re-run keeps the section, and a `--move-listen` that contradicts it is refused. The host
+publishes this address on its `Provider` (`raw.moveEndpoint`), and a source connects there and
+nowhere else ([ADR-0180](https://github.com/firestoned/banlieue/blob/main/docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md)). Open that TCP
 port between the hosts of the zone, and only between them. The provider listens on it only
 while a move expects a link and closes it once none does.
 

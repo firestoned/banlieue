@@ -52,11 +52,34 @@ fn ipv4(src: [u8; 6]) -> Vec<u8> {
     f
 }
 
-/// A tap brought up, with the guest's end attached through `/dev/net/tun`.
-fn tap_with_guest(name: &str) -> File {
+/// `SIOCBRADDBR` from `<linux/sockios.h>`: create a bridge. Test-only, as in
+/// `live_sys`; the provider never creates bridges.
+const SIOCBRADDBR: libc::c_ulong = 0x89a0;
+
+/// A bridge, up, unless it exists already.
+fn bridge(name: &str) {
+    if sys::interface_exists(name) {
+        return;
+    }
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("socket");
+    let c = std::ffi::CString::new(name).unwrap();
+    // SAFETY: `sock` is a live socket; SIOCBRADDBR takes a pointer to a
+    // NUL-terminated name, and `c` is one, alive for the call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe { libc::ioctl(sock.as_raw_fd(), SIOCBRADDBR, c.as_ptr()) };
+    assert_eq!(rc, 0, "SIOCBRADDBR: {}", std::io::Error::last_os_error());
+    sys::set_link_up(name).unwrap();
+}
+
+/// A tap made as the provider makes it (persistent, on a bridge, up), with the
+/// guest's end attached through `/dev/net/tun`. On a bridge, as on every real
+/// host: a bridge port hands what it receives to the bridge before any
+/// protocol handler bound to the port sees it, which a tap on its own hides.
+fn tap_with_guest(name: &str, on: &str) -> File {
     sys::set_link_up("lo").unwrap();
-    sys::create_persistent_tap(name, Some(sys::effective_uid())).expect("create tap");
-    sys::set_link_up(name).expect("tap up");
+    bridge(on);
+    sys::ensure_tap(name, Some(sys::effective_uid()), on).expect("create the tap on the bridge");
+    assert_eq!(sys::master_of(name).as_deref(), Some(on));
     let guest = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -157,8 +180,11 @@ fn host_sends(name: &str, frame: &[u8]) {
 fn the_socket_hears_only_the_arp_its_guest_transmits() {
     const TAP: &str = "bchtestarp0";
     const OTHER_TAP: &str = "bchtestarp1";
-    let mut guest = tap_with_guest(TAP);
-    let mut other_guest = tap_with_guest(OTHER_TAP);
+    const BRIDGE: &str = "bchtestarpbr";
+    // Both guests on one bridge: the other guest's broadcast ARP is flooded
+    // out of this tap toward this guest, and must not count as this guest's.
+    let mut guest = tap_with_guest(TAP, BRIDGE);
+    let mut other_guest = tap_with_guest(OTHER_TAP, BRIDGE);
     let sock = sys::open_arp_socket(TAP).expect("open the ARP socket");
 
     let gateway_request = arp(GUEST_MAC, [198, 51, 100, 23], [198, 51, 100, 1]);
@@ -196,7 +222,7 @@ fn the_socket_hears_only_the_arp_its_guest_transmits() {
 #[ignore = "needs CAP_NET_ADMIN, CAP_NET_RAW and a fresh sysfs: see the module docs"]
 fn the_watcher_learns_the_address_a_guest_announces() {
     const TAP: &str = "bchtestarp2";
-    let mut guest = tap_with_guest(TAP);
+    let mut guest = tap_with_guest(TAP, "bchtestarpbr2");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

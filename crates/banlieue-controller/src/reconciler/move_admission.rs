@@ -30,8 +30,9 @@ use std::fmt::Write as _;
 
 use banlieue_api::banlieue::{
     FEATURE_MOVE, FailureDomain, Heartbeat, ImagePerProviderStatus, InstallMode, LABEL_ZONE,
-    MigrationPolicy, MoveTarget, Provider, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
-    VMClass, VMImage, VirtualMachine, VirtualMachineMove, move_reasons,
+    MigrationPolicy, MoveTarget, Provider, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT,
+    RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, VMClass, VMImage, VirtualMachine, VirtualMachineMove,
+    move_reasons,
 };
 use banlieue_api::common::{PowerState, condition_types};
 use banlieue_provider_sdk::status::is_condition_true;
@@ -356,6 +357,19 @@ fn destination(
         };
         if let Some(why) = differs(source_fd, &decision) {
             skipped.push((name, Skip::Differs(why)));
+            continue;
+        }
+        // ADR-0180: the source connects only where this host publishes; one that publishes
+        // nowhere is no destination, as if it did not advertise `move`.
+        if decision
+            .failure_domain_raw
+            .get(RAW_MOVE_ENDPOINT)
+            .is_none_or(String::is_empty)
+        {
+            skipped.push((
+                name,
+                Skip::Other("publishes no move endpoint (raw.moveEndpoint)".into()),
+            ));
             continue;
         }
         let (memory_left_mi_b, cpus_free) = room_after(i, &classes, p, &decision);

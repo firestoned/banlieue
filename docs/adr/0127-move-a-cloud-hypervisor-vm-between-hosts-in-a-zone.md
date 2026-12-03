@@ -15,7 +15,8 @@ SPDX-License-Identifier: Apache-2.0
   which is not milliseconds under writes; the provider flushes before pausing); 2026-12-03
   (Decisions 3, 4 and 11: how the controller side is built, below Decision 11); 2026-12-04
   (Decision 6: the destination takes the source's guest uid); 2026-12-03 (Decision 10: how the
-  provider side is built, the listener, timeouts and an open check, below Decision 10)
+  provider side is built, the listener, timeouts and an open check, below Decision 10; the check
+  is [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md))
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -350,7 +351,9 @@ must keep the VM there, not send it back.
       paused and reports `Failed`; a source already `Sent` stays stopped, and the destination
       reports `Failed` unless it already holds the guest `Received`. Commit was never written,
       so the controller aborts.
-    - **Open: the destination's endpoint is not yet checked by the controller.** A host
+    - **Closed by [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md):
+      the source's endpoint now comes from the destination host's own `Provider` status.** As
+      first written: A host
       provider's token may patch any `CloudHypervisorMachine` status in its namespace (the
       threat model's accepted risk), so it could publish a certificate and endpoint on another
       host's destination machine during a move, and the controller would copy them to the

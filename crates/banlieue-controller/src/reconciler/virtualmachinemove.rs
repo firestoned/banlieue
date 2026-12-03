@@ -18,8 +18,8 @@
 use std::sync::Arc;
 
 use banlieue_api::banlieue::{
-    MovePhase, VMClass, VMImage, VirtualMachine, VirtualMachineMove, move_condition_types,
-    move_reasons,
+    MovePhase, Provider, RAW_MOVE_ENDPOINT, VMClass, VMImage, VirtualMachine, VirtualMachineMove,
+    VirtualMachineMoveStatus, move_condition_types, move_reasons,
 };
 use banlieue_api::infrastructure::CloudHypervisorMachine;
 use banlieue_provider_sdk::{
@@ -257,6 +257,28 @@ async fn admit_pending(
 }
 
 /// The source machine: the one whose `moveOut` names this move, or, before it is marked, the
+/// Where the destination's host listens for moves: `raw.moveEndpoint` of the failure domain the
+/// move recorded, on that host's own `Provider` (ADR-0180), which only that host writes.
+fn published_endpoint<'a>(
+    providers: &'a [Provider],
+    status: &VirtualMachineMoveStatus,
+) -> Option<&'a str> {
+    let placement = status.destination_placement.as_ref()?;
+    providers
+        .iter()
+        .find(|p| p.name_any() == placement.provider_name)?
+        .status
+        .as_ref()?
+        .failure_domains
+        .iter()
+        .find(|fd| fd.name == placement.failure_domain)?
+        .attributes
+        .raw
+        .get(RAW_MOVE_ENDPOINT)
+        .map(String::as_str)
+        .filter(|e| !e.is_empty())
+}
+
 /// VM's current machine (unless the VM already points at the destination).
 async fn find_source(
     machines: &Api<CloudHypervisorMachine>,
@@ -331,6 +353,7 @@ async fn drive(
         destination_alive: alive(status.destination.as_ref()),
         vm_on_destination,
         deleting,
+        destination_endpoint: published_endpoint(&providers, &status),
     });
     match &step {
         Step::Wait | Step::Done | Step::SwitchVm => {}

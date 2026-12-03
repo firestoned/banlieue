@@ -227,4 +227,81 @@ mod tests {
             );
         }
     }
+
+    // ------------------------------------------------------------------
+    // The packet filter on the ARP socket (ADR-0179)
+    // ------------------------------------------------------------------
+
+    /// `PACKET_HOST` and `PACKET_BROADCAST`: frames the guest sent, as the tap
+    /// receives them. `PACKET_OUTGOING`: frames toward the guest.
+    const HOST: u32 = 0;
+    const BROADCAST: u32 = 1;
+
+    /// Run `program` as the kernel would on `frame` of `pkttype`, for the
+    /// handful of classic BPF instructions it may use; any other is a test
+    /// failure. Returns how many bytes the kernel would keep (0: dropped).
+    fn run(program: &[libc::sock_filter], frame: &[u8], pkttype: u32) -> u32 {
+        let mut a: u32 = 0;
+        let mut pc = 0_usize;
+        loop {
+            let ins = program[pc];
+            pc += 1;
+            match ins.code {
+                // ldh [k]: a big-endian half-word from the frame; out of
+                // bounds drops the frame, as the kernel does.
+                0x28 => {
+                    let k = ins.k as usize;
+                    let Some(b) = frame.get(k..k + 2) else { return 0 };
+                    a = u32::from(u16::from_be_bytes([b[0], b[1]]));
+                }
+                // ld [k] with k in the ancillary area: only pkttype is used.
+                0x20 => {
+                    assert_eq!(ins.k, 0xffff_f004, "only SKF_AD_PKTTYPE is read");
+                    a = pkttype;
+                }
+                // jeq #k, jt, jf
+                0x15 => pc += usize::from(if a == ins.k { ins.jt } else { ins.jf }),
+                // ret #k
+                0x06 => return ins.k,
+                other => panic!("instruction {other:#x} is not expected in the ARP filter"),
+            }
+        }
+    }
+
+    fn frame(ethertype: u16) -> Vec<u8> {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&[0x02, 0, 0, 0, 0, 1]);
+        f.extend_from_slice(&ethertype.to_be_bytes());
+        f.resize(60, 0);
+        f
+    }
+
+    #[test]
+    fn the_filter_keeps_the_arp_a_guest_sends() {
+        let p = arp_filter();
+        assert!(run(&p, &frame(0x0806), BROADCAST) > 0);
+        assert!(run(&p, &frame(0x0806), HOST) > 0);
+    }
+
+    #[test]
+    fn the_filter_drops_everything_else_the_guest_sends() {
+        let p = arp_filter();
+        for ethertype in [0x0800, 0x86dd, 0x8100, 0x8035] {
+            assert_eq!(run(&p, &frame(ethertype), BROADCAST), 0, "{ethertype:#06x}");
+        }
+        assert_eq!(run(&p, &frame(0x0806)[..13], BROADCAST), 0, "too short");
+    }
+
+    /// What the host sends toward the guest, the other guests' broadcasts the
+    /// bridge floods out of this tap included, is never the guest's.
+    #[test]
+    fn the_filter_drops_arp_sent_toward_the_guest() {
+        assert_eq!(run(&arp_filter(), &frame(0x0806), PACKET_OUTGOING), 0);
+    }
+
+    /// The kernel keeps at most `ret`'s bytes: a whole padded ARP frame fits.
+    #[test]
+    fn the_filter_keeps_a_whole_arp_frame() {
+        assert!(run(&arp_filter(), &frame(0x0806), BROADCAST) >= 60);
+    }
 }

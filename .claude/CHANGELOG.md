@@ -1,5 +1,22 @@
 # Changelog
 
+## [2026-12-03 23:59] - A move's endpoint comes from the destination host's Provider (ADR-0180, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md`.
+- `banlieue-api`: `RAW_MOVE_ENDPOINT` (`raw.moveEndpoint`).
+- `banlieue-provider-cloud-hypervisor`: publishes its `[move] listen` as `raw.moveEndpoint`
+  exactly when it advertises `move`.
+
+### Changed
+- `banlieue-controller`: the source's peer endpoint is the destination host's published value,
+  never the destination machine's report; a report that disagrees, or a host that publishes none,
+  aborts the move before commit; a host without one is no destination at admission.
+- Threat model: TB-26's forged-report row is now a control, §8's matching risk removed, stamp to
+  ADR-0180; ADR-0127's open item closed; CALM; roadmap 14; provider guide.
+
 ## [2026-12-03 23:30] - Azure: phase H and the Trusted Launch definition check verified live (roadmap 23)
 
 **Author:** Erick Bourgeois
