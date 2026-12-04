@@ -1,5 +1,34 @@
 # Changelog
 
+## [2026-12-04 00:30] - ADR-0181: all cryptography is post-quantum (roadmap 26 phase 0)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0181-all-cryptography-is-post-quantum.md`: the decision of record for `.claude/rules/post-quantum-crypto.md`.
+  aws-lc-rs is the only cryptographic library; `X25519MLKEM768` alone between banlieue components; ML-DSA-65 (pure,
+  not composite) where banlieue verifies; ECDSA P-384 as the floor where others verify, each recorded in threat model §8;
+  hybrid ML-KEM at rest; enforcement by `deny.toml` and a `make check-pqc` CI target. Accepted, not implemented.
+  Phase 0 findings: aws-lc-rs 1.19, rcgen 0.14.10 (`aws_lc_rs`), rustls 0.23.47 and rustls-webpki 0.103 already sign and
+  verify ML-DSA; x509-parser 0.18.1's `verify_signature` does not; SPIRE `x509pop` (v1.16.0) takes only an RSA or ECDSA
+  leaf; Azure takes only RSA or Ed25519 SSH keys; GnuTLS signs TLS handshakes with ML-DSA from 3.8.10.
+- `docs/architecture/calm/architecture.json`: a `post-quantum-cryptography` control (FIPS 203, FIPS 204, SP 800-53
+  SC-8/12/13) and the ADR in the `adrs` list. `make calm-validate` passes.
+
+### Changed
+- `.github/community/26-post-quantum-cryptography.md`: phase 0 ticked, with its findings.
+- `ROADMAPS.md`, `.github/community/README.md`: roadmap 26 in progress, phase 0 done.
+
+### Why
+Roadmap 26 phase 0: the rule needed an ADR, and the plan for phases A to E needed to know what each library and
+verifier can do today.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-03 23:55] - EC2 on Graviton: an arm64 guest helper and arm64 pre-laying (ADR-0175 amended, roadmap 24)
 
 **Author:** Erick Bourgeois
