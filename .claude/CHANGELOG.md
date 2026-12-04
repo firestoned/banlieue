@@ -1,5 +1,31 @@
 # Changelog
 
+## [2026-12-04 10:30] - CI: a merge cancels the PR's unfinished workflow runs
+
+**Author:** Erick Bourgeois
+
+### Added
+- `.github/workflows/cancel-merged-pr-runs.yaml`: on `pull_request` `closed` with `merged == true` (and by
+  `workflow_call` or `workflow_dispatch` with a head branch and repository), cancels the merged PR's unfinished runs.
+  The job holds `actions: write` only, checks out the base branch so main's copy of the script runs, and does not
+  persist credentials. A PR closed without merging is left alone.
+- `scripts/cancel-merged-pr-runs.sh` (`make cancel-merged-pr-runs`): cancels every `pull_request` run on the PR's head
+  branch from the PR's head repository that is not completed, except its own run; a fork's PR is skipped (its token is
+  read-only), and a run that finishes between listing and cancelling is reported, not failed on.
+- `scripts/cancel-merged-pr-runs-test.sh` (`make cancel-merged-pr-runs-test`): seven cases against a fake `gh`, run in
+  `build.yaml`'s DCO job.
+
+### Why
+A PR merged before its checks finish keeps its runs going for tens of minutes, while the push to main runs the same
+workflows on the merged tree.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- [x] CI only (no shipped code changes)
+
 ## [2026-12-04 01:45] - Release job: set-version moves Cargo.lock with Cargo.toml
 
 **Author:** Erick Bourgeois

@@ -319,6 +319,12 @@ dco-check: ## Fail unless every commit in DCO_RANGE (default origin/main..HEAD) 
 dco-check-test: ## Test scripts/dco-check.sh against throwaway repositories
 	@scripts/dco-check-test.sh
 
+cancel-merged-pr-runs: ## Cancel the unfinished pull_request runs of a just-merged PR (HEAD_REF, HEAD_REPO, SELF_RUN_ID, GITHUB_REPOSITORY, GH_TOKEN)
+	@scripts/cancel-merged-pr-runs.sh
+
+cancel-merged-pr-runs-test: ## Test scripts/cancel-merged-pr-runs.sh against a fake gh
+	@scripts/cancel-merged-pr-runs-test.sh
+
 check-infra-identifiers: ## Fail if a tracked file names real infrastructure (generic patterns; plus ~/.config/banlieue/infra-denylist when present)
 	@scripts/check-infra-identifiers.sh
 

@@ -140,6 +140,9 @@ jobs:
           DCO_RANGE: origin/${{ github.base_ref }}..${{ github.event.pull_request.head.sha }}
         run: make dco-check
 
+      - name: Test the merged-PR run canceller
+        run: make cancel-merged-pr-runs-test
+
   # ─────────────────────────────────────────────────────────────────────────────
   # PR only: no real infrastructure in a tracked file
   # (rules/no-real-infrastructure.md). Never gated on changed paths: a prose PR
