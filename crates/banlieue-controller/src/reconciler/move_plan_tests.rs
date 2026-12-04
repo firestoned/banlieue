@@ -110,6 +110,8 @@ mod tests {
         dst_alive: bool,
         vm_on_destination: bool,
         deleting: bool,
+        /// What the destination's host publishes on its Provider (ADR-0180).
+        endpoint: Option<String>,
     }
 
     impl Case {
@@ -126,6 +128,7 @@ mod tests {
                 dst_alive: true,
                 vm_on_destination: false,
                 deleting: false,
+                endpoint: Some("192.0.2.12:7443".into()),
             }
         }
 
@@ -138,6 +141,7 @@ mod tests {
                 destination_alive: self.dst_alive,
                 vm_on_destination: self.vm_on_destination,
                 deleting: self.deleting,
+                destination_endpoint: self.endpoint.as_deref(),
             })
         }
     }
@@ -187,6 +191,61 @@ mod tests {
                 },
             }
         );
+    }
+
+    /// ADR-0180 Decision 2: the source's endpoint is what the destination's host publishes on
+    /// its own Provider, never what the destination machine reports.
+    #[test]
+    fn the_source_connects_where_the_destination_host_publishes() {
+        let mut c = Case::new(
+            MovePhase::Preparing,
+            Some(source(Some(ChMoveOutPhase::Preparing), false)),
+            Some(destination(Some(ChMoveInPhase::Listening), false)),
+        );
+        // The machine reports nothing: the host's published value is still used.
+        c.dst
+            .as_mut()
+            .unwrap()
+            .status
+            .as_mut()
+            .unwrap()
+            .move_in
+            .as_mut()
+            .unwrap()
+            .endpoint = None;
+        let Step::SetPeers { source_peer, .. } = c.step() else {
+            panic!("peers");
+        };
+        assert_eq!(source_peer.endpoint.as_deref(), Some("192.0.2.12:7443"));
+    }
+
+    /// ADR-0180 Decision 3: a report that disagrees with the host is forged or stale.
+    #[test]
+    fn a_destination_report_that_disagrees_with_its_host_aborts() {
+        let mut c = Case::new(
+            MovePhase::Preparing,
+            Some(source(Some(ChMoveOutPhase::Preparing), false)),
+            Some(destination(Some(ChMoveInPhase::Listening), false)),
+        );
+        c.endpoint = Some("198.51.100.7:7443".into());
+        let s = c.step();
+        assert!(aborts(&s), "{s:?}");
+        let Step::Abort { message: reason } = s else {
+            unreachable!()
+        };
+        assert!(reason.contains("198.51.100.7:7443"), "{reason}");
+        assert!(reason.contains("192.0.2.12:7443"), "{reason}");
+    }
+
+    #[test]
+    fn a_destination_host_that_publishes_no_endpoint_aborts_before_commit() {
+        let mut c = Case::new(
+            MovePhase::Preparing,
+            Some(source(Some(ChMoveOutPhase::Preparing), false)),
+            Some(destination(Some(ChMoveInPhase::Listening), false)),
+        );
+        c.endpoint = None;
+        assert!(aborts(&c.step()));
     }
 
     #[test]
@@ -333,6 +392,10 @@ mod tests {
         assert!(!aborts(&c.step()));
         let mut c = committed(ChMoveInPhase::Received);
         c.src = None;
+        assert!(!aborts(&c.step()));
+        // A host that stops publishing its endpoint after commit changes nothing (ADR-0180).
+        let mut c = committed(ChMoveInPhase::Received);
+        c.endpoint = None;
         assert!(!aborts(&c.step()));
     }
 

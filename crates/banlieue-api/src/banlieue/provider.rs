@@ -49,6 +49,10 @@ pub const RAW_CPU_MODEL: &str = "cpuModel";
 /// filesystem cannot reflink, so each clone there is a full copy. A move is not admitted for a
 /// VM with a disk on one of them (ADR-0127 Decision 7).
 pub const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
+/// `attributes.raw` key: the `address:port` a Cloud Hypervisor host listens on for a move, its
+/// `[move] listen` (ADR-0180). Published only by a failure domain that advertises `move`; a
+/// move's source connects there and nowhere else.
+pub const RAW_MOVE_ENDPOINT: &str = "moveEndpoint";
 
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(

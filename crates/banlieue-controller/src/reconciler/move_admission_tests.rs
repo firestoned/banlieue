@@ -14,10 +14,11 @@ mod tests {
         ImageSource, ImageSourceKind, LABEL_UNSCHEDULABLE, LABEL_ZONE, MigrationPolicy, MovePhase,
         MoveTarget, NetworkClassMapping, NetworkInterfaceSpec, NetworkSpec, OsFamily,
         PlacementSpec, Provider, ProviderCapabilities, ProviderConnection, ProviderSpec,
-        ProviderStatus, ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK,
-        RAW_VMM, ScheduledPlacement, StorageClassMapping, VMClass, VMClassSpec, VMImage,
-        VMImageSpec, VMImageStatus, VirtualMachine, VirtualMachineMove, VirtualMachineMoveSpec,
-        VirtualMachineMoveStatus, VirtualMachineSpec, VirtualMachineStatus, move_reasons,
+        ProviderStatus, ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT,
+        RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, ScheduledPlacement, StorageClassMapping, VMClass,
+        VMClassSpec, VMImage, VMImageSpec, VMImageStatus, VirtualMachine, VirtualMachineMove,
+        VirtualMachineMoveSpec, VirtualMachineMoveStatus, VirtualMachineSpec, VirtualMachineStatus,
+        move_reasons,
     };
     use banlieue_api::common::{
         DiskProvisioning, Firmware, IpamShape, LabelSelector, LocalObjectReference, PowerState,
@@ -57,6 +58,7 @@ mod tests {
         let mut raw = BTreeMap::new();
         raw.insert(RAW_VMM.to_string(), VMM.to_string());
         raw.insert(RAW_CPU_MODEL.to_string(), CPU.to_string());
+        raw.insert(RAW_MOVE_ENDPOINT.to_string(), "192.0.2.12:7443".to_string());
         Provider {
             metadata: ObjectMeta {
                 name: Some(name.into()),
@@ -578,6 +580,18 @@ mod tests {
         assert_eq!(
             every_destination(|p| {
                 attrs(p).capacity.as_mut().unwrap().memory_available_mi_b = Some(1024);
+            }),
+            move_reasons::NO_DESTINATION
+        );
+    }
+
+    /// ADR-0180 Decision 3: the source connects only where the destination's host publishes, so
+    /// a host that publishes no endpoint is not a destination, as if it did not advertise `move`.
+    #[test]
+    fn a_host_that_publishes_no_move_endpoint_is_no_destination() {
+        assert_eq!(
+            every_destination(|p| {
+                attrs(p).raw.remove(RAW_MOVE_ENDPOINT);
             }),
             move_reasons::NO_DESTINATION
         );

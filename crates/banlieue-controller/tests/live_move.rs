@@ -185,7 +185,7 @@ impl World {
                         "availableStorageClasses": [STORAGE_CLASS],
                         "availableNetworkClasses": [NETWORK_CLASS],
                         "features": ["move"],
-                        "raw": { "vmm": VMM, "cpuModel": CPU },
+                        "raw": { "vmm": VMM, "cpuModel": CPU, "moveEndpoint": "192.0.2.12:7443" },
                         "capacity": { "cpus": 8, "memoryMiB": 16384, "memoryAvailableMiB": 12000 },
                     }}],
                     "conditions": [{ "type": "Ready", "status": "True", "reason": "Test",

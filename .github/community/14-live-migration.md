@@ -287,11 +287,11 @@ would undo a move.
       `machine_move.rs`, `move_link.rs`, `move_stream.rs`, `delta.rs`; ADR-0127
       Decision 10 amended 2026-12-03 with how). `move` is advertised only with
       `[move]` and reflink storage; `install --move-listen` writes the section.
-- [ ] Controller: check the destination's `moveIn.endpoint` against the
+- [x] Controller: check the destination's `moveIn.endpoint` against the
       `[move] listen` its host publishes on its own `Provider` status, so a
       stolen host token cannot redirect a move by forging the destination's
-      report (threat model §8, TB-26). Needs its own ADR. **Stage 1 is not
-      released before this.**
+      report (threat model TB-26). ADR-0180: the source's endpoint is the
+      host's published `raw.moveEndpoint`, a disagreeing report aborts.
 - [ ] Tests: unit (admission, single-runner state machine, delta
       computation over a fake extent map); live tier on two real hosts
       (same MAC and address after a move, abort at every phase leaves one

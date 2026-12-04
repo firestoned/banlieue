@@ -356,6 +356,37 @@ mod tests {
             .clone()
     }
 
+    fn move_endpoint(c: &crate::host_config::HostConfig, facts: &HostFacts) -> Option<String> {
+        compute_status(&provider(&["move"]), c, facts, 1).failure_domains[0]
+            .attributes
+            .raw
+            .get(banlieue_api::banlieue::RAW_MOVE_ENDPOINT)
+            .cloned()
+    }
+
+    /// ADR-0180 Decision 1: a host that advertises `move` publishes where it listens, on its
+    /// own Provider, which only it can write; one that does not advertise `move` publishes none.
+    #[test]
+    fn a_host_that_can_move_publishes_its_move_endpoint_and_no_other_does() {
+        assert_eq!(
+            move_endpoint(&with_move(config()), &healthy()).as_deref(),
+            Some("192.0.2.12:7443")
+        );
+        assert_eq!(move_endpoint(&config(), &healthy()), None);
+        let no_reflink = HostFacts {
+            storage_without_reflink: ["fast".to_string()].into(),
+            ..healthy()
+        };
+        assert_eq!(move_endpoint(&with_move(config()), &no_reflink), None);
+        let undeclared = compute_status(&provider(&[]), &with_move(config()), &healthy(), 1);
+        assert!(
+            !undeclared.failure_domains[0]
+                .attributes
+                .raw
+                .contains_key(banlieue_api::banlieue::RAW_MOVE_ENDPOINT)
+        );
+    }
+
     /// ADR-0127 Decisions 3 and 10: `move` is advertised only by a host that can send and
     /// receive a guest. A host without `[move]` has no listener, so a declared `move` is
     /// withheld: the controller would otherwise send it a destination machine it cannot fill.

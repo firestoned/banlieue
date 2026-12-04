@@ -2879,7 +2879,7 @@
     },
     {
       "unique-id": "rel-provider-cloud-hypervisor-move-peer",
-      "description": "ACCEPTED (ADR-0127), implemented (Stage 1, provider side; the two-host live tier and the controller's endpoint check are open, roadmap 14): the source host's provider connects to the destination host's provider for one move and sends the disk (a reflink precopy, then the FIEMAP delta at cutover) and the relayed VMM migration stream (crates/banlieue-provider-cloud-hypervisor/src/moving.rs). Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
+      "description": "ACCEPTED (ADR-0127), implemented (Stage 1, provider side; the two-host live tier is open, roadmap 14): the source host's provider connects to the destination host's provider for one move and sends the disk (a reflink precopy, then the FIEMAP delta at cutover) and the relayed VMM migration stream (crates/banlieue-provider-cloud-hypervisor/src/moving.rs). Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2915,6 +2915,18 @@
               "config": {
                 "framework": "NIST SP 800-53",
                 "control": "SC-7 Boundary Protection"
+              }
+            }
+          ]
+        },
+        "move-endpoint-from-host-provider": {
+          "description": "The source connects only to the endpoint the destination host publishes on its own Provider status (raw.moveEndpoint of the recorded failure domain), which only that host's resourceNames-scoped token writes; the destination machine's reported endpoint is never copied, a disagreement aborts the move, and a host that publishes none is no destination. docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SC-23 Session Authenticity"
               }
             }
           ]

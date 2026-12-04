@@ -49,6 +49,10 @@ pub struct PlanInputs<'a> {
     pub vm_on_destination: bool,
     /// The move is being deleted.
     pub deleting: bool,
+    /// Where the destination's host listens for moves, as it publishes on its own `Provider`
+    /// (`raw.moveEndpoint` of the recorded failure domain, ADR-0180). The source connects there
+    /// and nowhere else.
+    pub destination_endpoint: Option<&'a str>,
 }
 
 /// One step.
@@ -161,7 +165,7 @@ pub fn next_step(i: &PlanInputs<'_>) -> Step {
                 .as_ref()
                 .is_some_and(|m| m.peer.is_some());
             if move_out.peer.is_none() || !destination_peered {
-                return peers(out, inn).unwrap_or(Step::Wait);
+                return peers(out, inn, i.destination_endpoint).unwrap_or(Step::Wait);
             }
             if matches!(
                 out_phase,
@@ -219,6 +223,18 @@ fn failure(
             _ => {}
         }
     }
+    // ADR-0180: the source connects only where the destination's host publishes, and a machine
+    // report that says otherwise is forged or stale.
+    let Some(published) = i.destination_endpoint else {
+        return Some("the destination host publishes no move endpoint".into());
+    };
+    if let Some(reported) = inn.and_then(|s| s.endpoint.as_deref())
+        && reported != published
+    {
+        return Some(format!(
+            "the destination reported endpoint {reported}, its host publishes {published}"
+        ));
+    }
     if let Some(s) = inn.filter(|s| s.phase == ChMoveInPhase::Failed) {
         return Some(format!(
             "the destination failed: {}",
@@ -228,15 +244,20 @@ fn failure(
     None
 }
 
-/// Each side's peer, once both sides have published: the destination's certificate and
-/// endpoint for the source, the source's certificate for the destination.
-fn peers(out: Option<&ChMoveOutStatus>, inn: Option<&ChMoveInStatus>) -> Option<Step> {
+/// Each side's peer, once both sides have published: the destination's certificate and its
+/// host's published endpoint for the source, the source's certificate for the destination.
+fn peers(
+    out: Option<&ChMoveOutStatus>,
+    inn: Option<&ChMoveInStatus>,
+    endpoint: Option<&str>,
+) -> Option<Step> {
     let source_certificate = out?.certificate.clone()?;
     let inn = inn?;
     Some(Step::SetPeers {
         source_peer: ChMovePeer {
             certificate: inn.certificate.clone()?,
-            endpoint: Some(inn.endpoint.clone()?),
+            // The host's own published value, never the machine's report (ADR-0180).
+            endpoint: Some(endpoint?.to_string()),
         },
         destination_peer: ChMovePeer {
             certificate: source_certificate,

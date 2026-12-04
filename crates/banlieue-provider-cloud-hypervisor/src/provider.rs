@@ -26,7 +26,8 @@ use crate::sys;
 use banlieue_api::banlieue::provider::ProviderAttestation;
 use banlieue_api::banlieue::{
     FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider,
-    ProviderStatus, RAW_CPU_MODEL, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, StorageCapacity,
+    ProviderStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
+    StorageCapacity,
 };
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, available_memory_mib, min_known};
 use banlieue_provider_sdk::reconciler::requeue_long;
@@ -518,6 +519,15 @@ pub fn compute_status(
             .map(String::as_str)
             .collect();
         raw.insert(RAW_STORAGE_WITHOUT_REFLINK.to_string(), classes.join(","));
+    }
+
+    // ADR-0180: where this host listens for a move, on its own Provider (which only it writes),
+    // published exactly when it advertises `move`; a move's source connects there and nowhere else.
+    if let Some(section) = config.r#move.as_ref()
+        && can_move(config, facts)
+        && caps.features.iter().any(|f| f == FEATURE_MOVE)
+    {
+        raw.insert(RAW_MOVE_ENDPOINT.to_string(), section.listen.to_string());
     }
 
     let fd = FailureDomain {
