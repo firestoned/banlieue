@@ -1478,28 +1478,52 @@ vex-auto-reachability: ## Run auto-vex-reachability locally ($(GRYPE_JSON) + $(R
 # Workspace version, read from the root Cargo.toml `[workspace.package]`.
 WORKSPACE_VERSION := $(shell awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' Cargo.toml)
 
-# File `set-version` rewrites; `set-version-test` points it at a scratch copy.
+# Files `set-version` rewrites; `set-version-test` points them at a scratch copy.
 VERSION_FILE ?= Cargo.toml
+VERSION_LOCK ?= Cargo.lock
 
 # Three-dot range on purpose: the two-dot form also tests its end pattern on
 # the header line, which itself starts with `[`, so the range closed at once
 # and the edit silently changed nothing (v0.4.1 shipped reporting 0.4.0).
+#
+# The lockfile records each workspace crate's version too, and the el8 build
+# vendors with `--locked`: a tag with no release commit (v0.7.1) moved
+# Cargo.toml alone, and that build refused the stale lockfile, so the release
+# shipped no binaries. A workspace crate is a lockfile package with no
+# `source`; each one at the old version moves with Cargo.toml. No cargo, so
+# it runs before a job installs a toolchain, or in one that installs none.
 .PHONY: set-version
-set-version: ## Set [workspace.package] version in VERSION_FILE to VERSION; fails if the file does not then say so
+set-version: ## Set [workspace.package] version in VERSION_FILE, and the workspace crates in VERSION_LOCK, to VERSION; fails if either does not then say so
 	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make set-version VERSION=1.2.3"; exit 1; }
-	@perl -i -pe 's/^version = ".*"/version = "$(VERSION)"/ if /^\[workspace\.package\]/ ... /^\[/' $(VERSION_FILE)
-	@got=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	@old=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	  test -n "$$old" || { echo "$(VERSION_FILE): no [workspace.package] version"; exit 1; }; \
+	  perl -i -pe 's/^version = ".*"/version = "$(VERSION)"/ if /^\[workspace\.package\]/ ... /^\[/' $(VERSION_FILE); \
+	  got=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
 	  if [ "$$got" != "$(VERSION)" ]; then echo "$(VERSION_FILE): workspace version is '$$got', expected '$(VERSION)'"; exit 1; fi; \
-	  echo "$(VERSION_FILE): workspace version $(VERSION)"
+	  echo "$(VERSION_FILE): workspace version $(VERSION)"; \
+	  if [ ! -f "$(VERSION_LOCK)" ]; then echo "$(VERSION_LOCK): missing"; exit 1; fi; \
+	  OLD="$$old" NEW="$(VERSION)" perl -00 -i -pe 'if (/^\[\[package\]\]/m && !/^source = /m) { s/^version = "\Q$$ENV{OLD}\E"$$/version = "$$ENV{NEW}"/m }' $(VERSION_LOCK); \
+	  stale=$$(OLD="$$old" NEW="$(VERSION)" perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m && /^version = "\Q$$ENV{OLD}\E"$$/m && $$ENV{OLD} ne $$ENV{NEW}; END { print $$n + 0 }' $(VERSION_LOCK)); \
+	  moved=$$(NEW="$(VERSION)" perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m && /^version = "\Q$$ENV{NEW}\E"$$/m; END { print $$n + 0 }' $(VERSION_LOCK)); \
+	  if [ "$$stale" != "0" ] || [ "$$moved" = "0" ]; then echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION), $$stale still at $$old"; exit 1; fi; \
+	  echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION)"
 
 .PHONY: set-version-test
-set-version-test: ## Prove set-version changes the workspace version (and only it) on a scratch copy of Cargo.toml
+set-version-test: ## Prove set-version moves the workspace version, and only it, in Cargo.toml and Cargo.lock, and that cargo then accepts the lockfile with --locked
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	  cp Cargo.toml "$$tmp/Cargo.toml"; \
-	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" && \
+	  git ls-files -z -- Cargo.toml Cargo.lock crates | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
+	  ws=$$(perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m; END { print $$n + 0 }' Cargo.lock); \
+	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" || exit 1; \
 	  changed=$$(diff Cargo.toml "$$tmp/Cargo.toml" | grep -c '^>'); \
-	  if [ "$$changed" != "1" ]; then echo "set-version changed $$changed lines, expected exactly 1"; exit 1; fi; \
-	  echo "set-version-test: ok"
+	  if [ "$$changed" != "1" ]; then echo "set-version changed $$changed lines of Cargo.toml, expected exactly 1"; exit 1; fi; \
+	  lock=$$(diff Cargo.lock "$$tmp/Cargo.lock" | grep '^>'); \
+	  lockn=$$(printf '%s\n' "$$lock" | grep -c .); \
+	  if [ "$$lockn" != "$$ws" ]; then echo "set-version changed $$lockn lines of Cargo.lock, expected $$ws (one per workspace crate)"; exit 1; fi; \
+	  if printf '%s\n' "$$lock" | grep -v '^> version = "0.0.0-set-version-test"$$' | grep -q .; then echo "set-version changed a Cargo.lock line other than a workspace crate version:"; printf '%s\n' "$$lock" | grep -v 'set-version-test'; exit 1; fi; \
+	  if ! command -v cargo >/dev/null; then echo "set-version-test: cargo not found, cannot check the lockfile with --locked"; exit 1; fi; \
+	  cargo metadata --locked --offline --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
+	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
+	  echo "set-version-test: ok ($$ws workspace crates)"
 
 # The one crate published to crates.io (ADR-0100), and the Kubernetes version
 # its packaged copy is built against. A library must not enable a k8s-openapi

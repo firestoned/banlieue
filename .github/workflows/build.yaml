@@ -266,7 +266,7 @@ jobs:
 
       - name: Update workspace version (release)
         if: github.event_name == 'release'
-        # Fails the build if Cargo.toml does not then carry the tag's version.
+        # Fails the build if Cargo.toml and Cargo.lock do not then carry the tag's version.
         run: make set-version VERSION=${{ needs.extract-version.outputs.version }}
 
       - name: Install Rust toolchain
@@ -770,7 +770,7 @@ jobs:
 
       - name: Update workspace version (release)
         if: github.event_name == 'release'
-        # Fails the build if Cargo.toml does not then carry the tag's version.
+        # Fails the build if Cargo.toml and Cargo.lock do not then carry the tag's version.
         run: make set-version VERSION=${{ needs.extract-version.outputs.version }}
 
       - name: Install Rust toolchain
@@ -904,7 +904,7 @@ jobs:
 
       - name: Update workspace version (release)
         if: github.event_name == 'release'
-        # Fails the build if Cargo.toml does not then carry the tag's version.
+        # Fails the build if Cargo.toml and Cargo.lock do not then carry the tag's version.
         run: make set-version VERSION=${{ needs.extract-version.outputs.version }}
 
       - name: Install Rust toolchain
