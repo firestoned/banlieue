@@ -8,6 +8,23 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
+## [0.7.1](https://github.com/firestoned/banlieue/releases/tag/v0.7.1) (2026-12-04)
+
+### Features
+
+- **controller:** admit and drive a CH VirtualMachineMove (ADR-0127 Stage 1, roadmap 14) ([#302](https://github.com/firestoned/banlieue/pull/302))
+- **cloud-hypervisor:** send and receive a guest in a move (ADR-0127 Stage 1, roadmap 14) ([#303](https://github.com/firestoned/banlieue/pull/303))
+- **controller:** take a move endpoint from the destination host Provider (ADR-0180, roadmap 14) ([#305](https://github.com/firestoned/banlieue/pull/305))
+
+### Documentation
+
+- **azure:** phase H and the Trusted Launch definition check verified live (roadmap 23) ([#304](https://github.com/firestoned/banlieue/pull/304))
+- **security:** all cryptography is post-quantum; roadmap 26 ([#306](https://github.com/firestoned/banlieue/pull/306))
+
+### Other
+
+- CH moves: ADR-0127 experiments, admission and the step planner (roadmap 14) ([#301](https://github.com/firestoned/banlieue/pull/301))
+
 ## [0.7.0](https://github.com/firestoned/banlieue/releases/tag/v0.7.0) (2026-12-03)
 
 ### Features
