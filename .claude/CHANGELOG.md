@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026-12-04 01:00] - chore(release): v0.7.1
+
+**Author:** Erick Bourgeois
+
+### Changed
+- Workspace version 0.7.1; `Cargo.lock` and the libvirt fuzz lock refreshed; `deploy/` images,
+  the ProviderClass examples (canary to v0.7.2) and the rust-api-crate page pinned to v0.7.1;
+  `CHANGELOG.md` regenerated with git-cliff (v2.7.0, its upstream container).
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.0 to 0.7.1 section (CRDs, controller RBAC, the
+  move-fields policy, opting a host in with `--move-listen`).
+
+### Why
+The first v0.7.1 tag was cut without this commit: the release build stamped 0.7.1 into the
+manifests and `cargo vendor --locked` refused the 0.7.0 lock, so the RHEL 8 job failed and no
+asset was published. The
+first v0.7.1 release and tag are deleted and v0.7.1 is released again from this commit; the
+crate publish skips the 0.7.1 already on crates.io (same code).
+
 ## [2026-12-04 00:30] - ADR-0181: all cryptography is post-quantum (roadmap 26 phase 0)
 
 **Author:** Erick Bourgeois
