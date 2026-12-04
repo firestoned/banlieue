@@ -47,8 +47,11 @@
 //! few cents) and fails if anything it tagged is left behind. In a
 //! policy-governed subscription (ADR-0172), `AZURE_DISK_ENCRYPTION_SET_ID`
 //! encrypts the OS disk with that set and `AZURE_ENCRYPTION_AT_HOST=true`
-//! sets `securityProfile.encryptionAtHost`.
+//! sets `securityProfile.encryptionAtHost`, and `AZURE_EXTRA_TAGS`
+//! (`name=value,name=value`) adds the tags a required-tag policy asks for,
+//! merged with the ownership tags as a `Provider`'s `tags` are.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -87,6 +90,21 @@ fn env_or(name: &str, default: &str) -> String {
         .ok()
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| default.to_string())
+}
+
+/// The `Provider`-style extra tags from `AZURE_EXTRA_TAGS`
+/// (`name=value,name=value`); empty when unset.
+fn extra_tags() -> BTreeMap<String, String> {
+    env_or("AZURE_EXTRA_TAGS", "")
+        .split(',')
+        .filter(|pair| !pair.trim().is_empty())
+        .map(|pair| {
+            let (name, value) = pair
+                .split_once('=')
+                .unwrap_or_else(|| panic!("AZURE_EXTRA_TAGS: `{pair}` is not name=value"));
+            (name.trim().to_string(), value.trim().to_string())
+        })
+        .collect()
 }
 
 fn install_provider() {
@@ -248,7 +266,9 @@ async fn a_vm_is_created_boots_and_is_deleted_with_its_nic_and_disk() {
     let rg = env("AZURE_RESOURCE_GROUP");
     let location = env("AZURE_LOCATION");
     let uid = format!("live-{}", jiff::Timestamp::now().as_second());
-    let tags = OwnershipTags::new(&uid, LIVE_KIND, LIVE_NAMESPACE, LIVE_PROVIDER).to_map();
+    let tags = OwnershipTags::new(&uid, LIVE_KIND, LIVE_NAMESPACE, LIVE_PROVIDER)
+        .merged_with(&extra_tags())
+        .expect("AZURE_EXTRA_TAGS");
     let (vm, nic) = (vm_name(&uid), nic_name(&uid));
 
     // Deleting what does not exist is success, as ARM's 204 says.

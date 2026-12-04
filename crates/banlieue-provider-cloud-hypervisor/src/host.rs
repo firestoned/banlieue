@@ -52,11 +52,21 @@ pub trait HostOps: Send + Sync {
 
     /// The host's declared device classes, checked now (ADR-0136 Decision
     /// 2), with who holds each usable device's group node.
+    ///
+    /// # Errors
+    /// The checks could not run. Callers fail closed: nothing is assigned,
+    /// released or handed out on a report that does not exist.
     async fn device_reports(
         &self,
         classes: &std::collections::BTreeMap<String, Vec<String>>,
         guests: crate::host_config::GuestsSection,
-    ) -> std::collections::BTreeMap<String, crate::vfio::ClassReport>;
+    ) -> Result<std::collections::BTreeMap<String, crate::vfio::ClassReport>>;
+    /// The owner of every VFIO group node on the host, by group, declared or
+    /// not (`vfio::group_nodes`): who holds a group, whatever the config says.
+    ///
+    /// # Errors
+    /// `/dev/vfio` could not be read.
+    async fn group_owners(&self) -> Result<std::collections::BTreeMap<u32, u32>>;
     /// Write root's grant request (ADR-0136 Decision 5): `0600` in the
     /// provider's own directory, through a temporary name and a rename.
     async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()>;
@@ -118,6 +128,23 @@ pub trait HostOps: Send + Sync {
     async fn vm_power_button(&self, plan: &MachinePlan) -> Result<()>;
     /// `vm.remove-device` (ADR-0065 Decision 4).
     async fn vm_remove_device(&self, plan: &MachinePlan, id: &str) -> Result<()>;
+    /// `vm.pause`.
+    async fn vm_pause(&self, plan: &MachinePlan) -> Result<()>;
+    /// `vm.resume`.
+    async fn vm_resume(&self, plan: &MachinePlan) -> Result<()>;
+    /// `vm.send-migration` to `url` (ADR-0127): returns once the state is sent.
+    async fn vm_send_migration(&self, plan: &MachinePlan, url: &str) -> Result<()>;
+    /// `vm.receive-migration` from `url` (ADR-0127): returns once the state is restored.
+    async fn vm_receive_migration(&self, plan: &MachinePlan, url: &str) -> Result<()>;
+    /// Whether the VMM's migration socket at `path` exists, opening it to the provider's group
+    /// once it does, with the checks of [`hostfs::grant_api_socket`].
+    async fn migration_socket_ready(
+        &self,
+        plan: &MachinePlan,
+        path: &std::path::Path,
+    ) -> Result<bool>;
+    /// Replace the OS disk with an empty one for a move to fill ([`hostfs::empty_disk_for_move`]).
+    async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()>;
 
     /// Listen for the guest's report on its vsock (ADR-0065 Decision 5).
     async fn ensure_report_listener(&self, plan: &MachinePlan) -> Result<()>;
@@ -190,6 +217,17 @@ impl RealHost {
     pub fn with_attestation(mut self, signers: crate::attestation::Signers) -> Self {
         self.signers = Some(signers);
         self
+    }
+
+    /// A client for the calls that last as long as a migration: bounded by the cutover limit,
+    /// not the per-call timeout.
+    fn migration_client(&self, plan: &MachinePlan) -> Client {
+        Client::new(&plan.api_socket, crate::moving::CUTOVER_LIMIT).with_expected_owner(
+            ExpectedSocket {
+                uid: plan.host_uid,
+                gid: self.group,
+            },
+        )
     }
 
     fn client(&self, plan: &MachinePlan) -> Client {
@@ -269,13 +307,26 @@ impl HostOps for RealHost {
         &self,
         classes: &std::collections::BTreeMap<String, Vec<String>>,
         guests: crate::host_config::GuestsSection,
-    ) -> std::collections::BTreeMap<String, crate::vfio::ClassReport> {
+    ) -> Result<std::collections::BTreeMap<String, crate::vfio::ClassReport>> {
         let classes = classes.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::vfio::check_classes(&crate::vfio::RealView, &classes, &guests)
+        blocking(move || {
+            Ok(crate::vfio::check_classes(
+                &crate::vfio::RealView,
+                &classes,
+                &guests,
+            ))
         })
         .await
-        .unwrap_or_default()
+    }
+
+    async fn group_owners(&self) -> Result<std::collections::BTreeMap<u32, u32>> {
+        blocking(|| {
+            Ok(crate::vfio::group_nodes(&crate::vfio::RealView)
+                .into_iter()
+                .map(|(group, node)| (group, node.uid))
+                .collect())
+        })
+        .await
     }
 
     async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()> {
@@ -410,6 +461,36 @@ impl HostOps for RealHost {
 
     async fn vm_remove_device(&self, plan: &MachinePlan, id: &str) -> Result<()> {
         Ok(self.client(plan).remove_device(id).await?)
+    }
+
+    async fn vm_pause(&self, plan: &MachinePlan) -> Result<()> {
+        Ok(self.client(plan).pause().await?)
+    }
+
+    async fn vm_resume(&self, plan: &MachinePlan) -> Result<()> {
+        Ok(self.client(plan).resume().await?)
+    }
+
+    async fn vm_send_migration(&self, plan: &MachinePlan, url: &str) -> Result<()> {
+        Ok(self.migration_client(plan).send_migration(url).await?)
+    }
+
+    async fn vm_receive_migration(&self, plan: &MachinePlan, url: &str) -> Result<()> {
+        Ok(self.migration_client(plan).receive_migration(url).await?)
+    }
+
+    async fn migration_socket_ready(
+        &self,
+        plan: &MachinePlan,
+        path: &std::path::Path,
+    ) -> Result<bool> {
+        let (path, uid, group) = (path.to_path_buf(), plan.host_uid, self.group);
+        blocking(move || hostfs::grant_api_socket(&path, uid, group)).await
+    }
+
+    async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()> {
+        let (plan, group) = (plan.clone(), self.group);
+        blocking(move || hostfs::empty_disk_for_move(&plan, group)).await
     }
 
     async fn ensure_report_listener(&self, plan: &MachinePlan) -> Result<()> {

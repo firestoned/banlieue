@@ -1,0 +1,25 @@
+{
+  "Name": "banlieue Azure setup: identities and role assignments",
+  "IsCustom": true,
+  "Description": "Setup, never held by banlieue: creates the provider's and the publisher's user-assigned managed identities and their federated credentials, defines banlieue's runtime roles and assigns them, and grants the disk encryption set's identity the key. Constrain the assignment of this role with a condition that allows only those role definitions to be assigned.",
+  "Actions": [
+    "Microsoft.ManagedIdentity/userAssignedIdentities/read",
+    "Microsoft.ManagedIdentity/userAssignedIdentities/write",
+    "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read",
+    "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/write",
+    "Microsoft.Authorization/roleDefinitions/read",
+    "Microsoft.Authorization/roleDefinitions/write",
+    "Microsoft.Authorization/roleAssignments/read",
+    "Microsoft.Authorization/roleAssignments/write"
+  ],
+  "NotActions": [],
+  "DataActions": [],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-identity",
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-vms",
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-network",
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-images",
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-keys"
+  ]
+}

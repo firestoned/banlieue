@@ -200,6 +200,9 @@ spec:
                       Device classes the admin asserts this backend can pass through
                       (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
                       class the host declares. Only Cloud Hypervisor hosts serve devices.
+                      Keyed by `name`, and each host class is mapped at most once, so its
+                      `namespaceSelector` and `maxPerNamespace` are the ones that apply
+                      whichever way a machine reaches it.
                     items:
                       description: |-
                         Maps one abstract device class to a host's device class (ADR-0136
@@ -267,7 +270,14 @@ spec:
                       - name
                       - target
                       type: object
+                    maxItems: 32
                     type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                    x-kubernetes-validations:
+                    - message: each host class is mapped by at most one device class
+                      rule: self.all(x, self.exists_one(y, y.target.hostClass == x.target.hostClass))
                   features:
                     description: |-
                       Feature flags admin asserts are available. Provider's controller may

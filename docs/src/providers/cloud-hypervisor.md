@@ -1614,7 +1614,16 @@ maxUnavailable: 1`: with a surge, the new worker waits forever for the GPU
 the old one holds. See `examples/35-capi-gpu-workers-cloud-hypervisor.yaml`.
 
 `spec.devices` cannot be changed once the machine exists: delete and
-recreate it.
+recreate it. Likewise, editing a `VMClass`'s devices or the `Provider`'s
+`deviceClasses` changes nothing for machines that already exist; it applies
+to machines created afterwards. A device's `name` is its id in the VM, so it
+may not be `os`, `seed`, `install`, one of the machine's NIC names, or
+another device's name. A VM with a device cannot be moved
+(`VirtualMachineMove` is rejected with `DevicesNotMovable`).
+
+Each host class may be mapped by at most one entry of `deviceClasses`, and
+entry names are unique: the `namespaceSelector` and `maxPerNamespace` the
+host enforces are then always the ones of the class a VM named.
 
 ### What the host does
 
@@ -1660,6 +1669,94 @@ ls -l /dev/vfio/                              # a held group is <guest uid> 0600
 systemctl list-units 'banlieue-vfio@*'        # one active grant per guest holding a device
 journalctl -u banlieue-vfio@2000003           # what root granted or refused
 ```
+
+A host publishes a device as free only when no machine has reserved it, so a
+powered-off machine's GPU is never offered to another VM. If the provider
+logs that an orphaned grant cannot be released (a guest uid still owns a
+group node that no machine records and no declared device matches), release
+it as root with the command the log names:
+
+```sh
+sudo banlieue host cloud-hypervisor vfio-release --uid 2000003
+```
+
+## Moving guests between hosts
+
+A running guest can move to another host of its zone with its disk, its MAC, its addresses and
+its identity, paused only for the handover ([ADR-0127](https://github.com/firestoned/banlieue/blob/main/docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md)).
+A `VirtualMachineMove` asks for one; faubourg creates them when it drains a host
+(`examples/35-virtualmachinemove.yaml`).
+
+> **Status:** Stage 1, guests without a vTPM. The host side is built and unit tested; the
+> two-host live tier is still open, and Stage 1 is not released before it. Guests with a vTPM move from Stage 2.
+
+```mermaid
+sequenceDiagram
+    participant C as banlieue-controller
+    participant S as Source host provider
+    participant D as Destination host provider
+    C->>S: spec.moveOut
+    C->>D: destination machine with spec.moveIn
+    S-->>C: certificate (status.moveOut)
+    D-->>C: certificate and endpoint (status.moveIn, Listening)
+    C->>S: peer (the destination's)
+    C->>D: peer (the source's)
+    S->>S: pause, flush, reflink clone, resume
+    S->>D: precopy over TLS 1.3, X25519MLKEM768, both sides pinned
+    S-->>C: Precopied
+    C->>S: cutover
+    S->>D: pause, delta, then the VMM's migration stream
+    S-->>C: Sent (its VMM stopped)
+    D-->>C: Received (the guest paused)
+    C->>D: commit
+    D->>D: resume
+```
+
+### What a host needs
+
+Both hosts must:
+
+- carry the same `banlieue.io/zone` label on their `Provider`s, and run the same VMM version on
+  the same CPU model (the controller checks both);
+- keep guest storage on a filesystem with reflinks
+  ([Put guest storage on a filesystem with reflinks](#put-guest-storage-on-a-filesystem-with-reflinks)).
+  A host with any storage class that cannot reflink does not advertise `move`: the precopy clone
+  is taken with the guest paused, and a full copy would hold it there;
+- list `move` in the `Provider`'s `spec.capabilities.features`;
+- have a `[move]` section, written by the installer:
+
+```sh
+sudo banlieue host cloud-hypervisor install --move-listen 192.0.2.12:7443
+```
+
+```toml
+[move]
+listen = "192.0.2.12:7443"   # an address on the zone network, port 1024 or above
+idle_timeout_secs = 120      # each wait for the peer; the paused cutover is bounded at 30 min
+```
+
+A re-run keeps the section, and a `--move-listen` that contradicts it is refused. The host
+publishes this address on its `Provider` (`raw.moveEndpoint`), and a source connects there and
+nowhere else ([ADR-0180](https://github.com/firestoned/banlieue/blob/main/docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md)). Open that TCP
+port between the hosts of the zone, and only between them. The provider listens on it only
+while a move expects a link and closes it once none does.
+
+### What you see
+
+`kubectl get virtualmachinemoves -n <namespace>` shows the move's phase: `Preparing`, `Copying`,
+`HandingOver`, `Succeeded`, or `Failed` with the reason in its `Admitted` condition. Each
+machine's `status.moveOut` or `status.moveIn` shows its host's side:
+
+| Source (`moveOut.phase`) | Destination (`moveIn.phase`) |
+| --- | --- |
+| `Preparing`: key made, certificate published | `Preparing`: directories, an empty disk and an empty VMM |
+| `Copying`: the precopy streams | `Listening`: certificate and endpoint published |
+| `Precopied`: waiting for the cutover | `Received`: the guest is here, paused |
+| `Sent`: the guest left, its VMM stopped | `Running`: committed and resumed |
+| `Resumed` or `Failed`: the guest runs here | `Failed`: the controller aborts |
+
+Before `commit`, every failure leaves the guest running on the source. A provider restarted in
+the middle of a move fails it, and the controller aborts it: start a new move.
 
 ## Gotchas
 

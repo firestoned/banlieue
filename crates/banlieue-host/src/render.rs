@@ -294,6 +294,8 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
             .map(|a| attestation::section(a.ttl)),
         device_classes: s.devices.iter().cloned().collect(),
+        // A move's link (ADR-0127 Decision 10): the flag's, or the kept section whole.
+        r#move: s.r#move.clone(),
     };
     serialize(&config)
 }

@@ -1,0 +1,20 @@
+{
+  "Name": "banlieue Azure setup: network",
+  "IsCustom": true,
+  "Description": "Setup, never held by banlieue: creates the virtual network, the subnet the VMs' NICs join and its network security group. banlieue only joins the subnet.",
+  "Actions": [
+    "Microsoft.Network/virtualNetworks/read",
+    "Microsoft.Network/virtualNetworks/write",
+    "Microsoft.Network/virtualNetworks/subnets/read",
+    "Microsoft.Network/virtualNetworks/subnets/write",
+    "Microsoft.Network/networkSecurityGroups/read",
+    "Microsoft.Network/networkSecurityGroups/write",
+    "Microsoft.Network/networkSecurityGroups/join/action"
+  ],
+  "NotActions": [],
+  "DataActions": [],
+  "NotDataActions": [],
+  "AssignableScopes": [
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/banlieue-network"
+  ]
+}

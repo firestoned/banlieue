@@ -55,24 +55,10 @@
       }
     },
     {
-      "Sid": "RunInstancesInTaggedSecurityGroup",
-      "Effect": "Allow",
-      "Action": "ec2:RunInstances",
-      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:security-group/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
-        }
-      }
-    },
-    {
       "Sid": "RunInstancesWithoutPublicIp",
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
-      "Resource": [
-        "arn:aws:ec2:REGION:ACCOUNT_ID:network-interface/*",
-        "arn:aws:ec2:REGION:ACCOUNT_ID:subnet/*"
-      ],
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:network-interface/*",
       "Condition": {
         "BoolIfExists": {
           "ec2:AssociatePublicIpAddress": "false"

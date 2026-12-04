@@ -431,6 +431,7 @@ mod tests {
                 endpoint: None,
             }),
             commit: true,
+            host_uid: Some(2_000_007),
         });
         spec.move_out = Some(ChMoveOut {
             move_id: "k3x9q".to_string(),
@@ -444,6 +445,7 @@ mod tests {
         let json = serde_json::to_value(&spec).unwrap();
         assert_eq!(json["moveIn"]["moveId"], "k3x9q");
         assert_eq!(json["moveIn"]["commit"], true);
+        assert_eq!(json["moveIn"]["hostUid"], 2_000_007);
         assert_eq!(json["moveOut"]["peer"]["endpoint"], "198.51.100.20:7443");
         assert_eq!(json["moveOut"]["cutover"], true);
         assert!(
@@ -460,7 +462,7 @@ mod tests {
     fn move_switches_default_off() {
         let move_in: ChMoveIn =
             serde_json::from_value(serde_json::json!({ "moveId": "k3x9q" })).unwrap();
-        assert!(!move_in.commit && move_in.peer.is_none());
+        assert!(!move_in.commit && move_in.peer.is_none() && move_in.host_uid.is_none());
         let move_out: ChMoveOut =
             serde_json::from_value(serde_json::json!({ "moveId": "k3x9q" })).unwrap();
         assert!(!move_out.cutover && !move_out.abort && move_out.peer.is_none());

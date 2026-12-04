@@ -9,7 +9,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Proposed:** 2026-11-16
 - **Implemented:** 2026-12-01, all three milestones in one change, and run
   live on a GPU host (see *Amendment 2026-12-01*).
-- **Amended:** 2026-12-01 (Decision 7: the pin moved to Cloud Hypervisor
+- **Amended:** 2026-12-04 (after review: devices fixed at creation, one
+  mapping per host class, reservations out of `free`, every group node
+  counted, the grant re-checked before each start, orphan release retried,
+  moves of device guests refused); 2026-12-01 (Decision 7: the pin moved to Cloud Hypervisor
   v55.0 and the symlink layout was never built; Decision 5: the grant
   unit's capabilities and address families; Decisions 3, 8 and 9: how
   namespaces, the reservation record and release work as built; Decision
@@ -501,12 +504,64 @@ intent.
   read namespace labels, so it requires only that a VM outside the
   Provider's namespace has a mapping with a non-empty `namespaceSelector`;
   the provider makes the label match at assignment.
-- **Decision 10: no move controller exists.** `VirtualMachineMove` is an
-  API only (ADR-0127); nothing moves a VM today, so nothing can move a
-  device guest. Whoever implements moves must refuse one, as decided.
+- **Decision 10: no move controller existed** when this was written;
+  ADR-0127 Stage 1 has since added one, and the amendment below records the
+  refusal.
 - **Decision 12: tested live.** `make ch-gpu-e2e` (`tests/e2e_gpu.rs`) ran
   on a host with one GPU in its own IOMMU group, on v55.0, through the
   provider path; its results are in the change that implemented this.
+
+## Amendment 2026-12-04: after review
+
+A review of the implementation found these, each fixed as stated:
+
+- **Decision 4: devices are fixed when the machine is created.** The
+  controller rebuilt `spec.devices` from the class and the Provider's
+  mappings on every reconcile, so an edit to either made the apply of the
+  immutable field fail, and `refuse_devices` refused running VMs on other
+  backends. Once a machine's infra CR exists it is built from the class
+  without devices, and a Cloud Hypervisor machine keeps the devices it was
+  created with. A class's devices apply to machines created after the edit.
+- **Decision 3: one mapping per host class.** `deviceClasses` is a list map
+  keyed by `name`, at most 32 entries, with a validation rule that each host
+  class is mapped at most once, so the `namespaceSelector` and
+  `maxPerNamespace` the host enforces are the ones of the mapping a VM's
+  class named.
+- **Decision 3: `free` excludes reservations.** Published `free` counts
+  usable devices whose node is free **and** that no machine of this host has
+  reserved in `status.devices`; a node is root's again after a reboot or
+  before a powered-off machine starts, and that must not read as free.
+- **Decisions 5 and 8: every group node counts.** Who holds a group is read
+  from the owner of every VFIO group node, declared or not. Release returns
+  every node the uid owns; teardown and the guest-uid ledger treat a uid that
+  owns any node as holding a device; the one-group-per-guest rule counts
+  undeclared groups. A device removed from `[device_classes]` while a guest
+  held it can no longer leave its node with a recycled uid.
+- **Decision 8: the grant is re-checked before each start.** An active
+  `banlieue-vfio@` unit is not proof the node is held: a rebind, a PCI rescan
+  or a udev event recreates the node root's while the unit stays up. The
+  provider checks the reserved group's owner and grants again when it is not
+  the guest's.
+- **Decision 8: a failed orphan release is retried.** systemd runs a unit's
+  `ExecStop` only while it is active, so an orphan whose unit is not active
+  is granted again (a no-op on the node it holds) and stopped on the next
+  pass; one that cannot be (its group is no declared, usable device's) is
+  logged with the command that releases it.
+- **Decision 8: a running guest keeps its device through a policy change.**
+  A change to a mapping's `namespaceSelector` or `maxPerNamespace` is
+  reported on `DevicesAssigned`, and no longer freezes a running guest at
+  `Ready=False` while it still uses the device.
+- **Decision 9: in flight is by namespace and name.** A same-named VM in
+  another namespace a shared Provider serves is another VM.
+- **Decision 10: moves of device guests are refused.** `VirtualMachineMove`
+  admission rejects a VM whose class has devices, reason `DevicesNotMovable`.
+- **Smaller fixes.** A device name may not be another device's Cloud
+  Hypervisor id (`os`, `seed`, `install`, a NIC's name); `DevicesAssigned`
+  stays `True` while the VMM starts; a device check that cannot run fails the
+  pass instead of reading as "no devices"; install compares device addresses
+  as sets; and the grant unit's directives were checked against systemd
+  v239's source (`@system-service` there includes `@chown` and
+  `@file-system`, every call the grant makes).
 
 ## Alternatives considered
 

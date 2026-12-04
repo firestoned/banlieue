@@ -46,7 +46,19 @@ No client secret, no key, no `Secret` read anywhere in the cluster.
 
 banlieue creates VMs, NICs and OS disks, and nothing else: it never creates a
 resource group, network, security group or image. Have these first
-(placeholders throughout; substitute your own):
+(placeholders throughout; substitute your own).
+
+Where a cloud team creates them through its own pipeline (Terraform, say),
+give it
+[`deploy/provider-azure/setup/`](https://github.com/firestoned/banlieue/tree/main/deploy/provider-azure/setup):
+one role per area for that pipeline's identity, none of which banlieue ever
+holds. The directory's
+[README](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/README.md#setup-what-banlieue-assumes-exists)
+lists every resource banlieue assumes exists, with its Terraform type. What
+banlieue itself holds at runtime is in `deploy/provider-azure/runtime/`
+([step 4](#4-the-azure-role-least-privilege)).
+
+The resources:
 
 - **A subscription** and a region with availability zones.
 - **A resource group for the VMs** (`banlieue-vms` below). banlieue creates
@@ -309,7 +321,7 @@ only, and writes neither token anywhere.
 
 ## 4. The Azure role: least privilege
 
-[`deploy/provider-azure/role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/role-definition.json)
+[`deploy/provider-azure/runtime/provider-role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/runtime/provider-role-definition.json)
 is a custom role with exactly the actions the runtime provider calls: read,
 write, start, deallocate and delete VMs; read and delete their disks (Azure
 tags each VM's OS disk with the VM's tags at create, so no tag write is
@@ -322,7 +334,7 @@ is the reference for the assignments.
 
 **One role for the cloud team to approve.** Where a cloud team (a CCoE)
 approves every custom role, give it
-[`deploy/provider-azure/base-role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/base-role-definition.json):
+[`deploy/provider-azure/runtime/base-role-definition.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-azure/runtime/base-role-definition.json):
 every action banlieue calls at runtime, for VMs and for publishing images,
 and nothing that shapes the subscription (no resource group, gallery,
 network, storage account, Key Vault, identity, role assignment or policy
@@ -336,7 +348,7 @@ In short:
 
 ```sh
 # Edit AssignableScopes in the file to your subscription and resource groups first.
-az role definition create --role-definition deploy/provider-azure/role-definition.json
+az role definition create --role-definition deploy/provider-azure/runtime/provider-role-definition.json
 
 # The VMs' resource group: the custom role.
 az role assignment create --assignee-object-id "$PRINCIPAL_ID" --assignee-principal-type ServicePrincipal \
@@ -483,7 +495,7 @@ spec:
 
 | Policy | Setting | What banlieue does |
 | --- | --- | --- |
-| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too, but only once the VM exists (merged through the Tags API): enough for audit and `modify` policies and cost reports, but a `deny` policy covering `Microsoft.Compute/disks` sees the disk created untagged with the VM and refuses the create (see below). |
+| Required tags | `tags` | Puts them on the NIC, the VM, and the publish Job's image definition, upload disk, snapshot and image version, beside its own ownership tags. The OS disk gets them too: Azure creates it with the VM's tags in the same write, so a `deny` policy covering `Microsoft.Compute/disks` judges it with them. |
 | Customer-managed keys | `diskEncryptionSetId` | Names the disk encryption set on the OS disk (`storageProfile.osDisk.managedDisk.diskEncryptionSet`), the upload disk and snapshot (`encryption`), and the image version's replica. |
 | Encryption at host | `encryptionAtHost` | Sets `securityProfile.encryptionAtHost` on every VM, beside Trusted Launch when the class asks for it. |
 
@@ -517,15 +529,16 @@ not re-tagged, re-keyed or moved to host encryption, and an image version
 published with a customer-managed key stays encrypted with it (Azure does not
 allow going back).
 
-Not handled, and a conversation with whoever owns the policies:
+Checked against Azure on 2026-12-03, in a resource group with three `deny`
+assignments of Azure's built-in policies ("Require a tag on resources",
+"Managed disks should use a specific set of disk encryption sets for the
+customer-managed key encryption", "Virtual machines and virtual machine scale
+sets should have encryption at host enabled"): with the three settings, a
+Trusted Launch VM was created, booted and deleted, and its OS disk carried the
+extra tags and the customer-managed key from the create; without any one of
+them, Azure refused the create and named the assignment.
 
-- **Required tags on managed disks**: the OS disk is created by Azure from
-  the VM's create and carries none of its tags, so a required-tag `deny`
-  policy that covers `Microsoft.Compute/disks` still refuses the VM. Exempt
-  disks in the `Provider`'s resource group from that assignment, or assign
-  Azure's `modify` built-in "Inherit a tag from the resource group if missing"
-  there (set the tags on the resource group), which tags the disk as it is
-  created.
+Not handled, and a conversation with whoever owns the policies:
 
 - **`DeployIfNotExists` VM extensions** (monitoring agents, Defender): VMs are
   created with `provisionVMAgent: false` because the image reports readiness
@@ -639,7 +652,7 @@ otherwise: boot a sealed image from a `tpmEnabled` class, and an unsealed one
 from a class without it.
 
 Reading the definition needs `Microsoft.Compute/galleries/images/read` on
-the gallery (in `role-definition.json`). The check is a convenience, not a
+the gallery (in `runtime/provider-role-definition.json`). The check is a convenience, not a
 security boundary, since ARM enforces the same rule: when the provider cannot
 read the definition (an image in another subscription than the `Provider`'s,
 or an identity without that action), it logs why and lets ARM decide, and
@@ -736,7 +749,7 @@ Azure row reports `BuildPending`.
    system:serviceaccount:banlieue-imagebuild:banlieue-azure-publisher
    ```
 
-3. **The publisher role**, `deploy/provider-azure/publisher-role-definition.json`,
+3. **The publisher role**, `deploy/provider-azure/runtime/publisher-role-definition.json`,
    assigned to the publisher identity at the gallery's resource group (see
    `deploy/provider-azure/README.md`). The runtime identity keeps
    `Microsoft.Compute/galleries/images/versions/read` and
@@ -911,6 +924,101 @@ A steady `found` with no `deleted` means the deletes are failing; a rising
 compute billing stops and the disk and NIC are kept. A stopped but still
 allocated VM is not yet `PoweredOff`. `Suspended` is refused
 (`Ready=False`, reason `InvalidSpec`).
+
+## A first pool
+
+!!! note "Verified live, sealed pools not yet"
+    A `GuestReady` pool ran live on 2026-11-30: two members warmed in about
+    seven minutes in two zones, a claim bound at once, the pool was warm
+    again within four minutes (the replacement in a third zone), and a
+    released member's VM, NIC and OS disk were gone from ARM about 30 s
+    later. Deleting a pool under a claim removed the unclaimed members and
+    left the claimed VM running. A sealed pool on Trusted Launch is not yet
+    verified (see [Trusted Launch needs a signed boot chain](#trusted-launch-needs-a-signed-boot-chain)).
+
+A pool is a set of `VirtualMachine`s built from one template; the scheduler
+spreads its members across the `Provider`'s zones. The general guide is
+[VirtualMachine Pools](../guides/virtualmachine-pools.md). On Azure, with the
+image and class from section 6:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachinePool
+metadata:
+  name: azure-pool
+  namespace: banlieue-system
+spec:
+  warmReplicas: 2
+  maxReplicas: 4
+  maxSurge: 2
+  readiness: GuestReady          # the guest's ready report (see below)
+  provisioningTimeoutSeconds: 1800
+  template:
+    labels:
+      app.kubernetes.io/part-of: azure-pool
+    spec:
+      classRef:
+        name: azure-small
+      imageRef:
+        name: kairos-azure
+      placement:
+        providerSelector:
+          matchLabels:
+            env: cloud
+        antiAffinity:             # one member per zone while zones are free
+          - topologyKey: zone
+            labelSelector:
+              matchLabels:
+                app.kubernetes.io/part-of: azure-pool
+            mode: preferred
+      desiredPowerState: PoweredOn
+      migrationPolicy: never
+```
+
+Then claim a member:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachineClaim
+metadata:
+  name: sandbox-for-alice
+  namespace: banlieue-system
+spec:
+  poolRef:
+    name: azure-pool
+  subject:
+    issuer: https://issuer.example.com
+    id: 0c3b7f2e-1d4a-4b6c-9e8f-5a2d1c0b9e7f
+  ttlSeconds: 900
+```
+
+```sh
+kubectl -n banlieue-system get virtualmachinepool azure-pool          # AVAILABLE, PROVISIONING, CLAIMED
+kubectl -n banlieue-system get virtualmachineclaim sandbox-for-alice   # VM: the member it bound
+```
+
+- **`readiness: GuestReady`** is the right choice. `InfrastructureReady`
+  fires when ARM reports the VM created, before the guest has booted;
+  `GuestReady` waits for the guest's own ready report (see
+  [`GuestReady` on Azure](#guestready-on-azure-and-what-the-image-must-do)).
+  A banlieue-built image sends it with no work of yours.
+- **Members take minutes, not seconds.** Each is a full VM create and first
+  boot, so size `warmReplicas` for the claims you expect while a refill is
+  running, and keep `provisioningTimeoutSeconds` well above a cold create.
+- **Leave addressing alone.** Azure assigns the NIC's private address from
+  the subnet, and a static address override (`networkOverrides`) is
+  refused. The address appears on the machine once the NIC has it.
+- **Quota bounds the pool.** The scheduler places members within each
+  zone's published vCPU headroom ([Failure domains and
+  capacity](#failure-domains-and-capacity)); a member ARM still refuses for
+  quota fails its create with `QuotaExceeded` and is retried with back-off.
+- **Releasing a claim destroys the member:** deleting the claim deletes the
+  `VirtualMachine`, and with it the VM, its NIC and its OS disk (all three
+  go by `deleteOption: Delete`). Deleting the pool deletes its unclaimed
+  members only; a claimed member keeps running until its claim goes.
+- A member whose create fails for good (a Secure Boot refusal, for one) is
+  held until `provisioningTimeoutSeconds` runs out before it is replaced:
+  fix the image or delete the pool rather than wait.
 
 ## Status, conditions and reasons
 
@@ -1208,7 +1316,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | New VMs of one size avoid a zone that has capacity again | The zone is in the `Provider`'s `status.zoneSkips` for that size: it refused a create in the last few minutes (at most an hour). It is a preference, and expires on its own; nothing needs doing |
 | `VMCreated=False`, reason `ZoneUnavailable`, and the machine stays in that zone | No other placement fits: the Provider has one usable zone for the size, the `VirtualMachine`'s `failureDomainSelector` allows only this zone, or every other zone refused it lately (see `status.placementFailures`). The provider retries in place with the back-off above. Widen the selector, map another size for the zone (`instanceSizes[].perZone`), or wait. |
 | `VirtualMachine` `Ready=False`, reason `ReplacingAfterAllocationFailure` | The pass that moved a refused machine; its `AzureVirtualMachine` is being deleted and a new one created in the zone `status.scheduled` names. Transient. |
-| `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/role-definition.json` to drop it. |
+| `osDiskTagged` is unset (or stuck `false`) on an `AzureVirtualMachine` | Expected: the field is deprecated and no longer written. The OS disk carries the VM's tags from the create; check with `az disk show -g <resource group> -n <disk> --query tags`. A v0.6.1 role may still hold `Microsoft.Resources/tags/write`; update it from `deploy/provider-azure/runtime/provider-role-definition.json` to drop it. |
 | `VMCreated=False`, reason `ImageSecurityTypeMismatch` | The image definition's `SecurityType` does not allow the class's `tpmEnabled` setting: a Trusted Launch VM from a definition without Trusted Launch, or a VM without `tpmEnabled` from a `TrustedLaunch`-only one. Nothing was created. Use an image whose definition fits (see [Trusted Launch and the image definition](#trusted-launch-and-the-image-definition)), or the other class. |
 | `Ready=False`, reason `ProvisioningFailed`, and `GuestReady=False`, reason `SecureBootClientError`, on a `tpmEnabled` machine | Secure Boot refused the image's boot chain: it is not signed under the Microsoft UEFI CA (Kairos Hadron, for one). ARM refuses every change to the failed VM; delete the machine. Use an image with a signed shim (see [Trusted Launch needs a signed boot chain](#trusted-launch-needs-a-signed-boot-chain)). A pool replaces such a member only when its `provisioningTimeoutSeconds` runs out, so delete the pool or fix its image rather than wait. |
 | An `AzureVirtualMachine` or `AzureVirtualMachineTemplate` is refused at admission, `spec.userData is N bytes` | Azure's `customData` holds at most 65,535 bytes before base64 (`deploy/admission/azurevirtualmachine-custom-data.yaml`). For a `VirtualMachine`, the same limit is reported by the controller once its user data is resolved. Move bulk content out of user data. |

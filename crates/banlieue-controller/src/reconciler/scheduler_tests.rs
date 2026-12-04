@@ -3794,4 +3794,16 @@ mod tests {
         v.metadata.namespace = Some("team-a".into());
         schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).expect("placed");
     }
+    /// A pending VM of the same name in another namespace is still in flight:
+    /// two `gpu-01`s served by one shared Provider are not both placed on
+    /// one free device (review #6).
+    #[test]
+    fn a_same_named_vm_in_another_namespace_is_in_flight() {
+        let (v, cls, img, p) = device_fixture(Some(1), Some(label_selector(&[("gpu", "yes")])));
+        let mut v = v;
+        v.metadata.name = Some("gpu-01".into());
+        let other = scheduled_vm("gpu-01", "team-b", BTreeMap::new(), "p", "fd");
+        let e = schedule(&v, &cls, &img, &[p], &[other], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(format!("{e}").contains("1 in flight"), "{e}");
+    }
 }

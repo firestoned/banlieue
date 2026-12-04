@@ -32,6 +32,7 @@ This directory holds the roadmap docs for building banlieue.
 | 23 | `23-azure-provider.md` | Azure VMs: first-party ARM client, gallery images, Trusted Launch vTPM | After 22; read ADR-0011, 0045, 0088 first |
 | 24 | `24-ec2-provider.md` | EC2 instances: `EC2Machine`, AMIs, IMDSv2, NitroTPM and its EK public key | After 22 (recommended before 23); read ADR-0045, 0049, 0088 first |
 | 25 | `25-lambda-microvms-provider.md` | Lambda MicroVMs as a managed sandbox backend; go/no-go first | After 20 and 22; read ADR-0052, 0097, 0108 first |
+| 26 | `26-post-quantum-cryptography.md` | Post-quantum cryptography everywhere: ML-DSA signatures, aws-lc-rs as the only crypto library, a CI gate | Any time; read ADR-0170, ADR-0143 and `.claude/rules/post-quantum-crypto.md` first |
 
 Status for every row above lives in [`ROADMAPS.md`](../../ROADMAPS.md) at the
 repo root — this table is the reading order, that one is the status board.
@@ -89,6 +90,8 @@ Phase 1A (controller + SDK)  ✅
          ├─→ 24 (EC2)        ⛔   recommended first
          ├─→ 23 (Azure)      ⛔
          └─→ 25 (Lambda MicroVMs) ⛔   also after 20; go/no-go first
+
+   26 (post-quantum crypto)  ⛔   no preconditions; key exchange already done (ADR-0170)
 ```
 
 ## Updates to these docs

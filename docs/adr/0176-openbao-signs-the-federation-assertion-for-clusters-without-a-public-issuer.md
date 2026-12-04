@@ -141,7 +141,7 @@ component that holds a credential to publish them is not.
 
 OpenBao decides who may obtain an assertion; Entra's federated credential
 and the Azure role decide what that assertion may do. Neither is widened by
-this ADR. The Azure custom role in `deploy/provider-azure/role-definition.json`
+this ADR. The Azure custom role in `deploy/provider-azure/runtime/provider-role-definition.json`
 is unchanged and still scoped to the Provider's resource group.
 
 The OpenBao role and policy are shipped as documents in `deploy/`, like the

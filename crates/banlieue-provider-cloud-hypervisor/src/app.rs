@@ -246,6 +246,8 @@ pub async fn run(cli: Cli) -> Result<()> {
     // A released device wakes the machines waiting for one (ADR-0136
     // Decision 8).
     let (device_wake, device_woken) = tokio::sync::mpsc::unbounded_channel();
+    // A reservation or a release republishes the device capacity at once.
+    let (capacity_wake, capacity_woken) = tokio::sync::mpsc::unbounded_channel();
     let mut host = RealHost::connect(cli.bus.into(), group)
         .await
         .context("connecting to systemd")?
@@ -293,11 +295,17 @@ pub async fn run(cli: Cli) -> Result<()> {
         scope: scope.clone(),
         device_lock: tokio::sync::Mutex::new(()),
         device_wake: Some(device_wake),
+        capacity_wake: Some(capacity_wake),
+        moves: crate::moving::Moves::default(),
     });
 
     let provider_api: Api<Provider> = Api::namespaced(client.clone(), &config.provider.namespace);
+    let capacity_changed = futures::stream::unfold(capacity_woken, |mut rx| async move {
+        rx.recv().await.map(|()| ((), rx))
+    });
     let provider_ctrl = run_controller(
-        Controller::new(provider_api, provider_watch_config(&config)),
+        Controller::new(provider_api, provider_watch_config(&config))
+            .reconcile_all_on(capacity_changed),
         "Provider",
         metrics.clone(),
         provider::reconcile,

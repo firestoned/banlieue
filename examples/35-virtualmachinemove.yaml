@@ -1,0 +1,42 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Move a running Cloud Hypervisor VM to another host of its zone (ADR-0127).
+#
+# The VM keeps its disk, its MAC, its addresses and its guest identity; it is
+# paused only for the handover. faubourg creates one of these per VM when it
+# drains a host (faubourg ADR-0017); a person can too. It lives in the VM's
+# namespace and names the VM by name.
+#
+# `spec.target` is optional. Without it banlieue picks the host in the VM's
+# zone with the most memory left after the move. With it, the move goes to
+# that host or is rejected: give exactly one of `providerName` or
+# `providerSelector`.
+#
+# A move is admitted only when it can work, and is otherwise `Rejected` with a
+# reason in its `Admitted` condition, among them:
+#
+#   MoveFieldsUnguarded   deploy/admission/cloudhypervisormachine-move-fields.yaml
+#                         is not bound in Deny; nothing moves without it
+#   NotInAZone            the VM's host has no banlieue.io/zone label
+#   MoveUnsupported       a host does not advertise the `move` feature
+#   HostsDiffer           the hosts differ in VMM version or CPU model
+#   VTPMNotMovable        the VM has a vTPM (moves from Stage 2)
+#   NoDestination         no host in the zone can take the VM
+#
+# Then `status.phase` runs Preparing, Copying, HandingOver and Succeeded. A
+# failure before the handover commits leaves the VM where it was (`Failed`,
+# reason `Aborted`). Deleting the move before HandingOver cancels it.
+#
+#   kubectl get virtualmachinemoves -n apps
+#   kubectl describe virtualmachinemove drain-web-0 -n apps
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachineMove
+metadata:
+  name: drain-web-0
+  namespace: apps
+spec:
+  vmRef:
+    name: web-0
+  target:
+    providerName: hv02

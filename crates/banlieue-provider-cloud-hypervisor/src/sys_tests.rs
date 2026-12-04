@@ -175,4 +175,56 @@ mod tests {
         let allocated = std::fs::metadata(&dst).unwrap().blocks() * 512;
         assert!(allocated < 2 * MIB, "{allocated} bytes allocated");
     }
+
+    /// FIEMAP as the move's delta reads it (ADR-0127 Decision 7): data and holes where they
+    /// were written, and after a reflink every extent shared. In the crate directory, not
+    /// `/tmp`, which is tmpfs on Debian and has no FIEMAP.
+    #[test]
+    fn extents_report_data_holes_and_sharing() {
+        use crate::delta::{DeltaOp, delta};
+        use std::io::{Seek, SeekFrom, Write};
+        const MIB: u64 = 1 << 20;
+        let dir = tempfile::tempdir_in(".").unwrap();
+        let path = dir.path().join("os.raw");
+        let mut f = std::fs::File::create(&path).unwrap();
+        f.write_all(&vec![0xa5; MIB as usize]).unwrap();
+        f.seek(SeekFrom::Start(4 * MIB)).unwrap();
+        f.write_all(&vec![0x5a; MIB as usize]).unwrap();
+        f.set_len(8 * MIB).unwrap();
+        f.sync_all().unwrap();
+        let written = extents(&f).unwrap();
+        assert!(written.iter().all(|e| !e.shared), "{written:?}");
+        assert_eq!(
+            delta(&written, 8 * MIB),
+            vec![
+                DeltaOp::Copy {
+                    offset: 0,
+                    length: MIB
+                },
+                DeltaOp::Punch {
+                    offset: MIB,
+                    length: 3 * MIB
+                },
+                DeltaOp::Copy {
+                    offset: 4 * MIB,
+                    length: MIB
+                },
+                DeltaOp::Punch {
+                    offset: 5 * MIB,
+                    length: 3 * MIB
+                },
+            ]
+        );
+        if supports_reflink(dir.path()).unwrap() {
+            let (_clone, kind) = clone_file(&path, &dir.path().join("os.raw.move")).unwrap();
+            assert_eq!(kind, CloneKind::Reflink);
+            let after = extents(&std::fs::File::open(&path).unwrap()).unwrap();
+            assert!(after.iter().all(|e| e.shared), "{after:?}");
+            assert!(
+                delta(&after, 8 * MIB)
+                    .iter()
+                    .all(|op| matches!(op, DeltaOp::Punch { .. }))
+            );
+        }
+    }
 }

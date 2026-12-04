@@ -256,35 +256,83 @@ fn why(report: &ClassReport, address: &str) -> String {
     own.join("; ")
 }
 
-/// Guest uids that hold a group node, for the guest-uid ledger: a uid is
-/// not handed out again while it holds a device (ADR-0136 Decision 8).
-#[must_use]
-pub fn uids_holding(reports: &BTreeMap<String, ClassReport>) -> BTreeSet<u32> {
-    reports
-        .values()
-        .flat_map(|r| r.usable.iter())
-        .filter_map(|d| match d.node {
-            GroupNode::Held(uid) => Some(uid),
-            GroupNode::Free => None,
-        })
-        .collect()
-}
-
-/// Guest uids whose grant may be released as orphans: each holds a group
-/// node, no machine this host serves records it, and its VMM is not running
-/// (`running_vmms`). The caller must have `holders` from a complete,
-/// current list of every machine the host serves, never an unsynced cache.
+/// Guest uids whose grant may be released as orphans: each owns a VFIO
+/// group node (`owners`, group to uid, declared or not), no machine this host
+/// serves records it, and its VMM is not running (`running_vmms`). The caller
+/// must have `holders` from a complete, current list of every machine the
+/// host serves, never an unsynced cache.
 #[must_use]
 pub fn orphans(
-    reports: &BTreeMap<String, ClassReport>,
+    owners: &BTreeMap<u32, u32>,
     holders: &[Holder],
     running_vmms: &BTreeSet<u32>,
 ) -> Vec<u32> {
     let recorded: BTreeSet<u32> = holders.iter().filter_map(|h| h.host_uid).collect();
-    uids_holding(reports)
+    owners
+        .values()
+        .copied()
+        .collect::<BTreeSet<u32>>()
         .into_iter()
         .filter(|uid| !recorded.contains(uid) && !running_vmms.contains(uid))
         .collect()
+}
+
+/// What to do about an orphaned grant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OrphanAction {
+    /// Its grant unit is active: stopping it runs the release.
+    Stop,
+    /// Its grant unit is not active, so a stop would release nothing:
+    /// grant this declared, usable device again (a no-op on the node the uid
+    /// holds), and the next pass stops it.
+    Regrant {
+        /// The address to name in the request.
+        address: String,
+    },
+    /// Neither: the group is not a declared, usable device's, so only an
+    /// administrator can release it.
+    Stuck {
+        /// Why, and the command that releases it.
+        why: String,
+    },
+}
+
+/// What to do about orphan `uid` (review #5): systemd runs a unit's
+/// `ExecStop` only while the unit is active, so a release that failed once
+/// is retried by granting again first.
+#[must_use]
+pub fn orphan_action(
+    uid: u32,
+    unit_active: bool,
+    owners: &BTreeMap<u32, u32>,
+    reports: &BTreeMap<String, ClassReport>,
+) -> OrphanAction {
+    if unit_active {
+        return OrphanAction::Stop;
+    }
+    let groups: BTreeSet<u32> = owners
+        .iter()
+        .filter(|(_, owner)| **owner == uid)
+        .map(|(group, _)| *group)
+        .collect();
+    let declared = reports
+        .values()
+        .flat_map(|r| r.usable.iter())
+        .find(|d| groups.contains(&d.group));
+    if let Some(d) = declared {
+        return OrphanAction::Regrant {
+            address: d.address.clone(),
+        };
+    }
+    let groups: Vec<String> = groups.iter().map(u32::to_string).collect();
+    OrphanAction::Stuck {
+        why: format!(
+            "guest uid {uid} still owns IOMMU group(s) {} with no machine and no usable declared \
+             device to grant again; release it as root: `banlieue host cloud-hypervisor \
+             vfio-release --uid {uid}`",
+            groups.join(", ")
+        ),
+    }
 }
 
 #[cfg(test)]

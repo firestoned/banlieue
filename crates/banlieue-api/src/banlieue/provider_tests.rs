@@ -2145,4 +2145,27 @@ attestation:
         let json = serde_json::to_value(FailureDomainCapacity::default()).unwrap();
         assert!(json.get("devices").is_none(), "got {json}");
     }
+    /// `deviceClasses` is a map keyed by `name`, bounded, and maps each host
+    /// class at most once, so the host and the scheduler read the same
+    /// mapping (review #10).
+    #[test]
+    fn device_classes_are_keyed_by_name_and_map_a_host_class_once() {
+        use kube::CustomResourceExt;
+        let crd = serde_json::to_value(Provider::crd()).unwrap();
+        let dc = &crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+            ["capabilities"]["properties"]["deviceClasses"];
+        assert_eq!(dc["x-kubernetes-list-type"], "map", "{dc}");
+        assert_eq!(
+            dc["x-kubernetes-list-map-keys"],
+            serde_json::json!(["name"]),
+            "{dc}"
+        );
+        assert!(
+            dc["maxItems"].as_u64().is_some(),
+            "bounded for the rule's cost: {dc}"
+        );
+        let rules = dc["x-kubernetes-validations"].to_string();
+        assert!(rules.contains("exists_one"), "{rules}");
+        assert!(rules.contains("hostClass"), "{rules}");
+    }
 }

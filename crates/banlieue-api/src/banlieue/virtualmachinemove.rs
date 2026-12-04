@@ -35,6 +35,9 @@ pub mod move_reasons {
     pub const MOVE_IN_PROGRESS: &str = "MoveInProgress";
     /// The VM has a vTPM, which moves only from Stage 2 (Decision 8).
     pub const VTPM_NOT_MOVABLE: &str = "VTPMNotMovable";
+    /// The VM's class passes a PCI device through, which does not move
+    /// (ADR-0136 Decision 10).
+    pub const DEVICES_NOT_MOVABLE: &str = "DevicesNotMovable";
     /// The source storage class does not reflink (Decision 7).
     pub const STORAGE_WITHOUT_REFLINK: &str = "StorageWithoutReflink";
     /// The VM's `migrationPolicy` is `Never`.
@@ -54,6 +57,11 @@ pub mod move_reasons {
     /// The move was aborted before commit; the VM runs where it was
     /// (Decision 12).
     pub const ABORTED: &str = "Aborted";
+    /// The admission policy that keeps the move fields of a
+    /// `CloudHypervisorMachine` to the controller is not bound in `Deny`, so
+    /// nothing moves (Decision 4: the policies are opt-in, and the mover fails
+    /// closed without this one).
+    pub const MOVE_FIELDS_UNGUARDED: &str = "MoveFieldsUnguarded";
 }
 
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -173,6 +181,11 @@ pub struct VirtualMachineMoveStatus {
     /// The Provider chosen to receive it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub destination: Option<String>,
+    /// The placement admission chose on the destination, as the scheduler resolved it. At
+    /// commit the VM's `status.scheduled` becomes exactly this (Decision 11), so the next
+    /// scheduling pass, which keeps a placement that still fits, finds no drift.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination_placement: Option<super::virtualmachine::ScheduledPlacement>,
     /// Bytes the source has to send (disk extents and VMM state), once known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes_total: Option<u64>,

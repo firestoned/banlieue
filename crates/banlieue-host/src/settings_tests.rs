@@ -1495,6 +1495,63 @@ lan = "br0"
         assert!(none.isolate_ports.is_empty());
     }
 
+    // ------------------------------------- [move]: where a move's link listens
+
+    #[test]
+    fn move_listen_sets_the_move_section_with_the_default_idle_timeout() {
+        let h = FakeHost::debian();
+        let s = resolve(&args(&["--move-listen", "192.0.2.12:7443"]), &h).unwrap();
+        let m = s.r#move.expect("a move section");
+        assert_eq!(
+            m.listen,
+            "192.0.2.12:7443".parse::<std::net::SocketAddr>().unwrap()
+        );
+        assert_eq!(
+            m.idle_timeout_secs,
+            banlieue_provider_cloud_hypervisor::host_config::MoveSection::DEFAULT_IDLE_TIMEOUT_SECS
+        );
+        assert!(resolve(&args(&[]), &h).unwrap().r#move.is_none());
+    }
+
+    fn kept_move_host() -> FakeHost {
+        let h = FakeHost::debian();
+        let text =
+            format!("{KEPT}\n[move]\nlisten = \"192.0.2.12:7443\"\nidle_timeout_secs = 300\n");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        h
+    }
+
+    /// A re-run keeps the section, its idle timeout included: the installer never drops a
+    /// host out of moves by re-rendering its config.
+    #[test]
+    fn a_kept_move_section_is_kept_whole() {
+        let s = resolve(&args(&[]), &kept_move_host()).unwrap();
+        let m = s.r#move.expect("kept");
+        assert_eq!(m.listen.port(), 7443);
+        assert_eq!(m.idle_timeout_secs, 300);
+        let s = resolve(
+            &args(&["--move-listen", "192.0.2.12:7443"]),
+            &kept_move_host(),
+        )
+        .unwrap();
+        assert_eq!(
+            s.r#move.unwrap().idle_timeout_secs,
+            300,
+            "an agreeing flag changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_move_listen_that_contradicts_the_kept_one_is_refused() {
+        assert!(
+            resolve(
+                &args(&["--move-listen", "192.0.2.99:7443"]),
+                &kept_move_host()
+            )
+            .is_err()
+        );
+    }
+
     // ------------------------------------------- device classes (ADR-0136)
 
     #[test]
@@ -1573,6 +1630,22 @@ lan = "br0"
                 .devices,
             want
         );
+    }
+
+    /// The same addresses in another order agree with the kept config
+    /// (review nit 11): order carries no meaning, and a refusal would point at
+    /// `--force`, which rotates the EK CA.
+    #[test]
+    fn device_addresses_in_another_order_agree_with_the_kept_config() {
+        let h = FakeHost::debian();
+        let text =
+            format!("{KEPT}\n[device_classes]\ngpu = [\"0000:01:00.0\", \"0000:41:00.0\"]\n");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        resolve(
+            &args(&["--device-class", "gpu=0000:41:00.0,0000:01:00.0"]),
+            &h,
+        )
+        .expect("the same set");
     }
 
     /// The config is kept, so a device flag that disagrees with it is

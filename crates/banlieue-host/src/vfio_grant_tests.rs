@@ -147,7 +147,7 @@ lan = "br0"
     fn a_valid_request_for_a_free_device_grants_its_group() {
         let io = Fake::new(&request());
         let done = grant(&io, GUEST).unwrap();
-        assert!(done.contains("granted to guest uid 2000003"), "{done}");
+        assert!(done.contains("granted to this unit's guest"), "{done}");
         assert_eq!(
             io.asked.borrow().as_slice(),
             [PathBuf::from(
@@ -240,7 +240,7 @@ lan = "br0"
         assert!(
             release(&io, GUEST)
                 .unwrap()
-                .contains("holds no declared group")
+                .contains("holds no VFIO group node")
         );
         io.hold(OTHER_GUEST);
         release(&io, GUEST).unwrap();

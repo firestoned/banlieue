@@ -312,36 +312,48 @@ mod tests {
 
     // ------------------------------------------------------------- orphans
 
-    /// Released only with no machine recording the uid and its VMM down.
-    #[test]
-    fn an_orphan_is_a_held_node_no_machine_records_and_no_vmm_runs() {
-        let r = reports(
-            vec![
-                device(GPU_A, 1, GroupNode::Held(OTHER)),
-                device(GPU_B, 30, GroupNode::Held(ME)),
-            ],
-            &[],
-        );
-        let holders = [holder(HOME, "m-1", ME, vec![reserved(GPU_B, 30)])];
-        assert_eq!(orphans(&r, &holders, &BTreeSet::new()), vec![OTHER]);
-        // Its VMM is up: a group is never taken from a running guest.
-        assert!(orphans(&r, &holders, &BTreeSet::from([OTHER])).is_empty());
-        // A machine records the uid (with no reservation yet): not an orphan.
-        let recorded = [holders[0].clone(), holder(TENANT, "m-2", OTHER, vec![])];
-        assert!(orphans(&r, &recorded, &BTreeSet::new()).is_empty());
+    /// Group node owners: group 1 is OTHER's, group 30 ME's, group 7 (an
+    /// undeclared device) OTHER's too.
+    fn owners() -> BTreeMap<u32, u32> {
+        BTreeMap::from([(1, OTHER), (30, ME), (7, OTHER)])
     }
 
-    /// A uid holding a node is in use for the guest-uid ledger.
+    /// Released only with no machine recording the uid and its VMM down,
+    /// whether or not its group is a declared device's (review #2).
     #[test]
-    fn uids_holding_a_node_are_in_use() {
-        let r = reports(
-            vec![
-                device(GPU_A, 1, GroupNode::Held(OTHER)),
-                device(GPU_B, 30, GroupNode::Free),
-            ],
-            &[],
+    fn an_orphan_is_a_uid_owning_a_group_no_machine_records_and_no_vmm_runs() {
+        let holders = [holder(HOME, "m-1", ME, vec![reserved(GPU_B, 30)])];
+        assert_eq!(orphans(&owners(), &holders, &BTreeSet::new()), vec![OTHER]);
+        // Its VMM is up: a group is never taken from a running guest.
+        assert!(orphans(&owners(), &holders, &BTreeSet::from([OTHER])).is_empty());
+        // A machine records the uid (with no reservation yet): not an orphan.
+        let recorded = [holders[0].clone(), holder(TENANT, "m-2", OTHER, vec![])];
+        assert!(orphans(&owners(), &recorded, &BTreeSet::new()).is_empty());
+    }
+
+    /// An active grant is stopped, which releases. Otherwise the stop would
+    /// release nothing (systemd runs `ExecStop` for an active unit only), so
+    /// a declared, usable group is granted again first, a no-op on a node it
+    /// holds, and the next pass stops it; an undeclared or unusable one is
+    /// reported, with the command that releases it (review #5).
+    #[test]
+    fn an_orphan_is_stopped_regranted_or_reported() {
+        let r = reports(vec![device(GPU_A, 1, GroupNode::Held(OTHER))], &[]);
+        assert_eq!(
+            orphan_action(OTHER, true, &owners(), &r),
+            OrphanAction::Stop
         );
-        assert_eq!(uids_holding(&r), BTreeSet::from([OTHER]));
+        assert_eq!(
+            orphan_action(OTHER, false, &owners(), &r),
+            OrphanAction::Regrant {
+                address: GPU_A.into()
+            }
+        );
+        let only_undeclared = BTreeMap::from([(7, OTHER)]);
+        let OrphanAction::Stuck { why } = orphan_action(OTHER, false, &only_undeclared, &r) else {
+            panic!("an undeclared group cannot be granted again");
+        };
+        assert!(why.contains("vfio-release --uid 2000002"), "{why}");
     }
 
     /// The VMM attaches the reserved function by its sysfs path.

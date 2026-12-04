@@ -28,8 +28,10 @@
 //! ```
 //!
 //! `describe_image_reads_a_real_ami` needs `BANLIEUE_LIVE_AMI_ID`, the ID of
-//! an AMI the role may see (the trial's NitroTPM image, say); it prints the
-//! fields banlieue records and never the owner account.
+//! an AMI the role may see (the trial's NitroTPM image, say), and
+//! `BANLIEUE_LIVE_GONE_AMI_ID`, an AMI of the account that has been
+//! deregistered (from CloudTrail's `DeregisterImage` events); it prints the
+//! fields banlieue records and never the owner account or an ID.
 //!
 //! `reads_the_vcpu_quota_and_its_usage` reads the Running On-Demand
 //! Standard vCPU quota (`L-1216C47A`) from Service Quotas over AWS JSON 1.1
@@ -176,6 +178,7 @@ fn client() -> Ec2Client {
 }
 
 const ENV_LIVE_AMI_ID: &str = "BANLIEUE_LIVE_AMI_ID";
+const ENV_LIVE_GONE_AMI_ID: &str = "BANLIEUE_LIVE_GONE_AMI_ID";
 
 /// `DescribeImages` against a real AMI: every field banlieue records is
 /// read, and an unknown well-formed ID is `Ok(None)`.
@@ -206,11 +209,12 @@ async fn describe_image_reads_a_real_ami() {
         image.ena_support
     );
 
-    // An ID EC2 parses but no account holds: InvalidAMIID.NotFound. EC2's
-    // idea of well-formed is stricter than the syntax (seen live: the
-    // all-zero ID and `ami-0123456789abcdef0` are `Malformed`), so take a
-    // real ID's neighbour: the same ID with its last hex digit changed.
-    let missing_id = neighbour_id(&image_id);
+    // An image that existed and is gone is "not found", not an error. EC2's
+    // idea of well-formed is stricter than the syntax: seen live, the
+    // all-zero ID, `ami-0123456789abcdef0` and even a real ID with its last
+    // hex digit changed are `Malformed`, so only an ID EC2 really issued
+    // will do. A deregistered one answers an empty set.
+    let missing_id = env(ENV_LIVE_GONE_AMI_ID);
     let missing = client
         .describe_image(&missing_id)
         .await
@@ -556,12 +560,4 @@ async fn reads_the_vcpu_quota_and_its_usage() {
         quota.whole_units().saturating_sub(used)
     );
     assert!(!client.throttling_sustained());
-}
-
-/// `id` with its last hex digit changed: an ID EC2 accepts as well formed
-/// that is all but certain to name no image.
-fn neighbour_id(id: &str) -> String {
-    let (head, last) = id.split_at(id.len() - 1);
-    let next = if last == "0" { "1" } else { "0" };
-    format!("{head}{next}")
 }

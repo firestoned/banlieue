@@ -615,7 +615,9 @@ impl Probe for FakeHost {
 
     fn list(&self, path: &Path) -> Vec<String> {
         let s = self.state.lock().unwrap();
+        // Device nodes are entries of their directory too (`/dev/vfio`).
         s.fs.keys()
+            .chain(s.device_nodes.keys())
             .filter(|p| p.parent() == Some(path))
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect()

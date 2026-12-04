@@ -6,7 +6,7 @@
 mod tests {
     use super::super::*;
     use crate::host_config::GuestsSection;
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
 
     const GPU: &str = "0000:01:00.0";
@@ -129,7 +129,18 @@ mod tests {
             self.files.get(path).cloned()
         }
         fn list(&self, path: &Path) -> Option<Vec<String>> {
-            self.dirs.get(path).cloned()
+            if let Some(names) = self.dirs.get(path) {
+                return Some(names.clone());
+            }
+            // A directory of device nodes lists the nodes put in it, as a
+            // real one would.
+            let names: Vec<String> = self
+                .nodes
+                .keys()
+                .filter(|p| p.parent() == Some(path))
+                .filter_map(|p| Some(p.file_name()?.to_string_lossy().into_owned()))
+                .collect();
+            (!names.is_empty()).then_some(names)
         }
         fn node(&self, path: &Path) -> Option<NodeInfo> {
             self.nodes.get(path).copied()
@@ -600,23 +611,61 @@ mod tests {
         assert!(e.contains("already holds"), "{e}");
     }
 
-    /// Release returns what this uid holds among the declared devices, and
-    /// nothing else; a device that has since gone bad is still released.
+    /// Release returns every VFIO group node this uid owns, declared or not:
+    /// a device removed from the config while a guest held it must not leave
+    /// its node with the uid for the next machine given it (review #2).
     #[test]
-    fn release_finds_only_this_uids_declared_nodes() {
+    fn release_finds_every_group_node_this_uid_owns() {
         let mut v = two_gpus();
         v.put_node(&group_node(GROUP), held_by(GUEST_UID));
         v.put_node(&group_node(OTHER_GROUP), held_by(OTHER_GUEST));
-        v.put_node(&group_node(2), held_by(GUEST_UID));
+        v.put_node(&group_node(7), held_by(GUEST_UID));
         v.link(
             &format!("{SYS_PCI_DEVICES}/{GPU}/driver"),
             "../../../bus/pci/drivers/nvidia",
         );
         assert_eq!(
-            held_nodes(&v, &gpu_classes(), GUEST_UID),
-            vec![PathBuf::from(group_node(GROUP))]
+            held_nodes(&v, GUEST_UID),
+            vec![
+                PathBuf::from(group_node(GROUP)),
+                PathBuf::from(group_node(7))
+            ]
         );
-        assert!(held_nodes(&v, &gpu_classes(), 2_000_009).is_empty());
+        assert!(held_nodes(&v, 2_000_009).is_empty());
+    }
+
+    /// Every group node and its owner, from `/dev/vfio`: the container, the
+    /// `devices` directory and anything that is not a VFIO character device
+    /// are skipped.
+    #[test]
+    fn group_nodes_lists_every_vfio_group_node_and_its_owner() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(7), held_by(GUEST_UID));
+        v.put_node(
+            &group_node(9),
+            NodeInfo {
+                char_major: Some(1),
+                uid: GUEST_UID,
+                gid: GUEST_UID,
+                mode: 0o600,
+            },
+        );
+        let nodes = group_nodes(&v);
+        assert_eq!(nodes.get(&GROUP).map(|n| n.uid), Some(0));
+        assert_eq!(nodes.get(&7).map(|n| n.uid), Some(GUEST_UID));
+        assert_eq!(nodes.get(&OTHER_GROUP).map(|n| n.uid), Some(0));
+        assert!(!nodes.contains_key(&9), "not a VFIO node");
+        assert_eq!(nodes.len(), 3);
+        assert_eq!(group_holders(&v, &guests()), BTreeSet::from([GUEST_UID]));
+    }
+
+    /// One group per guest counts undeclared groups too.
+    #[test]
+    fn a_uid_that_holds_an_undeclared_group_is_refused() {
+        let mut v = two_gpus();
+        v.put_node(&group_node(7), held_by(GUEST_UID));
+        let e = decide_grant(&v, &gpu_classes(), &guests(), GUEST_UID, GPU).unwrap_err();
+        assert!(e.contains("already holds"), "{e}");
     }
 
     #[test]

@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -325,14 +325,17 @@ check-infra-identifiers: ## Fail if a tracked file names real infrastructure (ge
 check-infra-identifiers-test: ## Test scripts/check-infra-identifiers.sh against throwaway repositories
 	@scripts/check-infra-identifiers-test.sh
 
-azure-roles-check: ## Check deploy/provider-azure/ roles: parse, placeholder subscription, nothing a cloud team controls, base role = union of the assigned roles (ADR-0159 Decision 3)
+azure-roles-check: ## Check deploy/provider-azure/ roles: runtime/ holds nothing a cloud team controls and its base role = union of the assigned roles; setup/ holds no runtime write (ADR-0159 Decision 3)
 	@scripts/check-azure-roles.sh
 
 azure-roles-check-test: ## Test scripts/check-azure-roles.sh against broken copies of the roles (needs jq)
 	@scripts/check-azure-roles-test.sh
 
-ec2-iam-check: ## Check deploy/provider-ec2/iam/: every template parses and uses only the placeholders scripts/render-ec2-iam.sh fills
+ec2-iam-check: ## Check deploy/provider-ec2/iam/: templates parse with known placeholders; runtime/ grants only on what banlieue creates, bootstrap/ only on what the site pre-creates; each covered by its base (ADR-0174)
 	@scripts/render-ec2-iam.sh --check
+
+ec2-iam-check-test: ## Test scripts/render-ec2-iam.sh against broken copies of deploy/provider-ec2/iam/ (needs jq)
+	@scripts/render-ec2-iam-test.sh
 
 ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_ID, REGION, ... from the environment) into EC2_IAM_OUT outside the repo; EC2_IAM_FILES picks files
 	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
@@ -664,6 +667,20 @@ address-live-test: ## Run duplicate-address blocking (ADR-0083) against a REAL A
 	cargo test -p banlieue-controller --test live_duplicate_address -- \
 	  --ignored --nocapture --test-threads=1
 
+.PHONY: move-live-test
+move-live-test: ## Run a VirtualMachineMove through both reconcilers against a REAL API server (needs KUBECONFIG; no hosts)
+	@# What the move unit tests cannot prove: admission, the move fields, the destination
+	@# machine past the move-fields policy, the VM held and switched at commit, abort and
+	@# the policy gate, with the controller's own RBAC. Each host is played by writing its
+	@# machine's status. Needs the CRDs, the controller ServiceAccount and RBAC, the
+	@# move-fields policy, and NO controller running (see live_move.rs).
+	@test -n "$$KUBECONFIG" -o -f "$$HOME/.kube/config" || { \
+	  echo "No kubeconfig. Point KUBECONFIG at a cluster with the banlieue CRDs."; \
+	  exit 1; }
+	@echo "Running the move suite against $$(kubectl config current-context) ..."
+	cargo test -p banlieue-controller --test live_move -- \
+	  --ignored --nocapture --test-threads=1
+
 .PHONY: recreate-live-test
 recreate-live-test: ## Run the migrationPolicy recreate round trip against a REAL API server (needs KUBECONFIG; no libvirt)
 	@# What migration_tests.rs cannot prove: reconcile records the new
@@ -719,12 +736,13 @@ pool-claim-e2e: ## Pool -> real libvirt domains -> claim -> release (LOCAL ONLY,
 
 provider-bench: ## Benchmark one provider through the VirtualMachine API (docs/src/providers/comparison.md; LOCAL ONLY)
 	@# Creates VirtualMachines on the cluster in KUBECONFIG and logs in over
-	@# SSH; the runner must reach the guests' addresses. Results are appended
+	@# SSH; the runner must reach the guests' addresses, or set
+	@# BANLIEUE_BENCH_GUEST=none to stop at GuestReady. Results are appended
 	@# to target/provider-bench/<label>.jsonl; render them with
 	@# scripts/provider-bench-table.py.
 	@test -n "$$BANLIEUE_BENCH_PROVIDER" -a -n "$$BANLIEUE_BENCH_IMAGE" -a -n "$$BANLIEUE_BENCH_CLASS" -a -n "$$BANLIEUE_BENCH_LABEL" || { \
 	  echo "Set BANLIEUE_BENCH_PROVIDER, BANLIEUE_BENCH_IMAGE, BANLIEUE_BENCH_CLASS and"; \
-	  echo "BANLIEUE_BENCH_LABEL (cloud-hypervisor | libvirt | vsphere | proxmox)."; \
+	  echo "BANLIEUE_BENCH_LABEL (cloud-hypervisor | libvirt | vsphere | proxmox | azure | ec2)."; \
 	  echo "See crates/banlieue-controller/tests/bench_provider.rs."; \
 	  exit 1; }
 	cargo test -p banlieue-controller --test bench_provider -- --ignored --nocapture
@@ -849,7 +867,13 @@ ec2-orphan-e2e: ## EC2: kill the provider mid-create, restart it -> one instance
 	  cargo test -p banlieue-provider-ec2 --test e2e_orphan -- \
 	  --ignored --nocapture --test-threads=1
 
-ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new instance does not unlock under its NitroTPM; the original still does (ADR-0167 Decision 4; needs the actor role; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_TPM_CLASS" -a -n "$$BANLIEUE_E2E_ACTOR_ROLE_ARN" || { \
+	  echo "Also set BANLIEUE_E2E_ACTOR_ROLE_ARN (deploy/provider-ec2/iam/e2e/)."; $(call EC2_E2E_HELP,BANLIEUE_E2E_TPM_CLASS,ec2-sealing-isolation-e2e,e2e_sealing_isolation); }
+	cargo test -p banlieue-provider-ec2 --test e2e_sealing_isolation -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
 
 provider-connection-policy-test: ## Evaluate the Provider connection admission policy's ec2 and azure token-destination rules offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-connection-policy.py
@@ -908,6 +932,16 @@ ch-gpu-e2e: ## Cloud Hypervisor: a GPU through VFIO -> sandboxed VMM, driver wor
 	  echo "(see tests/e2e_gpu.rs)."; \
 	  exit 1; }
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_gpu -- \
+azure-sealing-isolation-e2e: ## Azure: a sealed member's disk does not unlock under a fresh vTPM; records the snapshot route (LOCAL ONLY, never CI)
+	@# Roadmap 23 phase F (ADR-0088, ADR-0165 Decision 4). Assumes banlieue is
+	@# serving the Provider and `az login` as a principal that may snapshot,
+	@# create disks and VMs in its resource group; needs azcopy
+	@# (tests/e2e_sealing_isolation.rs module docs). Creates three VMs.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_IMAGE (sealed, with the probe) and"; \
+	  echo "BANLIEUE_E2E_CLASS (tpmEnabled); see tests/e2e_sealing_isolation.rs."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-azure --test e2e_sealing_isolation -- \
 	  --ignored --nocapture --test-threads=1
 
 ch-vtpm-e2e: ## Cloud Hypervisor: tpmEnabled machine -> own swtpm, host-minted EK -> delete leaves no TPM unit (ON THE HOST, never CI)
@@ -1183,8 +1217,10 @@ azure-guest-release-ref: ## Write AZURE_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to
 EC2_GUEST_TRIPLE ?= x86_64-unknown-linux-musl
 EC2_GUEST_IMAGE  ?= $(REGISTRY)$(if $(strip $(ORG)),/$(ORG),)/banlieue-ec2-guest:$(IMAGE_TAG)
 EC2_GUEST_TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
-# The published image by digest, `<repository>@sha256:<64 hex>`, for the
-# release notes and EC2_GUEST_REF_FILE (as azure-guest-release-ref).
+# The published image by digest, `<repository>@sha256:<64 hex>`: the release
+# workflow passes the `docker-ec2-guest` job's push (ADR-0175 Decision 3).
+# `ec2-guest-release-ref` writes it to EC2_GUEST_REF_FILE and appends it to
+# the release notes, as azure-guest-release-ref does.
 EC2_GUEST_IMAGE_REF ?=
 EC2_GUEST_REF_FILE  ?= release/ec2-guest-image.txt
 
@@ -1210,7 +1246,8 @@ ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to $(E
 	  echo "### EC2 guest helper image (ADR-0175)"; \
 	  echo; \
 	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle,"; \
-	  echo "and the image builder takes it by digest only:"; \
+	  echo "and the image builder takes it by digest only. This release's image, signed"; \
+	  echo "with Cosign (keyless) by the release workflow:"; \
 	  echo; \
 	  echo '```sh'; \
 	  echo "banlieue bootstrap imagebuilder --ec2-guest-image $(EC2_GUEST_IMAGE_REF)"; \

@@ -137,6 +137,11 @@ pub async fn converge(
     if plan.grant.is_some() && !ensure_grant(host, plan).await? {
         return Ok(observed(Phase::GrantingDevice, vec![]));
     }
+    // From here the grant holds: every later phase says so (review nit 8).
+    let granted = |phase: Phase| Observed {
+        devices_granted: plan.grant.is_some(),
+        ..observed(phase, vec![])
+    };
     // Before the VMM: a report sent on the guest's first boot is not lost.
     host.ensure_report_listener(plan).await?;
     // Likewise the signer: the guest's helper may ask as soon as it boots
@@ -164,11 +169,11 @@ pub async fn converge(
             }
             info!(unit = %plan.unit, "starting VMM unit");
             host.start_unit(&vmm_unit(plan)).await?;
-            return Ok(observed(Phase::StartingVmm, vec![]));
+            return Ok(granted(Phase::StartingVmm));
         }
     }
     if !host.api_socket_ready(plan).await? {
-        return Ok(observed(Phase::StartingVmm, vec![]));
+        return Ok(granted(Phase::StartingVmm));
     }
 
     check_version(&host.vmm_ping(plan).await?)?;
@@ -204,6 +209,73 @@ pub async fn converge(
         o.install_media_detached = Some(o.guest_installed);
     }
     Ok(o)
+}
+
+/// Lay out a move's destination (ADR-0127 Decisions 6 and 7): everything a start lays out,
+/// but an empty disk for the move to fill instead of a clone of the image, and an empty VMM
+/// (its unit, no VM) for `receive-migration`. One step per call; `true` once the VMM answers
+/// with no VM. A guest with a vTPM moves from Stage 2, so a plan with one is refused.
+///
+/// # Errors
+/// A host failure; a VMM that already holds a VM; a plan with a vTPM.
+pub async fn prepare_move_in(
+    host: &dyn HostOps,
+    plan: &MachinePlan,
+    hostname: &str,
+    user_data: Option<&str>,
+) -> Result<bool> {
+    if plan.tpm.is_some() {
+        return Err(Error::Io(std::io::Error::other(
+            "a guest with a vTPM cannot move yet (ADR-0127 Stage 2)",
+        )));
+    }
+    host.prepare_dirs(plan).await?;
+    match host.unit_state(&plan.unit).await? {
+        Some(state) if state.is_running() => {}
+        Some(UnitState::Failed) => {
+            let why = host
+                .unit_failure(&plan.unit)
+                .await?
+                .unwrap_or_else(|| "failed, reason unknown".to_string());
+            host.stop_unit(&plan.unit).await?;
+            return Err(Error::VmmExited(why));
+        }
+        other => {
+            if other.is_some() {
+                host.stop_unit(&plan.unit).await?;
+            }
+            // The disk and the rest once, before the VMM: it opens nothing until it receives.
+            host.empty_disk_for_move(plan).await?;
+            host.ensure_install_media(plan).await?;
+            if plan.needs_seed() {
+                let iso = build_seed_iso(
+                    hostname,
+                    &plan.uid,
+                    user_data,
+                    plan.network_config.as_deref(),
+                )
+                .map_err(|e| Error::Io(std::io::Error::other(e.to_string())))?;
+                host.write_seed(plan, iso).await?;
+            }
+            host.ensure_taps(plan).await?;
+            host.ensure_address_watch(plan).await;
+            host.ensure_report_listener(plan).await?;
+            host.ensure_attestation_signer(plan).await?;
+            info!(unit = %plan.unit, "starting an empty VMM to receive a moved guest");
+            host.start_unit(&vmm_unit(plan)).await?;
+            return Ok(false);
+        }
+    }
+    if !host.api_socket_ready(plan).await? {
+        return Ok(false);
+    }
+    check_version(&host.vmm_ping(plan).await?)?;
+    if host.vm_info(plan).await?.is_some() {
+        return Err(Error::Io(std::io::Error::other(
+            "the VMM already holds a VM; a move's destination receives into an empty one",
+        )));
+    }
+    Ok(true)
 }
 
 /// Bring the vTPM up, one step per call; `true` once swtpm is serving.
@@ -297,7 +369,21 @@ async fn ensure_grant(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
         )));
     };
     match host.unit_state(&g.unit).await? {
-        Some(UnitState::Active) => Ok(true),
+        Some(UnitState::Active) => {
+            // An active unit is not proof the node is held: a rebind, a PCI
+            // rescan or a udev event recreates it root's while the unit stays
+            // up (review #4). The node's owner is.
+            let holds = match g.group {
+                Some(group) => host.group_owners().await?.get(&group) == Some(&plan.host_uid),
+                None => false,
+            };
+            if holds {
+                return Ok(true);
+            }
+            warn!(unit = %g.unit, %address, "the grant is up but the group node is not this guest's; granting again");
+            host.stop_unit(&g.unit).await?;
+            start_grant(host, plan, address).await
+        }
         Some(UnitState::Failed) => {
             let why = host
                 .unit_failure(&g.unit)
@@ -312,18 +398,26 @@ async fn ensure_grant(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
             if other.is_some() {
                 host.stop_unit(&g.unit).await?;
             }
-            host.write_grant_request(&g.request, &crate::vfio::request_body(address))
-                .await?;
-            let unit = grant_unit(plan).ok_or_else(|| {
-                Error::Plan(crate::plan::PlanError::Unsupported(
-                    "no grant planned".into(),
-                ))
-            })?;
-            info!(unit = %g.unit, %address, "granting the device's IOMMU group");
-            host.start_unit(&unit).await?;
-            Ok(false)
+            start_grant(host, plan, address).await
         }
     }
+}
+
+/// Write the request for `address` and start root's grant; `false`: the
+/// next pass sees how it went.
+async fn start_grant(host: &dyn HostOps, plan: &MachinePlan, address: &str) -> Result<bool> {
+    let unit = grant_unit(plan).ok_or_else(|| {
+        Error::Plan(crate::plan::PlanError::Unsupported(
+            "no grant planned".into(),
+        ))
+    })?;
+    if let Some(g) = &plan.grant {
+        host.write_grant_request(&g.request, &crate::vfio::request_body(address))
+            .await?;
+    }
+    info!(unit = %unit.name, %address, "granting the device's IOMMU group");
+    host.start_unit(&unit).await?;
+    Ok(false)
 }
 
 /// Release the machine's device group (ADR-0136 Decision 8): stop root's
@@ -331,18 +425,19 @@ async fn ensure_grant(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
 /// verify none is left. A release that did not take is set up to run again
 /// (the grant is started, a no-op on a node it holds, so the next stop runs
 /// the release once more) and reported, keeping the finalizer.
-async fn release_grant(
-    host: &dyn HostOps,
-    plan: &MachinePlan,
-    classes: &std::collections::BTreeMap<String, Vec<String>>,
-    guests: crate::host_config::GuestsSection,
-) -> Result<()> {
+async fn release_grant(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
     let Some(g) = &plan.grant else {
         return Ok(());
     };
     host.stop_unit(&g.unit).await?;
-    let still = crate::devices::uids_holding(&host.device_reports(classes, guests).await);
-    if !still.contains(&plan.host_uid) {
+    // Every group node, declared or not: a device removed from the config
+    // while the guest held it is still this uid's to give back (review #2).
+    let still = host
+        .group_owners()
+        .await?
+        .values()
+        .any(|owner| *owner == plan.host_uid);
+    if !still {
         host.remove_grant_request(&g.request).await?;
         return Ok(());
     }
@@ -350,7 +445,7 @@ async fn release_grant(
         host.start_unit(&unit).await?;
     }
     Err(Error::GrantFailed(format!(
-        "guest uid {} still holds its device group after {} stopped; retrying the release",
+        "guest uid {} still holds a device group after {} stopped; retrying the release",
         plan.host_uid, g.unit
     )))
 }
@@ -448,15 +543,11 @@ async fn stop_tpm(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
 /// # Errors
 /// The first step that failed, including one that reported success but left
 /// something behind.
-pub async fn teardown(
-    host: &dyn HostOps,
-    plan: &MachinePlan,
-    config: &crate::host_config::HostConfig,
-) -> Result<()> {
+pub async fn teardown(host: &dyn HostOps, plan: &MachinePlan) -> Result<()> {
     host.stop_unit(&plan.unit).await?;
     stop_tpm(host, plan).await?;
     // After the VMM: the group is never taken from a running guest.
-    release_grant(host, plan, &config.device_classes, config.guests).await?;
+    release_grant(host, plan).await?;
     host.stop_report_listener(plan).await;
     host.stop_address_watch(plan).await;
     host.stop_attestation_signer(plan).await;

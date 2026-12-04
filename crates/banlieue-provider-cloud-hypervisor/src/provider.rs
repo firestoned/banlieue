@@ -26,8 +26,9 @@ use crate::sys;
 use crate::vfio;
 use banlieue_api::banlieue::provider::ProviderAttestation;
 use banlieue_api::banlieue::{
-    DeviceCapacity, FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider,
-    ProviderStatus, RAW_CPU_MODEL, RAW_VMM, StorageCapacity,
+    DeviceCapacity, FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
+    Provider, ProviderStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK,
+    RAW_VMM, StorageCapacity,
 };
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, available_memory_mib, min_known};
 use banlieue_provider_sdk::reconciler::requeue_long;
@@ -49,9 +50,6 @@ pub const TARGET_KEY_HOST_CLASS: &str = "hostClass";
 const FEATURE_VTPM: &str = "vtpm";
 /// Published only when a device class is usable here (ADR-0136 Decision 3).
 const FEATURE_GPU_PASSTHROUGH: &str = "gpuPassthrough";
-/// Failure-domain `raw` key naming the storage classes whose filesystem
-/// cannot reflink (each clone there is a full copy).
-const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
 /// The KVM device.
 const DEV_KVM: &str = "/dev/kvm";
 /// Where the host's CPUs and memory are read from.
@@ -231,6 +229,11 @@ pub struct HostFacts {
     pub guest_budget: SliceBudget,
     /// Each host device class, checked (ADR-0136 Decision 2).
     pub devices: BTreeMap<String, vfio::ClassReport>,
+    /// The PCI addresses this host's machines have reserved in
+    /// `status.devices` (ADR-0136 Decision 8): not free, whatever their node
+    /// shows (a node is root's again after a reboot, or before a powered-off
+    /// machine starts). Filled by the status pass from the machine list.
+    pub reserved_devices: BTreeSet<String>,
 }
 
 /// The limits systemd enforces on guests together, from
@@ -382,11 +385,19 @@ fn gather_capacity(config: &HostConfig) -> HostCapacity {
     }
 }
 
+/// Whether this host can take part in a move (ADR-0127 Decisions 7 and 10): it has a `[move]`
+/// listener, and no storage class whose clones are full copies.
+#[must_use]
+pub fn can_move(config: &HostConfig, facts: &HostFacts) -> bool {
+    config.r#move.is_some() && facts.storage_without_reflink.is_empty()
+}
+
 /// Look at the host. Nothing visible is created: apart from existence checks,
 /// the only probe is the reflink one, which clones between unnamed files.
 #[must_use]
 pub fn gather_facts(config: &HostConfig) -> HostFacts {
     HostFacts {
+        reserved_devices: BTreeSet::new(),
         kvm: Path::new(DEV_KVM).exists(),
         vmm_binary: config.vmm.binary.exists(),
         firmware: config.vmm.firmware.exists(),
@@ -458,6 +469,7 @@ fn device_capacity(facts: &HostFacts) -> Vec<DeviceCapacity> {
             let free = usable
                 .iter()
                 .filter(|d| d.node == vfio::GroupNode::Free)
+                .filter(|d| !facts.reserved_devices.contains(&d.address))
                 .count();
             let mut ids = usable.iter().map(|d| d.vendor_device.as_deref());
             let first = ids.next().flatten();
@@ -590,6 +602,15 @@ pub fn compute_status(
         raw.insert(RAW_STORAGE_WITHOUT_REFLINK.to_string(), classes.join(","));
     }
 
+    // ADR-0180: where this host listens for a move, on its own Provider (which only it writes),
+    // published exactly when it advertises `move`; a move's source connects there and nowhere else.
+    if let Some(section) = config.r#move.as_ref()
+        && can_move(config, facts)
+        && caps.features.iter().any(|f| f == FEATURE_MOVE)
+    {
+        raw.insert(RAW_MOVE_ENDPOINT.to_string(), section.listen.to_string());
+    }
+
     let fd = FailureDomain {
         name,
         labels,
@@ -601,6 +622,10 @@ pub fn compute_status(
                 .iter()
                 .filter(|f| f.as_str() != FEATURE_VTPM || facts.vtpm)
                 .filter(|f| f.as_str() != FEATURE_GPU_PASSTHROUGH || device_served)
+                // `move` is advertised only by a host that can send and receive a guest
+                // (ADR-0127 Decisions 3, 7 and 10): one with a `[move]` listener, whose every
+                // storage class can reflink (the precopy clone is taken with the guest paused).
+                .filter(|f| f.as_str() != FEATURE_MOVE || can_move(config, facts))
                 .cloned()
                 .collect(),
             raw,
@@ -732,6 +757,17 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     let generation = provider.metadata.generation.unwrap_or(0);
     let mut facts = gather_facts(&ctx.config);
     facts.guest_budget = ctx.host.guest_slice_budget().await;
+    if !ctx.config.device_classes.is_empty() {
+        // Every machine this host serves, in every namespace, as the device
+        // assignment counts them.
+        let machines = ctx.machines().list(&Default::default()).await?.items;
+        facts.reserved_devices = machines
+            .iter()
+            .filter(|m| crate::reconciler::is_ours(m, &ctx.config))
+            .flat_map(|m| m.status.iter().flat_map(|s| s.devices.iter()))
+            .map(|d| d.address.clone())
+            .collect();
+    }
     let status = compute_status(&provider, &ctx.config, &facts, generation);
     if status.failure_domains.is_empty() {
         warn!(provider = %name, ?facts, "host cannot run guests");

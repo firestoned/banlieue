@@ -2,19 +2,75 @@
 Copyright (c) 2026 Erick Bourgeois, banlieue
 SPDX-License-Identifier: Apache-2.0
 -->
-# Azure provider: Kubernetes RBAC and Azure role
+# Azure provider: Kubernetes RBAC and Azure roles, setup and runtime
+
+The Azure roles for an `azure` `Provider` come in two halves, held by
+different people, as for EC2 (`deploy/provider-ec2/iam/setup/` and
+`iam/runtime/`):
+
+- **Setup** (`setup/`): what a cloud team (a CCoE) creates **once**, through
+  its own pipeline (Terraform, say), and banlieue assumes already exists: the
+  resource groups, the network, the Compute Gallery, the identities and their
+  federated credentials, the runtime role definitions and their assignments,
+  and, for customer-managed keys, the Key Vault, its key and the disk
+  encryption set. banlieue never holds, and never needs, a permission to
+  create any of them. The `admin-*` roles are what that pipeline's identity
+  needs, one file per area, so each can be reviewed and granted on its own;
+  [Setup: what banlieue assumes exists](#setup-what-banlieue-assumes-exists)
+  lists each resource with its Terraform type.
+- **Runtime** (`runtime/`): what banlieue's own identities hold every day,
+  against those resources only.
 
 | File | What it is |
 | --- | --- |
-| `base-role-definition.json` | **The one role to approve.** Every action banlieue calls at runtime, for VMs and for publishing images, and nothing a cloud team keeps for itself. A ceiling, never assigned: the three roles below are, and together they are exactly this one ([below](#the-base-role-what-a-cloud-team-approves)). |
+| `runtime/base-role-definition.json` | **The one runtime role to approve.** Every action banlieue calls at runtime, for VMs and for publishing images, and nothing a cloud team keeps for itself. A ceiling, never assigned: the three roles below are, and together they are exactly this one ([below](#the-base-role-what-a-cloud-team-approves)). |
+| `runtime/provider-role-definition.json` | An Azure custom role with exactly the actions the runtime provider calls ([ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md) Decision 3, [ADR-0164](../../docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)). |
+| `runtime/publisher-role-definition.json` | The image publisher's own Azure custom role, for the publish Job ([ADR-0162](../../docs/adr/0162-publishing-a-vmimage-into-a-cloud.md) Decision 1). Assigned to a **separate** identity at the gallery's resource group. |
+| `runtime/disk-encryption-set-reader-role-definition.json` | Only when the `Provider` names a disk encryption set (customer-managed keys, [ADR-0172](../../docs/adr/0172-azure-policy-governed-subscriptions.md) Decision 6): `Microsoft.Compute/diskEncryptionSets/read`, assigned **on the set** to both identities. |
+| `setup/admin-foundation-role-definition.json` | Setup: create the resource groups; register `Microsoft.Compute/EncryptionAtHost` and the `Microsoft.Compute` resource provider. Subscription scope. |
+| `setup/admin-network-role-definition.json` | Setup: the virtual network, the subnet the NICs join, its network security group. |
+| `setup/admin-compute-role-definition.json` | Setup: the Compute Gallery and, for customer-managed keys, the disk encryption set. |
+| `setup/admin-identity-role-definition.json` | Setup: the two user-assigned managed identities and their federated credentials, the runtime role definitions, and the role assignments (the runtime roles, and the disk encryption set's access to the key). |
+| `setup/admin-keyvault-role-definition.json` | Setup, customer-managed keys only: the Key Vault and its key (the only data actions in any role here). |
 | `rbac/clusterrole.yaml` | The provider's shared ClusterRole. `banlieue bootstrap operator` installs it; the operator binds it to each azure `Provider`'s ServiceAccount. It grants **no** Secret or ConfigMap access ([ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md) Decision 1). |
-| `role-definition.json` | An Azure custom role with exactly the actions the runtime provider calls ([ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md) Decision 3, [ADR-0164](../../docs/adr/0164-azure-inframachine-and-a-first-party-arm-client.md)). |
-| `publisher-role-definition.json` | The image publisher's own Azure custom role, for the publish Job ([ADR-0162](../../docs/adr/0162-publishing-a-vmimage-into-a-cloud.md) Decision 1). Assigned to a **separate** identity at the gallery's resource group. |
-| `disk-encryption-set-reader-role-definition.json` | Only when the `Provider` names a disk encryption set (customer-managed keys, [ADR-0172](../../docs/adr/0172-azure-policy-governed-subscriptions.md) Decision 6): `Microsoft.Compute/diskEncryptionSets/read`, assigned **on the set** to both identities. |
+
+`make azure-roles-check` (in CI) checks both halves: the runtime rules
+[below](#the-base-role-what-a-cloud-team-approves), and that no setup role
+holds a wildcard, a data action other than the Key Vault key ones, or any
+runtime action but a read. Setting up never runs a VM or publishes an image.
+
+## Setup: what banlieue assumes exists
+
+Create these before the first `Provider`; banlieue finds them by the IDs and
+names in `spec.connection.azure` and the `ProviderClass`, and creates,
+changes or deletes none of them.
+
+| Resource | Needed when | Terraform (`azurerm`) | Setup role |
+| --- | --- | --- | --- |
+| Resource groups: VMs (`spec.connection.azure.resourceGroup`), network, images (the gallery's), keys, identities | always (keys: customer-managed keys only) | `azurerm_resource_group` | `admin-foundation` |
+| Feature `Microsoft.Compute/EncryptionAtHost`, then the `Microsoft.Compute` provider registered again | `encryptionAtHost: true` | `azurerm_resource_provider_registration` (with its `feature` block) | `admin-foundation` |
+| Virtual network and the subnet the NICs join (`capabilities.networkClasses[].target.subnetId`), with its network security group | always | `azurerm_virtual_network`, `azurerm_subnet`, `azurerm_network_security_group`, `azurerm_subnet_network_security_group_association` | `admin-network` |
+| Compute Gallery (`spec.connection.azure.imageGallery`) | publishing images; a `Template` source needs only an existing version | `azurerm_shared_image_gallery` | `admin-compute` |
+| User-assigned managed identities, provider and publisher, each with a federated credential (issuer, subject, audience `api://AzureADTokenExchange`) | always (publisher: publishing images) | `azurerm_user_assigned_identity`, `azurerm_federated_identity_credential` | `admin-identity` |
+| The runtime role definitions, `runtime/*.json` with `AssignableScopes` edited, and their assignments | always | `azurerm_role_definition`, `azurerm_role_assignment` | `admin-identity` |
+| Key Vault (purge protection on) and its key | customer-managed keys | `azurerm_key_vault`, `azurerm_key_vault_key` | `admin-keyvault` |
+| Disk encryption set (`spec.connection.azure.diskEncryptionSetId`), and its identity's role on the vault (`Key Vault Crypto Service Encryption User`) | customer-managed keys | `azurerm_disk_encryption_set`, `azurerm_role_assignment` | `admin-compute`, `admin-identity` |
+
+`admin-identity` can assign roles, so grant it with a condition that limits
+which role definitions it may assign (Azure's delegated role assignment
+conditions): the runtime roles and `Key Vault Crypto Service Encryption
+User`, nothing else. Edit every setup role's `AssignableScopes` to your
+subscription and resource groups first; the files carry placeholders.
+
+The cluster's ServiceAccount issuer, published where Entra ID can fetch it,
+is a cluster prerequisite, not part of this list
+([ADR-0159](../../docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
+Azure Policy assignments are the cloud team's own; banlieue's `Provider`
+settings for them are in [A policy-governed subscription](#a-policy-governed-subscription-adr-0172).
 
 ## The base role: what a cloud team approves
 
-`base-role-definition.json` is the union of the three assigned roles: 36
+`runtime/base-role-definition.json` is the union of the three assigned roles: 36
 actions, all on resources banlieue creates or reads at runtime.
 
 | Area | Actions |
@@ -89,7 +145,7 @@ carries a placeholder), create the role, and assign it to the identity at the
 Provider's resource group (`spec.connection.azure.resourceGroup`):
 
 ```sh
-az role definition create --role-definition deploy/provider-azure/role-definition.json
+az role definition create --role-definition deploy/provider-azure/runtime/provider-role-definition.json
 az role assignment create --assignee <clientId> \
   --role "banlieue Azure provider" \
   --scope /subscriptions/<subscriptionId>/resourceGroups/<resourceGroup>
@@ -141,11 +197,11 @@ trusts:
 system:serviceaccount:banlieue-imagebuild:banlieue-azure-publisher
 ```
 
-Give that identity `publisher-role-definition.json` at the gallery's resource
+Give that identity `runtime/publisher-role-definition.json` at the gallery's resource
 group, and nothing else:
 
 ```sh
-az role definition create --role-definition deploy/provider-azure/publisher-role-definition.json
+az role definition create --role-definition deploy/provider-azure/runtime/publisher-role-definition.json
 az role assignment create --assignee <publisher clientId> \
   --role "banlieue Azure image publisher" \
   --scope /subscriptions/<subscriptionId>/resourceGroups/<gallery resourceGroup>
@@ -168,7 +224,7 @@ resource group, so neither main role is widened to it: a third, single-action
 role is assigned on the set itself, to both identities.
 
 ```sh
-az role definition create --role-definition deploy/provider-azure/disk-encryption-set-reader-role-definition.json
+az role definition create --role-definition deploy/provider-azure/runtime/disk-encryption-set-reader-role-definition.json
 for id in <clientId> <publisher clientId>; do
   az role assignment create --assignee "$id" \
     --role "banlieue Azure disk encryption set reader" \

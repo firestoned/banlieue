@@ -159,4 +159,40 @@ mod tests {
         assert!(e.is_not_found(), "{e:?}");
         assert!(!api_error(500, b"[]").is_not_found());
     }
+
+    /// A move pauses, migrates and resumes a guest (ADR-0127): four calls, all PUTs, by their
+    /// upstream names.
+    #[test]
+    fn a_move_has_pause_resume_and_both_migration_calls() {
+        for (e, path) in [
+            (Endpoint::VmPause, "/api/v1/vm.pause"),
+            (Endpoint::VmResume, "/api/v1/vm.resume"),
+            (Endpoint::VmSendMigration, "/api/v1/vm.send-migration"),
+            (Endpoint::VmReceiveMigration, "/api/v1/vm.receive-migration"),
+        ] {
+            assert_eq!(e.method(), http::Method::PUT, "{e:?}");
+            assert_eq!(e.path(), path);
+            assert!(Endpoint::ALL.contains(&e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn the_migration_bodies_name_their_unix_sockets() {
+        let send: serde_json::Value = serde_json::from_slice(&encode_send_migration(
+            "unix:/run/banlieue/ch/2000001/move-out.sock",
+        ))
+        .unwrap();
+        assert_eq!(
+            send,
+            serde_json::json!({ "destination_url": "unix:/run/banlieue/ch/2000001/move-out.sock" })
+        );
+        let receive: serde_json::Value = serde_json::from_slice(&encode_receive_migration(
+            "unix:/run/banlieue/ch/2000002/move-in.sock",
+        ))
+        .unwrap();
+        assert_eq!(
+            receive,
+            serde_json::json!({ "receiver_url": "unix:/run/banlieue/ch/2000002/move-in.sock" })
+        );
+    }
 }

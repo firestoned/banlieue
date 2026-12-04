@@ -45,6 +45,15 @@ pub const RAW_VMM: &str = "vmm";
 /// hosts publishing the identical value, since the guest sees the host CPU (ADR-0127 Decision 3).
 pub const RAW_CPU_MODEL: &str = "cpuModel";
 
+/// `raw` attribute key on a failure domain: the storage classes, comma-separated, whose
+/// filesystem cannot reflink, so each clone there is a full copy. A move is not admitted for a
+/// VM with a disk on one of them (ADR-0127 Decision 7).
+pub const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
+/// `attributes.raw` key: the `address:port` a Cloud Hypervisor host listens on for a move, its
+/// `[move] listen` (ADR-0180). Published only by a failure domain that advertises `move`; a
+/// move's source connects there and nowhere else.
+pub const RAW_MOVE_ENDPOINT: &str = "moveEndpoint";
+
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "banlieue.io",
@@ -916,7 +925,19 @@ pub struct ProviderCapabilities {
     /// Device classes the admin asserts this backend can pass through
     /// (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
     /// class the host declares. Only Cloud Hypervisor hosts serve devices.
+    /// Keyed by `name`, and each host class is mapped at most once, so its
+    /// `namespaceSelector` and `maxPerNamespace` are the ones that apply
+    /// whichever way a machine reaches it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 32))]
+    #[schemars(extend(
+        "x-kubernetes-list-type" = "map",
+        "x-kubernetes-list-map-keys" = ["name"],
+        "x-kubernetes-validations" = [{
+            "rule": "self.all(x, self.exists_one(y, y.target.hostClass == x.target.hostClass))",
+            "message": "each host class is mapped by at most one device class",
+        }],
+    ))]
     pub device_classes: Vec<DeviceClassMapping>,
 }
 

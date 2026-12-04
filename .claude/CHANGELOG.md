@@ -1,5 +1,538 @@
 # Changelog
 
+## [2026-12-04 12:00] - PCI passthrough: review fixes, merge of main, moves of device guests refused (ADR-0136)
+
+**Author:** Daniel Guns
+
+### Fixed
+- `banlieue-controller` (`reconciler/infra.rs`, `virtualmachine.rs`): a machine's devices are fixed when it
+  is created. An existing infra CR is built from its class without devices (`class_for_build`), and a Cloud
+  Hypervisor machine keeps the devices it has (`keep_devices`), so editing a `VMClass` or the Provider's
+  `deviceClasses` no longer fails the immutable field's apply or refuses running VMs on other backends.
+- `scheduler.rs`: devices in flight are counted by namespace and name, so same-named VMs in two namespaces of
+  a shared Provider are not both placed on one free device.
+- `banlieue-api`: `Provider.spec.capabilities.deviceClasses` is a list map keyed by `name`, at most 32
+  entries, and maps each host class at most once (a CEL rule), so the host and the scheduler read the same
+  mapping.
+- `banlieue-provider-cloud-hypervisor`:
+  - `vfio.rs`: `group_nodes`, `group_holders`; `held_nodes` and `decide_grant`'s one-group rule count every
+    VFIO group node, declared or not.
+  - `host.rs`: `HostOps::group_owners`; `device_reports` returns a `Result`, and callers fail closed.
+  - `machine.rs`: `ensure_grant` re-grants when the reserved group's node is not the guest uid's, even with
+    the grant unit active; `release_grant` and teardown judge release on every group node;
+    `DevicesAssigned` stays `True` while the VMM starts.
+  - `reconciler.rs`: the guest-uid ledger and orphans read every group node's owner; an orphan whose grant
+    unit is not active is granted again so its stop releases, or is logged with the command that releases
+    it (`devices.rs::orphan_action`); a running guest keeps its device through a policy change and reports
+    it on `DevicesAssigned`.
+  - `provider.rs`: published `free` excludes the addresses this host's machines reserved.
+  - `app.rs`, `reconciler.rs`: a reservation or a release wakes the Provider's status pass, so published
+    `free` follows at once instead of at the next 5-minute pass (the homelab e2e caught the scheduler refusing
+    a VM on a stale `0 free` right after a release).
+  - `plan.rs`: a device name may not be another device's Cloud Hypervisor id (`DeviceNameTaken`).
+  - `fake.rs`: group owners are the fake's one record of who holds a node, and only an active grant unit's
+    stop releases, as with systemd.
+- `banlieue-host`: install compares device addresses as sets; the grant verbs no longer print the guest uid
+  (CodeQL); the grant unit's directives are recorded as checked against systemd v239's source.
+
+### Added
+- `VirtualMachineMove` admission refuses a VM whose class has devices (`DevicesNotMovable`,
+  `move_admission.rs`), now that ADR-0127 Stage 1 moves guests.
+
+### Changed
+- Merged main (ADR-0127 Stage 1 moves, ADR-0179, ADR-0180, v0.7.0). Main's move work took threat-model ids
+  A-37 and TB-26, so this change's are A-38, A-39 and TB-27. Stale duplicate §2 rows (management-cluster
+  node, installer) removed.
+- ADR-0136: *Amendment 2026-12-04* records each fix. Provider guide: device edits apply to new machines,
+  device names, moves refused, orphan release.
+
+### Threat model
+- Pass for the fixes: `Last full pass` 2026-12-04, against ADR-0001 to ADR-0180. TB-9 and TB-27 rows cite
+  the new controls (every group node's owner, the re-grant before each start, reservations out of `free`,
+  orphan retry); §9 records that moves of device guests are refused at admission. No new boundary.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `providers` and `virtualmachinemoves` CRDs; roll out the
+  controller and re-run `install` on Cloud Hypervisor hosts)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-03 23:45] - Rule: all cryptography is post-quantum; roadmap 26 to get there
+
+**Author:** Erick Bourgeois
+
+### Added
+- `.claude/rules/post-quantum-crypto.md`: every crypto library must do ML-KEM and ML-DSA (aws-lc-rs; no `ring`, OpenSSL
+  bindings or RustCrypto signature crates in new code); `X25519MLKEM768` on every link, ML-KEM only between banlieue
+  components; ML-DSA where banlieue verifies, ECDSA P-384 as the floor where others do; hybrid ML-KEM recipients at rest;
+  scripts name their key algorithm; every post-quantum claim measured.
+- `.github/community/26-post-quantum-cryptography.md`: the audit (key exchange done by ADR-0170; signatures classical in the
+  attestation CAs, move-link certificates, Azure SSH key and the libvirt, Proxmox and dev OIDC scripts) and phases 0 to E.
+  Reserves ADR-0181 to ADR-0183.
+- `ROADMAPS.md`, `.github/community/README.md`: roadmap 26's row, reading-order entry and dependency-graph line.
+- `.claude/CLAUDE.md`: the rule in the critical coding patterns.
+
+### Why
+Erick's standing requirement that all cryptography be post-quantum, written down as a repo rule. The audit found it is
+not true of the tree yet, so roadmap 26 tracks the gap.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-12-03 23:59] - A move's endpoint comes from the destination host's Provider (ADR-0180, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md`.
+- `banlieue-api`: `RAW_MOVE_ENDPOINT` (`raw.moveEndpoint`).
+- `banlieue-provider-cloud-hypervisor`: publishes its `[move] listen` as `raw.moveEndpoint`
+  exactly when it advertises `move`.
+
+### Changed
+- `banlieue-controller`: the source's peer endpoint is the destination host's published value,
+  never the destination machine's report; a report that disagrees, or a host that publishes none,
+  aborts the move before commit; a host without one is no destination at admission.
+- Threat model: TB-26's forged-report row is now a control, §8's matching risk removed, stamp to
+  ADR-0180; ADR-0127's open item closed; CALM; roadmap 14; provider guide.
+
+## [2026-12-03 23:30] - Azure: phase H and the Trusted Launch definition check verified live (roadmap 23)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/community/23-azure-provider.md`: phase B's `tpmEnabled` definition check verified live (`ImageSecurityTypeMismatch`
+  before any NIC); phase H done, with the governed publish verified live (a `Provider` with a disk encryption set, encryption
+  at host and extra tags published an image version encrypted with the set and carrying the tags).
+- `ROADMAPS.md`: roadmap 23's row records phase H done.
+- `docs/src/security/threat-model.md` §8: the customer-key request-shapes risk narrowed to what the run could not observe, the
+  staging disk's and snapshot's own encryption, with a new *Revisit when*.
+- `deploy/provider-azure/runtime/provider-role-definition.json`: the description no longer says the provider merges tags onto OS
+  disks (the action was removed with ADR-0173 as amended 2026-11-27).
+
+### Why
+v0.7.0 rolled out to the maintainer's cluster, which unblocked both live checks.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-12-03 23:30] - CH moves: the host provider sends and receives a guest (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `banlieue-provider-cloud-hypervisor/src/moving.rs`: the runs. The source reflinks the disk to a
+  precopy clone with the guest paused only for the flush and clone, streams it over the pinned
+  link, and at `cutover` pauses, sends the FIEMAP delta, relays the VMM's `send-migration` and
+  stops the VMM (`Sent`); any failure before that resumes the guest. The destination receives
+  into an empty disk and relays the stream into `receive-migration`, the guest paused until
+  `commit`. One listener per host on `[move] listen`, bound only while a move expects a link,
+  routing by SNI (`<move id>.move.banlieue.invalid`) and handing a connection over only after
+  that move's pinned handshake. The step rules (`out_step`, `in_step`) are pure.
+- `machine_move.rs`: the reconciler's pass for `spec.moveOut` and `spec.moveIn`, before any
+  converge; `machine.rs::prepare_move_in` lays out a destination with an empty disk and an empty
+  VMM; the destination takes exactly `moveIn.hostUid`; finalize stops a machine's runs first.
+- `HostOps`: `vm_pause`, `vm_resume`, `vm_send_migration`, `vm_receive_migration` (bounded by the
+  30 min cutover limit), `migration_socket_ready`, `empty_disk_for_move`; the fake host follows.
+- `docs/src/providers/cloud-hypervisor.md`: Moving guests between hosts.
+
+### Changed
+- `provider.rs`: `move` is advertised when declared, on a host with `[move]` whose every storage
+  class can reflink (`can_move`), instead of never.
+- `host_config.rs`: `move.listen` needs a port of 1024 or above (no `CAP_NET_BIND_SERVICE`).
+- The seed's hostname is the guest's identity name, so a moved guest keeps it.
+- ADR-0127 Decision 10 amended (the listener, timeouts, the migration socket, restart, and an
+  open check); threat model: TB-26 (host to host), A-37, two accepted risks; CALM.
+
+### Open
+- The controller does not yet check the destination's endpoint against its host's `Provider`
+  status (threat model §8); Stage 1 is not released before it. The two-host live tier.
+
+## [2026-12-04 12:00] - CH moves: the provider's building blocks (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `banlieue-provider-cloud-hypervisor`: `plan_machine` derives the guest's MAC, taps, machine
+  directory, SMBIOS UUID, seed instance-id, EK subject and attestation subject from
+  `spec.derived_identity()`, so a move's destination plans the guest its source ran; the CAPI
+  providerID stays the machine's own. `UidLedger::assign_exactly` for a destination's guest uid.
+- `delta.rs`: the cutover delta from the disk's extents (copy what is no longer shared with the
+  precopy clone, punch what was discarded); `sys::extents`, the `FS_IOC_FIEMAP` read (the module's
+  fifth `unsafe` block). Tested on ext4 and on an XFS reflink host.
+- `move_link.rs`: a move's link, TLS 1.3 with `X25519MLKEM768` as the only key exchange, each side
+  pinned to the other's per-move Ed25519 certificate (rcgen); refuses a wrong pin, a peer without
+  ML-KEM and TLS 1.2.
+- `move_stream.rs`: the disk stream over that link, precopy then delta, bounded to the declared
+  size, refusing oversized chunks and a stream for another move.
+- `host_config`: `[move] listen` and `idle_timeout_secs`; `banlieue host cloud-hypervisor install
+  --move-listen` writes it and a re-run keeps it.
+- `banlieue-cloud-hypervisor`: `pause`, `resume`, `send_migration`, `receive_migration`, their
+  bodies checked against the pinned v53 spec.
+- `CloudHypervisorMachine.spec.moveIn.hostUid` (CRDs regenerated); the controller copies the
+  source's guest uid into it.
+
+### Changed
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: Decision 6 amended, the
+  destination takes the source's guest uid (the migrated VM config names its run directory).
+- Not yet wired: the provider still withholds `move`, so no move reaches a host.
+
+## [2026-12-03 21:00] - CH moves: the controller admits and drives a VirtualMachineMove (ADR-0127 Stage 1, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/virtualmachinemove.rs` (new): the `VirtualMachineMove`
+  controller. A `Pending` move is admitted (`move_admission::admit`) or `Rejected` with its reason; an
+  admitted one is driven one step per reconcile (`move_plan::next_step`) through each
+  `CloudHypervisorMachine`'s move fields, written under the field manager `banlieue.io/mover`. It admits
+  nothing unless the move-fields policy is bound in `Deny` (`MoveFieldsUnguarded`), reading that one
+  policy and binding by name. Registered in `app.rs`, woken by machines whose move fields name it.
+- The VM reconciler holds a VM an admitted move is moving (no scheduling, no apply), shows `Migrating`
+  and, from cutover until the switch, `Ready=False/Moving`, and at commit switches `status.scheduled`
+  and `status.infrastructureRef` to the destination itself: one writer
+  (`virtualmachine.rs`, `hold_for_move`; `move_plan.rs`, `move_hold`, `held_status`,
+  `clear_finished_move`). The destination machine is built by the normal builder and made the move's
+  (`into_destination`: the source's identity, `moveIn`).
+- `VirtualMachineMove.status.destinationPlacement`: admission records the destination's placement,
+  and the switch copies it, so the next pass finds no drift (CRD regenerated).
+- `condition_reasons::MOVING`; `move_admission::admit_to` and `image_for_destination`.
+- `crates/banlieue-controller/tests/live_move.rs` and `make move-live-test`: a move through both
+  reconcilers against a real API server, as the controller's ServiceAccount, with the hosts played by
+  hand: admitted to switched (the identity survives the VM reconciler's apply), abort before commit,
+  and the policy gate. It found that a moved VM kept `Migrating=True`, fixed by
+  `clear_finished_move`.
+- `examples/35-virtualmachinemove.yaml`, checked by the examples test.
+
+### Changed
+- The Cloud Hypervisor provider withholds a declared `move` feature until it implements the move
+  path: a destination machine sent to it would boot as a second copy of the VM
+  (`move_is_never_advertised_before_the_host_can_move`). Until the provider side ships, every move
+  is `Rejected`.
+- `deploy/controller/rbac/clusterrole.yaml`: `virtualmachinemoves` (get, list, watch, patch for the
+  finalizer), its status and finalizers; `get` on the move-fields `ValidatingAdmissionPolicy` and its
+  binding, by `resourceNames`.
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: amended with the
+  implementation choices (one writer for the switch, the recorded placement, the field manager, `move`
+  withheld until a host can move, the named policy read). CALM: the move CRD node and the
+  controller-reconciles-move relationship. Threat model: the move rows walked (TB-1 admission and the
+  one-writer switch, TB-8 the policy gate now enforced and the duplicate-guest hazard), hardening
+  requirement 7. Roadmap 14: the controller items done.
+
+## [2026-12-03 18:30] - CH moves: the steps of an admitted move (ADR-0127 Decisions 4, 5, 11 and 12, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/move_plan.rs` (new, pure, not yet wired): `next_step` drives
+  an admitted move one step per reconcile: `moveOut` on the source, the destination machine
+  (`<vm>-<first 8 of the move UID>`), the pinned peers once both sides published, `Copying`,
+  `cutover` at `Precopied`, `commit` only after `Sent` and `Received`, then the VM switched, the source
+  deleted and `Succeeded`. Before commit any failure aborts (a side `Failed`, the source resumed, a host
+  not Ready and Alive, a machine gone, the move deleted while cancellable); once committed nothing
+  aborts. A report counts only when its `moveId` is the move's UID. 18 unit tests, written first.
+
+## [2026-12-03 17:30] - CH moves: the controller admits a VirtualMachineMove (ADR-0127 Decisions 2 and 3, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/src/reconciler/move_admission.rs` (new, pure, not yet wired): `admit`
+  checks a move in the ADR's order and rejects with a named reason: the move-fields policy bound in
+  Deny (`MoveFieldsUnguarded`), an earlier unfinished move of the VM (`MoveInProgress`),
+  `migrationPolicy: Never`, a non cloud-hypervisor VM, a vTPM, a VM not running or mid `Deferred`
+  install, a source in no zone, without `move`, or with a storage class that cannot reflink. A
+  destination is another Provider in the zone, inside the request's target, Ready and Alive, that
+  the scheduler itself would place the VM on (with `move` required and the image counted as ready,
+  since the disk travels), with the source's VMM version and CPU model (`HostsDiffer` when only that
+  stops every candidate); ranked by memory left after the move, then free vCPUs, then name.
+  24 unit tests, written first.
+- `banlieue-api`: `move_reasons::MOVE_FIELDS_UNGUARDED`; `RAW_STORAGE_WITHOUT_REFLINK` exported
+  (the Cloud Hypervisor provider's private copy removed).
+
+### Changed
+- `scheduler::usage_on` is `pub(crate)`, for the move ranking.
+
+## [2026-12-03 16:00] - CH moves: the pre-Stage-1 experiments, ADR-0127 Decision 7 amended (roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md`: Decision 7 amended with the
+  experiments roadmap 14 required before Stage 1 code. The reflink delta is byte-identical after guest
+  writes and discards; the precopy pause is about 0.1 s idle but a median of 0.9 s and up to 2.4 s
+  under writes (0.33 s median with a flush first), so the provider flushes before pausing and the
+  cutover's `fsync` counts toward `downtimeMilliseconds`; nothing may reflink `os.raw` between the
+  clone and cutover; the paused-to-paused handover works over a relay; `preserve_source` needs
+  `memfds`, confirming Decision 12.
+- `.github/community/14-live-migration.md`: the experiments item done, with the results and the
+  nested matching pair the live tier will use.
+
+## [2026-12-03 18:30] - Release v0.7.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `Cargo.lock`, `crates/banlieue-libvirt/fuzz/Cargo.lock`: workspace version 0.7.0.
+- `config/clusterctl/metadata.yaml`: the 0.7 release series (contract v1beta2).
+- `deploy/{controller,operator,imagebuilder,provider-vsphere}/deployment.yaml`, `examples/10-providerclass-vsphere.yaml`,
+  `examples/11-providerclass-libvirt.yaml`, `docs/src/developer/rust-api-crate.md`: pinned to v0.7.0 (the canary
+  example to v0.7.1).
+- `CHANGELOG.md`: regenerated with git-cliff for v0.7.0.
+
+### Added
+- `docs/src/guides/upgrading-to-0.7.md`: the 0.6.1 to 0.7.0 guide (EC2 CRDs, RBAC and admission; the Azure provider
+  role change and moved role files, the security type check, the user data limit, zone skips, OpenBao federation;
+  `CAP_NET_RAW` on Cloud Hypervisor hosts; nested virtualization in the k0s bootstrap; order of operations; rollback),
+  linked from the nav and the guides index.
+
+### Why
+Cut v0.7.0: the EC2 provider and the Azure provider's roadmap 23 work since v0.6.1.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-03 13:30] - Azure roles: setup (the cloud team's) split from runtime (banlieue's) (ADR-0159 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-azure/runtime/`: the four runtime roles, moved unchanged (`role-definition.json` renamed
+  `provider-role-definition.json`; `publisher-`, `disk-encryption-set-reader-` and `base-role-definition.json`).
+- `deploy/provider-azure/setup/` (new): `admin-foundation` (resource groups, `EncryptionAtHost` and the
+  `Microsoft.Compute` registration), `admin-network` (VNet, subnet, NSG), `admin-compute` (gallery, disk encryption
+  set), `admin-identity` (managed identities, federated credentials, role definitions and assignments),
+  `admin-keyvault` (vault, key; the only data actions). Every action checked against Azure's operation list.
+- `deploy/provider-azure/README.md`: the two halves; "Setup: what banlieue assumes exists", each prerequisite with
+  its Terraform (`azurerm`) type and setup role; `admin-identity` granted under a role assignment condition.
+- `scripts/check-azure-roles.sh` and its test: the argument is `deploy/provider-azure/`; runtime rules unchanged on
+  `runtime/`; new setup rules (every setup role present and parsing, placeholder scopes, no wildcard or NotActions,
+  data actions only Key Vault key read and create, no runtime action but a read), test cases first.
+- `docs/adr/0159-cloud-credentials-by-workload-identity-federation.md`: Decision 3 amended.
+- `docs/src/providers/azure.md`: prerequisites point a cloud team at `setup/`; paths updated.
+- `docs/src/security/threat-model.md`: §1 states the two halves; §7 hardening says never to give banlieue a setup
+  role and to grant `admin-identity` under a condition. No boundary change: no new identity banlieue holds.
+- CALM `azure-rg-scoped-role` control, ADR-0165, ADR-0172, ADR-0173, ADR-0176, `examples/31-virtualmachine-azure.yaml`,
+  `ROADMAPS.md`, roadmap 23 phase H: paths and the split.
+
+### Why
+In a regulated organisation banlieue's identities are roles the cloud team (CCoE) defines and banlieue assumes, and
+what they act on is created beforehand by the cloud team's pipeline (Terraform). The runtime roles said what banlieue
+may do; nothing said what it assumes exists or what that pipeline needs. EC2 already split `iam/setup/` from
+`iam/runtime/`; Azure now matches.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (role files moved: re-point any automation at `deploy/provider-azure/runtime/`)
+- [ ] Documentation only
+
+## [2026-12-03 12:10] - Azure: governed subscription, VM side verified live (roadmap 23 phase H)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-azure/tests/live_arm.rs`: `AZURE_EXTRA_TAGS` (`name=value,...`) is merged with the ownership tags
+  through `OwnershipTags::merged_with`, as a `Provider`'s `tags` are, so the lifecycle test can run under a
+  required-tag policy.
+- `docs/src/providers/azure.md`: the OS disk gets the extra tags from the VM's create, so a required-tag `deny`
+  policy on disks does not refuse it; the "Required tags on managed disks" caveat is removed (it described the
+  behaviour ADR-0173's 2026-11-27 amendment had already corrected); the live check is described.
+- `docs/adr/0172-azure-policy-governed-subscriptions.md`: the observed OS disk tagging is confirmed live.
+- `docs/src/security/threat-model.md`: §8's accepted risk narrowed to the publish Job's customer-key shapes; the VM
+  side (OS disk set, its tags, `encryptionAtHost`) ran live. No boundary change; not a full pass, so the
+  `Last full pass` line is unchanged.
+- `.github/community/23-azure-provider.md` phase H and `ROADMAPS.md` row 23: VM side verified, with a workstation
+  token and as the provider; the publish path open.
+
+### Why
+Phase H's live run: three `deny` assignments of Azure built-ins (required tag, allowed disk encryption set,
+encryption at host) on a dedicated resource group. With the three settings the VM was created and deleted
+(191 s, 200 s) and its OS disk carried the tags and the key from the create; without any one of them ARM refused
+the create naming the assignment. Then as the provider's own federated identity: the token exchange, the read
+tests and the lifecycle (304 s) passed with the provider role and the disk encryption set reader role (ARM's linked
+check on a set in another resource group).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-12-03 11:00] - EC2 IAM split by owner: bootstrap and runtime; role names are the site's (ADR-0174 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-ec2/iam/`: grants split by who owns the resource. New `iam/bootstrap/` holds every grant on what
+  the site creates before banlieue starts (a CCoE provides the roles, Terraform the bucket): `provider-network.json`
+  (new: a launch into a tagged security group and a subnet without a public IP, out of `runtime/provider-ec2.json`),
+  `publisher-s3.json`, `publisher-iam.json` and `kms.json` (moved, unchanged). `iam/runtime/` keeps only what banlieue
+  creates. `runtime-base.json` is split, its bootstrap half now `bootstrap-base.json`; the subnet half of the
+  no-public-IP statement is its own statement. No permission is added or removed.
+- `setup/s3-staging-bucket-policy.json`, `setup/admin-iam.json`: role names are placeholders,
+  `PUBLISHER_ROLE_NAME` and `PROVIDER_ROLE_NAME` (with a path, when the site uses one); nothing in the code named them.
+- `scripts/render-ec2-iam.sh`: the two placeholders; writes `boundary.json` (both bases in one policy, since a
+  boundary is one managed policy) when both bases are rendered; `--check` now fails on a runtime grant on a subnet,
+  security group, S3 bucket, IAM role or KMS key, a bootstrap grant on anything else, a file its base does not cover,
+  a statement ID shared by the bases, a boundary over 6,144 characters, or a role named other than by placeholder.
+  `EC2_IAM_DIR` points it at another copy.
+- `docs/adr/0174-ec2-inframachine-and-a-first-party-aws-client.md`: amendment 2026-12-03.
+- `deploy/provider-ec2/README.md`, `docs/src/providers/ec2.md`: setup, bootstrap and runtime; the base policies and
+  `boundary.json`; the roles named by the site; setup commands strip a role path for `--role-name`.
+- `docs/architecture/calm/architecture.json`: the EC2 role and publisher descriptions name the new paths.
+- `.github/community/24-ec2-provider.md` row C, `ROADMAPS.md` row 24.
+- `docs/src/security/threat-model.md`, full pass (last full pass 2026-12-03, ADR-0001 to ADR-0179). Trigger
+  questions: no new component, credential, identity, namespace or boundary; the IAM of the existing identities moves
+  and the role names leave the templates. §2 intro and the §5 diagram name the two bases and `boundary.json`; A-34,
+  A-35 and TB-25 drop the fixed role names; TB-4 EC2 gains a row for a site-owned grant hidden among runtime grants
+  (control: `make ec2-iam-check`); §7.38 (b) and the §8 boundary row describe the split and a CCoE's own boundary.
+
+### Added
+- `scripts/render-ec2-iam-test.sh`, `make ec2-iam-check-test` (in CI beside `ec2-iam-check`): 18 cases, the shipped templates, 15
+  broken copies, and two on the rendered `boundary.json`.
+
+### Verified live (2026-12-03)
+- Applied to the account: `provider-network` added to the provider role, `provider-ec2` trimmed, the boundary's new
+  version is the rendered `boundary.json`; Access Analyzer clean. `make ec2-e2e` passed in 148 s. Every live document
+  matches its template (a local check that binds each placeholder consistently across files).
+
+### Why
+At the target deployment, a CCoE provides and names the IAM roles and Terraform pre-creates resources such as the
+staging bucket; the grants on those resources must ship as their own documents, apart from banlieue's runtime.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (a site re-attaches its IAM: add `provider-network`, trim `provider-ec2`, new boundary)
+- [ ] Documentation only
+
+## [2026-12-02 10:40] - Azure: sealing isolation test, fresh vTPM and snapshot routes (roadmap 23)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-azure/tests/e2e_sealing_isolation.rs` (`#[ignore]`d, not yet run live): member A is
+  created through banlieue from a sealed image on a `tpmEnabled` class and its serial-log probe shows
+  `COS_PERSISTENT` unlocked; A is deallocated through banlieue and its OS disk snapshotted as the `az` principal;
+  (3) the snapshot's bytes alone, copied by `azcopy` into a new Trusted Launch upload disk (a fresh guest state),
+  must never unlock; (4) a disk created from the snapshot, which may carry A's VM guest state, is booted and its
+  outcome recorded, not asserted; (5) A powered on again unlocks. Offline checks of the verdict logic run in
+  `cargo test`. Everything is named by a run prefix and torn down, leftovers reported.
+- `Makefile`: `azure-sealing-isolation-e2e` (local only, never CI).
+- `.github/community/23-azure-provider.md`: phase F notes the test.
+
+### Why
+ADR-0165 Decision 4 requires the isolation test on Azure before sealed pools are offered there. Microsoft ties a
+Trusted Launch VM's guest state (its vTPM) to the OS disk's lifecycle, so a disk copy can mean two things: a copy
+of the bytes (another member's situation) or a copy with the guest state (what a principal with snapshot rights
+can make). The test separates them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (a test; no runtime change)
+
+## [2026-12-02 13:00] - EC2: roadmap 24 closed but for Graviton (sealing isolation live, CMK, NetworkPolicies, guest release job)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/tests/e2e_sealing_isolation.rs`, `make ec2-sealing-isolation-e2e` (in `ec2-e2e-all`):
+  ADR-0167 Decision 4 on EC2. A sealed member unlocks `COS_PERSISTENT` (a boot-stage probe on the console reports its
+  device-mapper source); once stopped, its root volume is copied by snapshot into a new NitroTPM AMI; a `VirtualMachine`
+  from that copy, under its own NitroTPM (checked to differ from the member's EK), must never unlock it nor report
+  `GuestReady`, with positive evidence (Kairos's unlock failure, a probe from a plain device, or a kernel restart
+  loop), and the member must unlock again in a new boot. Teardown deregisters and deletes everything the run tagged.
+  **Passed live 2026-12-02 in 966 s.**
+- `crates/banlieue-aws/src/publish.rs`: `create_snapshot` and `parse_create_snapshot` (tags at creation, volume ID and
+  description checked); three tests. Used only by the test: no banlieue role holds `ec2:CreateSnapshot`.
+- `crates/banlieue-provider-ec2/tests/common/mod.rs`: `Actor`, a second web-identity session for the test-only role
+  (`BANLIEUE_E2E_ACTOR_ROLE_ARN`, `BANLIEUE_E2E_ACTOR_TOKEN_FILE`), and the run tag `banlieue-e2e-run`.
+- `deploy/provider-ec2/iam/e2e/sealing-isolation-actor.json`: that role's policy (snapshot only provider-tagged
+  `EC2Machine` volumes, register only from run-tagged snapshots, tags only at creation, delete only what carries the
+  run tag, nothing that shares a snapshot or image); documented in `deploy/provider-ec2/README.md`.
+- `.github/workflows/build.yaml`: `docker-ec2-guest`, the twin of `docker-azure-guest`: builds
+  `ghcr.io/firestoned/banlieue-ec2-guest` from `make ec2-guest-binary`, pushes, Cosign-signs by digest, attests and
+  records the digest in the release's `ec2-guest-image.txt` (ADR-0175). `deploy/imagebuilder/configmap.yaml` and the
+  imagebuilder guide point at the published image.
+- `crates/banlieue-controller/tests/bench_provider.rs`: `BANLIEUE_BENCH_GUEST=none` for a backend whose guests the
+  runner cannot reach: the control-plane rows and the guest's own `GuestReady` (`guest_ready_s`), no SSH, settle or
+  workload. Runs are now pinned to the Provider's published failure domains (a cloud Provider has one per zone, so
+  `name=<Provider>` matched none). `scripts/provider-bench-table.py` gains the `GuestReady` row and the `azure` and `ec2`
+  columns. Tests for both.
+- `docs/src/providers/ec2.md` section 9: attesting a node with its EK public key (the SPIRE `tpm` attestor's
+  `hash_path` allowlist), ADR-0167 Decision 3.
+
+### Changed
+- `crates/banlieue-provider-ec2/tests/e2e_machine.rs`: when the connection sets `kmsKeyId`, every volume must be
+  encrypted with that key (`BANLIEUE_E2E_KMS_KEY_ARN` when the connection names an alias). Passed live 2026-12-02
+  (148 s) with a customer managed key and `deploy/network-policies/provider-ec2.yaml` enforced.
+- `deploy/provider-ec2/iam/setup/iam-vmimport-kms.json`: no `kms:ViaService` condition (same actions, the one key).
+  Found live 2026-12-02: VM Import's role check refuses `ImportSnapshot` when the role's key grant is conditioned on
+  it. With the fix, a publish under `deploy/network-policies/ec2-publish.yaml` registered an image whose snapshot is
+  encrypted with the customer managed key, and its delete Job removed the AMI and snapshot.
+- `crates/banlieue-aws/tests/live_ec2.rs`: the not-found half reads a deregistered AMI from
+  `BANLIEUE_LIVE_GONE_AMI_ID` (EC2 answers `InvalidAMIID.Malformed`, not an empty set, for an altered real ID).
+  Passed live as the provider role.
+- `docs/adr/0167-nitrotpm-and-the-ek-public-key.md`: implemented (Decisions 3 and 4 built). `docs/adr/0175-ec2-guest-layer.md`:
+  CI publishes the bundle; only `aarch64` is not built.
+- `docs/src/providers/ec2.md`, `docs/src/providers/comparison.md`, `deploy/provider-ec2/README.md`: what ran live on
+  2026-12-02 (sealing isolation, the key on volumes and imports, both NetworkPolicies), the harness rows, what a
+  customer managed key needs.
+- `.github/community/24-ec2-provider.md`, `ROADMAPS.md` rows 22 and 24: phases C, E, F and G done; phase 0 and D
+  open only for Graviton and the `aarch64` bundle; definition of done ticked (`cargo deny` clean in CI, the three ADRs
+  with their passes); the zone retry on `InsufficientInstanceCapacity` closed as verified against `FakeEc2` (EC2
+  cannot be made to refuse capacity on demand); row E's stray cell merged.
+- `docs/src/security/threat-model.md`, full pass (last full pass 2026-12-02, ADR-0001 to ADR-0179). Trigger
+  questions: a new identity (the test-only actor role: TB-4 EC2 row, §7.38 (o)); a new CI job writing to the registry
+  (the EC2 guest image, §3 and A-5 rows); no new component, namespace, boundary or CRD, so §2 and the §5 diagram are
+  unchanged. TB-5 gains the sealed-copy row, proven on EC2; TB-4 EC2 and TB-25 record the key and the NetworkPolicies
+  run live; the §8 EC2 row now covers only the zone retry (fake only), Graviton and raw images on other backends.
+
+### Why
+Roadmap 24's open items, closed in one change at the maintainer's request; Graviton is a separate change.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only (tests, CI and docs; no runtime code changes but `banlieue-aws`'s unused-at-runtime call)
+
+## [2026-12-02 09:30] - Azure guide: a first pool; roadmap 23 phase G done
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/providers/azure.md`: new section "A first pool": a `GuestReady` pool spread one member per zone with
+  preferred anti-affinity on `zone`, a claim, what to expect (members take minutes; no static address overrides;
+  quota bounds placement, `QuotaExceeded` otherwise; release deletes the VM, NIC and OS disk; deleting the pool keeps
+  claimed members; a permanently failed member waits out `provisioningTimeoutSeconds`), with the 2026-11-30 live
+  timings and the note that sealed pools are not yet verified.
+- `.github/community/23-azure-provider.md`: phase G done; definition of done ticks ADR-0164/0165 with their
+  threat-model pass (the 2026-12-01 full pass runs to ADR-0178), `cargo deny` (CI green on main) and the comparison
+  column. `ROADMAPS.md` row 23 says what is left.
+
+### Why
+The guide's first pool was phase G's last open item; the pool had already run live.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-01 19:48] - Cloud Hypervisor: a bridged guest's address from its own ARP on its tap (ADR-0179)
 
 **Author:** Erick Bourgeois
@@ -205,13 +738,12 @@ can land on any node sets `all` in its own configuration.
   roadmap 21 and `ROADMAPS.md`.
 
 ### Threat model
-- Full pass, `Last full pass` bumped to 2026-12-01 (range unchanged, ADR-0001 to
-  ADR-0177). Changed: §2 (the root VFIO grant as a component; the provider,
-  VMM and installer rows); §3 A-37 (a passed-through device and its group) and
-  A-38 (reservations and grant requests); §4 a guest holding a PCI device; §5
-  the grant in the host diagram and a new boundary, TB-26 (provider → root's
+- Full pass. Changed: §2 (the root VFIO grant as a component; the provider,
+  VMM and installer rows); §3 A-38 (a passed-through device and its group) and
+  A-39 (reservations and grant requests); §4 a guest holding a PCI device; §5
+  the grant in the host diagram and a new boundary, TB-27 (provider → root's
   VFIO grant); §6 TB-9 rows for DMA, the group's other functions, pinned
-  memory and exclusivity, and TB-26's STRIDE table; §7.39 preparing a GPU
+  memory and exclusivity, and TB-27's STRIDE table; §7.39 preparing a GPU
   host; §8 five accepted risks (device state between guests, the group's other
   functions, the coarse device rule, the grant's `CAP_DAC_READ_SEARCH`, guests
   on an older VMM after the pin moves), each with *Revisit when*; §9

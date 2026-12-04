@@ -553,8 +553,11 @@ the same two kinds of thing, after the sealing layer and any Azure layer:
   at `/usr/bin/banlieue-ec2-guest` from the OCI image `--ec2-guest-image`
   (`BANLIEUE_EC2_GUEST_IMAGE`, or `banlieue bootstrap imagebuilder
   --ec2-guest-image`) names, through `spec.artifacts.bundles`. The reference
-  must be pinned by digest or the builder refuses to start. `make
-  ec2-guest-image` builds the bundle image from `Dockerfile.ec2-guest`;
+  must be pinned by digest or the builder refuses to start. banlieue
+  publishes the image, `ghcr.io/firestoned/banlieue-ec2-guest`
+  (Cosign-signed), and each release names its digest in the release notes
+  and the `ec2-guest-image.txt` asset; there is no default, so pass it.
+  `make ec2-guest-image` builds your own from `Dockerfile.ec2-guest`;
 - a cloud-config layer that, in the initramfs stage, masks
   `systemd-networkd-wait-online` for the boot and runs `banlieue-ec2-guest
   userdata` (user data through IMDSv2 into `/oem/91_ec2_userdata.yaml`, so

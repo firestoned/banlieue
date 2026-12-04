@@ -16,7 +16,9 @@
 //! The decisions are pure functions below, unit-tested; the loop is covered
 //! by the end-to-end run.
 
-use crate::devices::{Assignment, Holder, Policy, Request, assign, orphans, uids_holding};
+use crate::devices::{
+    Assignment, Holder, OrphanAction, Policy, Request, assign, orphan_action, orphans,
+};
 use crate::error::{Error, Result};
 use crate::host::HostOps;
 use crate::host_config::{GuestsSection, HostConfig};
@@ -26,6 +28,7 @@ use crate::machine::{
 };
 use crate::plan::{PlanError, UidLedger, VFIO_TEMPLATE, instance_unit, plan_machine};
 use crate::provider::{HostCaHold, current_host_ca_hold};
+use crate::systemd::UnitState;
 use banlieue_api::banlieue::Provider;
 use banlieue_api::capi::{
     BOOTSTRAP_DATA_READY, bootstrap_reasons, holds_guest, retain_provider_conditions,
@@ -46,7 +49,7 @@ use kube::api::{Api, ListParams, Patch, PatchParams};
 use kube::runtime::controller::Action;
 use kube::{Client, Resource, ResourceExt};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
@@ -100,6 +103,13 @@ pub struct Context {
     /// Wakes every machine after a device is released, so one waiting for
     /// it does not wait for its next timed retry. `None` in tests.
     pub device_wake: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// Wakes the Provider's status pass when a device is reserved or
+    /// released, so the published `free` follows at once rather than at the
+    /// next periodic pass: the scheduler places new VMs by it. `None` in
+    /// tests.
+    pub capacity_wake: Option<tokio::sync::mpsc::UnboundedSender<()>>,
+    /// The host's moves in progress and its move listener (ADR-0127).
+    pub moves: crate::moving::Moves,
 }
 
 impl Context {
@@ -313,6 +323,36 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
         // And a uid that holds a device group, or whose grant is still up or
         // failed: a new machine never inherits a device (ADR-0136 Decision 8).
         used.extend(device_uids_in_use(&ctx).await?);
+        // A move's destination runs the guest as the source did (ADR-0127 Decision 6,
+        // amended): exactly that uid, or the move fails here before anything is laid out.
+        if let Some(mi) = &machine.spec.move_in {
+            let exact = mi.host_uid.and_then(|want| {
+                ctx.uids
+                    .assign_exactly(&uid, want, &used, ctx.config.guests)
+            });
+            let Some(host_uid) = exact else {
+                let why = match mi.host_uid {
+                    Some(want) => format!("guest uid {want} is taken or out of range on this host"),
+                    None => "the move names no guest uid".to_string(),
+                };
+                warn!(machine = %name, %why, "cannot receive the move");
+                let mut st = previous.cloned().unwrap_or_default();
+                st.move_in = Some(banlieue_api::infrastructure::ChMoveInStatus {
+                    phase: banlieue_api::infrastructure::ChMoveInPhase::Failed,
+                    message: Some(why),
+                    ..crate::moving::initial_in(&mi.move_id)
+                });
+                patch_status(&api, &name, &st, &field_manager).await?;
+                return Ok(Action::await_change());
+            };
+            let st = CloudHypervisorMachineStatus {
+                host_uid: Some(host_uid),
+                ..previous.cloned().unwrap_or_default()
+            };
+            patch_status(&api, &name, &st, &field_manager).await?;
+            info!(machine = %name, host_uid, "guest uid taken from the move's source");
+            return Ok(Action::requeue(Duration::ZERO));
+        }
         let Some(host_uid) = ctx.uids.assign(&uid, &used, ctx.config.guests) else {
             let st = failure_status(
                 previous,
@@ -364,12 +404,46 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
 
     // ADR-0136 Decision 8: a machine with devices has them reserved in
     // status before anything is granted or started.
-    let reserved =
+    let (reserved, device_note) =
         match reserve_devices(&ctx, &machine, &api, &ns, host_uid, &field_manager).await? {
-            DeviceStep::Proceed(reserved) => reserved,
+            DeviceStep::Proceed { reserved, note } => (reserved, note),
             DeviceStep::Stop(action) => return Ok(action),
         };
     let plan = plan.with_devices(&reserved);
+    // The guest's own name, carried across moves (ADR-0127 Decision 6): its seed's hostname.
+    let (hostname, _) = machine.spec.derived_identity(&name, &uid);
+
+    // A move (ADR-0127): the source's or the destination's step, before any converge.
+    let pass = if let Some(mo) = &machine.spec.move_out {
+        Some(crate::machine_move::source_pass(&ctx, &uid, mo, &plan, previous).await?)
+    } else if let Some(mi) = &machine.spec.move_in {
+        Some(
+            crate::machine_move::destination_pass(
+                &ctx,
+                &uid,
+                mi,
+                &plan,
+                hostname,
+                machine.spec.user_data.as_deref(),
+                previous,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    let mut reported = None;
+    if let Some(pass) = pass {
+        if let Some(st) = &pass.status {
+            patch_status(&api, &name, st, &field_manager).await?;
+        }
+        if let Some(action) = pass.action {
+            return Ok(action);
+        }
+        reported = pass.status;
+    }
+    // Converge from what was just published, so the move report is carried, not undone.
+    let previous = reported.as_ref().or(previous);
 
     // A vTPM whose state is gone is lost, whatever the desired power state:
     // checked before converging, so nothing is restarted or re-manufactured
@@ -380,7 +454,7 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
             converge(
                 ctx.host.as_ref(),
                 &plan,
-                &name,
+                hostname,
                 machine.spec.user_data.as_deref(),
                 &machine.spec.desired_power_state,
             )
@@ -390,7 +464,17 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
     };
     match converged {
         Ok(o) => {
-            let st = build_status(previous, &o, &plan, &ctx.config.provider.name, generation);
+            let mut st = build_status(previous, &o, &plan, &ctx.config.provider.name, generation);
+            if let Some(note) = device_note.filter(|_| o.devices_granted) {
+                set_condition(
+                    &mut st.conditions,
+                    crate::devices::DEVICES_ASSIGNED,
+                    condition_status::TRUE,
+                    crate::devices::REASON_DEVICE_GRANTED,
+                    note,
+                    generation,
+                );
+            }
             patch_status(&api, &name, &st, &field_manager).await?;
             let sealing_due = sealing_report_due(plan.first_boot_sealing.as_ref(), &st, o.now);
             Ok(requeue_for(&o, sealing_due))
@@ -435,8 +519,13 @@ pub async fn reconcile(machine: Arc<CloudHypervisorMachine>, ctx: Arc<Context>) 
 
 /// What the device step decided for this pass.
 enum DeviceStep {
-    /// Go on with these devices reserved (none for a machine without).
-    Proceed(Vec<ChDeviceStatus>),
+    /// Go on with these devices reserved (none for a machine without), and,
+    /// for a running guest that keeps a device a policy change would now
+    /// refuse, the change to report on `DevicesAssigned`.
+    Proceed {
+        reserved: Vec<ChDeviceStatus>,
+        note: Option<String>,
+    },
     /// Stop this pass; status is written.
     Stop(Action),
 }
@@ -471,14 +560,14 @@ fn unit_uid(name: &str) -> Option<u32> {
 /// Guest uids a new machine must not get because of devices: holding a
 /// group node, or with a grant unit loaded (up, or failed to release).
 async fn device_uids_in_use(ctx: &Context) -> Result<BTreeSet<u32>> {
-    if ctx.config.device_classes.is_empty() {
-        return Ok(BTreeSet::new());
-    }
-    let reports = ctx
+    // Every VFIO group node a guest uid owns, declared or not (review #2).
+    let mut used: BTreeSet<u32> = ctx
         .host
-        .device_reports(&ctx.config.device_classes, ctx.config.guests)
-        .await;
-    let mut used = uids_holding(&reports);
+        .group_owners()
+        .await?
+        .into_values()
+        .filter(|uid| ctx.config.guests.contains(*uid))
+        .collect();
     used.extend(
         ctx.host
             .list_units(VFIO_UNIT_GLOB)
@@ -491,6 +580,15 @@ async fn device_uids_in_use(ctx: &Context) -> Result<BTreeSet<u32>> {
 
 fn wake_device_waiters(ctx: &Context) {
     if let Some(wake) = &ctx.device_wake {
+        let _ = wake.send(());
+    }
+    republish_capacity(ctx);
+}
+
+/// Publish this host's device capacity again now: a reservation or a
+/// release changed `free`.
+fn republish_capacity(ctx: &Context) {
+    if let Some(wake) = &ctx.capacity_wake {
         let _ = wake.send(());
     }
 }
@@ -510,7 +608,10 @@ async fn reserve_devices(
     field_manager: &str,
 ) -> Result<DeviceStep> {
     if machine.spec.devices.is_empty() {
-        return Ok(DeviceStep::Proceed(Vec::new()));
+        return Ok(DeviceStep::Proceed {
+            reserved: Vec::new(),
+            note: None,
+        });
     }
     let previous = machine.status.as_ref();
     let generation = machine.metadata.generation.unwrap_or(0);
@@ -518,9 +619,10 @@ async fn reserve_devices(
     let uid = machine.uid().unwrap_or_default();
     // A machine that is off keeps what it has and takes nothing new.
     if machine.spec.desired_power_state == PowerState::PoweredOff {
-        return Ok(DeviceStep::Proceed(
-            previous.map(|s| s.devices.clone()).unwrap_or_default(),
-        ));
+        return Ok(DeviceStep::Proceed {
+            reserved: previous.map(|s| s.devices.clone()).unwrap_or_default(),
+            note: None,
+        });
     }
     let _assigning = ctx.device_lock.lock().await;
     let all = ctx.machines().list(&ListParams::default()).await?.items;
@@ -540,7 +642,7 @@ async fn reserve_devices(
     let mut reports = ctx
         .host
         .device_reports(&ctx.config.device_classes, ctx.config.guests)
-        .await;
+        .await?;
 
     // Orphans: a node a guest uid holds that no machine records, with that
     // uid's VMM down. Never from a cache, never from a running guest.
@@ -552,17 +654,63 @@ async fn reserve_devices(
         .filter(|(_, state)| state.may_still_be_running())
         .filter_map(|(name, _)| unit_uid(name))
         .collect();
-    let orphaned = orphans(&reports, &holders, &running);
-    for orphan in &orphaned {
+    let owners: BTreeMap<u32, u32> = ctx
+        .host
+        .group_owners()
+        .await?
+        .into_iter()
+        .filter(|(_, uid)| ctx.config.guests.contains(*uid))
+        .collect();
+    let grants: BTreeMap<u32, UnitState> = ctx
+        .host
+        .list_units(VFIO_UNIT_GLOB)
+        .await?
+        .into_iter()
+        .filter_map(|(name, state)| Some((unit_uid(&name)?, state)))
+        .collect();
+    let mut released = false;
+    for orphan in orphans(&owners, &holders, &running) {
         let unit = instance_unit(VFIO_TEMPLATE, &orphan.to_string());
-        warn!(%unit, "releasing an orphaned device grant");
-        ctx.host.stop_unit(&unit).await?;
+        let active = grants.get(&orphan) == Some(&UnitState::Active);
+        match orphan_action(orphan, active, &owners, &reports) {
+            OrphanAction::Stop => {
+                warn!(%unit, "releasing an orphaned device grant");
+                ctx.host.stop_unit(&unit).await?;
+                released = true;
+            }
+            OrphanAction::Regrant { address } => {
+                // A stop releases only an active grant: grant again (a no-op
+                // on the node it holds) so the next pass's stop releases it.
+                warn!(%unit, %address, "an orphaned grant is not active; granting again to release it");
+                ctx.host.stop_unit(&unit).await?;
+                let request = ctx
+                    .config
+                    .paths
+                    .state_root
+                    .join(crate::plan::UNITS_ENV_DIR)
+                    .join(crate::vfio::request_file_name(orphan));
+                ctx.host
+                    .write_grant_request(&request, &crate::vfio::request_body(&address))
+                    .await?;
+                ctx.host
+                    .start_unit(&crate::systemd::UnitStart {
+                        name: unit.clone(),
+                        memory_max: None,
+                        environment: None,
+                    })
+                    .await?;
+            }
+            OrphanAction::Stuck { why } => {
+                warn!(%unit, %why, "an orphaned grant cannot be released")
+            }
+        }
     }
-    if !orphaned.is_empty() {
+    if released {
+        wake_device_waiters(ctx);
         reports = ctx
             .host
             .device_reports(&ctx.config.device_classes, ctx.config.guests)
-            .await;
+            .await?;
     }
 
     let providers: Api<Provider> =
@@ -593,14 +741,36 @@ async fn reserve_devices(
                     return Ok(DeviceStep::Stop(Action::requeue(Duration::ZERO)));
                 }
                 info!(machine = %name, ?devices, "device reserved");
+                republish_capacity(ctx);
             }
-            return Ok(DeviceStep::Proceed(devices));
+            return Ok(DeviceStep::Proceed {
+                reserved: devices,
+                note: None,
+            });
         }
         Assignment::Wait { reason, message } => {
             (reason, message, Action::requeue(REQUEUE_DEVICE_WAIT))
         }
         Assignment::Refused { reason, message } => (reason, message, requeue_long()),
     };
+    // A running guest already holds its device: a policy change (the
+    // namespace selector, the limit) is reported, not enforced by freezing
+    // the machine at Ready=False with the device still in use (review nit 7).
+    let vmm = instance_unit(crate::plan::VMM_TEMPLATE, &host_uid.to_string());
+    let running = ctx
+        .host
+        .unit_state(&vmm)
+        .await?
+        .is_some_and(|s| s.may_still_be_running());
+    if running && !current.is_empty() {
+        warn!(machine = %name, reason, %message, "the running guest keeps its device");
+        return Ok(DeviceStep::Proceed {
+            reserved: current,
+            note: Some(format!(
+                "the guest holds its device; it would not be given one now ({reason}: {message})"
+            )),
+        });
+    }
     info!(machine = %name, reason, %message, "no device for this machine now");
     let mut st = failure_status(previous, &message, reason, generation);
     set_condition(
@@ -646,6 +816,8 @@ async fn finalize(
     ctx: &Context,
     uid: &str,
 ) -> Result<Action> {
+    // A move streaming into or out of this machine's files stops before they are removed.
+    ctx.moves.forget(uid);
     // No guest uid recorded means nothing was ever created on the host.
     if let Some(host_uid) = machine.status.as_ref().and_then(|s| s.host_uid) {
         match plan_machine(
@@ -658,7 +830,7 @@ async fn finalize(
         ) {
             Ok(plan) => {
                 info!(machine = %machine.name_any(), "tearing down on the host");
-                teardown(ctx.host.as_ref(), &plan, &ctx.config).await?;
+                teardown(ctx.host.as_ref(), &plan).await?;
             }
             // An unplannable spec never got past planning, so the only
             // thing that can exist is a unit started before the spec went

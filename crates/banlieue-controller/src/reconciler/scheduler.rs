@@ -1126,7 +1126,7 @@ pub struct Usage {
 /// What VMs other than `vm` scheduled on `(provider, failure_domain)` use,
 /// from their classes with their `hardwareOverride` applied. A VM whose class is not in `classes` counts at zero
 /// (and is logged): a deleted class must not block every placement.
-fn usage_on(
+pub(crate) fn usage_on(
     vm: &VirtualMachine,
     existing_vms: &[VirtualMachine],
     classes: &HashMap<String, &VMClass>,
@@ -1343,11 +1343,13 @@ fn devices_in_flight(
     failure_domain: &str,
     host_class: &str,
 ) -> u32 {
-    let me = vm.name_any();
+    // Namespace and name: a shared Provider serves several namespaces, and a
+    // same-named VM elsewhere is another VM.
+    let me = (vm.namespace(), vm.name_any());
     let provider_name = provider.name_any();
     let count = existing_vms
         .iter()
-        .filter(|other| other.name_any() != me && !is_provisioned(other))
+        .filter(|other| (other.namespace(), other.name_any()) != me && !is_provisioned(other))
         .filter(|other| {
             other
                 .status

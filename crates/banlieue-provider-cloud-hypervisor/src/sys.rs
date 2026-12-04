@@ -4,7 +4,9 @@
 //! bridge membership, link state and reflink copies.
 //!
 //! The crate root denies `unsafe`; this module is the one exception, with
-//! exactly four blocks: `ioctl_ifreq` and `ioctl_tun_int`, and, for the packet
+//! exactly five blocks: `ioctl_ifreq` and `ioctl_tun_int`; `extents`, the
+//! `FS_IOC_FIEMAP` read of a disk's extents for a move's delta (ADR-0127), which
+//! `rustix` does not wrap, into a fixed-layout buffer; and, for the packet
 //! socket that hears a guest's ARP on its tap (ADR-0179), `bind_packet`, which
 //! `rustix` cannot express (it has no link-layer address), and `async_reader`,
 //! which hands that socket to tokio (whose safe constructor is deprecated as
@@ -18,10 +20,11 @@
 //! creates a tap, and bridge membership and link state are one ioctl each.
 //! No new dependency, and nothing here runs a subprocess.
 
-// The one module allowed `unsafe` (the crate root denies it). Four blocks:
+// The one module allowed `unsafe` (the crate root denies it). Five blocks:
 // two `ioctl` calls and one `bind`, each taking its request or protocol from a
 // closed enum below, so none can be paired with the wrong kind of argument;
-// and the tokio registration of an `OwnedFd`.
+// the FIEMAP `ioctl`, whose request is a constant and whose buffer has an
+// asserted layout; and the tokio registration of an `OwnedFd`.
 #![allow(unsafe_code)]
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
@@ -529,6 +532,94 @@ fn sparse_copy(from: &mut File, to: &mut File) -> io::Result<()> {
     }
     to.set_len(len)
 }
+
+/// The extents of `file`, as `FS_IOC_FIEMAP` reports them after flushing it (ADR-0127
+/// Decision 7): data ranges, with whether each is still shared with a reflink and whether it
+/// was ever written.
+///
+/// # Errors
+/// The OS error, for one on a filesystem without FIEMAP (tmpfs).
+pub fn extents(file: &File) -> io::Result<Vec<crate::delta::Extent>> {
+    let mut out = Vec::new();
+    let mut start = 0u64;
+    loop {
+        let mut map = Box::new(Fiemap {
+            start,
+            length: u64::MAX - start,
+            flags: FIEMAP_FLAG_SYNC,
+            mapped_extents: 0,
+            extent_count: FIEMAP_BATCH_U32,
+            reserved: 0,
+            extents: [FiemapExtent::default(); FIEMAP_BATCH],
+        });
+        // SAFETY: `map` is a `struct fiemap` followed by room for exactly `extent_count`
+        // `struct fiemap_extent`s (layout asserted below), which is all the kernel writes; the
+        // descriptor is borrowed from `file` for the call's duration.
+        let rc = unsafe { libc::ioctl(file.as_raw_fd(), FS_IOC_FIEMAP, &raw mut *map) };
+        if rc < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mapped = usize::try_from(map.mapped_extents)
+            .unwrap_or(FIEMAP_BATCH)
+            .min(FIEMAP_BATCH);
+        let Some(last) = map.extents[..mapped].last().copied() else {
+            break;
+        };
+        out.extend(map.extents[..mapped].iter().map(|e| crate::delta::Extent {
+            offset: e.logical,
+            length: e.length,
+            shared: e.flags & FIEMAP_EXTENT_SHARED != 0,
+            unwritten: e.flags & FIEMAP_EXTENT_UNWRITTEN != 0,
+        }));
+        if last.flags & FIEMAP_EXTENT_LAST != 0 {
+            break;
+        }
+        start = last.logical.saturating_add(last.length);
+    }
+    Ok(out)
+}
+
+/// `FS_IOC_FIEMAP`: `_IOWR('f', 11, struct fiemap)`.
+const FS_IOC_FIEMAP: libc::c_ulong = 0xC020_660B;
+/// Flush the file before mapping it, so delayed allocations show.
+const FIEMAP_FLAG_SYNC: u32 = 0x1;
+/// The last extent of the file.
+const FIEMAP_EXTENT_LAST: u32 = 0x1;
+/// Allocated but not written: reads as zeros.
+const FIEMAP_EXTENT_UNWRITTEN: u32 = 0x800;
+/// Shared with another file (a reflink).
+const FIEMAP_EXTENT_SHARED: u32 = 0x2000;
+/// Extents read per call.
+const FIEMAP_BATCH: usize = 256;
+#[allow(clippy::cast_possible_truncation)] // 256 fits
+const FIEMAP_BATCH_U32: u32 = FIEMAP_BATCH as u32;
+
+/// `struct fiemap_extent`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct FiemapExtent {
+    logical: u64,
+    physical: u64,
+    length: u64,
+    reserved64: [u64; 2],
+    flags: u32,
+    reserved: [u32; 3],
+}
+
+/// `struct fiemap`, with its flexible array sized to [`FIEMAP_BATCH`].
+#[repr(C)]
+struct Fiemap {
+    start: u64,
+    length: u64,
+    flags: u32,
+    mapped_extents: u32,
+    extent_count: u32,
+    reserved: u32,
+    extents: [FiemapExtent; FIEMAP_BATCH],
+}
+
+const _: () = assert!(std::mem::size_of::<FiemapExtent>() == 56);
+const _: () = assert!(std::mem::size_of::<Fiemap>() == 32 + 56 * FIEMAP_BATCH);
 
 /// Bytes written to the probe file [`supports_reflink`] clones: one block, so
 /// every filesystem that can reflink at all accepts the range.

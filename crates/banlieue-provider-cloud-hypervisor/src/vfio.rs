@@ -552,12 +552,15 @@ pub fn decide_grant(
             why.join("; ")
         ));
     };
-    if let Some(other) =
-        usable().find(|d| d.group != device.group && d.node == GroupNode::Held(uid))
+    // One group per guest, counting every group node the uid owns, declared
+    // or not (review #2).
+    if let Some(other) = group_nodes(view)
+        .into_iter()
+        .find(|(g, n)| *g != device.group && n.uid == uid)
+        .map(|(g, _)| g)
     {
         return Err(format!(
-            "guest uid {uid} already holds IOMMU group {} ({}); one group per guest",
-            other.group, other.address
+            "guest uid {uid} already holds IOMMU group {other}; one group per guest"
         ));
     }
     let node = PathBuf::from(format!("{DEV_VFIO}/{}", device.group));
@@ -577,24 +580,45 @@ pub fn decide_grant(
     }
 }
 
-/// The group nodes of declared devices that `uid` owns, for release
-/// (ADR-0136 Decision 5). Only root's `classes` are consulted, and a device
-/// that has gone bad since is still released.
+/// Every VFIO group node on the host, by group, with what it is: each
+/// numeric entry of `/dev/vfio` that is a character device of the VFIO
+/// major. Declared or not: who holds a group is a fact about the node, and a
+/// device removed from the config does not stop a uid owning its node.
 #[must_use]
-pub fn held_nodes(
-    view: &dyn VfioView,
-    classes: &BTreeMap<String, Vec<String>>,
-    uid: u32,
-) -> Vec<PathBuf> {
-    let groups: BTreeSet<u32> = classes
-        .values()
-        .flatten()
-        .filter_map(|a| declared_group(view, a))
-        .collect();
-    groups
+pub fn group_nodes(view: &dyn VfioView) -> BTreeMap<u32, NodeInfo> {
+    let major = vfio_major(view);
+    view.list(Path::new(DEV_VFIO))
+        .unwrap_or_default()
         .into_iter()
-        .map(|g| PathBuf::from(format!("{DEV_VFIO}/{g}")))
-        .filter(|node| view.node(node).is_some_and(|n| n.uid == uid))
+        .filter_map(|name| {
+            let group = name.parse::<u32>().ok()?;
+            let node = view.node(&Path::new(DEV_VFIO).join(&name))?;
+            (node.char_major.is_some() && node.char_major == major).then_some((group, node))
+        })
+        .collect()
+}
+
+/// The guest uids that own any VFIO group node, declared or not: a uid that
+/// does is never handed to a new machine, and its machine's release is not
+/// done (ADR-0136 Decision 8).
+#[must_use]
+pub fn group_holders(view: &dyn VfioView, guests: &GuestsSection) -> BTreeSet<u32> {
+    group_nodes(view)
+        .values()
+        .map(|n| n.uid)
+        .filter(|uid| guests.contains(*uid))
+        .collect()
+}
+
+/// The VFIO group nodes `uid` owns, declared or not, for release (ADR-0136
+/// Decision 5). Nothing the provider wrote is consulted, and a device that
+/// has gone bad, or was removed from the config, is still released.
+#[must_use]
+pub fn held_nodes(view: &dyn VfioView, uid: u32) -> Vec<PathBuf> {
+    group_nodes(view)
+        .into_iter()
+        .filter(|(_, n)| n.uid == uid)
+        .map(|(g, _)| PathBuf::from(format!("{DEV_VFIO}/{g}")))
         .collect()
 }
 

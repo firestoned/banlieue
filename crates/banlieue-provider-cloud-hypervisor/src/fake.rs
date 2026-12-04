@@ -95,9 +95,15 @@ pub struct State {
     pub tpm_states: BTreeSet<std::path::PathBuf>,
     /// VMM version `vmm.ping` reports.
     pub vmm_version: String,
-    /// The host's checked device classes (ADR-0136); `device_reports`
-    /// returns them, and root's grant updates who holds each node.
+    /// The host's checked device classes (ADR-0136). Who holds each node is
+    /// not taken from here but from `group_owners`, as on the host.
     pub device_reports: BTreeMap<String, crate::vfio::ClassReport>,
+    /// The owner of every VFIO group node that a guest uid owns, by group,
+    /// declared or not; a group not in it is root's. Root's grant and release
+    /// change it, and `device_reports` reads each device's node from it.
+    pub group_owners: BTreeMap<u32, u32>,
+    /// Make `device_reports` fail, as when the checks cannot run.
+    pub device_reports_fail: bool,
     /// Grant requests written, by path.
     pub grant_requests: BTreeMap<std::path::PathBuf, String>,
     /// Make every release leave the node held, as a failed `ExecStop`.
@@ -134,22 +140,49 @@ impl FakeHost {
             .map(|(_, t)| t.clone())
             .ok_or("no request")?;
         let address = crate::vfio::parse_request(&text)?;
-        let device = s
+        let group = s
             .device_reports
-            .values_mut()
-            .flat_map(|r| r.usable.iter_mut())
+            .values()
+            .flat_map(|r| r.usable.iter())
             .find(|d| d.address == address)
+            .map(|d| d.group)
             .ok_or_else(|| format!("{address} cannot be passed through now"))?;
-        match device.node {
-            crate::vfio::GroupNode::Held(holder) if holder != uid => Err(format!(
-                "{address}: IOMMU group {} is held by guest uid {holder}",
-                device.group
-            )),
-            _ => {
-                device.node = crate::vfio::GroupNode::Held(uid);
-                Ok(())
-            }
+        if let Some(holder) = s.group_owners.get(&group).filter(|h| **h != uid) {
+            return Err(format!(
+                "{address}: IOMMU group {group} is held by guest uid {holder}"
+            ));
         }
+        if let Some((other, _)) = s
+            .group_owners
+            .iter()
+            .find(|(g, o)| **g != group && **o == uid)
+        {
+            return Err(format!(
+                "guest uid {uid} already holds IOMMU group {other}; one group per guest"
+            ));
+        }
+        s.group_owners.insert(group, uid);
+        Ok(())
+    }
+
+    /// `group` is now owned by `uid` (`None`: root's), as a grant, a reboot
+    /// or another tool would leave it.
+    pub fn set_group_owner(&self, group: u32, uid: Option<u32>) {
+        let mut s = self.lock();
+        match uid {
+            Some(uid) => s.group_owners.insert(group, uid),
+            None => s.group_owners.remove(&group),
+        };
+    }
+
+    /// Who holds `group`'s node, as the host would report it.
+    pub fn group_node(&self, group: u32) -> crate::vfio::GroupNode {
+        self.lock()
+            .group_owners
+            .get(&group)
+            .map_or(crate::vfio::GroupNode::Free, |u| {
+                crate::vfio::GroupNode::Held(*u)
+            })
     }
 
     /// A host with `bridges`, `images` in the cache, and a v55.0 VMM.
@@ -403,8 +436,28 @@ impl HostOps for FakeHost {
         &self,
         _classes: &BTreeMap<String, Vec<String>>,
         _guests: crate::host_config::GuestsSection,
-    ) -> BTreeMap<String, crate::vfio::ClassReport> {
-        self.lock().device_reports.clone()
+    ) -> Result<BTreeMap<String, crate::vfio::ClassReport>> {
+        let s = self.lock();
+        if s.device_reports_fail {
+            return Err(io_err(
+                std::io::ErrorKind::Other,
+                "the device checks did not run".into(),
+            ));
+        }
+        let mut reports = s.device_reports.clone();
+        for d in reports.values_mut().flat_map(|r| r.usable.iter_mut()) {
+            d.node = s
+                .group_owners
+                .get(&d.group)
+                .map_or(crate::vfio::GroupNode::Free, |u| {
+                    crate::vfio::GroupNode::Held(*u)
+                });
+        }
+        Ok(reports)
+    }
+
+    async fn group_owners(&self) -> Result<BTreeMap<u32, u32>> {
+        Ok(self.lock().group_owners.clone())
     }
 
     async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()> {
@@ -637,21 +690,14 @@ impl HostOps for FakeHost {
     async fn stop_unit(&self, name: &str) -> Result<()> {
         let mut s = self.lock();
         s.calls.push(format!("stop_unit {name}"));
-        // Root's release: every node this uid holds goes back to root,
-        // unless the test made release fail.
+        // Root's release: every group node this uid owns, declared or not,
+        // goes back to root, unless the test made release fail. Only for an
+        // active unit: systemd runs `ExecStop` for nothing else (review #15).
         if let Some(uid) = vfio_instance(name)
-            && s.units.contains_key(name)
+            && s.units.get(name) == Some(&UnitState::Active)
             && !s.release_fails
         {
-            for d in s
-                .device_reports
-                .values_mut()
-                .flat_map(|r| r.usable.iter_mut())
-            {
-                if d.node == crate::vfio::GroupNode::Held(uid) {
-                    d.node = crate::vfio::GroupNode::Free;
-                }
-            }
+            s.group_owners.retain(|_, owner| *owner != uid);
         }
         s.units.remove(name);
         s.unit_failures.remove(name);
@@ -685,6 +731,77 @@ impl HostOps for FakeHost {
             version: s.vmm_version.clone(),
             build_version: None,
         })
+    }
+
+    async fn vm_pause(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_pause".into());
+        Self::require_vmm(&s, plan)?;
+        match s.vms.get(&plan.unit) {
+            Some(VmState::Running) => {
+                s.vms.insert(plan.unit.clone(), VmState::Paused);
+                Ok(())
+            }
+            _ => Err(Self::api_error(&["Error from API", "VM is not running"])),
+        }
+    }
+
+    async fn vm_resume(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_resume".into());
+        Self::require_vmm(&s, plan)?;
+        match s.vms.get(&plan.unit) {
+            Some(VmState::Paused) => {
+                s.vms.insert(plan.unit.clone(), VmState::Running);
+                Ok(())
+            }
+            _ => Err(Self::api_error(&["Error from API", "VM is not paused"])),
+        }
+    }
+
+    async fn vm_send_migration(&self, plan: &MachinePlan, _url: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_send_migration".into());
+        Self::require_vmm(&s, plan)?;
+        // The VM leaves; the VMM stays up with none (as Cloud Hypervisor v53 does).
+        s.vms.remove(&plan.unit);
+        Ok(())
+    }
+
+    async fn vm_receive_migration(&self, plan: &MachinePlan, _url: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("vm_receive_migration".into());
+        Self::require_vmm(&s, plan)?;
+        if s.vms.contains_key(&plan.unit) {
+            return Err(Self::api_error(&[
+                "Error from API",
+                "VM is already created",
+            ]));
+        }
+        // Restored paused (ADR-0127 Decision 5).
+        s.vms.insert(plan.unit.clone(), VmState::Paused);
+        Ok(())
+    }
+
+    async fn migration_socket_ready(
+        &self,
+        _plan: &MachinePlan,
+        path: &std::path::Path,
+    ) -> Result<bool> {
+        Ok(path.exists())
+    }
+
+    async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("empty_disk_for_move".into());
+        if !s.dirs.contains(&plan.machine_dir) {
+            return Err(io_err(
+                std::io::ErrorKind::NotFound,
+                "machine directory missing".into(),
+            ));
+        }
+        s.disks.insert(plan.os_disk.clone());
+        Ok(())
     }
 
     async fn vm_info(&self, plan: &MachinePlan) -> Result<Option<VmInfo>> {
@@ -727,7 +844,7 @@ impl HostOps for FakeHost {
                 .flat_map(|r| r.usable.iter())
                 .any(|dev| {
                     Some(&dev.address) == address.as_ref()
-                        && dev.node == crate::vfio::GroupNode::Held(plan.host_uid)
+                        && s.group_owners.get(&dev.group) == Some(&plan.host_uid)
                 });
             if !held {
                 return Err(Self::api_error(&[

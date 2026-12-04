@@ -229,6 +229,36 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_of_a_volume_is_tagged_at_creation() {
+        let r = create_snapshot("vol-0123456789abcdef0", "banlieue e2e copy", &tags())
+            .expect("request");
+        assert_eq!(r.action, "CreateSnapshot");
+        assert!(has(&r, "VolumeId", "vol-0123456789abcdef0"));
+        assert!(has(&r, "Description", "banlieue e2e copy"));
+        assert!(has(&r, "TagSpecification.1.ResourceType", "snapshot"));
+        assert!(has(
+            &r,
+            "TagSpecification.1.Tag.1.Key",
+            "banlieue-owner-uid"
+        ));
+        assert!(has(&r, "TagSpecification.1.Tag.2.Value", "ns.name"));
+    }
+
+    #[test]
+    fn a_snapshot_needs_a_volume_id_and_tags() {
+        assert!(create_snapshot(SNAPSHOT, "d", &tags()).is_err());
+        assert!(create_snapshot("vol-0123456789abcdef0", "d", &BTreeMap::new()).is_err());
+        assert!(create_snapshot("vol-0123456789abcdef0", &"x".repeat(256), &tags()).is_err());
+    }
+
+    #[test]
+    fn the_snapshot_id_is_read_from_a_create_snapshot() {
+        let body = r#"<CreateSnapshotResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/"><requestId>r</requestId><snapshotId>snap-0ef0d79e040e26395</snapshotId><volumeId>vol-0123456789abcdef0</volumeId><status>pending</status></CreateSnapshotResponse>"#;
+        assert_eq!(parse_create_snapshot(body).expect("parse"), SNAPSHOT);
+        assert!(parse_create_snapshot("<CreateSnapshotResponse/>").is_err());
+    }
+
+    #[test]
     fn import_tasks_are_listed_by_id_or_all() {
         let all = describe_import_snapshot_tasks(&[]).expect("request");
         assert_eq!(all.action, "DescribeImportSnapshotTasks");

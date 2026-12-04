@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use banlieue_api::banlieue::{
-    Provider, VMClass, VMImage, VirtualMachine, VirtualMachineClaim, VirtualMachinePool,
+    Provider, VMClass, VMImage, VirtualMachine, VirtualMachineClaim, VirtualMachineMove,
+    VirtualMachinePool,
 };
 use banlieue_api::infrastructure::{
     AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, LibvirtMachine, ProxmoxMachine,
@@ -58,6 +59,7 @@ use crate::{
     reconciler::claim,
     reconciler::pool,
     reconciler::virtualmachine::{error_policy, reconcile},
+    reconciler::virtualmachinemove,
     reconciler::vmimage,
     reconciler::vsphere_cluster,
 };
@@ -269,6 +271,9 @@ pub async fn run(cli: Cli) -> Result<()> {
 
     // And the EC2 counterpart (ADR-0174), for the same reason.
     let ec2_api: Api<EC2Machine> = scope.api(&client);
+    // A move holds its VM and switches it at commit (ADR-0127 Decision 11), so a move's
+    // changes wake the VM it names.
+    let vm_move_api: Api<VirtualMachineMove> = scope.api(&client);
 
     // VMImage is cluster-scoped; the image watcher requeues every VM
     // referencing an image whose status flipped.
@@ -324,6 +329,10 @@ pub async fn run(cli: Cli) -> Result<()> {
         .owns(proxmox_api, Config::default())
         .owns(azure_api, Config::default())
         .owns(ec2_api, Config::default())
+        .watches(vm_move_api, Config::default(), |m: VirtualMachineMove| {
+            m.namespace()
+                .map(|ns| ObjectRef::<VirtualMachine>::new(&m.spec.vm_ref.name).within(&ns))
+        })
         .watches(image_api, Config::default(), move |image: VMImage| {
             // Requeue every VM whose spec.image_ref.name matches this image.
             // VMImage updates are rare (operator-driven template imports), so
@@ -488,6 +497,42 @@ pub async fn run(cli: Cli) -> Result<()> {
         ctx.clone(),
     );
 
+    // VirtualMachineMove (ADR-0127, Stage 1). A machine's move status is a host reporting
+    // progress, so a CloudHypervisorMachine whose moveOut or moveIn names a move wakes it;
+    // its VM is held and switched by the VirtualMachine controller (Decision 11).
+    info!("starting VirtualMachineMove controller");
+    let move_api: Api<VirtualMachineMove> = scope.api(&client);
+    let move_machine_api: Api<CloudHypervisorMachine> = scope.api(&client);
+    let move_controller =
+        Controller::new(move_api, Config::default()).reconcile_all_on(scope_changes.trigger());
+    let move_store = move_controller.store();
+    let move_fut = run_controller(
+        move_controller.watches(
+            move_machine_api,
+            Config::default(),
+            move |machine: CloudHypervisorMachine| {
+                let ids: Vec<String> = [
+                    machine.spec.move_out.map(|o| o.move_id),
+                    machine.spec.move_in.map(|i| i.move_id),
+                ]
+                .into_iter()
+                .flatten()
+                .collect();
+                move_store
+                    .state()
+                    .into_iter()
+                    .filter(|m| m.metadata.uid.as_ref().is_some_and(|u| ids.contains(u)))
+                    .map(|m| ObjectRef::from_obj(m.as_ref()))
+                    .collect::<Vec<_>>()
+            },
+        ),
+        "VirtualMachineMove",
+        metrics.clone(),
+        virtualmachinemove::reconcile,
+        virtualmachinemove::error_policy,
+        ctx.clone(),
+    );
+
     // CAPI bootstrap data (ADR-0129). It runs only for the kinds whose
     // provider holds the guest until the data arrives and leaves the
     // controller's condition alone: Cloud Hypervisor. The libvirt, vSphere and
@@ -542,6 +587,9 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         () = claim_fut => {
             info!("VirtualMachineClaim controller stream ended");
+        }
+        () = move_fut => {
+            info!("VirtualMachineMove controller stream ended");
         }
         () = image_fut => {
             info!("VMImage controller stream ended");

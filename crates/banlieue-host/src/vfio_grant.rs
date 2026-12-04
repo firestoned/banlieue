@@ -118,7 +118,7 @@ pub fn grant(io: &dyn GrantIo, uid: u32) -> Result<String, Error> {
     .map_err(vfio_error)?;
     match decision {
         Grant::AlreadyHeld { node, group } => Ok(format!(
-            "{address}: IOMMU group {group} ({}) already held by guest uid {uid}",
+            "{address}: IOMMU group {group} ({}) already held by this unit's guest",
             node.display()
         )),
         Grant::Change { node, group } => {
@@ -127,7 +127,7 @@ pub fn grant(io: &dyn GrantIo, uid: u32) -> Result<String, Error> {
             io.set_owner(&node, uid, ROOT, major)
                 .map_err(|e| vfio_error(format!("{}: {e}", node.display())))?;
             Ok(format!(
-                "{address}: IOMMU group {group} ({}) granted to guest uid {uid}",
+                "{address}: IOMMU group {group} ({}) granted to this unit's guest",
                 node.display()
             ))
         }
@@ -143,9 +143,9 @@ pub fn release(io: &dyn GrantIo, uid: u32) -> Result<String, Error> {
     if !config.guests.contains(uid) {
         return Err(vfio_error(format!("{uid} is not a guest uid on this host")));
     }
-    let nodes = vfio::held_nodes(io.view(), &config.device_classes, uid);
+    let nodes = vfio::held_nodes(io.view(), uid);
     if nodes.is_empty() {
-        return Ok(format!("guest uid {uid} holds no declared group"));
+        return Ok("this unit's guest holds no VFIO group node".to_string());
     }
     let major =
         vfio::vfio_major(io.view()).ok_or_else(|| vfio_error("no vfio major in /proc/devices"))?;
@@ -155,7 +155,7 @@ pub fn release(io: &dyn GrantIo, uid: u32) -> Result<String, Error> {
     }
     let names: Vec<String> = nodes.iter().map(|n| n.display().to_string()).collect();
     Ok(format!(
-        "released {} from guest uid {uid}",
+        "released {} from this unit's guest",
         names.join(", ")
     ))
 }

@@ -20,8 +20,9 @@ pub use provider::{
     Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE, MAX_CPU_OVERCOMMIT_RATIO,
     MAX_STORAGE_RESERVE_PERCENT, MIN_CPU_OVERCOMMIT_RATIO, NetworkClassMapping, Provider,
     ProviderCapabilities, ProviderConnection, ProviderScheduling, ProviderSpec, ProviderStatus,
-    ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_VMM, ScopedSubnet, ScopedTarget, StorageCapacity,
-    StorageClassMapping, SubnetShape, WorkloadMode, ZonedInstanceSize,
+    ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
+    ScopedSubnet, ScopedTarget, StorageCapacity, StorageClassMapping, SubnetShape, WorkloadMode,
+    ZonedInstanceSize,
 };
 pub use providerclass::{
     DEFAULT_PROVIDER_REPLICAS, ImagePullPolicy, LoggingSpec, ProviderClass, ProviderClassSpec,

@@ -11,7 +11,12 @@ SPDX-License-Identifier: Apache-2.0
   members (Decision 1), the API milestone (Decision 13) and who may write the move fields
   (Decision 4) settled before acceptance.
 - **Amended:** 2026-11-14 (Decision 4: the move-fields policy ships, and the mover fails closed
-  without it)
+  without it); 2026-12-03 (Decision 7: the pre-Stage-1 experiments measured the precopy pause,
+  which is not milliseconds under writes; the provider flushes before pausing); 2026-12-03
+  (Decisions 3, 4 and 11: how the controller side is built, below Decision 11); 2026-12-04
+  (Decision 6: the destination takes the source's guest uid); 2026-12-03 (Decision 10: how the
+  provider side is built, the listener, timeouts and an open check, below Decision 10; the check
+  is [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md))
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -205,8 +210,19 @@ must keep the VM there, not send it back.
    its EK certificate would no longer match ADR-0045's `<name>:<uid>` check. A machine with no
    `spec.identity` derives from itself, as today. A VM moved a second time keeps its first
    identity: the controller copies the source machine's own `spec.identity` when it has one,
-   and its name and UID only when it has none. The guest uid is the destination host's own
-   (allocated there); nothing outside the host depends on it.
+   and its name and UID only when it has none. ~~The guest uid is the destination host's own
+   (allocated there); nothing outside the host depends on it.~~
+
+   *Amended 2026-12-04, while building the provider side:* **the destination takes the source's
+   guest uid.** Cloud Hypervisor restores the migrated VM config as it was, and that config
+   names the guest's vsock socket in its run directory, `<run_root>/<guest uid>/`; the VMM runs
+   as that uid and systemd confines it to that directory. So the destination must run the guest
+   as the same uid. The controller copies the source machine's `status.hostUid` into
+   `spec.moveIn.hostUid` (immutable, controller-only like the rest of `moveIn`), and the
+   destination provider allocates exactly that uid, or reports `Failed` before any byte is
+   copied, which aborts the move with the guest untouched. The identity also covers the SMBIOS
+   UUID and the seed's instance-id, which the guest reads: either changing would make cloud-init
+   treat the moved guest as a new instance. The machine's own UID stays in its CAPI providerID.
 
 ### Data plane: the host provider copies
 
@@ -222,6 +238,33 @@ must keep the VM there, not send it back.
       `os.raw` that is **no longer shared** with the clone (`FIEMAP_EXTENT_SHARED` clear), and
       every range it discarded is a hole in `os.raw` that is data in the clone. Send those
       extents and punch those holes. That delta is what the pause pays for.
+
+   *Amended 2026-12-03, after the experiments roadmap 14 required before Stage 1 code* (one
+   XFS `reflink=1` host, the pinned `v53.0` VMM build, a Debian guest with 2 vCPUs and 1 GiB):
+
+   - **The delta is exact.** With the guest writing 264 MiB, rewriting in place, deleting
+     128 MiB and running `fstrim` after the clone, copying `os.raw`'s extents with
+     `FIEMAP_EXTENT_SHARED` clear and punching its unmapped ranges into the destination's copy
+     of the clone gave a file byte-identical (sha256) to the paused original.
+   - **Step 1's pause is not "milliseconds" under writes.** Idle, the pause was about 105 ms
+     (`FICLONE` alone 75 to 112 ms). With the guest writing continuously (`O_DIRECT`), `fsync`
+     dominated: paused for a median of 0.9 s and up to 2.4 s over ten runs. An `fsync` while the
+     guest still runs, then the pause, `fsync` and `FICLONE`, cut the median to 0.33 s but not the
+     tail (3.9 s). So the provider flushes once before pausing, and step 3's pause, which pays the
+     same `fsync`, counts toward `downtimeMilliseconds`: a write-heavy guest's cutover includes
+     seconds of flush, and the guide says so.
+   - **Nothing else may reflink `os.raw` between the clone and cutover.** An extent written after
+     the clone and then shared again (a snapshot, a second move, an image export) would read as
+     shared and be skipped. The provider holds one move per machine and takes no snapshot of a
+     machine with a move in flight.
+   - **The paused-to-paused handover works over a relay.** A paused source sent its VMM state
+     through a userspace relay between two UNIX sockets (standing in for the TLS link) to an empty
+     VMM, which arrived `Paused`, never resumed by itself, and after `resume` continued the guest
+     without a reboot. The source VMM's API answers with errors but the process stays: the
+     provider stops it (Decision 12).
+   - **`preserve_source=on` needs `memory_mode=memfds`** (one host's shared memory), so across
+     hosts the source cannot keep the guest after a send. This confirms Decision 12: an abort
+     after `Sent` boots the source again from its disk.
 
    A source storage class that does not reflink is rejected in this ADR
    (`StorageWithoutReflink`): a full copy inside the pause is a cold migration with the
@@ -279,6 +322,47 @@ must keep the VM there, not send it back.
     "opens no listening socket" is amended to "opens no control-plane listener; a data listener
     exists only for the duration of one move, for one pinned peer".
 
+    *Amended 2026-12-03, as the provider side is built:*
+
+    - **One listener per host, open only while a move is expected.** A host may receive several
+      moves at once, so the destination does not open a port per move: the provider binds
+      `[move] listen` when a move first expects a link and closes it once none does
+      (`moving.rs`, `Listener`). The source names its move in the TLS SNI,
+      `<move id>.move.banlieue.invalid`; the listener hands a connection to that move only
+      after the handshake against that move's pinned certificate succeeds, and a failed one
+      leaves the expectation in place, so a stranger who learns a move id cannot take the
+      source's place. A handshake has 10 s. Each move gets one link.
+    - **Timeouts.** `[move] idle_timeout_secs` (default 120, at most 3600) bounds each wait for
+      the peer: the source's connection, the destination's wait for it and for its VMM's
+      migration socket. The cutover, with the guest paused, is bounded separately at 30
+      minutes (`CUTOVER_LIMIT`), past which the source resumes the guest and fails the move.
+    - **`move` is advertised** only by a host with `[move]` whose every storage class can
+      reflink (`provider.rs`, `can_move`): on other storage Decision 7's clone would be a full
+      copy with the guest paused. `listen` must be an address (not a name) with a port of 1024
+      or above, since the provider holds no `CAP_NET_BIND_SERVICE`; both are refused when the
+      host config is loaded.
+    - **The VMM's migration socket** is `<run dir>/move.sock`, the one directory its sandbox may
+      write. On the source the provider listens there and the VMM connects (the socket is
+      `0666` inside the `0770` run directory, which only the guest's uid and the provider's
+      group may enter); on the destination the VMM listens and the provider opens its socket
+      to its group with the checks it applies to the API socket.
+    - **A provider restart mid-move fails the move**, closed: the run, its key and its link are
+      gone and nothing records how far a cutover got. The source resumes a guest it finds
+      paused and reports `Failed`; a source already `Sent` stays stopped, and the destination
+      reports `Failed` unless it already holds the guest `Received`. Commit was never written,
+      so the controller aborts.
+    - **Closed by [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md):
+      the source's endpoint now comes from the destination host's own `Provider` status.** As
+      first written: A host
+      provider's token may patch any `CloudHypervisorMachine` status in its namespace (the
+      threat model's accepted risk), so it could publish a certificate and endpoint on another
+      host's destination machine during a move, and the controller would copy them to the
+      source. The fix is for each host to publish its `[move] listen` on its own `Provider`
+      status, which only it can write, and for the controller to require the destination's
+      `moveIn.endpoint` to match; a forged certificate then fails the pinned handshake at the
+      real host. It changes the API and the controller, so it is its own ADR, and Stage 1 is
+      not released before it (roadmap 14).
+
 ### Status and failure
 
 11. **The VM shows the move.** `Migrating=True` (the condition ADR-0036 Decision 3 reserved)
@@ -286,6 +370,32 @@ must keep the VM there, not send it back.
     at cutover; `status.scheduled` and `status.infrastructureRef` switch to the destination
     together, in one status write, at commit and only then. The
     `VirtualMachineMove` records `downtimeMilliseconds` (cutover pause to resume).
+
+    *Amended 2026-12-03, as the controller side is built:*
+
+    - **The VM reconciler is the switch's only writer.** It already writes the VM's status by
+      server-side apply on every pass, so a second writer of `scheduled` and
+      `infrastructureRef` could be overwritten by a pass that read the VM before the switch,
+      leaving the VM on a machine about to be deleted. So while an admitted, unfinished move
+      names a VM, the VM reconciler holds it: it mirrors the current machine, shows
+      `Migrating` (and `Ready=False`, `Moving`, from cutover until the switch), and neither
+      schedules nor applies. When the destination machine is committed and `Running`, it
+      writes the switch itself. The move reconciler never writes the VM; it waits for the
+      switch, then deletes the source.
+    - **The move records the destination's placement.** Admission writes the scheduler's
+      decision for the destination to `status.destinationPlacement`, and the switch copies it
+      verbatim: the next pass, which keeps a placement that still fits (ADR-0125), then finds
+      no drift.
+    - **The move fields have their own field manager**, `banlieue.io/mover`, so the VM
+      reconciler's applies of the destination machine after the switch never remove
+      `identity` or `moveIn`.
+    - **A host advertises `move` only once it can move.** Features are passed through from
+      `spec.capabilities.features`; until the host provider implements the move path, it
+      withholds a declared `move`, since a destination machine sent to it would boot as a
+      fresh guest, a second copy of the VM. Admission requires `move` on both sides, so
+      until then every move is `Rejected`.
+    - **The policy check reads one policy and one binding by name**: the controller's RBAC
+      gains `get` on exactly those two objects.
 
 12. **Failure before commit leaves the VM where it was.** The controller sets
     `spec.moveOut.abort`: the source resumes its guest (its disk and vTPM are untouched), the
@@ -342,7 +452,7 @@ must keep the VM there, not send it back.
   reach any host in its zone, not only the one it was born on. ADR-0065's "the TPM state is
   never copied" becomes "moved, and never running twice". Host root could always read its own
   guests; now a compromised host in a zone can receive another host's guests if the
-  controller sends them there. The threat model gains a host-to-host boundary (TB-10) and an
+  controller sends them there. The threat model gains a host-to-host boundary (TB-26) and an
   accepted risk for this.
 - **Verifiers of EK certificates must trust every host CA in the zone**, not only the birth
   host's, since a moved guest's certificate is re-issued by its new host.

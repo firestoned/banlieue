@@ -139,6 +139,33 @@ fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBui
     })
 }
 
+/// The class to build a VM's infra CR from. A machine's devices are fixed
+/// when it is created (`CloudHypervisorMachine.spec.devices` is immutable,
+/// ADR-0136 Decision 4), so once the infra CR exists it is built from the
+/// class without devices: a later edit to the class or to the Provider's
+/// mappings can neither fail the apply of the immutable field nor refuse a
+/// running VM on a backend that cannot pass a device through. The existing
+/// machine keeps the devices it has ([`keep_devices`]); a class's devices
+/// apply to machines created after the edit.
+#[must_use]
+pub fn class_for_build(class: &VMClass, infra_exists: bool) -> std::borrow::Cow<'_, VMClass> {
+    if !infra_exists || class.spec.hardware.devices.is_empty() {
+        return std::borrow::Cow::Borrowed(class);
+    }
+    let mut c = class.clone();
+    c.spec.hardware.devices.clear();
+    std::borrow::Cow::Owned(c)
+}
+
+/// Keep an existing Cloud Hypervisor machine's devices on its rebuilt spec
+/// (`existing` is its current `spec.devices`; `None` for a new machine,
+/// which keeps what it was built with). See [`class_for_build`].
+pub fn keep_devices(infra: &mut CloudHypervisorMachine, existing: Option<Vec<ChDeviceSpec>>) {
+    if let Some(devices) = existing {
+        infra.spec.devices = devices;
+    }
+}
+
 /// The class's devices as the host names them: each abstract device class
 /// resolved through the `Provider`'s `deviceClasses` (ADR-0136 Decision 3),
 /// as storage and network classes are.

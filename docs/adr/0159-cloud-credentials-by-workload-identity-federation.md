@@ -10,6 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-30 (Decision 3: a base role, the ceiling a cloud team approves, for Azure)
 - **Amended:** 2026-12-01 (Decision 4: EC2 ships no fallback; ADR-0174 as amended removed its access key mode)
+- **Amended:** 2026-12-03 (Decision 3: Azure splits `setup/`, what the cloud team creates, from `runtime/`, what banlieue holds, as EC2 does)
 - **Related:** Roadmap 22 (public-cloud foundation), roadmap 23 (Azure).
   [ADR-0003](0003-provider-deployment-topology.md) (per-Provider workload and
   Role), [ADR-0095](0095-credential-rotation-without-secret-watches.md)
@@ -102,7 +103,7 @@ regulated organisation's cloud team (a CCoE) approves custom roles once and
 keeps for itself everything that shapes the subscription: resource groups,
 galleries, networks, storage accounts, Key Vault and keys, identities and
 federated credentials, role assignments, policy and feature registration. So
-the Azure class also ships `deploy/provider-azure/base-role-definition.json`:
+the Azure class also ships `deploy/provider-azure/runtime/base-role-definition.json`:
 every action banlieue calls at runtime (VMs, their NICs and OS disks, and
 publishing images into an existing gallery), and none of the above. It is the
 one document to approve, and it is **never assigned**: the provider, the
@@ -113,6 +114,22 @@ holds a wildcard, a data action or an action on that list. A change that
 needs a new action therefore shows up as a change to the base role, which is
 the change the cloud team reviews. EC2 already splits `iam/setup/` (the cloud
 team's) from `iam/runtime/` (banlieue's) and gets no base policy for now.
+
+**Amended 2026-12-03: Azure splits setup from runtime, as EC2 does.** In a
+regulated organisation banlieue's identities are roles the cloud team
+defines and banlieue assumes, and the resources they act on are created
+beforehand by the cloud team's own pipeline (Terraform, typically). The
+runtime roles above say what banlieue may do; nothing said what it assumes
+exists, or what that pipeline needs to create it. So `deploy/provider-azure/`
+has two halves: `runtime/` (the provider, publisher and disk encryption set
+reader roles and the base ceiling, unchanged) and `setup/`, one `admin-*`
+role per area (resource groups and feature registration; network; gallery
+and disk encryption set; identities, federated credentials and role
+assignments; Key Vault and key), with the deploy README listing every
+prerequisite and its Terraform type. banlieue never holds a setup role.
+`make azure-roles-check` also proves that no setup role holds a wildcard, a
+data action other than Key Vault key read and create, or any runtime action
+but a read, so the two halves cannot drift into each other.
 
 ### 4. Static keys are a documented fallback only
 

@@ -3568,4 +3568,81 @@ mod tests {
             "{e:?}"
         );
     }
+    // ------------------------------------------------------------------
+    // Devices are fixed when the machine is created (ADR-0136; review #1)
+    // ------------------------------------------------------------------
+
+    /// A VM whose infra CR exists is rebuilt from its class without devices:
+    /// an edit to the class (devices added, a mapping removed) can neither
+    /// fail the immutable field's apply nor refuse a running VM on a backend
+    /// that cannot pass a device through.
+    #[test]
+    fn an_existing_machine_is_built_from_the_class_without_devices() {
+        let class = gpu_class();
+        assert_eq!(
+            class_for_build(&class, false).spec.hardware.devices.len(),
+            1
+        );
+        let built = class_for_build(&class, true);
+        assert!(built.spec.hardware.devices.is_empty());
+        // The rest of the class is untouched.
+        assert_eq!(built.spec.hardware.cpus, class.spec.hardware.cpus);
+        // And so a vSphere VM created before its class gained a device keeps
+        // being rebuilt, where a new one is refused.
+        let vsphere_raw = BTreeMap::from([
+            ("datacenter".to_string(), "dc1".to_string()),
+            ("cluster".to_string(), "cluster-a".to_string()),
+        ]);
+        let build = |c: &VMClass| {
+            build_vsphere_machine(
+                &parent_vm(),
+                c,
+                &parent_image(),
+                &decision_with_raw(vsphere_raw.clone()),
+                &parent_provider(),
+                None,
+            )
+        };
+        assert!(build(&class_for_build(&class, false)).is_err());
+        assert!(build(&class_for_build(&class, true)).is_ok());
+    }
+
+    /// The rebuilt Cloud Hypervisor machine carries exactly the devices it
+    /// was created with, whatever the class or the Provider says now.
+    #[test]
+    fn an_existing_cloud_hypervisor_machine_keeps_its_devices() {
+        use banlieue_api::banlieue::InstallMode;
+        use banlieue_api::infrastructure::ChDeviceSpec;
+        let created = vec![ChDeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        let mut m = build_ch(
+            &parent_vm(),
+            &parent_class(),
+            &ch_image(InstallMode::Immediate),
+        )
+        .unwrap();
+        keep_devices(&mut m, Some(created.clone()));
+        assert_eq!(m.spec.devices, created);
+        // One created without devices stays without.
+        let mut m = build_ch(
+            &parent_vm(),
+            &parent_class(),
+            &ch_image(InstallMode::Immediate),
+        )
+        .unwrap();
+        keep_devices(&mut m, Some(Vec::new()));
+        assert!(m.spec.devices.is_empty());
+        // A new machine (nothing to keep) is left as built.
+        let mut m = build_ch(
+            &parent_vm(),
+            &parent_class(),
+            &ch_image(InstallMode::Immediate),
+        )
+        .unwrap();
+        m.spec.devices = created.clone();
+        keep_devices(&mut m, None);
+        assert_eq!(m.spec.devices, created);
+    }
 }

@@ -185,7 +185,7 @@ to be considered by the scheduler.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `deviceClasses` | object[] |  | Device classes the admin asserts this backend can pass through (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a class the host declares. Only Cloud Hypervisor hosts serve devices. |
+| `deviceClasses` | object[] |  | Device classes the admin asserts this backend can pass through (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a class the host declares. Only Cloud Hypervisor hosts serve devices. Keyed by `name`, and each host class is mapped at most once, so its `namespaceSelector` and `maxPerNamespace` are the ones that apply whichever way a machine reaches it. |
 | `features` | string[] |  | Feature flags admin asserts are available. Provider's controller may downgrade these in status if introspection finds otherwise. Well-known values: hotAddCPU, hotAddMemory, efiSecureBoot, nestedVirtualization, gpuPassthrough. |
 | `instanceSizes` | object[] |  | Cloud `Provider`s only: which instance size each `VMClass` runs as (ADR-0160 Decision 1). A `VMClass` with no entry is not schedulable on this `Provider`; nothing is guessed from vCPU and memory. |
 | `networkClasses` | object[] |  | Network classes the admin asserts are available on this backend. |
@@ -196,6 +196,9 @@ to be considered by the scheduler.
 Device classes the admin asserts this backend can pass through
 (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
 class the host declares. Only Cloud Hypervisor hosts serve devices.
+Keyed by `name`, and each host class is mapped at most once, so its
+`namespaceSelector` and `maxPerNamespace` are the ones that apply
+whichever way a machine reaches it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
@@ -1859,6 +1862,7 @@ Observed state of a move.
 | `completedAt` | string |  | Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON. Wrappers are provided for many of the factory methods that the time package offers. |
 | `conditions` | object[] |  | Standard conditions; `Admitted` carries the rejection reason. |
 | `destination` | string |  | The Provider chosen to receive it. |
+| `destinationPlacement` | object |  | The placement admission chose on the destination, as the scheduler resolved it. At commit the VM's `status.scheduled` becomes exactly this (Decision 11), so the next scheduling pass, which keeps a placement that still fits, finds no drift. |
 | `downtimeMilliseconds` | integer |  | How long the guest was paused, cutover to resume. Set on `Succeeded`. |
 | `observedGeneration` | integer |  |  |
 | `phase` | string |  | Where a move is. One way: nothing returns to an earlier phase. Allowed: `Pending`, `Preparing`, `Copying`, `HandingOver`, `Succeeded`, `Failed`, `Rejected`. |
@@ -1877,6 +1881,39 @@ Standard conditions; `Admitted` carries the rejection reason.
 | `reason` | string | Yes | reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty. |
 | `status` | string | Yes | status of the condition, one of True, False, Unknown. |
 | `type` | string | Yes | type of condition in CamelCase or in foo.example.com/CamelCase. |
+
+#### `.status.destinationPlacement`
+
+The placement admission chose on the destination, as the scheduler resolved it. At
+commit the VM's `status.scheduled` becomes exactly this (Decision 11), so the next
+scheduling pass, which keeps a placement that still fits, finds no drift.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `failureDomain` | string | Yes | Failure domain name (one of the Provider's `status.failureDomains[].name`). |
+| `providerClass` | string | Yes | Provider's ProviderClass (denormalized for convenience in printer columns). |
+| `providerName` | string | Yes | Provider name (in the VM's namespace). |
+| `resolvedNetworks` | object[] |  | Resolved network class → concrete backend identifier mappings. |
+| `resolvedStorage` | object[] |  | Resolved storage class → concrete backend identifier mappings. |
+| `scheduledAt` | string |  | Time the placement decision was made. |
+
+##### `.status.destinationPlacement.resolvedNetworks[]`
+
+Resolved network class → concrete backend identifier mappings.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `backendId` | string | Yes | Backend identifier the provider resolved to (e.g. "ds-fast-01", "vmnet-prod"). |
+| `className` | string | Yes | Class name as referenced in the VMClass (e.g. "gold", "prod"). |
+
+##### `.status.destinationPlacement.resolvedStorage[]`
+
+Resolved storage class → concrete backend identifier mappings.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `backendId` | string | Yes | Backend identifier the provider resolved to (e.g. "ds-fast-01", "vmnet-prod"). |
+| `className` | string | Yes | Class name as referenced in the VMClass (e.g. "gold", "prod"). |
 
 ---
 
@@ -2723,6 +2760,7 @@ This machine is a move's destination (ADR-0127 Decision 4). Set by
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `commit` | boolean |  | Resume the received guest. Written only after the source reported `Sent` and its VMM exited (Decision 5); never written with the source's `abort`. One way. |
+| `hostUid` | integer |  | The guest uid the destination must run the guest as: the source's (ADR-0127 Decision 6, amended 2026-12-04). The migrated VM config names paths in the source's run directory, which is keyed by that uid, so the destination allocates exactly it, or fails before anything moves. Immutable. |
 | `moveId` | string | Yes | The `VirtualMachineMove` this machine receives. Immutable. |
 | `peer` | object |  | The source host, once it has published its certificate. |
 
@@ -3044,6 +3082,7 @@ This machine is a move's destination (ADR-0127 Decision 4). Set by
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `commit` | boolean |  | Resume the received guest. Written only after the source reported `Sent` and its VMM exited (Decision 5); never written with the source's `abort`. One way. |
+| `hostUid` | integer |  | The guest uid the destination must run the guest as: the source's (ADR-0127 Decision 6, amended 2026-12-04). The migrated VM config names paths in the source's run directory, which is keyed by that uid, so the destination allocates exactly it, or fails before anything moves. Immutable. |
 | `moveId` | string | Yes | The `VirtualMachineMove` this machine receives. Immutable. |
 | `peer` | object |  | The source host, once it has published its certificate. |
 

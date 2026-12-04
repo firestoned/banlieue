@@ -81,6 +81,42 @@ pub struct HostConfig {
     /// out (ADR-0136 Decision 1). Absent on a host with no passthrough.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub device_classes: BTreeMap<String, Vec<String>>,
+    /// Where this host listens for a move's link (ADR-0127 Decision 10). Absent means the host
+    /// takes part in no move: it does not advertise `move`, so no move is admitted to or from it.
+    #[serde(default, rename = "move", skip_serializing_if = "Option::is_none")]
+    pub r#move: Option<MoveSection>,
+}
+
+/// `[move]`: the host's listener for a move's link (ADR-0127 Decision 10).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoveSection {
+    /// The address and port the destination listens on, on the zone network. An address, not a
+    /// name: the peer is pinned by certificate, and a name would add a resolver to the path.
+    pub listen: std::net::SocketAddr,
+    /// How long either side waits for its peer at each step of a move, seconds: the source for
+    /// the link to connect, the destination for the source to connect and, at cutover, for its
+    /// VMM's migration socket. The cutover itself is bounded separately
+    /// (`moving::CUTOVER_LIMIT`).
+    #[serde(default = "MoveSection::default_idle_timeout_secs")]
+    pub idle_timeout_secs: u64,
+}
+
+impl MoveSection {
+    /// The default idle timeout, seconds.
+    pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 120;
+    /// The longest idle timeout, seconds.
+    pub const MAX_IDLE_TIMEOUT_SECS: u64 = 3600;
+
+    fn default_idle_timeout_secs() -> u64 {
+        Self::DEFAULT_IDLE_TIMEOUT_SECS
+    }
+
+    /// [`Self::idle_timeout_secs`] as a duration.
+    #[must_use]
+    pub fn idle_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.idle_timeout_secs)
+    }
 }
 
 /// `[attestation]`: the host opts in to the guest certificate signer
@@ -384,6 +420,22 @@ impl HostConfig {
                     a.certificate_ttl_secs,
                     banlieue_attestation_ca::MIN_CERTIFICATE_TTL.as_secs(),
                     banlieue_attestation_ca::MAX_CERTIFICATE_TTL.as_secs(),
+                ));
+            }
+        }
+        if let Some(m) = &self.r#move {
+            if m.listen.port() == 0 {
+                return invalid("move.listen needs a port");
+            }
+            // The provider holds no CAP_NET_BIND_SERVICE; refused here, not at the first move.
+            if m.listen.port() < 1024 {
+                return invalid("move.listen needs a port of 1024 or above");
+            }
+            if !(1..=MoveSection::MAX_IDLE_TIMEOUT_SECS).contains(&m.idle_timeout_secs) {
+                return invalid(format!(
+                    "move.idle_timeout_secs = {} is outside 1 to {} seconds",
+                    m.idle_timeout_secs,
+                    MoveSection::MAX_IDLE_TIMEOUT_SECS
                 ));
             }
         }

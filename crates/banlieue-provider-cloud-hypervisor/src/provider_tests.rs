@@ -84,6 +84,7 @@ mod tests {
             vtpm: false,
             ek_ca_pem: None,
             ca_not_after: None,
+            reserved_devices: Default::default(),
             capacity: HostCapacity {
                 cpus: Some(32),
                 cpu_model: Some("Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz".into()),
@@ -340,6 +341,86 @@ mod tests {
         let undeclared = compute_status(&provider(&["hugepages"]), &config(), &facts, 1);
         assert_eq!(
             undeclared.failure_domains[0].attributes.features,
+            vec!["hugepages".to_string()]
+        );
+    }
+
+    fn with_move(mut c: crate::host_config::HostConfig) -> crate::host_config::HostConfig {
+        c.r#move = Some(crate::host_config::MoveSection {
+            listen: "192.0.2.12:7443".parse().unwrap(),
+            idle_timeout_secs: 120,
+        });
+        c
+    }
+
+    fn features(c: &crate::host_config::HostConfig, facts: &HostFacts) -> Vec<String> {
+        compute_status(&provider(&["move", "hugepages"]), c, facts, 1).failure_domains[0]
+            .attributes
+            .features
+            .clone()
+    }
+
+    fn move_endpoint(c: &crate::host_config::HostConfig, facts: &HostFacts) -> Option<String> {
+        compute_status(&provider(&["move"]), c, facts, 1).failure_domains[0]
+            .attributes
+            .raw
+            .get(banlieue_api::banlieue::RAW_MOVE_ENDPOINT)
+            .cloned()
+    }
+
+    /// ADR-0180 Decision 1: a host that advertises `move` publishes where it listens, on its
+    /// own Provider, which only it can write; one that does not advertise `move` publishes none.
+    #[test]
+    fn a_host_that_can_move_publishes_its_move_endpoint_and_no_other_does() {
+        assert_eq!(
+            move_endpoint(&with_move(config()), &healthy()).as_deref(),
+            Some("192.0.2.12:7443")
+        );
+        assert_eq!(move_endpoint(&config(), &healthy()), None);
+        let no_reflink = HostFacts {
+            storage_without_reflink: ["fast".to_string()].into(),
+            ..healthy()
+        };
+        assert_eq!(move_endpoint(&with_move(config()), &no_reflink), None);
+        let undeclared = compute_status(&provider(&[]), &with_move(config()), &healthy(), 1);
+        assert!(
+            !undeclared.failure_domains[0]
+                .attributes
+                .raw
+                .contains_key(banlieue_api::banlieue::RAW_MOVE_ENDPOINT)
+        );
+    }
+
+    /// ADR-0127 Decisions 3 and 10: `move` is advertised only by a host that can send and
+    /// receive a guest. A host without `[move]` has no listener, so a declared `move` is
+    /// withheld: the controller would otherwise send it a destination machine it cannot fill.
+    #[test]
+    fn move_is_withheld_without_a_move_section() {
+        assert_eq!(
+            features(&config(), &healthy()),
+            vec!["hugepages".to_string()]
+        );
+    }
+
+    #[test]
+    fn move_is_advertised_by_a_host_with_a_move_section_and_reflink_storage() {
+        assert_eq!(
+            features(&with_move(config()), &healthy()),
+            vec!["move".to_string(), "hugepages".to_string()]
+        );
+    }
+
+    /// The precopy is a reflink clone taken while the guest is paused: on storage without
+    /// reflink it would be a full copy with the guest paused, so such a host is no party to a
+    /// move (ADR-0127 Decision 7).
+    #[test]
+    fn move_is_withheld_when_a_storage_class_cannot_reflink() {
+        let facts = HostFacts {
+            storage_without_reflink: ["fast".to_string()].into(),
+            ..healthy()
+        };
+        assert_eq!(
+            features(&with_move(config()), &facts),
             vec!["hugepages".to_string()]
         );
     }
@@ -937,6 +1018,24 @@ mod tests {
                 vendor_device: Some("10de:2684".into()),
             }]
         );
+    }
+
+    /// `free` counts devices no machine has reserved: a reserved device whose
+    /// node is root's again (after a reboot, or while its machine is off) is
+    /// not free (review #3).
+    #[test]
+    fn a_reserved_device_is_not_free_whatever_its_node() {
+        let mut facts = gpu_host(
+            vec![
+                device("0000:01:00.0", 1, GroupNode::Free),
+                device("0000:41:00.0", 30, GroupNode::Free),
+            ],
+            &[],
+        );
+        facts.reserved_devices = ["0000:01:00.0".to_string()].into();
+        let st = compute_status(&gpu_provider(&[]), &config(), &facts, 1);
+        let c = &device_capacity(&st)[0];
+        assert_eq!((c.total, c.free), (2, 1));
     }
 
     /// Two different cards in one class have no single `vendor:device`.

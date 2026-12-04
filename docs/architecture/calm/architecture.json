@@ -963,7 +963,7 @@
       "unique-id": "data-asset-virtualmachinemove-cr",
       "node-type": "data-asset",
       "name": "VirtualMachineMove Custom Resource",
-      "description": "ACCEPTED (ADR-0127). The API is served (banlieue-api: the CRD, the banlieue.io/zone key and the move feature name), with no controller acting on it yet, so a move stays Pending until Stage 1 ships. Namespaced CRD (banlieue.io/v1alpha1) asking banlieue to move one running VirtualMachine to another cloud-hypervisor host in the same zone, keeping its memory, disk, MAC and addresses. spec.vmRef names the VM; spec.target (a Provider name or selector) is optional, and without it banlieue's scheduler picks a host in the zone, ranked by most free memory left after the move, then most free vCPUs (moves only; placement keeps its spread). spec.vmRef is immutable (a CEL rule in the CRD). status.phase runs Pending, Preparing, Copying, HandingOver, then Succeeded, Failed or Rejected (with a named reason), and records the pause as downtimeMilliseconds. One move per VM at a time; deleting one before HandingOver cancels it. Created by faubourg when it drains a host (faubourg ADR-0017), or by a person. A pool member is moved like any VM; its pool is not consulted."
+      "description": "ACCEPTED (ADR-0127). The API is served (banlieue-api: the CRD, the banlieue.io/zone key and the move feature name) and the controller admits and drives moves (Stage 1, controller side); no host provider advertises move yet, so until the provider side ships every move is Rejected and nothing reaches a host. Namespaced CRD (banlieue.io/v1alpha1) asking banlieue to move one running VirtualMachine to another cloud-hypervisor host in the same zone, keeping its memory, disk, MAC and addresses. spec.vmRef names the VM; spec.target (a Provider name or selector) is optional, and without it banlieue's scheduler picks a host in the zone, ranked by most free memory left after the move, then most free vCPUs (moves only; placement keeps its spread). spec.vmRef is immutable (a CEL rule in the CRD). status.phase runs Pending, Preparing, Copying, HandingOver, then Succeeded, Failed or Rejected (with a named reason); status.destinationPlacement records the scheduler's decision for the destination, which the VM is switched to at commit. One move per VM at a time; deleting one before HandingOver cancels it. Created by faubourg when it drains a host (faubourg ADR-0017), or by a person. A pool member is moved like any VM; its pool is not consulted."
     },
     {
       "unique-id": "service-faubourg-controller",
@@ -2799,7 +2799,7 @@
     },
     {
       "unique-id": "rel-controller-reconciles-move",
-      "description": "ACCEPTED (ADR-0127), not yet implemented: the controller reconciles each VirtualMachineMove: it creates the destination CloudHypervisorMachine with spec.moveIn and spec.identity, sets spec.moveOut on the source, copies each provider's published certificate and endpoint to the other, requests cutover, writes commit only after the source reports Sent and its VMM has exited, then switches the VM's status.scheduled and status.infrastructureRef to the destination in one status write and deletes the source machine. From then on the VM reconciler addresses its machine by status.infrastructureRef.name, never by the VM's own name. Each host provider still reads only its own machine.",
+      "description": "ACCEPTED (ADR-0127), implemented (Stage 1, controller side): the controller admits each VirtualMachineMove only while the move-fields admission policy is bound in Deny (it reads that one policy and binding by name), then sets spec.moveOut on the source, creates the destination CloudHypervisorMachine with spec.moveIn and spec.identity, copies each provider's published certificate and endpoint to the other, requests cutover, and writes commit only after the source reports Sent and the destination Received; the move fields are written under the field manager banlieue.io/mover. Its VM reconciler holds the VM while the move runs (no scheduling, no apply) and at commit switches status.scheduled and status.infrastructureRef to the destination in one status write; the move reconciler then deletes the source machine. Before commit any failure aborts. From then on the VM reconciler addresses its machine by status.infrastructureRef.name, never by the VM's own name. Each host provider still reads only its own machine.",
       "relationship-type": {
         "interacts": {
           "actor": "service-banlieue-controller",
@@ -2879,7 +2879,7 @@
     },
     {
       "unique-id": "rel-provider-cloud-hypervisor-move-peer",
-      "description": "ACCEPTED (ADR-0127), not yet implemented: the source host's provider connects to the destination host's provider for one move and sends the disk (precopy, then the delta at cutover) and the relayed VMM migration stream. Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
+      "description": "ACCEPTED (ADR-0127), implemented (Stage 1, provider side; the two-host live tier is open, roadmap 14): the source host's provider connects to the destination host's provider for one move and sends the disk (a reflink precopy, then the FIEMAP delta at cutover) and the relayed VMM migration stream (crates/banlieue-provider-cloud-hypervisor/src/moving.rs). Bytes only: every decision reaches each provider through its own CloudHypervisorMachine's spec, so non-negotiable 1 holds.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2908,13 +2908,25 @@
           ]
         },
         "move-listener-scoped": {
-          "description": "The listener exists only between the destination's preparation and commit, accepts one connection from the pinned peer, closes on an idle timeout, and is never a control-plane endpoint; a host without `[move] listen` does not advertise `move`. docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md Decision 10.",
+          "description": "One listener per host on [move] listen, bound only while a move expects a link and closed once none does; a connection is handed to the move its SNI names only after that move's pinned handshake succeeds, with a 10 s handshake limit; each wait for the peer is bounded by [move] idle_timeout_secs and the paused cutover by 30 minutes; never a control-plane endpoint; a host without [move], or with storage that cannot reflink, does not advertise move. docs/adr/0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md Decision 10 (amended 2026-12-03).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
               "config": {
                 "framework": "NIST SP 800-53",
                 "control": "SC-7 Boundary Protection"
+              }
+            }
+          ]
+        },
+        "move-endpoint-from-host-provider": {
+          "description": "The source connects only to the endpoint the destination host publishes on its own Provider status (raw.moveEndpoint of the recorded failure domain), which only that host's resourceNames-scoped token writes; the destination machine's reported endpoint is never copied, a disagreement aborts the move, and a host that publishes none is no destination. docs/adr/0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SC-23 Session Authenticity"
               }
             }
           ]
@@ -4102,7 +4114,7 @@
           ]
         },
         "azure-rg-scoped-role": {
-          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls.",
+          "description": "IMPLEMENTED (ADR-0159 Decision 3, amended 2026-11-30 and 2026-12-03): the provider's identity holds a custom role scoped to the Provider's resource group with only the actions ADR-0164 lists; it cannot create or delete images (the publisher's identity can). Every Azure role is a subset of one never-assigned ceiling a cloud team approves (deploy/provider-azure/runtime/base-role-definition.json); scripts/check-azure-roles.sh (make azure-roles-check, CI) proves the assigned roles add up to exactly it and that none holds an action a cloud team controls. The prerequisites (resource groups, network, gallery, identities, role assignments, Key Vault and disk encryption set) are created beforehand by the cloud team with the roles in deploy/provider-azure/setup/, which banlieue never holds; deploy/provider-azure/runtime/ is what it holds.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4150,7 +4162,7 @@
           ]
         },
         "azure-customer-managed-keys": {
-          "description": "IMPLEMENTED (ADR-0172 Decision 2): when the Provider names a disk encryption set, the OS disk is created with storageProfile.osDisk.managedDisk.diskEncryptionSet.id. The ID must be a Microsoft.Compute/diskEncryptionSets resource in the Provider's own subscription; the provider's identity holds only diskEncryptionSets/read on that set (deploy/provider-azure/disk-encryption-set-reader-role-definition.json).",
+          "description": "IMPLEMENTED (ADR-0172 Decision 2): when the Provider names a disk encryption set, the OS disk is created with storageProfile.osDisk.managedDisk.diskEncryptionSet.id. The ID must be a Microsoft.Compute/diskEncryptionSets resource in the Provider's own subscription; the provider's identity holds only diskEncryptionSets/read on that set (deploy/provider-azure/runtime/disk-encryption-set-reader-role-definition.json).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4181,7 +4193,7 @@
           ]
         },
         "azure-image-security-type-check": {
-          "description": "IMPLEMENTED (ADR-0165 Decision 5, amended 2026-11-30): before the NIC PUT of a create, the provider reads the gallery image definition behind spec.imageVersionId (GET .../galleries/{g}/images/{def}; Microsoft.Compute/galleries/images/read in deploy/provider-azure/role-definition.json) and refuses a SecurityType that does not fit tpmEnabled, in both directions (a Trusted Launch VM needs TrustedLaunch, TrustedLaunchSupported or TrustedLaunchAndConfidentialVmSupported; a Standard VM is refused on TrustedLaunch or ConfidentialVM), as VMCreated=False/ImageSecurityTypeMismatch with ADR-0173's back-off (crates/banlieue-azure/src/gallery.rs check_security_type, crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs). A usability guard, not a security boundary: ARM enforces the same rule, so a definition the provider cannot read (another subscription, absent, read refused) is left for ARM to decide.",
+          "description": "IMPLEMENTED (ADR-0165 Decision 5, amended 2026-11-30): before the NIC PUT of a create, the provider reads the gallery image definition behind spec.imageVersionId (GET .../galleries/{g}/images/{def}; Microsoft.Compute/galleries/images/read in deploy/provider-azure/runtime/provider-role-definition.json) and refuses a SecurityType that does not fit tpmEnabled, in both directions (a Trusted Launch VM needs TrustedLaunch, TrustedLaunchSupported or TrustedLaunchAndConfidentialVmSupported; a Standard VM is refused on TrustedLaunch or ConfidentialVM), as VMCreated=False/ImageSecurityTypeMismatch with ADR-0173's back-off (crates/banlieue-azure/src/gallery.rs check_security_type, crates/banlieue-provider-azure/src/reconciler/azurevirtualmachine.rs). A usability guard, not a security boundary: ARM enforces the same rule, so a definition the provider cannot read (another subscription, absent, read refused) is left for ARM to decide.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4585,7 +4597,7 @@
           ]
         },
         "ec2-launch-hardening-by-iam-condition": {
-          "description": "IMPLEMENTED, unit tested against FakeEc2 and RUN LIVE 2026-11-30 (ADR-0174 Decision 3, amended 2026-11-28): the provider holding these exact files under the runtime-base.json boundary launched a hardened instance whose launch tags, the network interface's included, passed the policy; the KMS actions for a customer managed key (kms.json) are not yet verified live. Every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split per AWS resource in deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, optional kms.json, source-binding.json), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The trial's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
+          "description": "IMPLEMENTED, unit tested against FakeEc2 and RUN LIVE 2026-11-30 (ADR-0174 Decision 3, amended 2026-11-28): the provider holding these exact files under the runtime-base.json boundary (since 2026-12-03 runtime-base.json plus bootstrap-base.json, rendered as one boundary.json) launched a hardened instance whose launch tags, the network interface's included, passed the policy; the KMS actions for a customer managed key (bootstrap/kms.json) ran live 2026-12-02. Every instance is launched with IMDSv2 required, hop limit 1, encrypted EBS volumes with DeleteOnTermination, no public IP and no instance profile, not configurable down. The provider role's IAM, split by owner (ADR-0174 amended 2026-12-03) into deploy/provider-ec2/iam/runtime/ (provider-ec2.json, provider-ami.json, source-binding.json: what banlieue creates) and iam/bootstrap/ (provider-network.json for the site's subnets and tagged security groups, optional kms.json: what the site creates first), requires each by condition key (ec2:MetadataHttpTokens, hop limit, encryption, ownership tags on the request, the account's own tagged AMIs, tagged security groups), so a provider bug cannot launch an instance without them; instance types are not pinned by the shipped policy (a site adds ec2:InstanceType). The setup (OIDC provider, role trust, staging bucket, VM Import role) is in deploy/provider-ec2/iam/setup/, for the site's cloud team, never held by banlieue. The trial's policy passed Access Analyzer with no findings and 60 of 60 simulated cases (ADR-0174 finding 5).",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4709,7 +4721,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-publisher-separate-identity": {
-          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 1, ADR-0159 Decision 3; deploy/provider-ec2/iam/runtime/publisher-*.json): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
+          "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0162 Decision 1, ADR-0159 Decision 3; deploy/provider-ec2/iam/runtime/publisher-ami.json, iam/bootstrap/publisher-*.json): the publisher has its own federated role and policy; the runtime provider cannot import, register or delete images.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4725,7 +4737,7 @@
           ]
         },
         "ec2-passrole-scoped": {
-          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-iam.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/bootstrap/publisher-iam.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9): the publisher role holds iam:PassRole for the admin's VM Import service role only, conditioned on iam:PassedToService vmie.amazonaws.com, so it cannot hand any other role to any other service.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -4775,7 +4787,7 @@
       "protocol": "HTTPS",
       "controls": {
         "ec2-staging-write-only": {
-          "description": "IMPLEMENTED (deploy/provider-ec2/iam/runtime/publisher-s3.json, iam/setup/s3-staging-bucket-policy.json, s3-staging-bucket-lifecycle.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9; Access Analyzer reported no finding on the bucket policy): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
+          "description": "IMPLEMENTED (deploy/provider-ec2/iam/bootstrap/publisher-s3.json, iam/setup/s3-staging-bucket-policy.json, s3-staging-bucket-lifecycle.json), RUN LIVE 2026-11-30 (ADR-0162 Decision 9; Access Analyzer reported no finding on the bucket policy): the publisher can write, list parts of, abort and delete objects in the staging bucket and cannot read them; the bucket is admin-owned with block public access on and a one-day expiry and abort of incomplete multipart uploads, so a failed Job leaves nothing behind for longer than a day.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
