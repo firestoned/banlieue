@@ -49,6 +49,7 @@ instead. Full rule + placeholder table: `rules/no-real-infrastructure.md`.
 - **No real infra identifiers**: public repo — `rules/no-real-infrastructure.md`
 - **ADD**: ADR → CALM → TDD, in that order — `rules/architecture-driven-development.md`
 - **Threat model**: full pass after implementing ANY ADR — `rules/threat-modeling.md`
+- **Post-quantum crypto**: aws-lc-rs only, `X25519MLKEM768` on every link, ML-DSA where banlieue verifies, P-384 floor otherwise: `rules/post-quantum-crypto.md` (roadmap 26)
 - **TDD**: Write tests FIRST — `rules/testing.md` + `tdd-workflow` skill
 - **After ANY Rust change**: run `cargo-quality` skill (NON-NEGOTIABLE)
 - **Early returns / magic numbers / style**: `rules/rust-style.md`
