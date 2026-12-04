@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-12-04 16:30] - CH moves: what the first live moves found (ADR-0127, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `banlieue-provider-cloud-hypervisor`: the destination VMM restores each tap's host-side MAC
+  and, unprivileged, cannot set it (`SIOCSIFHWADDR`, `EPERM`), so every live move failed at the
+  State step. The source sends its VM's taps and their MACs after the hello; the destination's
+  provider sets them on its own taps (only those in its plan) before `receive-migration`.
+  `banlieue-cloud-hypervisor` reads `net[].tap` and `net[].host_mac` from `vm.info`;
+  `sys::set_hw_addr` and `sys::hw_addr` go through the closed ioctl set.
+- The source retries its connection within `[move] idle_timeout_secs`: the controller writes
+  both peers at once, and the destination's listener refused a source that came first.
+- The move listener no longer closes the moment it opens on a stale wake-up from an earlier move.
+- `banlieue-controller`: a move that ended left `spec.moveOut` on the source (`moveId` is
+  immutable), so the next move of the same VM waited for ever. The controller removes a
+  finished move's `moveOut` before setting its own (`Step::ClearMoveOut`).
+- `banlieue host cloud-hypervisor install --move-listen` on a host already installed kept its
+  config without `[move]`; the kept-config refresh now writes the resolved section.
+
+### Verified live
+- A guest moved between two nested Cloud Hypervisor hosts with its boot id, MAC and DHCP
+  address unchanged, paused about 16 s; an abort after `Sent` booted the source from its disk.
+
+### Docs
+- ADR-0127 Decision 10 amended; threat model TB-26 row for the taps frame; roadmap 14.
+
 ## [2026-12-04 12:00] - PCI passthrough: review fixes, merge of main, moves of device guests refused (ADR-0136)
 
 **Author:** Daniel Guns

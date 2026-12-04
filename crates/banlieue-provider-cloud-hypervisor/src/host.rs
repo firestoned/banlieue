@@ -145,6 +145,10 @@ pub trait HostOps: Send + Sync {
     ) -> Result<bool>;
     /// Replace the OS disk with an empty one for a move to fill ([`hostfs::empty_disk_for_move`]).
     async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()>;
+    /// Each tap of the running VM and its host-side MAC, from `vm.info` (ADR-0127).
+    async fn vm_tap_macs(&self, plan: &MachinePlan) -> Result<Vec<(String, [u8; 6])>>;
+    /// Give the tap `tap` the host-side MAC `mac` ([`sys::set_hw_addr`]).
+    async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> Result<()>;
 
     /// Listen for the guest's report on its vsock (ADR-0065 Decision 5).
     async fn ensure_report_listener(&self, plan: &MachinePlan) -> Result<()>;
@@ -493,6 +497,15 @@ impl HostOps for RealHost {
         blocking(move || hostfs::empty_disk_for_move(&plan, group)).await
     }
 
+    async fn vm_tap_macs(&self, plan: &MachinePlan) -> Result<Vec<(String, [u8; 6])>> {
+        Ok(tap_macs(self.client(plan).info().await?))
+    }
+
+    async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> Result<()> {
+        let tap = tap.to_string();
+        blocking(move || sys::set_hw_addr(&tap, mac)).await
+    }
+
     async fn ensure_report_listener(&self, plan: &MachinePlan) -> Result<()> {
         Ok(self
             .reports
@@ -550,4 +563,14 @@ impl HostOps for RealHost {
         }
         Ok(out)
     }
+}
+
+/// Each tap of `info`'s VM that has a host-side MAC, with that MAC.
+#[must_use]
+pub fn tap_macs(info: Option<VmInfo>) -> Vec<(String, [u8; 6])> {
+    info.map(|i| i.config.net)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|n| Some((n.tap.clone()?, n.host_mac()?)))
+        .collect()
 }

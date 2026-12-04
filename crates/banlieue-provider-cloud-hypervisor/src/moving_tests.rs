@@ -208,6 +208,10 @@ mod tests {
         calls: Mutex<Vec<String>>,
         paused: Mutex<bool>,
         fail_send: bool,
+        /// The source's taps and their host-side MACs, as its VMM reports them.
+        taps: Vec<(String, [u8; 6])>,
+        /// MACs set on the destination's taps, in order.
+        set_macs: Mutex<Vec<(String, [u8; 6])>>,
     }
 
     impl FakeVmm {
@@ -273,6 +277,14 @@ mod tests {
         }
         async fn stop(&self) -> std::result::Result<(), String> {
             self.note("stop");
+            Ok(())
+        }
+        async fn tap_macs(&self) -> std::result::Result<Vec<(String, [u8; 6])>, String> {
+            Ok(self.taps.clone())
+        }
+        async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> std::result::Result<(), String> {
+            self.note("set_tap_mac");
+            self.set_macs.lock().unwrap().push((tap.to_string(), mac));
             Ok(())
         }
     }
@@ -443,6 +455,29 @@ mod tests {
         assert!(o.bytes_sent.is_some());
     }
 
+    /// Found live: the destination's taps get the source's host-side MACs before its VMM
+    /// receives the state, which would otherwise try to set them itself and be refused.
+    #[tokio::test]
+    async fn the_destination_takes_the_source_taps_macs_before_receiving() {
+        let s = sides();
+        let taps = vec![(
+            "bch5c100752380".to_string(),
+            [0xca, 0xb6, 0x76, 0xca, 0xfc, 0xc6],
+        )];
+        let src_vmm = Arc::new(FakeVmm {
+            taps: taps.clone(),
+            ..FakeVmm::with_state(b"state")
+        });
+        let (dst_vmm, o, i, _) = run_move(&s, src_vmm, |_| {}).await;
+        assert_eq!(o.phase, ChMoveOutPhase::Sent, "{:?}", o.message);
+        assert_eq!(i.phase, ChMoveInPhase::Received, "{:?}", i.message);
+        assert_eq!(*dst_vmm.set_macs.lock().unwrap(), taps);
+        let calls = dst_vmm.calls();
+        let set = calls.iter().position(|c| c == "set_tap_mac").unwrap();
+        let recv = calls.iter().position(|c| c == "receive_migration").unwrap();
+        assert!(set < recv, "{calls:?}");
+    }
+
     /// Decision 12: a failure before `Sent` resumes the guest where it was.
     #[tokio::test]
     async fn a_failed_send_resumes_the_guest_on_the_source() {
@@ -554,5 +589,47 @@ mod tests {
             }
         });
         refused.await.expect("nothing listens on the port");
+    }
+
+    /// Found live: an expectation that ended before the listener was bound left a wake-up
+    /// behind, and the next listener closed the moment it opened. A new listener starts with no
+    /// wake-up from an earlier one.
+    #[tokio::test]
+    async fn a_new_listener_ignores_an_earlier_moves_end() {
+        let listener = Listener::default();
+        listener.forget("an-earlier-move");
+        let addr = listener.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(listener.listening().await, Some(addr), "still listening");
+    }
+
+    /// Found live: the controller writes both peers in one step, so the source may connect
+    /// before the destination's run expects it, and the listener refuses that connection. The
+    /// source tries again within its wait instead of failing the move.
+    #[tokio::test]
+    async fn a_source_that_connects_before_it_is_expected_gets_through_later() {
+        let listener = Arc::new(Listener::default());
+        let addr = listener.bind("127.0.0.1:0".parse().unwrap()).await.unwrap();
+        let dst = crate::move_link::MoveKey::generate("destination").unwrap();
+        let src = crate::move_link::MoveKey::generate("source").unwrap();
+        let dst_pem = dst.certificate_pem().to_string();
+        let src_pem = src.certificate_pem().to_string();
+        let early = tokio::spawn(async move {
+            connect(addr, ID, &src, &dst_pem, Duration::from_secs(10)).await
+        });
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        // The expectation the destination's run registers once it has the source's pin.
+        let config = crate::move_link::server_config(&dst, &src_pem).unwrap();
+        let link = listener.expect(addr, ID, config).await.unwrap();
+        let mut got = tokio::time::timeout(Duration::from_secs(10), link)
+            .await
+            .expect("handed over")
+            .unwrap();
+        let mut sent = early.await.unwrap().expect("the early source got through");
+        sent.write_all(b"ok").await.unwrap();
+        sent.flush().await.unwrap();
+        let mut buf = [0u8; 2];
+        got.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"ok");
     }
 }

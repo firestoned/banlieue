@@ -303,7 +303,12 @@ would undo a move.
       the link, the stream, and a whole move between two runs over a pinned
       link on loopback with a fake VMM (disk byte for byte, state received
       paused, failed send resumes, abort before cutover, stranger refused,
-      listener closes when idle). Open: the two-host tier.
+      listener closes when idle). Two-host tier, 2026-12-04, on a pair of nested
+      hosts: a guest moved with its boot id, MAC and address unchanged, paused
+      about 16 s; the runs found three bugs, fixed with tests (the taps'
+      host-side MACs, connect before expect, a second move of one machine), and
+      an abort after `Sent` cold-booted the source as designed. Open: aborts at
+      each phase on purpose, and the move on non-nested hosts.
 - [ ] Docs: a guide (zone networking promise, `[move] listen`, firewall),
       CHANGELOG, threat-model pass (TB-10 host to host, the zone as a trust
       unit).

@@ -227,4 +227,17 @@ mod tests {
             );
         }
     }
+
+    /// Reading an address needs no privilege; loopback's is all zeros. Setting loopback's own
+    /// address is success without the privileged call, and a multicast address is refused.
+    #[test]
+    fn a_hardware_address_is_read_and_an_unchanged_one_is_not_written() {
+        assert_eq!(hw_addr("lo").unwrap(), [0; 6]);
+        set_hw_addr("lo", [0; 6]).unwrap();
+        assert_eq!(
+            set_hw_addr("lo", [1, 0, 0, 0, 0, 1]).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+        assert!(hw_addr("no/such").is_err());
+    }
 }

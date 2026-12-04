@@ -143,7 +143,7 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[]).unwrap(), None);
+        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
 
         let newer = Release::new(
             "v54.0",
@@ -152,7 +152,7 @@ mod tests {
             source(&pinned.artifacts[1]),
             source(&pinned.artifacts[2]),
         );
-        let updated = with_managed(&text, &newer, &[]).unwrap().unwrap();
+        let updated = with_managed(&text, &newer, &[], None).unwrap().unwrap();
         let (before, after) = (
             HostConfig::parse(&text).unwrap(),
             HostConfig::parse(&updated).unwrap(),
@@ -172,7 +172,7 @@ mod tests {
         );
         assert!(updated.starts_with("# banlieue Cloud Hypervisor host configuration."));
         assert!(matches!(
-            with_managed("not = [toml", &newer, &[]),
+            with_managed("not = [toml", &newer, &[], None),
             Err(Error::Config(_))
         ));
     }
@@ -294,9 +294,11 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[]).unwrap(), None);
+        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
 
-        let updated = with_managed(&text, &pinned, &accepted()).unwrap().unwrap();
+        let updated = with_managed(&text, &pinned, &accepted(), None)
+            .unwrap()
+            .unwrap();
         let (before, after) = (
             HostConfig::parse(&text).unwrap(),
             HostConfig::parse(&updated).unwrap(),
@@ -310,9 +312,12 @@ mod tests {
             before
         );
         // Unchanged now: nothing to write.
-        assert_eq!(with_managed(&updated, &pinned, &accepted()).unwrap(), None);
+        assert_eq!(
+            with_managed(&updated, &pinned, &accepted(), None).unwrap(),
+            None
+        );
         // And dropping the acceptance removes the section again.
-        let cleared = with_managed(&updated, &pinned, &[]).unwrap().unwrap();
+        let cleared = with_managed(&updated, &pinned, &[], None).unwrap().unwrap();
         assert!(!cleared.contains("hardening"), "{cleared}");
     }
 

@@ -370,6 +370,12 @@ async fn drive(
         // The VM reconciler switches the VM; this move waits for it (Decision 11).
         Step::SwitchVm => Ok(requeue_default()),
         Step::Done => Ok(requeue_long()),
+        Step::ClearMoveOut => {
+            let source = source.ok_or(Error::Missing("source machine"))?;
+            info!(r#move = %name, machine = %source.name_any(), "clearing an earlier move's moveOut");
+            patch_machine(&machines, &source.name_any(), json!({ "moveOut": null })).await?;
+            Ok(requeue_default())
+        }
         Step::SetMoveOut => {
             let source = source.ok_or(Error::Missing("source machine"))?;
             patch_machine(

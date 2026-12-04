@@ -1456,6 +1456,54 @@ mod tests {
         assert_eq!(serial(&h), before + 1);
     }
 
+    fn moving_settings(h: &FakeHost, listen: Option<&str>) -> Settings {
+        let args = crate::settings::HostArgs {
+            guest_uid_count: Some(TEST_UID_COUNT),
+            registry_keep_unreferenced: crate::settings::DEFAULT_KEEP_UNREFERENCED,
+            move_listen: listen.map(|l| l.parse().unwrap()),
+            ..crate::settings::HostArgs::default()
+        };
+        resolve(&args, h).unwrap()
+    }
+
+    fn kept_config(h: &FakeHost) -> HostConfig {
+        HostConfig::parse(&String::from_utf8_lossy(
+            &h.read(Path::new(HOST_CONFIG)).unwrap(),
+        ))
+        .unwrap()
+    }
+
+    /// Found live (ADR-0127): an installed host re-run with `--move-listen` kept its config
+    /// without `[move]`, so it never advertised `move`. The section reaches an existing config
+    /// without `--force` (which would rotate the EK CA), and a later run without the flag keeps
+    /// it.
+    #[tokio::test]
+    async fn a_rerun_with_move_listen_adds_the_move_section_without_force() {
+        let h = fake_host();
+        install_all(&h, &moving_settings(&h, None), &opts())
+            .await
+            .unwrap();
+        assert!(kept_config(&h).r#move.is_none());
+        let before = serial(&h);
+        install_all(&h, &moving_settings(&h, Some("192.0.2.12:7443")), &opts())
+            .await
+            .unwrap();
+        let listen = kept_config(&h).r#move.expect("[move] written").listen;
+        assert_eq!(listen.to_string(), "192.0.2.12:7443");
+        assert_eq!(
+            serial(&h),
+            before + 1,
+            "no EK CA rotation, only the self-test"
+        );
+        install_all(&h, &moving_settings(&h, None), &opts())
+            .await
+            .unwrap();
+        assert!(
+            kept_config(&h).r#move.is_some(),
+            "a run without the flag keeps it"
+        );
+    }
+
     #[tokio::test]
     async fn an_old_host_dry_run_changes_nothing() {
         let h = el8_host();

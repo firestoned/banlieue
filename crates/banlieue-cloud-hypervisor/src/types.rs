@@ -360,6 +360,38 @@ pub struct VmConfig {
     /// Disks, in their current order.
     #[serde(default)]
     pub disks: Vec<DiskConfig>,
+    /// Network interfaces.
+    #[serde(default)]
+    pub net: Vec<NetConfig>,
+}
+
+/// A network interface as the VMM reports it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct NetConfig {
+    /// The host tap it is attached to.
+    #[serde(default)]
+    pub tap: Option<String>,
+    /// The tap's host-side MAC, as the VMM recorded it (`aa:bb:cc:dd:ee:ff`).
+    #[serde(default, rename = "host_mac")]
+    pub host_mac_text: Option<String>,
+}
+
+impl NetConfig {
+    /// [`Self::host_mac_text`] as six bytes; `None` when absent or malformed.
+    #[must_use]
+    pub fn host_mac(&self) -> Option<[u8; 6]> {
+        let text = self.host_mac_text.as_deref()?;
+        let mut mac = [0u8; 6];
+        let mut parts = text.split(':');
+        for byte in &mut mac {
+            let part = parts.next()?;
+            if part.len() != 2 {
+                return None;
+            }
+            *byte = u8::from_str_radix(part, 16).ok()?;
+        }
+        parts.next().is_none().then_some(mac)
+    }
 }
 
 /// vCPU configuration as the VMM reports it.
