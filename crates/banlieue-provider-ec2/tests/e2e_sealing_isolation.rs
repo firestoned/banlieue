@@ -63,7 +63,7 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-use banlieue_api::banlieue::{VMImage, VirtualMachine};
+use banlieue_api::banlieue::{Architecture, VMImage, VirtualMachine};
 use banlieue_api::common::condition_types;
 use banlieue_aws::publish::{
     Ec2ImageApi as _, ImageArchitecture, RegisterImageRequest, SnapshotState,
@@ -415,7 +415,12 @@ async fn case(fx: &Fixture, actor: &Actor, prefix: &str, run: &mut Run) {
             name: format!("{prefix}-copy"),
             description: "banlieue e2e: copy of a sealed member, for the isolation test".into(),
             snapshot_id: snapshot_id.clone(),
-            architecture: ImageArchitecture::X86_64,
+            // The copy is the member's own disk: the source image's
+            // architecture, amd64 or arm64 (Graviton).
+            architecture: match source.spec.architecture {
+                Architecture::Amd64 => ImageArchitecture::X86_64,
+                Architecture::Arm64 => ImageArchitecture::Arm64,
+            },
             root_device_name: root_device,
             root_volume_gib: None,
             tpm_v2: true,

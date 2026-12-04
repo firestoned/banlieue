@@ -356,4 +356,47 @@ mod tests {
         let err = ec2_guest_image(&cli).expect_err("refused");
         assert!(err.to_string().contains("--ec2-guest-image"));
     }
+
+    // ---- --ec2-guest-image-arm64 (ADR-0175, amendment 2026-12-03) ----
+
+    /// Unset by default: an `arm64` VMImage with an ec2 source then fails
+    /// with `Ec2GuestImageUnset`; `amd64` builds are unaffected.
+    #[test]
+    fn ec2_guest_image_arm64_is_unset_by_default() {
+        assert_eq!(ec2_guest_image_arm64(&parse(&[])).expect("ok"), None);
+        assert_eq!(
+            ec2_guest_image_arm64(&parse(&["--ec2-guest-image-arm64", "  "])).expect("ok"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_digest_pinned_ec2_guest_image_arm64_is_accepted() {
+        let cli = parse(&["--ec2-guest-image-arm64", PINNED_EC2_HELPER]);
+        assert_eq!(
+            ec2_guest_image_arm64(&cli).expect("ok").as_deref(),
+            Some(PINNED_EC2_HELPER)
+        );
+    }
+
+    #[test]
+    fn a_tagged_ec2_guest_image_arm64_refuses_to_start_naming_its_flag() {
+        let cli = parse(&[
+            "--ec2-guest-image-arm64",
+            "ghcr.io/firestoned/banlieue-ec2-guest:v0.7.0-arm64",
+        ]);
+        let err = ec2_guest_image_arm64(&cli).expect_err("refused");
+        assert!(err.to_string().contains("--ec2-guest-image-arm64"));
+    }
+
+    /// The two flags are independent: setting one leaves the other unset.
+    #[test]
+    fn the_amd64_and_arm64_guest_images_are_separate_flags() {
+        let cli = parse(&["--ec2-guest-image-arm64", PINNED_EC2_HELPER]);
+        assert_eq!(ec2_guest_image(&cli).expect("ok"), None);
+        assert_eq!(
+            ec2_guest_image_arm64(&cli).expect("ok").as_deref(),
+            Some(PINNED_EC2_HELPER)
+        );
+    }
 }

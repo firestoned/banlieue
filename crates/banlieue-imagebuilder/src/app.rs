@@ -241,6 +241,14 @@ pub struct Cli {
     /// with `Ec2GuestImageUnset`. Read it through [`ec2_guest_image`].
     #[arg(long, env = "BANLIEUE_EC2_GUEST_IMAGE", default_value = "")]
     pub ec2_guest_image: String,
+
+    /// The same for an `arm64` `VMImage` (ADR-0175, amendment 2026-12-03):
+    /// the `aarch64` build of `banlieue-ec2-guest`, pinned by digest. An
+    /// `ec2` build takes the bundle of its `spec.architecture`; empty (the
+    /// default): an `arm64` one fails with `Ec2GuestImageUnset`. Read it
+    /// through [`ec2_guest_image_arm64`].
+    #[arg(long, env = "BANLIEUE_EC2_GUEST_IMAGE_ARM64", default_value = "")]
+    pub ec2_guest_image_arm64: String,
 }
 
 /// Subcommands of `banlieue imagebuilder`.
@@ -294,12 +302,30 @@ pub fn azure_guest_image(cli: &Cli) -> Result<Option<String>> {
 /// # Errors
 /// A reference that is not pinned by digest.
 pub fn ec2_guest_image(cli: &Cli) -> Result<Option<String>> {
-    let image = cli.ec2_guest_image.trim();
+    pinned_ec2_guest_image(
+        &cli.ec2_guest_image,
+        crate::ec2_guest::FLAG_GUEST_IMAGE_AMD64,
+    )
+}
+
+/// The `arm64` EC2 guest helper image, or `None` when
+/// `--ec2-guest-image-arm64` is empty (ADR-0175, amendment 2026-12-03).
+///
+/// # Errors
+/// A reference that is not pinned by digest.
+pub fn ec2_guest_image_arm64(cli: &Cli) -> Result<Option<String>> {
+    pinned_ec2_guest_image(
+        &cli.ec2_guest_image_arm64,
+        crate::ec2_guest::FLAG_GUEST_IMAGE_ARM64,
+    )
+}
+
+fn pinned_ec2_guest_image(value: &str, flag: &str) -> Result<Option<String>> {
+    let image = value.trim();
     if image.is_empty() {
         return Ok(None);
     }
-    crate::ec2_guest::validate_helper_image(image)
-        .map_err(|e| anyhow::anyhow!("--ec2-guest-image: {e}"))?;
+    crate::ec2_guest::validate_helper_image(image).map_err(|e| anyhow::anyhow!("{flag}: {e}"))?;
     Ok(Some(image.to_string()))
 }
 
@@ -428,10 +454,19 @@ pub async fn run(cli: Cli) -> Result<()> {
         Some(image) => info!(%image, "Azure guest helper image set (ADR-0171)"),
         None => info!("--azure-guest-image is empty: VMImages with an azure source cannot build"),
     }
-    let ec2_guest_image = ec2_guest_image(&cli)?;
-    match &ec2_guest_image {
-        Some(image) => info!(%image, "EC2 guest helper image set (ADR-0175)"),
-        None => info!("--ec2-guest-image is empty: VMImages with an ec2 source cannot build"),
+    let ec2_guest_images = crate::ec2_guest::Ec2GuestImages {
+        amd64: ec2_guest_image(&cli)?,
+        arm64: ec2_guest_image_arm64(&cli)?,
+    };
+    match &ec2_guest_images.amd64 {
+        Some(image) => info!(%image, "EC2 guest helper image (amd64) set (ADR-0175)"),
+        None => info!("--ec2-guest-image is empty: amd64 VMImages with an ec2 source cannot build"),
+    }
+    match &ec2_guest_images.arm64 {
+        Some(image) => info!(%image, "EC2 guest helper image (arm64) set (ADR-0175)"),
+        None => info!(
+            "--ec2-guest-image-arm64 is empty: arm64 VMImages with an ec2 source cannot build"
+        ),
     }
     let ctx = Arc::new(Context::new(
         client.clone(),
@@ -442,7 +477,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         prelay_image,
         cli.push_image.clone(),
         azure_guest_image,
-        ec2_guest_image,
+        ec2_guest_images,
     ));
 
     // VMImage is cluster-scoped — always watch every namespace.

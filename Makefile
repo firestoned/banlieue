@@ -319,6 +319,12 @@ dco-check: ## Fail unless every commit in DCO_RANGE (default origin/main..HEAD) 
 dco-check-test: ## Test scripts/dco-check.sh against throwaway repositories
 	@scripts/dco-check-test.sh
 
+cancel-merged-pr-runs: ## Cancel the unfinished pull_request runs of a just-merged PR (HEAD_REF, HEAD_REPO, SELF_RUN_ID, GITHUB_REPOSITORY, GH_TOKEN)
+	@scripts/cancel-merged-pr-runs.sh
+
+cancel-merged-pr-runs-test: ## Test scripts/cancel-merged-pr-runs.sh against a fake gh
+	@scripts/cancel-merged-pr-runs-test.sh
+
 check-infra-identifiers: ## Fail if a tracked file names real infrastructure (generic patterns; plus ~/.config/banlieue/infra-denylist when present)
 	@scripts/check-infra-identifiers.sh
 
@@ -1214,48 +1220,88 @@ azure-guest-release-ref: ## Write AZURE_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to
 # image holding one static musl binary, built with the `guest` profile. The
 # image builder takes the published image by digest (--ec2-guest-image).
 
-EC2_GUEST_TRIPLE ?= x86_64-unknown-linux-musl
+# One build per architecture (ADR-0175, amendment 2026-12-03: Graviton):
+# EC2_GUEST_ARCH=amd64 (default) or arm64. The helper has no C dependency, so
+# the aarch64 build links with Rust's own rust-lld on an x86_64 host: no cross
+# toolchain.
+EC2_GUEST_ARCH ?= amd64
+EC2_GUEST_TRIPLE_amd64 := x86_64-unknown-linux-musl
+EC2_GUEST_TRIPLE_arm64 := aarch64-unknown-linux-musl
+EC2_GUEST_TRIPLE ?= $(EC2_GUEST_TRIPLE_$(EC2_GUEST_ARCH))
 EC2_GUEST_IMAGE  ?= $(REGISTRY)$(if $(strip $(ORG)),/$(ORG),)/banlieue-ec2-guest:$(IMAGE_TAG)
 EC2_GUEST_TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
-# The published image by digest, `<repository>@sha256:<64 hex>`: the release
-# workflow passes the `docker-ec2-guest` job's push (ADR-0175 Decision 3).
-# `ec2-guest-release-ref` writes it to EC2_GUEST_REF_FILE and appends it to
-# the release notes, as azure-guest-release-ref does.
+# The published images by digest, `<repository>@sha256:<64 hex>`, one per
+# architecture: the release workflow passes the two platform manifests of the
+# `docker-ec2-guest` job's push (ADR-0175 Decision 3 and its 2026-12-03
+# amendment). `ec2-guest-release-ref` writes them to EC2_GUEST_REF_FILE and
+# EC2_GUEST_REF_FILE_ARM64 and appends them to the release notes, as
+# azure-guest-release-ref does.
 EC2_GUEST_IMAGE_REF ?=
 EC2_GUEST_REF_FILE  ?= release/ec2-guest-image.txt
+EC2_GUEST_IMAGE_REF_ARM64 ?=
+EC2_GUEST_REF_FILE_ARM64  ?= release/ec2-guest-image-arm64.txt
+# The multi-architecture index the job pushed, `<repository>@sha256:<hex>`,
+# for ec2-guest-platform-refs, and the command that prints a manifest's raw
+# JSON (CI has docker buildx; `crane manifest` works the same).
+EC2_GUEST_INDEX_REF ?=
+EC2_GUEST_MANIFEST_CMD ?= docker buildx imagetools inspect --raw
 
-.PHONY: ec2-guest-binary ec2-guest-image ec2-guest-release-ref
-ec2-guest-binary: ## Build the static EC2 guest helper and stage it at binaries/amd64/banlieue-ec2-guest (ADR-0175)
+.PHONY: ec2-guest-binary ec2-guest-binaries ec2-guest-image ec2-guest-platform-refs ec2-guest-release-ref
+ec2-guest-binary: ## Build the static EC2 guest helper for EC2_GUEST_ARCH (amd64|arm64), staged at binaries/<arch>/banlieue-ec2-guest (ADR-0175)
+	@test -n "$(EC2_GUEST_TRIPLE)" || { echo "EC2_GUEST_ARCH must be amd64 or arm64, not '$(EC2_GUEST_ARCH)'"; exit 1; }
 	@rustup target add $(EC2_GUEST_TRIPLE) >/dev/null 2>&1 || true
-	RUSTFLAGS="$(RUSTFLAGS) $(REMAP_RUSTFLAGS)" cargo build -p banlieue-guest-ec2 --profile guest --target $(EC2_GUEST_TRIPLE)
-	@mkdir -p binaries/amd64
-	@cp $(EC2_GUEST_TARGET_DIR)/$(EC2_GUEST_TRIPLE)/guest/banlieue-ec2-guest binaries/amd64/
-	@ls -l binaries/amd64/banlieue-ec2-guest
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+	  RUSTFLAGS="$(RUSTFLAGS) $(REMAP_RUSTFLAGS)" cargo build -p banlieue-guest-ec2 --profile guest --target $(EC2_GUEST_TRIPLE)
+	@mkdir -p binaries/$(EC2_GUEST_ARCH)
+	@cp $(EC2_GUEST_TARGET_DIR)/$(EC2_GUEST_TRIPLE)/guest/banlieue-ec2-guest binaries/$(EC2_GUEST_ARCH)/
+	@ls -l binaries/$(EC2_GUEST_ARCH)/banlieue-ec2-guest
 
-ec2-guest-image: ec2-guest-binary ## Build the FROM-scratch bundle image $(EC2_GUEST_IMAGE) (linux/amd64, loads to local docker)
-	docker buildx build --platform linux/amd64 --load \
+ec2-guest-binaries: ## Build the EC2 guest helper for both amd64 and arm64 (what Dockerfile.ec2-guest COPYs per platform)
+	@$(MAKE) ec2-guest-binary EC2_GUEST_ARCH=amd64
+	@$(MAKE) ec2-guest-binary EC2_GUEST_ARCH=arm64
+
+ec2-guest-image: ec2-guest-binary ## Build the FROM-scratch bundle image $(EC2_GUEST_IMAGE) for linux/EC2_GUEST_ARCH (loads to local docker)
+	docker buildx build --platform linux/$(EC2_GUEST_ARCH) --load \
 	  -f Dockerfile.ec2-guest -t $(EC2_GUEST_IMAGE) .
 
-ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to $(EC2_GUEST_REF_FILE) and the release notes (ADR-0175)
-	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
-	  echo "Set EC2_GUEST_IMAGE_REF=<registry>/banlieue-ec2-guest@sha256:<64 hex>"; exit 1; }
-	@mkdir -p $(dir $(EC2_GUEST_REF_FILE)) $(dir $(RELEASE_NOTES))
+ec2-guest-platform-refs: ## Print amd64=<repo>@sha256:<hex> and arm64=... for the platform manifests of EC2_GUEST_INDEX_REF (ADR-0175)
+	@printf '%s\n' "$(EC2_GUEST_INDEX_REF)" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
+	  echo "Set EC2_GUEST_INDEX_REF=<registry>/banlieue-ec2-guest@sha256:<64 hex>" >&2; exit 1; }
+	@ref="$(EC2_GUEST_INDEX_REF)"; repo=$${ref%@*}; \
+	raw=$$($(EC2_GUEST_MANIFEST_CMD) "$$ref"); \
+	for arch in amd64 arm64; do \
+	  d=$$(printf '%s' "$$raw" | jq -r --arg a "$$arch" \
+	    '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $$a)] | if length == 1 then .[0].digest else empty end'); \
+	  printf '%s\n' "$$d" | grep -Eq '^sha256:[0-9a-f]{64}$$' || { \
+	    echo "no single linux/$$arch manifest in $$ref" >&2; exit 1; }; \
+	  echo "$$arch=$$repo@$$d"; \
+	done
+
+ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF and EC2_GUEST_IMAGE_REF_ARM64 (<repo>@sha256:<hex>) to their files and the release notes (ADR-0175)
+	@for ref in "$(EC2_GUEST_IMAGE_REF)" "$(EC2_GUEST_IMAGE_REF_ARM64)"; do \
+	  printf '%s\n' "$$ref" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
+	    echo "Set EC2_GUEST_IMAGE_REF and EC2_GUEST_IMAGE_REF_ARM64=<registry>/banlieue-ec2-guest@sha256:<64 hex>"; exit 1; }; \
+	done
+	@mkdir -p $(dir $(EC2_GUEST_REF_FILE)) $(dir $(EC2_GUEST_REF_FILE_ARM64)) $(dir $(RELEASE_NOTES))
 	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" > $(EC2_GUEST_REF_FILE)
+	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF_ARM64)" > $(EC2_GUEST_REF_FILE_ARM64)
 	@{ \
 	  echo; \
 	  echo "### EC2 guest helper image (ADR-0175)"; \
 	  echo; \
-	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle,"; \
-	  echo "and the image builder takes it by digest only. This release's image, signed"; \
-	  echo "with Cosign (keyless) by the release workflow:"; \
+	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle"; \
+	  echo "of its architecture, and the image builder takes each by digest only. This"; \
+	  echo "release's images, signed with Cosign (keyless) by the release workflow:"; \
 	  echo; \
 	  echo '```sh'; \
-	  echo "banlieue bootstrap imagebuilder --ec2-guest-image $(EC2_GUEST_IMAGE_REF)"; \
+	  echo "banlieue bootstrap imagebuilder \\"; \
+	  echo "  --ec2-guest-image $(EC2_GUEST_IMAGE_REF) \\"; \
+	  echo "  --ec2-guest-image-arm64 $(EC2_GUEST_IMAGE_REF_ARM64)"; \
 	  echo '```'; \
 	  echo; \
-	  echo "The same reference is the \`$(notdir $(EC2_GUEST_REF_FILE))\` asset."; \
+	  echo "The same references are the \`$(notdir $(EC2_GUEST_REF_FILE))\` and \`$(notdir $(EC2_GUEST_REF_FILE_ARM64))\` assets."; \
 	} >> $(RELEASE_NOTES)
-	@echo "✓ $(EC2_GUEST_IMAGE_REF) -> $(EC2_GUEST_REF_FILE), $(RELEASE_NOTES)"
+	@echo "✓ $(EC2_GUEST_IMAGE_REF), $(EC2_GUEST_IMAGE_REF_ARM64) -> $(EC2_GUEST_REF_FILE), $(EC2_GUEST_REF_FILE_ARM64), $(RELEASE_NOTES)"
 
 # ----- Docker images --------------------------------------------------------
 
@@ -1488,28 +1534,52 @@ vex-auto-reachability: ## Run auto-vex-reachability locally ($(GRYPE_JSON) + $(R
 # Workspace version, read from the root Cargo.toml `[workspace.package]`.
 WORKSPACE_VERSION := $(shell awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' Cargo.toml)
 
-# File `set-version` rewrites; `set-version-test` points it at a scratch copy.
+# Files `set-version` rewrites; `set-version-test` points them at a scratch copy.
 VERSION_FILE ?= Cargo.toml
+VERSION_LOCK ?= Cargo.lock
 
 # Three-dot range on purpose: the two-dot form also tests its end pattern on
 # the header line, which itself starts with `[`, so the range closed at once
 # and the edit silently changed nothing (v0.4.1 shipped reporting 0.4.0).
+#
+# The lockfile records each workspace crate's version too, and the el8 build
+# vendors with `--locked`: a tag with no release commit (v0.7.1) moved
+# Cargo.toml alone, and that build refused the stale lockfile, so the release
+# shipped no binaries. A workspace crate is a lockfile package with no
+# `source`; each one at the old version moves with Cargo.toml. No cargo, so
+# it runs before a job installs a toolchain, or in one that installs none.
 .PHONY: set-version
-set-version: ## Set [workspace.package] version in VERSION_FILE to VERSION; fails if the file does not then say so
+set-version: ## Set [workspace.package] version in VERSION_FILE, and the workspace crates in VERSION_LOCK, to VERSION; fails if either does not then say so
 	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make set-version VERSION=1.2.3"; exit 1; }
-	@perl -i -pe 's/^version = ".*"/version = "$(VERSION)"/ if /^\[workspace\.package\]/ ... /^\[/' $(VERSION_FILE)
-	@got=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	@old=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	  test -n "$$old" || { echo "$(VERSION_FILE): no [workspace.package] version"; exit 1; }; \
+	  perl -i -pe 's/^version = ".*"/version = "$(VERSION)"/ if /^\[workspace\.package\]/ ... /^\[/' $(VERSION_FILE); \
+	  got=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
 	  if [ "$$got" != "$(VERSION)" ]; then echo "$(VERSION_FILE): workspace version is '$$got', expected '$(VERSION)'"; exit 1; fi; \
-	  echo "$(VERSION_FILE): workspace version $(VERSION)"
+	  echo "$(VERSION_FILE): workspace version $(VERSION)"; \
+	  if [ ! -f "$(VERSION_LOCK)" ]; then echo "$(VERSION_LOCK): missing"; exit 1; fi; \
+	  OLD="$$old" NEW="$(VERSION)" perl -00 -i -pe 'if (/^\[\[package\]\]/m && !/^source = /m) { s/^version = "\Q$$ENV{OLD}\E"$$/version = "$$ENV{NEW}"/m }' $(VERSION_LOCK); \
+	  stale=$$(OLD="$$old" NEW="$(VERSION)" perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m && /^version = "\Q$$ENV{OLD}\E"$$/m && $$ENV{OLD} ne $$ENV{NEW}; END { print $$n + 0 }' $(VERSION_LOCK)); \
+	  moved=$$(NEW="$(VERSION)" perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m && /^version = "\Q$$ENV{NEW}\E"$$/m; END { print $$n + 0 }' $(VERSION_LOCK)); \
+	  if [ "$$stale" != "0" ] || [ "$$moved" = "0" ]; then echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION), $$stale still at $$old"; exit 1; fi; \
+	  echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION)"
 
 .PHONY: set-version-test
-set-version-test: ## Prove set-version changes the workspace version (and only it) on a scratch copy of Cargo.toml
+set-version-test: ## Prove set-version moves the workspace version, and only it, in Cargo.toml and Cargo.lock, and that cargo then accepts the lockfile with --locked
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
-	  cp Cargo.toml "$$tmp/Cargo.toml"; \
-	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" && \
+	  git ls-files -z -- Cargo.toml Cargo.lock crates | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
+	  ws=$$(perl -00 -ne '$$n++ if /^\[\[package\]\]/m && !/^source = /m; END { print $$n + 0 }' Cargo.lock); \
+	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" || exit 1; \
 	  changed=$$(diff Cargo.toml "$$tmp/Cargo.toml" | grep -c '^>'); \
-	  if [ "$$changed" != "1" ]; then echo "set-version changed $$changed lines, expected exactly 1"; exit 1; fi; \
-	  echo "set-version-test: ok"
+	  if [ "$$changed" != "1" ]; then echo "set-version changed $$changed lines of Cargo.toml, expected exactly 1"; exit 1; fi; \
+	  lock=$$(diff Cargo.lock "$$tmp/Cargo.lock" | grep '^>'); \
+	  lockn=$$(printf '%s\n' "$$lock" | grep -c .); \
+	  if [ "$$lockn" != "$$ws" ]; then echo "set-version changed $$lockn lines of Cargo.lock, expected $$ws (one per workspace crate)"; exit 1; fi; \
+	  if printf '%s\n' "$$lock" | grep -v '^> version = "0.0.0-set-version-test"$$' | grep -q .; then echo "set-version changed a Cargo.lock line other than a workspace crate version:"; printf '%s\n' "$$lock" | grep -v 'set-version-test'; exit 1; fi; \
+	  if ! command -v cargo >/dev/null; then echo "set-version-test: cargo not found, cannot check the lockfile with --locked"; exit 1; fi; \
+	  cargo metadata --locked --offline --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
+	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
+	  echo "set-version-test: ok ($$ws workspace crates)"
 
 # The one crate published to crates.io (ADR-0100), and the Kubernetes version
 # its packaged copy is built against. A library must not enable a k8s-openapi

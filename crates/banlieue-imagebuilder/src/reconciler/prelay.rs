@@ -18,7 +18,9 @@
 
 use std::collections::BTreeMap;
 
-use banlieue_api::banlieue::{BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus};
+use banlieue_api::banlieue::{
+    Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus,
+};
 use banlieue_provider_sdk::naming::truncate_with_hash;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::Toleration;
@@ -129,8 +131,12 @@ pub struct PrelayJobInputs<'a> {
     pub verify_checksum: Option<&'a str>,
     /// Build tolerations (`--build-toleration`).
     pub tolerations: &'a [Toleration],
-    /// Build node selector (`--build-node-selector`): where KVM is.
+    /// Build node selector (`--build-node-selector`): where KVM is. An
+    /// `arm64` image is pre-laid on the same nodes, under emulation.
     pub node_selector: &'a BTreeMap<String, String>,
+    /// The image's `spec.architecture`, passed as `PRELAY_ARCH` so the
+    /// script boots the right QEMU system (ADR-0175, amendment 2026-12-03).
+    pub architecture: &'a Architecture,
 }
 
 /// Build the pre-lay Job.
@@ -155,6 +161,7 @@ pub fn build_prelay_job(inputs: &PrelayJobInputs<'_>) -> Value {
         verify_checksum,
         tolerations,
         node_selector,
+        architecture,
     } = *inputs;
 
     let JobParts {
@@ -170,6 +177,7 @@ pub fn build_prelay_job(inputs: &PrelayJobInputs<'_>) -> Value {
                 "value": format!("{ARTIFACTS_MOUNT_PATH}/{}", prelaid_file_name(&artifact.os_artifact_ref)) }),
         json!({ "name": "PRELAY_DISK_SIZE_GIB", "value": disk_size_gib.to_string() }),
         json!({ "name": "PRELAY_RESULT_FILE", "value": TERMINATION_LOG }),
+        json!({ "name": "PRELAY_ARCH", "value": super::vmimage::arch_str(architecture) }),
     ];
     if let Some(checksum) = verify_checksum {
         env.push(json!({ "name": "PRELAY_VERIFY_CHECKSUM", "value": checksum }));

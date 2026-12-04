@@ -1,0 +1,72 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Cancel a merged pull request's unfinished runs.
+#
+# When a PR is merged before its workflows finish, the push to main runs the
+# same workflows on the merged tree. The PR's own runs can no longer gate
+# anything and only hold runners (the e2e and build jobs take tens of
+# minutes), so the merge cancels them. Logic: scripts/cancel-merged-pr-runs.sh
+# (`make cancel-merged-pr-runs`), tested by `make cancel-merged-pr-runs-test`
+# in build.yaml's DCO job.
+#
+# `pull_request` rather than `pull_request_target`: a fork's PR gets a
+# read-only token and is skipped by the script, which keeps a fork from ever
+# running anything with `actions: write`.
+
+name: Cancel merged PR runs
+
+on:
+  pull_request:
+    types: [closed]
+  workflow_call:
+    inputs:
+      head_ref:
+        description: The merged PR's head branch
+        required: true
+        type: string
+      head_repo:
+        description: The merged PR's head repository, owner/repo
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      head_ref:
+        description: The merged PR's head branch
+        required: true
+        type: string
+      head_repo:
+        description: The merged PR's head repository, owner/repo
+        required: true
+        type: string
+
+# Top-level read-only (OpenSSF Scorecard Token-Permissions); the job raises
+# only `actions: write`, the one scope cancelling a run needs.
+permissions:
+  contents: read
+
+jobs:
+  cancel:
+    name: 🛑 Cancel merged PR runs
+    # A closed-without-merge PR is left alone: its runs may still be wanted.
+    if: github.event_name != 'pull_request' || github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      # The base branch, not the PR's merge ref: the script that runs with
+      # `actions: write` is main's reviewed copy.
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.ref || github.ref }}
+          persist-credentials: false
+
+      - name: Cancel the PR's unfinished runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ inputs.head_ref || github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ inputs.head_repo || github.event.pull_request.head.repo.full_name }}
+          SELF_RUN_ID: ${{ github.run_id }}
+        run: make cancel-merged-pr-runs

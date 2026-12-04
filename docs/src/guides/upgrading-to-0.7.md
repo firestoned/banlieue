@@ -10,7 +10,8 @@ that uses neither Azure nor EC2, it is the usual CRDs, RBAC, admission and
 image bump, plus one Cloud Hypervisor host change
 ([`CAP_NET_RAW`](#cloud-hypervisor-hosts-hear-a-guests-own-arp)). Azure users
 should read [the Azure changes](#azure) before upgrading. Coming from 0.6.0,
-follow [Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md) first.
+follow [Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md) first. For 0.7.1, see
+[0.7.0 to 0.7.1](#070-to-071).
 
 ## At a glance
 
@@ -232,6 +233,28 @@ identity: no Secret holds an AWS credential. Start with the
 VM. Every EC2 image is pre-laid, so the image build node needs `/dev/kvm`
 (see [nested virtualization](#nested-virtualization-for-pre-laid-builds-k0s-bootstrap)
 on Cloud Hypervisor nodes).
+
+## 0.7.0 to 0.7.1
+
+A patch release: Cloud Hypervisor guests without a vTPM can move between hosts of a zone.
+Nothing changes for a cluster that does not use moves, and
+a move happens only when someone creates a `VirtualMachineMove`.
+
+- **CRDs:** `VirtualMachineMove` gains `status.destinationPlacement`; `CloudHypervisorMachine`
+  and its template gain `spec.moveIn.hostUid`. Apply `crds.yaml` first, as always.
+- **RBAC:** the controller's `ClusterRole` gains `virtualmachinemoves` (and their status and
+  finalizers) and `get` on the move-fields admission policy and binding by name. `install.yaml`
+  carries it.
+- **Admission:** a move is admitted only while
+  `deploy/admission/cloudhypervisormachine-move-fields.yaml` is applied with its binding in
+  `Deny`; without it every move is `Rejected` with `MoveFieldsUnguarded`.
+- **Cloud Hypervisor hosts:** opt in per host with
+  `banlieue host cloud-hypervisor install --move-listen <address>:<port>` (port 1024 or above,
+  on the zone network), open that TCP port between the zone's hosts, and add `move` to the
+  `Provider`'s `spec.capabilities.features`. A host advertises `move` only with `[move]` and
+  storage that reflinks, and publishes its endpoint as `raw.moveEndpoint`. A host left at an
+  earlier release keeps running guests and takes no part in moves.
+  See [Moving guests between hosts](../providers/cloud-hypervisor.md#moving-guests-between-hosts).
 
 ## For developers
 
