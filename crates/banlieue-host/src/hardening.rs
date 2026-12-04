@@ -35,8 +35,18 @@ pub const PRIVATE_IPC: Directive = Directive {
 pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 
 /// Every other directive the installed units use. Each was accepted by
-/// systemd 239 and checked for its effect there (ADR-0139, Context).
-pub const BASELINE_DIRECTIVES: [&str; 29] = [
+/// systemd 239 and checked for its effect there (ADR-0139, Context), except
+/// those the VFIO grant unit added (ADR-0136): `ExecStop`, `LimitMEMLOCK`,
+/// `RemainAfterExit` and the sandbox options `LockPersonality`,
+/// `MemoryDenyWriteExecute`, `PrivateNetwork`, `Protect{ControlGroups,
+/// KernelModules,KernelTunables}`, `RestrictAddressFamilies`,
+/// `SystemCallArchitectures` and `SystemCallFilter`. Those were checked
+/// against systemd v239's source, not run on a 239 host: each is in v239's
+/// unit-file parser (`src/core/load-fragment-gperf.gperf.m4`), and v239's
+/// `@system-service` group exists and includes `@chown` (`fchownat`) and
+/// `@file-system` (`fchmodat`, `openat`), every call the grant makes
+/// (`src/shared/seccomp-util.c`).
+pub const BASELINE_DIRECTIVES: [&str; 41] = [
     "After",
     "AmbientCapabilities",
     "AssertPathExists",
@@ -49,18 +59,30 @@ pub const BASELINE_DIRECTIVES: [&str; 29] = [
     "Documentation",
     "EnvironmentFile",
     "ExecStart",
+    "ExecStop",
     "Group",
     "KillMode",
+    "LimitMEMLOCK",
+    "LockPersonality",
+    "MemoryDenyWriteExecute",
     "NoNewPrivileges",
+    "PrivateNetwork",
     "PrivateTmp",
+    "ProtectControlGroups",
     "ProtectHome",
+    "ProtectKernelModules",
+    "ProtectKernelTunables",
     "ProtectSystem",
     "ReadOnlyPaths",
     "ReadWritePaths",
+    "RemainAfterExit",
     "Restart",
     "RestartSec",
+    "RestrictAddressFamilies",
     "Slice",
     "SupplementaryGroups",
+    "SystemCallArchitectures",
+    "SystemCallFilter",
     "TasksMax",
     "Type",
     "User",

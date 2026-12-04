@@ -13,7 +13,7 @@ pub const API_PREFIX: &str = "/api/v1/";
 /// The release this crate is written against. Older VMMs are refused.
 /// Kept in step with `spec/PIN`; `spec_tests.rs` checks that.
 pub const PINNED_VERSION: VmmVersion = VmmVersion {
-    major: 53,
+    major: 55,
     minor: 0,
     patch: 0,
 };
@@ -144,7 +144,7 @@ pub fn decode_info(body: &[u8]) -> Result<VmInfo> {
 /// The error for a non-success reply.
 ///
 /// The VMM reports errors as a JSON array of messages, outermost first
-/// (captured from v53.0). A body of any other shape is kept verbatim as the
+/// (captured from v53.0 and again from v55.0). A body of any other shape is kept verbatim as the
 /// single message rather than dropped.
 #[must_use]
 pub fn api_error(status: u16, body: &[u8]) -> Error {
@@ -164,7 +164,7 @@ pub struct VmmVersion {
     pub patch: u32,
 }
 
-/// Parse `53.0.0`, `v53.0.0`, `53.0` or `53.0.0-dirty`.
+/// Parse `55.0.0`, `v55.0.0`, `55.0` or `55.0.0-dirty`.
 #[must_use]
 pub fn parse_version(s: &str) -> Option<VmmVersion> {
     let s = s.trim().trim_start_matches('v');

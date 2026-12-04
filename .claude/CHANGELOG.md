@@ -1,5 +1,63 @@
 # Changelog
 
+## [2026-12-04 12:00] - PCI passthrough: review fixes, merge of main, moves of device guests refused (ADR-0136)
+
+**Author:** Daniel Guns
+
+### Fixed
+- `banlieue-controller` (`reconciler/infra.rs`, `virtualmachine.rs`): a machine's devices are fixed when it
+  is created. An existing infra CR is built from its class without devices (`class_for_build`), and a Cloud
+  Hypervisor machine keeps the devices it has (`keep_devices`), so editing a `VMClass` or the Provider's
+  `deviceClasses` no longer fails the immutable field's apply or refuses running VMs on other backends.
+- `scheduler.rs`: devices in flight are counted by namespace and name, so same-named VMs in two namespaces of
+  a shared Provider are not both placed on one free device.
+- `banlieue-api`: `Provider.spec.capabilities.deviceClasses` is a list map keyed by `name`, at most 32
+  entries, and maps each host class at most once (a CEL rule), so the host and the scheduler read the same
+  mapping.
+- `banlieue-provider-cloud-hypervisor`:
+  - `vfio.rs`: `group_nodes`, `group_holders`; `held_nodes` and `decide_grant`'s one-group rule count every
+    VFIO group node, declared or not.
+  - `host.rs`: `HostOps::group_owners`; `device_reports` returns a `Result`, and callers fail closed.
+  - `machine.rs`: `ensure_grant` re-grants when the reserved group's node is not the guest uid's, even with
+    the grant unit active; `release_grant` and teardown judge release on every group node;
+    `DevicesAssigned` stays `True` while the VMM starts.
+  - `reconciler.rs`: the guest-uid ledger and orphans read every group node's owner; an orphan whose grant
+    unit is not active is granted again so its stop releases, or is logged with the command that releases
+    it (`devices.rs::orphan_action`); a running guest keeps its device through a policy change and reports
+    it on `DevicesAssigned`.
+  - `provider.rs`: published `free` excludes the addresses this host's machines reserved.
+  - `app.rs`, `reconciler.rs`: a reservation or a release wakes the Provider's status pass, so published
+    `free` follows at once instead of at the next 5-minute pass (the homelab e2e caught the scheduler refusing
+    a VM on a stale `0 free` right after a release).
+  - `plan.rs`: a device name may not be another device's Cloud Hypervisor id (`DeviceNameTaken`).
+  - `fake.rs`: group owners are the fake's one record of who holds a node, and only an active grant unit's
+    stop releases, as with systemd.
+- `banlieue-host`: install compares device addresses as sets; the grant verbs no longer print the guest uid
+  (CodeQL); the grant unit's directives are recorded as checked against systemd v239's source.
+
+### Added
+- `VirtualMachineMove` admission refuses a VM whose class has devices (`DevicesNotMovable`,
+  `move_admission.rs`), now that ADR-0127 Stage 1 moves guests.
+
+### Changed
+- Merged main (ADR-0127 Stage 1 moves, ADR-0179, ADR-0180, v0.7.0). Main's move work took threat-model ids
+  A-37 and TB-26, so this change's are A-38, A-39 and TB-27. Stale duplicate §2 rows (management-cluster
+  node, installer) removed.
+- ADR-0136: *Amendment 2026-12-04* records each fix. Provider guide: device edits apply to new machines,
+  device names, moves refused, orphan release.
+
+### Threat model
+- Pass for the fixes: `Last full pass` 2026-12-04, against ADR-0001 to ADR-0180. TB-9 and TB-27 rows cite
+  the new controls (every group node's owner, the re-grant before each start, reservations out of `free`,
+  orphan retry); §9 records that moves of device guests are refused at admission. No new boundary.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `providers` and `virtualmachinemoves` CRDs; roll out the
+  controller and re-run `install` on Cloud Hypervisor hosts)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-04 10:30] - CI: a merge cancels the PR's unfinished workflow runs
 
 **Author:** Erick Bourgeois
@@ -775,6 +833,110 @@ can land on any node sets `all` in its own configuration.
 - [x] Requires cluster rollout (existing CH nodes pick up `nested=on|off` at their next restart; on a host running
   Cloud Hypervisor before v54, nodes not chosen lose the nested virtualization they had by default)
 - [x] Config change only
+- [ ] Documentation only
+
+## [2026-12-01 15:00] - PCI passthrough: Cloud Hypervisor guests get a whole GPU through VFIO (ADR-0136, roadmap 21)
+
+**Author:** Daniel Guns
+
+### Added
+- API (`crates/banlieue-api`): `VMClass.spec.hardware.devices` (at most one);
+  `CloudHypervisorMachine(Template).spec.devices` (at most one, set at creation
+  or never, by CEL); `CloudHypervisorMachine.status.devices` (the reservation:
+  address and IOMMU group); `Provider.spec.capabilities.deviceClasses`
+  (`target.hostClass`, `namespaceSelector`, `maxPerNamespace` at least 1);
+  `FailureDomainCapacity.devices` (total, free, `vendorDevice`). Every new
+  field is omitted when empty. `LabelSelector::matches`, shared by the
+  controller and the provider.
+- Host checks (`banlieue-provider-cloud-hypervisor/src/vfio.rs`): no IOMMU,
+  `pcie_acs_override`, unsafe interrupts, no VFIO container; a device missing,
+  off `vfio-pci` or without a reset method; a group with an endpoint on a host
+  driver; a group node that is not root's or a guest's `0600`; two declared
+  devices in one group. Run by install, preflight, selftest, the provider and
+  root's grant. Also the grant request (`parse_request`: exactly one
+  `address=` line), `decide_grant` and `held_nodes`.
+- `[device_classes]` in the host config and `install --device-class`.
+- Root's grant (`banlieue-host/src/vfio_grant.rs`):
+  `banlieue host cloud-hypervisor vfio-grant` / `vfio-release --uid N`, no
+  environment, the host config read only if root owns it and no one else can
+  write it, the request read without following links and only from a
+  single-link file its directory's owner owns, the node changed through an
+  `O_PATH | O_NOFOLLOW` handle re-checked as a VFIO character device.
+- `deploy/provider-cloud-hypervisor/host/banlieue-vfio@.service`: a hardened
+  root oneshot (`RemainAfterExit`, no `EnvironmentFile=`,
+  `CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH`, `ProtectSystem=strict`,
+  `PrivateNetwork`, `SystemCallFilter=@system-service`, `DevicePolicy=closed`,
+  writable only `/dev/vfio`).
+- Provider (`devices.rs`, `reconciler.rs`, `machine.rs`): assignment under
+  one lock per host from a fresh list of every machine the host serves;
+  `status.devices` written by a merge patch with a `resourceVersion`
+  precondition under its own field manager; the grant before every VMM start;
+  the device attached at `vm.create` by its sysfs path; `DevicesAssigned`
+  (`DeviceGranted`, `GrantPending`, `NoFreeDevice`, `NamespaceDeviceLimit`,
+  `DeviceClassNotAllowed`, `UnknownDeviceClass`, `DeviceNotUsable`,
+  `GrantFailed`); release on delete, verified and retried; orphan grants
+  released only with the uid unrecorded and its VMM down; a uid holding a
+  device never reused; waiting machines woken on release.
+- Controller: Cloud Hypervisor machines get the class's devices, resolved
+  through the Provider's `deviceClasses`; every other backend refuses a class
+  with devices. The scheduler's device step (new placements only): the class
+  must be mapped, a tenant namespace needs a `namespaceSelector`, and the
+  domain must publish a free device counting in-flight VMs.
+- `tests/e2e_gpu.rs` and `make ch-gpu-e2e`: the provider path (grant, the
+  driver in the guest, a second machine waiting, power cycle, provider
+  restart, hand-over, release) and the `VirtualMachine` path.
+- `examples/35-capi-gpu-workers-cloud-hypervisor.yaml` (`maxSurge: 0`) and
+  `examples/36-vmclass-gpu.yaml`.
+
+### Changed
+- Cloud Hypervisor pinned to **v55.0** (`pins.rs`, the vendored API spec,
+  `PIN`, `PINNED_VERSION`), the first release with cloud-hypervisor#9405; the
+  captured fixtures were recaptured from a v55.0 VMM. A host upgraded to this
+  release reports its running guests `VmmVersionUnsupported` until each
+  restarts on the new VMM.
+- `banlieue-ch@.service`: `LimitMEMLOCK=infinity`, `DeviceAllow=/dev/vfio/vfio
+  rw`, `DeviceAllow=char-vfio rw`. polkit: `banlieue-vfio@<uid>` start, stop and
+  reset-failed for guest uids.
+- `hardening.rs`: the grant unit's directives registered.
+- `banlieue-provider-sdk`: `NamespaceGate::labels`, `SharedServing::namespace_labels`.
+- ADR-0136: implemented, with an *Amendment 2026-12-01* recording where the
+  build departs from the text (the v55.0 pin instead of the symlink layout,
+  the grant unit, namespaces, the reservation record, the scheduler's
+  namespace check, no move controller yet). CALM, the provider guide,
+  roadmap 21 and `ROADMAPS.md`.
+
+### Threat model
+- Full pass. Changed: §2 (the root VFIO grant as a component; the provider,
+  VMM and installer rows); §3 A-38 (a passed-through device and its group) and
+  A-39 (reservations and grant requests); §4 a guest holding a PCI device; §5
+  the grant in the host diagram and a new boundary, TB-27 (provider → root's
+  VFIO grant); §6 TB-9 rows for DMA, the group's other functions, pinned
+  memory and exclusivity, and TB-27's STRIDE table; §7.39 preparing a GPU
+  host; §8 five accepted risks (device state between guests, the group's other
+  functions, the coarse device rule, the grant's `CAP_DAC_READ_SEARCH`, guests
+  on an older VMM after the pin moves), each with *Revisit when*; §9
+  passthrough beyond whole functions. No other boundary changes. Every control
+  cites the file that implements it.
+
+### Fixed
+- `install --device-class` against a kept config with no device classes said
+  "says :"; it now says "says no device classes".
+
+### Why
+Roadmap 21 / issue #190: GPU workers as Cloud Hypervisor guests, with the VMM
+still sandboxed as its own uid.
+
+### Verified
+- `cargo test --workspace`, clippy `-D warnings`, `cargo fmt` on Linux.
+- Live on a host with one GPU alone in its IOMMU group (`make ch-gpu-e2e`).
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `vmclasses`, `providers`,
+  `cloudhypervisormachines` and `cloudhypervisormachinetemplates` CRDs; then
+  the controller; then `banlieue host cloud-hypervisor install` on each Cloud
+  Hypervisor host, which moves the VMM to v55.0; restart running guests)
+- [ ] Config change only
 - [ ] Documentation only
 
 ## [2026-12-01 14:30] - User-facing docs stop citing ADRs; the threat model header is five lines

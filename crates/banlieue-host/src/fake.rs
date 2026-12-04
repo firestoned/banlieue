@@ -11,6 +11,7 @@
 //! and writes an EK certificate, `systemctl enable --now` starts a unit.
 
 use crate::ops::{CgroupMode, Cmd, Host, Kind, Owner, Probe, Stat};
+use banlieue_provider_cloud_hypervisor::vfio::NodeInfo;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,18 @@ const FAKE_SYSTEM_ID: u32 = 998;
 const FAKE_SYSTEMD_VERSION: u32 = 252;
 /// The kvm group's id.
 const FAKE_KVM_GID: u32 = 993;
+/// The GPU [`FakeHost::put_vfio_gpu`] puts.
+pub const FAKE_GPU: &str = "0000:01:00.0";
+/// Its audio function, in the same IOMMU group.
+pub const FAKE_GPU_AUDIO: &str = "0000:01:00.1";
+/// Their root port, a PCI bridge in the same group.
+pub const FAKE_ROOT_PORT: &str = "0000:00:01.0";
+/// Their IOMMU group.
+pub const FAKE_GPU_GROUP: u32 = 1;
+/// The `misc` major, the VFIO container's.
+const FAKE_MISC_MAJOR: u32 = 10;
+/// The `vfio` major, the group nodes'.
+const FAKE_VFIO_MAJOR: u32 = 241;
 
 /// The attestation CA directory's mode.
 const ATTESTATION_DIR_MODE: u32 = 0o700;
@@ -58,6 +71,8 @@ pub struct State {
     pub groups: BTreeMap<String, (u32, BTreeSet<String>)>,
     /// Units and their state.
     pub units: BTreeMap<String, String>,
+    /// Device nodes' majors, numeric owners and modes, by path (ADR-0136).
+    pub device_nodes: BTreeMap<PathBuf, NodeInfo>,
 }
 
 /// Knobs that are not state.
@@ -196,6 +211,105 @@ impl FakeHost {
                 owner: Owner::root(),
             },
         );
+    }
+
+    /// Put a symlink at `path` pointing at `target`, replacing what is
+    /// there (sysfs names devices and drivers by links).
+    pub fn put_link(&self, path: &str, target: &str) {
+        if let Some(parent) = Path::new(path).parent() {
+            self.put_dir(&parent.to_string_lossy());
+        }
+        self.state.lock().unwrap().fs.insert(
+            PathBuf::from(path),
+            Node {
+                kind: Kind::Symlink(PathBuf::from(target)),
+                data: vec![],
+                mode: 0o777,
+                owner: Owner::root(),
+            },
+        );
+    }
+
+    /// The host of #190, ready for passthrough (ADR-0136): an IOMMU, a GPU
+    /// (`FAKE_GPU`) and its audio function on `vfio-pci` sharing IOMMU
+    /// group 1 with their root port, a reset method, the VFIO container and
+    /// a free group node. Tests break one piece at a time.
+    pub fn put_vfio_gpu(&self) {
+        let function = |address: &str, driver: &str, group: u32, class: &str| {
+            let dev = format!("/sys/bus/pci/devices/{address}");
+            self.put_link(
+                &format!("{dev}/driver"),
+                &format!("../../../bus/pci/drivers/{driver}"),
+            );
+            self.put_link(
+                &format!("{dev}/iommu_group"),
+                &format!("../../../kernel/iommu_groups/{group}"),
+            );
+            self.put_file(
+                &format!("{dev}/class"),
+                format!("{class}\n").as_bytes(),
+                Kind::File,
+            );
+            self.put_file(&format!("{dev}/vendor"), b"0x10de\n", Kind::File);
+            self.put_file(&format!("{dev}/device"), b"0x2684\n", Kind::File);
+            // Last: sysfs lists each function as a link to its device.
+            self.put_link(&dev, &format!("../../../devices/pci0000:00/{address}"));
+            self.put_link(
+                &format!("/sys/kernel/iommu_groups/{group}/devices/{address}"),
+                &format!("../../../../devices/pci0000:00/{address}"),
+            );
+        };
+        function(FAKE_GPU, "vfio-pci", FAKE_GPU_GROUP, "0x030000");
+        function(FAKE_GPU_AUDIO, "vfio-pci", FAKE_GPU_GROUP, "0x040300");
+        function(FAKE_ROOT_PORT, "pcieport", FAKE_GPU_GROUP, "0x060400");
+        self.put_file(
+            &format!("/sys/bus/pci/devices/{FAKE_GPU}/reset_method"),
+            b"flr bus\n",
+            Kind::File,
+        );
+        self.put_file(
+            "/proc/cmdline",
+            b"BOOT_IMAGE=/vmlinuz root=/dev/mapper/vg-root intel_iommu=on iommu=pt\n",
+            Kind::File,
+        );
+        self.put_file(
+            "/proc/devices",
+            b"Character devices:\n 10 misc\n240 vfio-dev\n241 vfio\n\nBlock devices:\n  8 sd\n",
+            Kind::File,
+        );
+        self.put_file(
+            "/sys/module/vfio_iommu_type1/parameters/allow_unsafe_interrupts",
+            b"N\n",
+            Kind::File,
+        );
+        let mut s = self.state.lock().unwrap();
+        s.device_nodes.insert(
+            "/dev/vfio/vfio".into(),
+            NodeInfo {
+                char_major: Some(FAKE_MISC_MAJOR),
+                uid: 0,
+                gid: 0,
+                mode: 0o666,
+            },
+        );
+        s.device_nodes.insert(
+            format!("/dev/vfio/{FAKE_GPU_GROUP}").into(),
+            NodeInfo {
+                char_major: Some(FAKE_VFIO_MAJOR),
+                uid: 0,
+                gid: 0,
+                mode: 0o600,
+            },
+        );
+    }
+
+    /// A device node at `path`, replacing whatever was there.
+    pub fn put_vfio_node(&self, path: &str, info: NodeInfo) {
+        self.state
+            .lock()
+            .unwrap()
+            .device_nodes
+            .insert(path.into(), info);
     }
 
     /// What the host's own package manager would have installed: the
@@ -501,7 +615,9 @@ impl Probe for FakeHost {
 
     fn list(&self, path: &Path) -> Vec<String> {
         let s = self.state.lock().unwrap();
+        // Device nodes are entries of their directory too (`/dev/vfio`).
         s.fs.keys()
+            .chain(s.device_nodes.keys())
             .filter(|p| p.parent() == Some(path))
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect()
@@ -563,7 +679,7 @@ impl Probe for FakeHost {
             ("iptables", ["-t", table, "-S"]) => {
                 self.env.lock().unwrap().iptables.get(*table).cloned()
             }
-            (p, ["--version"]) if self.exists(Path::new(p)) => Some(format!("{p} v53.0\n")),
+            (p, ["--version"]) if self.exists(Path::new(p)) => Some(format!("{p} v55.0\n")),
             _ => None,
         }
     }
@@ -635,6 +751,9 @@ impl Probe for FakeHost {
         let _ =
             std::fs::set_permissions(&copy, std::os::unix::fs::PermissionsExt::from_mode(0o700));
         out
+    }
+    fn vfio_node(&self, path: &Path) -> Option<NodeInfo> {
+        self.state.lock().unwrap().device_nodes.get(path).copied()
     }
 }
 

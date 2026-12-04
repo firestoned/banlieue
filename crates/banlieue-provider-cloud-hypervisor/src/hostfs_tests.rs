@@ -61,7 +61,7 @@ namespace = "banlieue-system"
 kubeconfig = "/etc/banlieue/kubeconfig"
 [vmm]
 binary = "/usr/local/bin/cloud-hypervisor"
-version = "v53.0"
+version = "v55.0"
 firmware = "/opt/banlieue/firmware/f/CLOUDHV.fd"
 [paths]
 run_root = "{run}"
@@ -119,6 +119,7 @@ lan = "br0"
             identity: None,
             move_in: None,
             move_out: None,
+            devices: Default::default(),
         };
         let plan = plan_machine(UID, MACHINE_NAME, "ch-a", &spec, &config, me).unwrap();
         Host { _root: root, plan }

@@ -23,11 +23,12 @@ use crate::host_config::HostConfig;
 pub use crate::plan::VMM_MEMORY_OVERHEAD_MIB;
 use crate::reconciler::Context;
 use crate::sys;
+use crate::vfio;
 use banlieue_api::banlieue::provider::ProviderAttestation;
 use banlieue_api::banlieue::{
-    FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity, Provider,
-    ProviderStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
-    StorageCapacity,
+    DeviceCapacity, FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
+    Provider, ProviderStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK,
+    RAW_VMM, StorageCapacity,
 };
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, available_memory_mib, min_known};
 use banlieue_provider_sdk::reconciler::requeue_long;
@@ -47,6 +48,8 @@ use tracing::{info, warn};
 pub const TARGET_KEY_HOST_CLASS: &str = "hostClass";
 /// The feature string the scheduler matches for vTPM.
 const FEATURE_VTPM: &str = "vtpm";
+/// Published only when a device class is usable here (ADR-0136 Decision 3).
+const FEATURE_GPU_PASSTHROUGH: &str = "gpuPassthrough";
 /// The KVM device.
 const DEV_KVM: &str = "/dev/kvm";
 /// Where the host's CPUs and memory are read from.
@@ -224,6 +227,13 @@ pub struct HostFacts {
     /// The budget the host declares for guests: its guests' slice and their
     /// parent (ADR-0105, ADR-0106). Read from systemd by the reconciler.
     pub guest_budget: SliceBudget,
+    /// Each host device class, checked (ADR-0136 Decision 2).
+    pub devices: BTreeMap<String, vfio::ClassReport>,
+    /// The PCI addresses this host's machines have reserved in
+    /// `status.devices` (ADR-0136 Decision 8): not free, whatever their node
+    /// shows (a node is root's again after a reboot, or before a powered-off
+    /// machine starts). Filled by the status pass from the machine list.
+    pub reserved_devices: BTreeSet<String>,
 }
 
 /// The limits systemd enforces on guests together, from
@@ -266,6 +276,7 @@ pub fn guest_capacity(host: &HostCapacity, budget: &SliceBudget) -> FailureDomai
         memory_overhead_mi_b_per_vm: Some(VMM_MEMORY_OVERHEAD_MIB),
         memory_available_mi_b: available,
         storage: Vec::new(),
+        devices: Vec::new(),
     }
 }
 
@@ -386,6 +397,7 @@ pub fn can_move(config: &HostConfig, facts: &HostFacts) -> bool {
 #[must_use]
 pub fn gather_facts(config: &HostConfig) -> HostFacts {
     HostFacts {
+        reserved_devices: BTreeSet::new(),
         kvm: Path::new(DEV_KVM).exists(),
         vmm_binary: config.vmm.binary.exists(),
         firmware: config.vmm.firmware.exists(),
@@ -430,7 +442,69 @@ pub fn gather_facts(config: &HostConfig) -> HostFacts {
             .map(|(n, _)| n.clone())
             .collect(),
         guest_budget: SliceBudget::default(),
+        devices: vfio::check_classes(&vfio::RealView, &config.device_classes, &config.guests),
     }
+}
+
+/// Why no device of any class is served here, whatever the devices look
+/// like: memory a device guest pins can never be reclaimed, so it is served
+/// only under a root-set ceiling on all guests together (ADR-0136 Decision 6).
+fn devices_blocked(facts: &HostFacts) -> Option<&'static str> {
+    facts
+        .guest_budget
+        .memory_max_mib
+        .is_none()
+        .then_some("the guests slice has no MemoryMax (install --guest-memory-max)")
+}
+
+/// One capacity entry per host device class: usable devices, and those no
+/// guest uid holds (ADR-0136 Decision 3).
+fn device_capacity(facts: &HostFacts) -> Vec<DeviceCapacity> {
+    let blocked = devices_blocked(facts).is_some();
+    facts
+        .devices
+        .iter()
+        .map(|(class, report)| {
+            let usable: &[vfio::Device] = if blocked { &[] } else { &report.usable };
+            let free = usable
+                .iter()
+                .filter(|d| d.node == vfio::GroupNode::Free)
+                .filter(|d| !facts.reserved_devices.contains(&d.address))
+                .count();
+            let mut ids = usable.iter().map(|d| d.vendor_device.as_deref());
+            let first = ids.next().flatten();
+            let vendor_device = first
+                .filter(|f| ids.all(|id| id == Some(*f)))
+                .map(str::to_string);
+            DeviceCapacity {
+                device_class: class.clone(),
+                total: u32::try_from(usable.len()).unwrap_or(u32::MAX),
+                free: u32::try_from(free).unwrap_or(u32::MAX),
+                vendor_device,
+            }
+        })
+        .collect()
+}
+
+/// Why a mapped host device class serves nothing here, or `None` when it
+/// serves at least one device.
+fn device_class_gap(facts: &HostFacts, host_class: &str) -> Option<String> {
+    let Some(report) = facts.devices.get(host_class) else {
+        return Some(format!("host declares no device class {host_class}"));
+    };
+    if let Some(why) = devices_blocked(facts) {
+        return Some(why.to_string());
+    }
+    if !report.usable.is_empty() {
+        return None;
+    }
+    Some(
+        report
+            .problems
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("no usable device in {host_class}")),
+    )
 }
 
 fn host_class(target: Option<&BTreeMap<String, String>>) -> Option<&str> {
@@ -486,6 +560,13 @@ pub fn compute_status(
             _ => missing.push(format!("storageClass {}", c.name)),
         }
     }
+    for c in &caps.device_classes {
+        if let Some(why) = device_class_gap(facts, &c.target.host_class) {
+            missing.push(format!("deviceClass {} ({why})", c.name));
+        }
+    }
+    let device_served =
+        devices_blocked(facts).is_none() && facts.devices.values().any(|r| !r.usable.is_empty());
     let mut network = Vec::new();
     for c in &caps.network_classes {
         match host_class(c.target.as_ref()) {
@@ -540,6 +621,7 @@ pub fn compute_status(
                 .features
                 .iter()
                 .filter(|f| f.as_str() != FEATURE_VTPM || facts.vtpm)
+                .filter(|f| f.as_str() != FEATURE_GPU_PASSTHROUGH || device_served)
                 // `move` is advertised only by a host that can send and receive a guest
                 // (ADR-0127 Decisions 3, 7 and 10): one with a `[move]` listener, whose every
                 // storage class can reflink (the precopy clone is taken with the guest paused).
@@ -549,6 +631,7 @@ pub fn compute_status(
             raw,
             capacity: Some(FailureDomainCapacity {
                 storage: store_capacity,
+                devices: device_capacity(facts),
                 ..guest_capacity(&facts.capacity, &facts.guest_budget)
             }),
         },
@@ -674,6 +757,17 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     let generation = provider.metadata.generation.unwrap_or(0);
     let mut facts = gather_facts(&ctx.config);
     facts.guest_budget = ctx.host.guest_slice_budget().await;
+    if !ctx.config.device_classes.is_empty() {
+        // Every machine this host serves, in every namespace, as the device
+        // assignment counts them.
+        let machines = ctx.machines().list(&Default::default()).await?.items;
+        facts.reserved_devices = machines
+            .iter()
+            .filter(|m| crate::reconciler::is_ours(m, &ctx.config))
+            .flat_map(|m| m.status.iter().flat_map(|s| s.devices.iter()))
+            .map(|d| d.address.clone())
+            .collect();
+    }
     let status = compute_status(&provider, &ctx.config, &facts, generation);
     if status.failure_domains.is_empty() {
         warn!(provider = %name, ?facts, "host cannot run guests");

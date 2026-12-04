@@ -1455,6 +1455,230 @@ own guests. What changes is custody and blast radius. The signing key is made
 by banlieue, owned by the provider's user alone, and never readable by a guest
 uid; and its common name is in every agent ID it signs, so a compromised host
 speaks only for its own guests.
+## PCI passthrough (VFIO): a whole GPU for a guest
+
+PCI passthrough gives a guest a whole host PCI device, typically a GPU,
+with its VMM still sandboxed: it runs as the guest's own uid, with Landlock
+on, and can open only the one IOMMU group root granted it (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0136-cloud-hypervisor-guests-get-whole-pci-devices-through-vfio.md)).
+The host declares which devices may be used; a machine names a class; a
+device belongs to one guest at a time and goes back to the host when that
+guest is deleted. Only Cloud Hypervisor hosts serve devices: on every other
+backend a `VMClass` with `spec.hardware.devices` is refused
+(`Unsupported`), so a VM never comes up without the device its class
+promised.
+
+It needs Cloud Hypervisor v55.0 or later, the release `install` pins: older
+releases cannot open a device with the VMM's sandbox on.
+
+### Prepare the host (yours, not banlieue's)
+
+banlieue never edits the bootloader or binds drivers: both need a reboot,
+which an idempotent installer must not do.
+
+1. **IOMMU on.** VT-d or AMD-Vi in firmware, and on the kernel command line
+   `intel_iommu=on iommu=pt` (Intel) or `amd_iommu=on iommu=pt` (AMD).
+2. **The devices on `vfio-pci` at boot**, before any host driver claims
+   them. With a GPU, bind all its functions (video, audio, USB, UCSI): they
+   share its IOMMU group. For example, by `vendor:device` (`lspci -nn`):
+
+    ```sh
+    # /etc/modprobe.d/vfio.conf
+    options vfio-pci ids=10de:2684,10de:22ba
+    softdep nvidia pre: vfio-pci
+    softdep snd_hda_intel pre: vfio-pci
+    ```
+
+    then rebuild the initramfs and reboot.
+3. **Leave isolation alone.** Do not use `pcie_acs_override` or
+   `vfio_iommu_type1 allow_unsafe_interrupts=1`, which many passthrough
+   guides suggest: both make an IOMMU group stop confining what the device
+   can reach, and preflight refuses a host with either.
+4. **Leave `/dev/vfio` alone.** No udev rule that re-owns group nodes (a
+   `root:kvm 0660` rule opens every group to every guest), and do not use
+   the same devices from libvirt (`<hostdev>` re-owns nodes itself).
+
+Check what you have:
+
+```sh
+ls /sys/kernel/iommu_groups/                       # not empty
+readlink /sys/bus/pci/devices/0000:01:00.0/driver   # .../vfio-pci
+ls /sys/bus/pci/devices/0000:01:00.0/iommu_group/devices/
+cat /sys/bus/pci/devices/0000:01:00.0/reset_method  # e.g. "flr bus"
+ls -l /dev/vfio/                                    # vfio, and one node per group, root 0600
+```
+
+### Declare the devices
+
+```sh
+sudo banlieue host cloud-hypervisor install \
+  --device-class gpu=0000:01:00.0 \
+  --guest-memory-max 48G \
+  <your usual flags>
+```
+
+`--device-class name=address[,address...]` names whole PCI functions by
+address; repeat it for more classes. Run `preflight` with the same flags
+first: it changes nothing. It writes `[device_classes]` in the
+host config. A device guest pins all of its memory, which the host can
+never reclaim, so a device class needs `--guest-memory-max`: the ceiling on
+all guests together (above).
+
+On a host whose config `install` keeps, a `--device-class` that differs
+from the config is refused like any other class flag: add the class to
+`[device_classes]` in `/etc/banlieue/cloud-hypervisor.toml` and re-run.
+
+Preflight (and so `install`) and `selftest` refuse, naming the device and
+what is wrong:
+
+| Refused | Why |
+| --- | --- |
+| No IOMMU (`/sys/kernel/iommu_groups` empty) | Nothing would confine the device's DMA |
+| `pcie_acs_override` on the kernel command line | It splits groups the hardware does not isolate |
+| `allow_unsafe_interrupts` set | VFIO without interrupt remapping |
+| No `/dev/vfio/vfio` | The `vfio` module is not loaded |
+| A device that does not exist, is not on `vfio-pci`, or has no `reset_method` | It could not be handed out, or reset between guests |
+| Another endpoint in its IOMMU group on a host driver (PCI bridges excepted) | The group is not viable: the device's DMA could reach it |
+| A group node that is not `root:root 0600` or a guest uid's `0600` | Something else (udev, libvirt) manages it |
+| Two declared devices in one IOMMU group, or one device in two classes | A group is assigned whole, to one guest |
+| A device class without `--guest-memory-max` | Pinned memory needs a ceiling |
+
+Install also prints each declared device's IOMMU group members. **A guest
+given a device can reach every function in its group**, attached or not:
+declaring a device declares its group.
+
+### Publish them
+
+Map an abstract class to the host's on the `Provider`, and declare the
+feature:
+
+```yaml
+spec:
+  capabilities:
+    deviceClasses:
+      - name: gpu                 # what a VMClass will name
+        target: {hostClass: gpu}  # a class in [device_classes]
+        # namespaceSelector: ...  # which served namespaces may use it (absent: the Provider's own)
+        # maxPerNamespace: 1      # how many one namespace may hold together (absent: no limit)
+    features: [gpuPassthrough]
+```
+
+The provider checks the devices the same way every pass and publishes each
+host class's count on its failure domain. `gpuPassthrough` is published only
+while at least one device class is usable, as `vtpm` is:
+
+```sh
+kubectl -n banlieue-system get provider <host> \
+  -o jsonpath='{.status.failureDomains[0].attributes.capacity.devices}'
+# [{"deviceClass":"gpu","total":1,"free":1,"vendorDevice":"10de:2684"}]
+```
+
+A mapped class the host cannot serve keeps the `Provider` not `Ready`
+(`CapabilitiesIncomplete`), with the first reason in the message.
+
+### Give a guest a device
+
+A `VMClass` names the abstract class:
+
+```yaml
+spec:
+  hardware:
+    cpus: 4
+    memoryMiB: 8192     # pinned in full while the guest holds the device
+    devices:
+      - name: gpu0      # the guest's device id
+        deviceClass: gpu
+```
+
+The scheduler places a `VirtualMachine` of that class only on a host whose
+`Provider` maps the class and publishes a free device of it, counting VMs
+already placed there and not yet running. A VM that is already placed keeps
+its host. `examples/36-vmclass-gpu.yaml` is a whole example.
+
+A Cluster API worker names the **host's** class on its template, as it names
+the host's storage and network classes:
+
+```yaml
+spec:
+  template:
+    spec:
+      devices:
+        - name: gpu0
+          deviceClass: gpu
+```
+
+No scheduler runs for a Cluster API machine, so the host itself assigns the
+device and never gives one to two machines. With one GPU per worker, set the
+`MachineDeployment`'s `rollout.strategy.rollingUpdate` to `maxSurge: 0,
+maxUnavailable: 1`: with a surge, the new worker waits forever for the GPU
+the old one holds. See `examples/35-capi-gpu-workers-cloud-hypervisor.yaml`.
+
+`spec.devices` cannot be changed once the machine exists: delete and
+recreate it. Likewise, editing a `VMClass`'s devices or the `Provider`'s
+`deviceClasses` changes nothing for machines that already exist; it applies
+to machines created afterwards. A device's `name` is its id in the VM, so it
+may not be `os`, `seed`, `install`, one of the machine's NIC names, or
+another device's name. A VM with a device cannot be moved
+(`VirtualMachineMove` is rejected with `DevicesNotMovable`).
+
+Each host class may be mapped by at most one entry of `deviceClasses`, and
+entry names are unique: the `namespaceSelector` and `maxPerNamespace` the
+host enforces are then always the ones of the class a VM named.
+
+### What the host does
+
+1. **Reserve.** One machine at a time, the provider picks the lowest free
+   address of the class, and records it in the machine's `status.devices`.
+   That record, across every machine the host serves, is what says who holds
+   a device; a device another machine has reserved, or whose group node a
+   guest uid owns, is not free.
+2. **Grant.** Before every start of the VMM it starts root's
+   `banlieue-vfio@<guest uid>.service`, which reads the reserved address,
+   checks it again against the host config and the host as it is now, and
+   makes `/dev/vfio/<group>` the guest uid's (`0600`). The node's owner is
+   the host-side lock: root never gives a group another uid holds.
+3. **Attach.** The VMM is created with the device by its sysfs path. Its
+   unit may open VFIO devices and lock memory, but a group node opens only
+   for its owner, so a guest without a device can open none.
+4. **Release.** Deleting the machine stops the VMM, then the grant, whose
+   stop returns the group node to root; the finalizer stays until it has.
+   A machine waiting for the class is woken.
+
+Powering a machine off keeps its reservation and its grant: no other
+machine can take the device meanwhile. A provider restart changes nothing.
+After a host reboot the group nodes are root's again until each machine's
+next start re-grants it.
+
+The `DevicesAssigned` condition says where a machine is:
+
+| Reason | Meaning |
+| --- | --- |
+| `DeviceGranted` (`True`) | The guest holds its device's group |
+| `GrantPending` | Reserved; root's grant has not finished |
+| `NoFreeDevice` | Every device of the class is reserved; the machine waits and starts when one is released |
+| `NamespaceDeviceLimit` | Its namespace already holds the class's `maxPerNamespace`; it waits |
+| `DeviceClassNotAllowed` | Its namespace may not use the class (`namespaceSelector`) |
+| `UnknownDeviceClass` | The host declares no such class |
+| `DeviceNotUsable` | The device fails a host check now (the message says which); it waits, keeping its reservation |
+| `GrantFailed` | Root's grant or release did not take; retried. `journalctl -u banlieue-vfio@<uid>` says why |
+
+On the host:
+
+```sh
+ls -l /dev/vfio/                              # a held group is <guest uid> 0600
+systemctl list-units 'banlieue-vfio@*'        # one active grant per guest holding a device
+journalctl -u banlieue-vfio@2000003           # what root granted or refused
+```
+
+A host publishes a device as free only when no machine has reserved it, so a
+powered-off machine's GPU is never offered to another VM. If the provider
+logs that an orphaned grant cannot be released (a guest uid still owns a
+group node that no machine records and no declared device matches), release
+it as root with the command the log names:
+
+```sh
+sudo banlieue host cloud-hypervisor vfio-release --uid 2000003
+```
 
 ## Moving guests between hosts
 

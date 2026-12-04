@@ -48,6 +48,7 @@ pub mod app;
 pub mod arpwatch;
 pub mod attestation;
 pub mod delta;
+pub mod devices;
 pub mod error;
 pub mod fake;
 pub mod host;
@@ -70,6 +71,7 @@ pub mod systemd;
 #[cfg(test)]
 mod test_fixtures;
 pub mod token;
+pub mod vfio;
 pub mod vmimage;
 
 pub use app::{Cli, run};

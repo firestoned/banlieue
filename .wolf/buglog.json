@@ -3635,6 +3635,22 @@
       "related_bugs": "",
       "occurrences": "",
       "last_seen": ""
+    },
+    {
+      "id": "bug-199",
+      "timestamp": "2026-12-01T19:19:51.000Z",
+      "error_message": "cargo test for banlieue-provider-cloud-hypervisor cannot compile on aarch64-apple-darwin: the host crate uses Linux-only rustix and libc APIs",
+      "file": "crates/banlieue-provider-cloud-hypervisor/src/sys.rs",
+      "root_cause": "The Cloud Hypervisor provider directly uses Linux host facilities including netdevice, TUN ioctls, O_PATH, netlink, and reflink APIs; macOS has no equivalents exposed under those Linux APIs. The workspace has no Linux target installed on this machine.",
+      "fix": "No source fix: run the provider and dependent banlieue-host library tests on Linux. Formatting still passes on macOS.",
+      "tags": [
+        "tests",
+        "macos",
+        "linux-only"
+      ],
+      "related_bugs": [],
+      "occurrences": 2,
+      "last_seen": "2026-12-01T19:48:43.000Z"
     }
   ]
 }

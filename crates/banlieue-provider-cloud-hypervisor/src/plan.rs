@@ -24,9 +24,9 @@
 use crate::host_config::{GuestsSection, HostConfig};
 use crate::systemd::{EnvFile, UnitStart};
 use banlieue_api::infrastructure::{
-    ChBootSourceKind, CloudHypervisorMachineSpec, cloud_hypervisor_provider_id,
+    ChBootSourceKind, ChDeviceStatus, CloudHypervisorMachineSpec, cloud_hypervisor_provider_id,
 };
-use banlieue_cloud_hypervisor::{GuestPlan, PlannedDisk, PlannedNic};
+use banlieue_cloud_hypervisor::{GuestPlan, PlannedDevice, PlannedDisk, PlannedNic};
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, BYTES_PER_MIB};
 use banlieue_provider_sdk::cloudinit::{SeedNic, network_config};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +68,8 @@ const VMM_MEMORY_OVERHEAD_BYTES: u64 = VMM_MEMORY_OVERHEAD_MIB * BYTES_PER_MIB;
 pub const SWTPM_TEMPLATE: &str = "banlieue-swtpm";
 /// Template of a guest's one-shot TPM manufacture; instance: its host uid.
 pub const SWTPM_SETUP_TEMPLATE: &str = "banlieue-swtpm-setup";
+/// Root's VFIO group grant (ADR-0136 Decision 5): `banlieue-vfio@<uid>`.
+pub const VFIO_TEMPLATE: &str = "banlieue-vfio";
 /// TPM state, `<state_root>/tpm/<host uid>/`: a template can only name
 /// paths it derives from its instance.
 pub const TPM_STATE_ROOT: &str = "tpm";
@@ -129,6 +131,10 @@ pub enum PlanError {
     /// The machine asks for something this provider does not do yet.
     #[error("not supported yet: {0}")]
     Unsupported(String),
+    /// A device's name, its Cloud Hypervisor id, is already a disk's, a
+    /// NIC's or another device's (ADR-0136).
+    #[error("device name {0:?} is already the id of another device of this machine")]
+    DeviceNameTaken(String),
 }
 
 /// One NIC's host-side plan.
@@ -170,6 +176,22 @@ pub struct TpmPlan {
     pub vmid: String,
 }
 
+/// Root's grant of a PCI device's IOMMU group to the guest (ADR-0136
+/// Decision 5). Planned for a machine whose spec has devices; the address
+/// comes from its reservation in status ([`MachinePlan::with_devices`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantPlan {
+    /// `banlieue-vfio@<host uid>.service`.
+    pub unit: String,
+    /// `<state root>/units/vfio-<host uid>.request`, which root reads.
+    pub request: PathBuf,
+    /// The reserved PCI address; `None` until the machine has one.
+    pub address: Option<String>,
+    /// The reserved device's IOMMU group, whose node's owner says whether the
+    /// grant still holds; `None` until the machine has one.
+    pub group: Option<u32>,
+}
+
 /// Everything the provider does for one machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachinePlan {
@@ -208,6 +230,8 @@ pub struct MachinePlan {
     pub guest: GuestPlan,
     /// The vTPM, when `tpmEnabled`.
     pub tpm: Option<TpmPlan>,
+    /// Root's VFIO grant, when the spec has devices (ADR-0136).
+    pub grant: Option<GrantPlan>,
     /// Create the OS disk empty (`Deferred`) rather than from the image.
     pub empty_os_disk: bool,
     /// The partitions the guest must report sealed before `GuestReady`
@@ -234,6 +258,26 @@ impl MachinePlan {
     #[must_use]
     pub fn has_install_media(&self) -> bool {
         self.guest.disks.iter().any(|d| d.id == DISK_ID_INSTALL)
+    }
+
+    /// The same plan with the devices `reserved` for it in status (ADR-0136
+    /// Decision 8): each attached by its sysfs path, and the grant's
+    /// address set. A plan without a grant is returned unchanged.
+    #[must_use]
+    pub fn with_devices(mut self, reserved: &[ChDeviceStatus]) -> Self {
+        let Some(grant) = self.grant.as_mut() else {
+            return self;
+        };
+        grant.address = reserved.first().map(|d| d.address.clone());
+        grant.group = reserved.first().map(|d| d.iommu_group);
+        self.guest.devices = reserved
+            .iter()
+            .map(|d| PlannedDevice {
+                id: d.name.clone(),
+                path: crate::devices::sysfs_path(&d.address),
+            })
+            .collect();
+        self
     }
 
     /// The same plan without the installer: once ejected it stays out of
@@ -285,6 +329,7 @@ pub fn plan_machine(
         return Err(PlanError::HostUidOutOfRange(host_uid));
     }
     require_image_name(&spec.boot_source.image)?;
+    require_free_device_names(spec)?;
 
     let storage = config
         .storage_path(&spec.storage_class)
@@ -395,6 +440,8 @@ pub fn plan_machine(
                 mac: n.mac.clone(),
             })
             .collect(),
+        // Filled from the machine's reservation (`with_devices`).
+        devices: Vec::new(),
         tpm_socket: tpm.as_ref().map(|t| t.socket.clone()),
         vsock_socket: Some(vsock_socket),
         // The guest reads its machine's uid as product_uuid, as on libvirt.
@@ -420,6 +467,16 @@ pub fn plan_machine(
         provider_id: cloud_hypervisor_provider_id(provider_name, uid),
         guest,
         tpm,
+        grant: (!spec.devices.is_empty()).then(|| GrantPlan {
+            unit: instance_unit(VFIO_TEMPLATE, &host_uid_str),
+            request: config
+                .paths
+                .state_root
+                .join(UNITS_ENV_DIR)
+                .join(crate::vfio::request_file_name(host_uid)),
+            address: None,
+            group: None,
+        }),
         empty_os_disk,
         first_boot_sealing: spec.first_boot_sealing.clone(),
         report_socket,
@@ -468,6 +525,19 @@ pub fn swtpm_setup_unit(plan: &MachinePlan) -> Option<UnitStart> {
                 ("EK_DIR".into(), t.ek_dir.display().to_string()),
             ],
         }),
+    })
+}
+
+/// Root's VFIO grant for this machine (ADR-0136 Decision 5): an instance of
+/// `banlieue-vfio@.service`. Its request is written separately, as data root
+/// reads, never an environment file. `None` without devices.
+#[must_use]
+pub fn grant_unit(plan: &MachinePlan) -> Option<UnitStart> {
+    let g = plan.grant.as_ref()?;
+    Some(UnitStart {
+        name: g.unit.clone(),
+        memory_max: None,
+        environment: None,
     })
 }
 
@@ -591,6 +661,21 @@ pub(crate) fn require_image_name(name: &str) -> Result<(), PlanError> {
 }
 
 /// Six colon-separated hex octets, returned lowercased.
+/// Every device name is a Cloud Hypervisor id no other device of the VM
+/// uses: the disks', the NICs', and the other devices' (ADR-0136; review #9).
+fn require_free_device_names(spec: &CloudHypervisorMachineSpec) -> Result<(), PlanError> {
+    let mut taken: BTreeSet<&str> = [DISK_ID_OS, DISK_ID_SEED, DISK_ID_INSTALL]
+        .into_iter()
+        .chain(spec.nics.iter().map(|n| n.name.as_str()))
+        .collect();
+    for d in &spec.devices {
+        if !taken.insert(d.name.as_str()) {
+            return Err(PlanError::DeviceNameTaken(d.name.clone()));
+        }
+    }
+    Ok(())
+}
+
 fn require_mac(mac: &str) -> Result<String, PlanError> {
     let octets: Vec<&str> = mac.split(':').collect();
     let ok = octets.len() == MAC_OCTETS

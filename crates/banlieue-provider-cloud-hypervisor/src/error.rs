@@ -62,6 +62,10 @@ pub enum Error {
         .0.display()
     )]
     TpmStateLost(std::path::PathBuf),
+    /// Root's VFIO grant or release did not take (ADR-0136 Decision 5);
+    /// retried.
+    #[error("VFIO grant: {0}")]
+    GrantFailed(String),
 }
 
 impl From<zbus::Error> for Error {
@@ -86,6 +90,7 @@ impl banlieue_provider_sdk::metrics::ErrorKind for Error {
             Self::Import(_) => "Import",
             Self::UidRangeFull => "UidRangeFull",
             Self::TpmStateLost(_) => "TpmStateLost",
+            Self::GrantFailed(_) => "GrantFailed",
         }
     }
 }

@@ -7,7 +7,16 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-16
-- **Notes:** Not implemented.
+- **Implemented:** 2026-12-01, all three milestones in one change, and run
+  live on a GPU host (see *Amendment 2026-12-01*).
+- **Amended:** 2026-12-04 (after review: devices fixed at creation, one
+  mapping per host class, reservations out of `free`, every group node
+  counted, the grant re-checked before each start, orphan release retried,
+  moves of device guests refused); 2026-12-01 (Decision 7: the pin moved to Cloud Hypervisor
+  v55.0 and the symlink layout was never built; Decision 5: the grant
+  unit's capabilities and address families; Decisions 3, 8 and 9: how
+  namespaces, the reservation record and release work as built; Decision
+  10: no move controller exists yet).
 - **Deciders:** Erick Bourgeois
 - **Related:** Follows [ADR-0062](0062-cloudhypervisormachine-inframachine-contract.md)
   Decision 4 (hosts declare, machines name a class) for a third kind of
@@ -445,6 +454,114 @@ use `maxSurge: 0, maxUnavailable: 1`.
 2. The Decision 7 gate on the pinned VMM; grant template, assignment and
    release, wire format, the Landlock layout, unit changes.
 3. Scheduler and controller, Cluster API docs and example, the live test.
+
+## Amendment 2026-12-01: as implemented
+
+The three milestones landed together, with these departures from the text
+above. Each is a finding from building or running it, not a change of
+intent.
+
+- **Decision 7: no symlink layout; the pin is v55.0.** The maintainer chose
+  to move the pin rather than boot the layout on v53.0 first. v55.0 is the
+  first release containing cloud-hypervisor#9405 (v53.1 and v54.1 do not).
+  The provider sends `path=/sys/bus/pci/devices/<address>` and adds no
+  Landlock rule; the VMM's own rule covers the device and its group. The
+  grant's `<run root>/vfio` directory and its writable path are gone with
+  the layout. The client's spec, `PIN`, digests and captured fixtures moved
+  to v55.0 (the fixtures were recaptured from a v55.0 VMM; its error bodies
+  and status codes for the cases banlieue relies on are unchanged). The
+  version gate now refuses a VMM older than v55.0, so a host upgraded to
+  this release reports its running guests `VmmVersionUnsupported` until
+  each restarts on the new VMM.
+- **Decision 5: the grant unit.** It adds `CAP_DAC_READ_SEARCH` to the
+  bounding set: the request is in the provider's own `0700` directory, which
+  root without it cannot enter; it grants reading, nothing else. It uses
+  `RestrictAddressFamilies=AF_UNIX` rather than `none`, which systemd 239
+  hosts may not accept, with `PrivateNetwork=yes`; and gains `PrivateIPC=yes`,
+  which every banlieue template carries. The request's owner is checked
+  against its directory's owner (the provider's user, which must be
+  neither root nor a guest uid) rather than by looking the user up. The
+  owner and mode change through an `O_PATH | O_NOFOLLOW` handle re-checked
+  as a VFIO character device.
+- **Decisions 3 and 8: namespaces.** The Provider's home namespace may
+  always use its classes. A tenant namespace may when a mapping to the class
+  has a non-empty `namespaceSelector` matching the namespace's labels, which
+  the provider knows only in selector mode (its namespace store); unknown
+  labels match nothing, and an empty selector serves nothing, as everywhere
+  in banlieue.
+- **Decision 8: the record.** `status.devices` is written by a merge patch
+  with the machine's `resourceVersion` as a precondition, under its own
+  field manager, and never appears in the provider's server-side applied
+  status. Otherwise a status built from a stale snapshot would own the field
+  and could drop a reservation. Power-off keeps the grant unit active as
+  well as the reservation. A release that does not take (the uid still
+  owns a node after the stop) starts the grant again (a no-op on a node it
+  holds) and keeps the finalizer, so the next pass's stop runs the release
+  once more. Orphans are released only from a fresh list taken under the
+  device lock. Releasing a device wakes every machine, as a guest's report
+  already does.
+- **Decision 9: the scheduler's namespace check.** The controller does not
+  read namespace labels, so it requires only that a VM outside the
+  Provider's namespace has a mapping with a non-empty `namespaceSelector`;
+  the provider makes the label match at assignment.
+- **Decision 10: no move controller existed** when this was written;
+  ADR-0127 Stage 1 has since added one, and the amendment below records the
+  refusal.
+- **Decision 12: tested live.** `make ch-gpu-e2e` (`tests/e2e_gpu.rs`) ran
+  on a host with one GPU in its own IOMMU group, on v55.0, through the
+  provider path; its results are in the change that implemented this.
+
+## Amendment 2026-12-04: after review
+
+A review of the implementation found these, each fixed as stated:
+
+- **Decision 4: devices are fixed when the machine is created.** The
+  controller rebuilt `spec.devices` from the class and the Provider's
+  mappings on every reconcile, so an edit to either made the apply of the
+  immutable field fail, and `refuse_devices` refused running VMs on other
+  backends. Once a machine's infra CR exists it is built from the class
+  without devices, and a Cloud Hypervisor machine keeps the devices it was
+  created with. A class's devices apply to machines created after the edit.
+- **Decision 3: one mapping per host class.** `deviceClasses` is a list map
+  keyed by `name`, at most 32 entries, with a validation rule that each host
+  class is mapped at most once, so the `namespaceSelector` and
+  `maxPerNamespace` the host enforces are the ones of the mapping a VM's
+  class named.
+- **Decision 3: `free` excludes reservations.** Published `free` counts
+  usable devices whose node is free **and** that no machine of this host has
+  reserved in `status.devices`; a node is root's again after a reboot or
+  before a powered-off machine starts, and that must not read as free.
+- **Decisions 5 and 8: every group node counts.** Who holds a group is read
+  from the owner of every VFIO group node, declared or not. Release returns
+  every node the uid owns; teardown and the guest-uid ledger treat a uid that
+  owns any node as holding a device; the one-group-per-guest rule counts
+  undeclared groups. A device removed from `[device_classes]` while a guest
+  held it can no longer leave its node with a recycled uid.
+- **Decision 8: the grant is re-checked before each start.** An active
+  `banlieue-vfio@` unit is not proof the node is held: a rebind, a PCI rescan
+  or a udev event recreates the node root's while the unit stays up. The
+  provider checks the reserved group's owner and grants again when it is not
+  the guest's.
+- **Decision 8: a failed orphan release is retried.** systemd runs a unit's
+  `ExecStop` only while it is active, so an orphan whose unit is not active
+  is granted again (a no-op on the node it holds) and stopped on the next
+  pass; one that cannot be (its group is no declared, usable device's) is
+  logged with the command that releases it.
+- **Decision 8: a running guest keeps its device through a policy change.**
+  A change to a mapping's `namespaceSelector` or `maxPerNamespace` is
+  reported on `DevicesAssigned`, and no longer freezes a running guest at
+  `Ready=False` while it still uses the device.
+- **Decision 9: in flight is by namespace and name.** A same-named VM in
+  another namespace a shared Provider serves is another VM.
+- **Decision 10: moves of device guests are refused.** `VirtualMachineMove`
+  admission rejects a VM whose class has devices, reason `DevicesNotMovable`.
+- **Smaller fixes.** A device name may not be another device's Cloud
+  Hypervisor id (`os`, `seed`, `install`, a NIC's name); `DevicesAssigned`
+  stays `True` while the VMM starts; a device check that cannot run fails the
+  pass instead of reading as "no devices"; install compares device addresses
+  as sets; and the grant unit's directives were checked against systemd
+  v239's source (`@system-service` there includes `@chown` and
+  `@file-system`, every call the grant makes).
 
 ## Alternatives considered
 

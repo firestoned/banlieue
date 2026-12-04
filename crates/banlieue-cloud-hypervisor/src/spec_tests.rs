@@ -13,12 +13,12 @@
 
 #[cfg(test)]
 mod tests {
-    use crate::types::{GuestPlan, PlannedDisk, PlannedNic, VmConfigRequest};
+    use crate::types::{GuestPlan, PlannedDevice, PlannedDisk, PlannedNic, VmConfigRequest};
     use serde_json::Value as Yaml;
     use sha2::{Digest, Sha256};
     use std::path::PathBuf;
 
-    const SPEC: &str = include_str!("../spec/cloud-hypervisor-v53.0.yaml");
+    const SPEC: &str = include_str!("../spec/cloud-hypervisor-v55.0.yaml");
     const PIN: &str = include_str!("../spec/PIN");
 
     fn pin_value(key: &str) -> String {
@@ -136,6 +136,10 @@ mod tests {
                 id: "eth0".into(),
                 tap: "bch0".into(),
                 mac: "52:54:00:00:00:01".into(),
+            }],
+            devices: vec![PlannedDevice {
+                id: "gpu0".into(),
+                path: PathBuf::from("/sys/bus/pci/devices/0000:01:00.0"),
             }],
             tpm_socket: Some(PathBuf::from("/run/swtpm.sock")),
             vsock_socket: Some(PathBuf::from("/run/vsock.sock")),

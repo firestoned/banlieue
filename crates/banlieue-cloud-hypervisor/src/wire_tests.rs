@@ -48,13 +48,13 @@ mod tests {
     // Ping and the version gate (ADR-0061 Decision 5)
     // ------------------------------------------------------------------
 
-    /// A real v53.0 VMM reports `version: "53.0.0"`; the `v`-prefixed form
+    /// A real v55.0 VMM reports `version: "55.0.0"`; the `v`-prefixed form
     /// is only in `build_version`.
     #[test]
     fn a_real_ping_decodes() {
-        let ping = decode_ping(include_bytes!("../tests/fixtures/vmm-ping-v53.0.json")).unwrap();
-        assert_eq!(ping.version, "53.0.0");
-        assert_eq!(ping.build_version.as_deref(), Some("v53.0"));
+        let ping = decode_ping(include_bytes!("../tests/fixtures/vmm-ping-v55.0.json")).unwrap();
+        assert_eq!(ping.version, "55.0.0");
+        assert_eq!(ping.build_version.as_deref(), Some("v55.0"));
     }
 
     #[test]
@@ -74,14 +74,14 @@ mod tests {
 
     #[test]
     fn the_pinned_version_passes_the_gate() {
-        let ping = decode_ping(include_bytes!("../tests/fixtures/vmm-ping-v53.0.json")).unwrap();
+        let ping = decode_ping(include_bytes!("../tests/fixtures/vmm-ping-v55.0.json")).unwrap();
         assert_eq!(check_version(&ping).unwrap(), PINNED_VERSION);
     }
 
     #[test]
     fn a_newer_vmm_passes_the_gate() {
         let ping = VmmPing {
-            version: "54.1.0".into(),
+            version: "55.1.0".into(),
             build_version: None,
         };
         assert!(check_version(&ping).is_ok());
@@ -91,7 +91,7 @@ mod tests {
     #[test]
     fn an_older_vmm_is_refused() {
         let ping = VmmPing {
-            version: "52.9.0".into(),
+            version: "53.0.0".into(),
             build_version: None,
         };
         assert!(matches!(
@@ -122,7 +122,7 @@ mod tests {
     fn a_real_api_error_keeps_every_message() {
         let e = api_error(
             500,
-            include_bytes!("../tests/fixtures/error-vm-already-created-v53.0.json"),
+            include_bytes!("../tests/fixtures/error-vm-already-created-v55.0.json"),
         );
         let Error::Api { status, messages } = e else {
             panic!("expected Error::Api, got {e:?}");
@@ -154,7 +154,7 @@ mod tests {
     fn not_created_is_recognisable() {
         let e = api_error(
             404,
-            include_bytes!("../tests/fixtures/error-vm-not-created-v53.0.json"),
+            include_bytes!("../tests/fixtures/error-vm-not-created-v55.0.json"),
         );
         assert!(e.is_not_found(), "{e:?}");
         assert!(!api_error(500, b"[]").is_not_found());

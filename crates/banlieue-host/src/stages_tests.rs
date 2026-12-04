@@ -16,8 +16,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
-    const VMM_BYTES: &[u8] = b"cloud-hypervisor v53.0";
-    const REMOTE_BYTES: &[u8] = b"ch-remote v53.0";
+    const VMM_BYTES: &[u8] = b"cloud-hypervisor v55.0";
+    const REMOTE_BYTES: &[u8] = b"ch-remote v55.0";
     const FIRMWARE_BYTES: &[u8] = b"CLOUDHV.fd";
     /// Few guest uids, so the tests stay fast.
     const TEST_UID_COUNT: u32 = 4;
@@ -428,6 +428,130 @@ mod tests {
         let mut s = settings(&h);
         s.allow_virtualized = true;
         preflight(&h, &s).unwrap();
+    }
+
+    // ------------------------------------------- device classes (ADR-0136)
+
+    /// A host ready for passthrough, installing with a device class and a
+    /// memory ceiling on the guests.
+    fn gpu_settings(h: &FakeHost) -> Settings {
+        h.put_vfio_gpu();
+        resolve(
+            &crate::settings::HostArgs {
+                device_classes: vec![format!("gpu={}", crate::fake::FAKE_GPU)],
+                guest_memory_max: Some("48G".into()),
+                ..host_args()
+            },
+            h,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn preflight_passes_a_host_ready_for_passthrough() {
+        let h = fake_host();
+        let s = gpu_settings(&h);
+        preflight(&h, &s).unwrap();
+    }
+
+    /// Memory a device guest pins can never be reclaimed: a device class
+    /// needs the root-set ceiling on all guests together.
+    #[test]
+    fn preflight_refuses_a_device_class_without_a_memory_ceiling() {
+        let h = fake_host();
+        let mut s = gpu_settings(&h);
+        s.guest_slice.memory_max = None;
+        let all = preflight_problems(&h, &s);
+        assert!(all.contains("--guest-memory-max"), "{all}");
+    }
+
+    /// Each Decision 2 refusal reaches preflight, naming the class.
+    #[test]
+    fn preflight_refuses_a_device_the_host_cannot_pass_through() {
+        use banlieue_provider_cloud_hypervisor::vfio::NodeInfo;
+        let gpu = crate::fake::FAKE_GPU;
+        type Breaks = Box<dyn Fn(&FakeHost)>;
+        let cases: Vec<(Breaks, &str)> = vec![
+            (
+                Box::new(move |h: &FakeHost| {
+                    h.put_link(
+                        &format!("/sys/bus/pci/devices/{gpu}/driver"),
+                        "../../../bus/pci/drivers/nvidia",
+                    );
+                }),
+                "bound to nvidia",
+            ),
+            (
+                Box::new(|h: &FakeHost| {
+                    h.put_file(
+                        "/proc/cmdline",
+                        b"intel_iommu=on pcie_acs_override=downstream\n",
+                        Kind::File,
+                    );
+                }),
+                "pcie_acs_override",
+            ),
+            (
+                Box::new(|h: &FakeHost| {
+                    h.state.lock().unwrap().device_nodes.insert(
+                        "/dev/vfio/1".into(),
+                        NodeInfo {
+                            char_major: Some(241),
+                            uid: 0,
+                            gid: 993,
+                            mode: 0o660,
+                        },
+                    );
+                }),
+                "managed by something else",
+            ),
+            (
+                Box::new(move |h: &FakeHost| {
+                    h.state.lock().unwrap().fs.remove(Path::new(&format!(
+                        "/sys/bus/pci/devices/{gpu}/reset_method"
+                    )));
+                }),
+                "no reset method",
+            ),
+        ];
+        for (breaks, expected) in cases {
+            let h = fake_host();
+            let s = gpu_settings(&h);
+            breaks(&h);
+            let all = preflight_problems(&h, &s);
+            assert!(
+                all.contains("device class gpu") && all.contains(expected),
+                "missing {expected:?} in:\n{all}"
+            );
+        }
+    }
+
+    /// The self-test reports the provider's own view of each device class.
+    #[tokio::test]
+    async fn selftest_reports_an_unusable_device_class() {
+        use banlieue_provider_cloud_hypervisor::vfio::ClassReport;
+        let h = fake_host();
+        let s = gpu_settings(&h);
+        install_all(&h, &s, &opts()).await.unwrap();
+        let broken = |c: &HostConfig| HostFacts {
+            devices: [(
+                "gpu".to_string(),
+                ClassReport {
+                    usable: Vec::new(),
+                    problems: vec!["0000:01:00.0: no reset method".into()],
+                },
+            )]
+            .into(),
+            ..all_present(c)
+        };
+        let Err(Error::Selftest(problems)) = selftest(&h, &release(), &s, &broken) else {
+            panic!("self-test passed");
+        };
+        let all = problems.join("\n");
+        assert!(
+            all.contains("device class gpu") && all.contains("no reset method"),
+            "{all}"
+        );
     }
 
     // ------------------------------------------------------------------ vmm

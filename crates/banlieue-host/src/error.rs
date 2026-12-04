@@ -73,6 +73,10 @@ pub enum Error {
          (which also rotates the EK CA)"
     )]
     KeptConfig(String),
+    /// The VFIO grant or release refused, or failed; nothing was changed
+    /// past the step named (ADR-0136 Decision 5).
+    #[error("vfio: {0}")]
+    Vfio(String),
     /// The verb needs root.
     #[error("{0} must run as root")]
     NotRoot(&'static str),

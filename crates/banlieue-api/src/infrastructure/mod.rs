@@ -21,10 +21,10 @@ pub use azure_virtual_machine::{
     AzureVirtualMachineTemplateSpec, azure_provider_id,
 };
 pub use cloud_hypervisor_machine::{
-    ChAddressSource, ChBootSource, ChBootSourceKind, ChCpuSpec, ChMachineIdentity, ChMemorySpec,
-    ChMoveIn, ChMoveInPhase, ChMoveInStatus, ChMoveOut, ChMoveOutPhase, ChMoveOutStatus,
-    ChMovePeer, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
-    CloudHypervisorMachineStatus, CloudHypervisorMachineTemplate,
+    ChAddressSource, ChBootSource, ChBootSourceKind, ChCpuSpec, ChDeviceSpec, ChDeviceStatus,
+    ChMachineIdentity, ChMemorySpec, ChMoveIn, ChMoveInPhase, ChMoveInStatus, ChMoveOut,
+    ChMoveOutPhase, ChMoveOutStatus, ChMovePeer, ChNicSpec, CloudHypervisorMachine,
+    CloudHypervisorMachineSpec, CloudHypervisorMachineStatus, CloudHypervisorMachineTemplate,
     CloudHypervisorMachineTemplateResource, CloudHypervisorMachineTemplateSpec,
     cloud_hypervisor_provider_id,
 };

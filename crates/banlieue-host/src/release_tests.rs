@@ -13,7 +13,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    const NEWER: &str = "v54.1";
+    const NEWER: &str = "v56.0";
     const NEWER_FIRMWARE: &str = "ch-0123456789";
     const VMM_DIGEST: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const REMOTE_DIGEST: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -406,8 +406,8 @@ mod tests {
 
     #[test]
     fn githubs_release_json_yields_each_assets_digest() {
-        let json = br#"{"tag_name":"v53.0","assets":[
-            {"name":"cloud-hypervisor-static","digest":"sha256:448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc"},
+        let json = br#"{"tag_name":"v55.0","assets":[
+            {"name":"cloud-hypervisor-static","digest":"sha256:ce7133bf535ed5a4e2a63ea1f26025445a5b1241f73ddfb81ff2fbcb2e803a59"},
             {"name":"no-digest-yet","digest":null},
             {"name":"other-algorithm","digest":"sha512:abcd"}
         ]}"#;

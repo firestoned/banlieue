@@ -23,7 +23,7 @@ use banlieue_api::banlieue::{
 use banlieue_api::common::{FirstBootSealing, IpamShape, IpamSpec, StaticIpamConfig};
 use banlieue_api::infrastructure::{
     AzureVirtualMachine, AzureVirtualMachineSpec, ChBootSource, ChBootSourceKind, ChCpuSpec,
-    ChMemorySpec, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
+    ChDeviceSpec, ChMemorySpec, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
     DEFAULT_ROOT_DEVICE_NAME, EC2Machine, EC2MachineSpec, Ec2VolumeType, LibvirtBootSource,
     LibvirtBootSourceKind, LibvirtDiskBus, LibvirtDiskSpec, LibvirtMachine, LibvirtMachineSpec,
     LibvirtNicSource, LibvirtNicSourceKind, LibvirtNicSpec, ProxmoxDataDisk, ProxmoxMachine,
@@ -124,6 +124,79 @@ impl InfraKind {
 pub const FD_RAW_VSPHERE_DATACENTER: &str = "datacenter";
 /// Failure-domain raw-attribute key for vSphere cluster name.
 pub const FD_RAW_VSPHERE_CLUSTER: &str = "cluster";
+
+/// Refuse a class that asks for PCI devices on a backend that cannot pass
+/// one through (ADR-0136: Cloud Hypervisor only). Refused rather than
+/// dropped, so a VM never comes up without the device its class promised.
+fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBuildError> {
+    let n = class.spec.hardware.devices.len();
+    if n == 0 {
+        return Ok(());
+    }
+    Err(InfraBuildError::Unsupported {
+        backend,
+        what: format!("PCI devices (class {} declares {n})", class.name_any()),
+    })
+}
+
+/// The class to build a VM's infra CR from. A machine's devices are fixed
+/// when it is created (`CloudHypervisorMachine.spec.devices` is immutable,
+/// ADR-0136 Decision 4), so once the infra CR exists it is built from the
+/// class without devices: a later edit to the class or to the Provider's
+/// mappings can neither fail the apply of the immutable field nor refuse a
+/// running VM on a backend that cannot pass a device through. The existing
+/// machine keeps the devices it has ([`keep_devices`]); a class's devices
+/// apply to machines created after the edit.
+#[must_use]
+pub fn class_for_build(class: &VMClass, infra_exists: bool) -> std::borrow::Cow<'_, VMClass> {
+    if !infra_exists || class.spec.hardware.devices.is_empty() {
+        return std::borrow::Cow::Borrowed(class);
+    }
+    let mut c = class.clone();
+    c.spec.hardware.devices.clear();
+    std::borrow::Cow::Owned(c)
+}
+
+/// Keep an existing Cloud Hypervisor machine's devices on its rebuilt spec
+/// (`existing` is its current `spec.devices`; `None` for a new machine,
+/// which keeps what it was built with). See [`class_for_build`].
+pub fn keep_devices(infra: &mut CloudHypervisorMachine, existing: Option<Vec<ChDeviceSpec>>) {
+    if let Some(devices) = existing {
+        infra.spec.devices = devices;
+    }
+}
+
+/// The class's devices as the host names them: each abstract device class
+/// resolved through the `Provider`'s `deviceClasses` (ADR-0136 Decision 3),
+/// as storage and network classes are.
+///
+/// # Errors
+/// [`InfraBuildError::UnresolvedClass`] for a device class the `Provider`
+/// does not map.
+fn resolve_ch_devices(
+    class: &VMClass,
+    provider: &Provider,
+) -> Result<Vec<ChDeviceSpec>, InfraBuildError> {
+    class
+        .spec
+        .hardware
+        .devices
+        .iter()
+        .map(|d| {
+            let mapping = provider
+                .spec
+                .capabilities
+                .device_classes
+                .iter()
+                .find(|m| m.name == d.device_class)
+                .ok_or_else(|| InfraBuildError::UnresolvedClass(d.device_class.clone()))?;
+            Ok(ChDeviceSpec {
+                name: d.name.clone(),
+                device_class: mapping.target.host_class.clone(),
+            })
+        })
+        .collect()
+}
 
 /// Why the infra builder couldn't produce a VSphereMachine.
 #[derive(Debug, thiserror::Error)]
@@ -365,6 +438,7 @@ pub fn build_vsphere_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<VSphereMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_VSPHERE)?;
     let datacenter = fd_raw(decision, FD_RAW_VSPHERE_DATACENTER)?;
     let cluster = fd_raw(decision, FD_RAW_VSPHERE_CLUSTER)?;
 
@@ -617,6 +691,7 @@ pub fn build_libvirt_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<LibvirtMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_LIBVIRT)?;
     // The OS disk's resolved backend id is the storage pool.
     let pool = decision
         .resolved_storage
@@ -760,6 +835,7 @@ pub fn build_cloud_hypervisor_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<CloudHypervisorMachine, InfraBuildError> {
+    let devices = resolve_ch_devices(class, provider)?;
     let hardware_override = vm.spec.hardware_override.as_ref();
 
     let disks = &class.spec.hardware.disks;
@@ -831,6 +907,7 @@ pub fn build_cloud_hypervisor_machine(
         identity: None,
         move_in: None,
         move_out: None,
+        devices,
     };
 
     Ok(CloudHypervisorMachine {
@@ -897,6 +974,7 @@ pub fn build_proxmox_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<ProxmoxMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_PROXMOX)?;
     let node = fd_raw(decision, FD_RAW_PROXMOX_NODE)?;
 
     let disks = &class.spec.hardware.disks;
@@ -1070,6 +1148,7 @@ pub fn build_azure_virtual_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<AzureVirtualMachine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_AZURE)?;
     let unsupported = |what: String| InfraBuildError::Unsupported {
         backend: PROVIDER_CLASS_AZURE,
         what,
@@ -1339,6 +1418,7 @@ pub fn build_ec2_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<EC2Machine, InfraBuildError> {
+    refuse_devices(class, PROVIDER_CLASS_EC2)?;
     let unsupported = |what: String| InfraBuildError::Unsupported {
         backend: PROVIDER_CLASS_EC2,
         what,

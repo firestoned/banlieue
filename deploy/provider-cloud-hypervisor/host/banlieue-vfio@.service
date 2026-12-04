@@ -1,0 +1,48 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Gives one guest uid the IOMMU group of a declared PCI device, and takes it
+# back (ADR-0136 Decision 5). The instance is the guest's uid. Root, because
+# the group node's owner is what lets the guest's VMM open it, and the
+# provider sees /dev read-only. Active while the grant is held
+# (RemainAfterExit); stopping it is the only way the provider releases a
+# device.
+#
+# Nothing the provider controls reaches root's environment: there is no
+# EnvironmentFile=, and vfio-grant and vfio-release take only --uid and read
+# no environment. The grant reads the provider's request
+# (@STATE_ROOT@/units/vfio-<uid>.request) as data, without following links,
+# and re-checks it against root's own host config and the host as it is
+# now. Release reads nothing the provider wrote. Changing a node's owner
+# does not open it, so no device is allowed.
+
+[Unit]
+Description=banlieue VFIO group grant (uid %i)
+CollectMode=inactive
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+User=root
+ExecStart=@PROVIDER_BINARY@ host cloud-hypervisor vfio-grant --uid %i
+ExecStop=@PROVIDER_BINARY@ host cloud-hypervisor vfio-release --uid %i
+# Change a node's owner and mode; read the provider's request in its own
+# 0700 directory (read access only).
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_READ_SEARCH
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateIPC=yes
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+DevicePolicy=closed
+ReadOnlyPaths=/dev
+ReadWritePaths=/dev/vfio

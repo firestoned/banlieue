@@ -27,7 +27,7 @@ pub mod wire;
 pub use client::Client;
 pub use error::{Error, Result};
 pub use socket::ExpectedSocket;
-pub use types::{GuestPlan, PlannedDisk, PlannedNic, VmInfo, VmState, VmmPing};
+pub use types::{GuestPlan, PlannedDevice, PlannedDisk, PlannedNic, VmInfo, VmState, VmmPing};
 pub use wire::{PINNED_VERSION, VmmVersion, check_version};
 
 #[cfg(test)]

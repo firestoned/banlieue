@@ -111,12 +111,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use banlieue_api::banlieue::{
     AffinityMode, AntiAffinityRule, Architecture, DEFAULT_CPU_OVERCOMMIT_RATIO,
-    DEFAULT_STORAGE_RESERVE_PERCENT, Ec2ImageAttributes, FailureDomain, FailureDomainCapacity,
-    Heartbeat, ImageSourceKind, LABEL_POOL, LABEL_UNSCHEDULABLE, NetworkClassMapping, Provider,
-    ProviderCapabilities, ProviderScheduling, ResolvedResource, StorageClassMapping, VMClass,
-    VMImage, VirtualMachine,
+    DEFAULT_STORAGE_RESERVE_PERCENT, DeviceClassMapping, Ec2ImageAttributes, FailureDomain,
+    FailureDomainCapacity, Heartbeat, ImageSourceKind, LABEL_POOL, LABEL_UNSCHEDULABLE,
+    NetworkClassMapping, Provider, ProviderCapabilities, ProviderScheduling, ResolvedResource,
+    StorageClassMapping, VMClass, VMImage, VirtualMachine,
 };
-use banlieue_api::common::{Firmware, LabelSelector, LabelSelectorOperator};
+use banlieue_api::common::{Firmware, LabelSelector};
 
 use kube::ResourceExt;
 use tracing::warn;
@@ -687,6 +687,17 @@ fn place(
                 continue;
             }
 
+            // Step 5b: PCI devices (ADR-0136 Decision 9). New placements only:
+            // a placed VM's own device is already out of `free`, and checking
+            // it would find its own host full and recreate it in a loop.
+            if !here
+                && let Some(why) =
+                    device_reject(vm, class, provider, fd, existing_vms, &classes_by_name)
+            {
+                reject_reasons.push(format!("{}/{}: {why}", provider.name_any(), fd.name));
+                continue;
+            }
+
             // Step 6: features
             if let Some(missing) =
                 first_missing(class.spec.features.iter(), &fd.attributes.features)
@@ -1246,6 +1257,118 @@ fn disk_sizes(class: &VMClass, vm: &VirtualMachine) -> BTreeMap<String, u64> {
         })
 }
 
+/// The host class a `Provider` maps abstract device class `name` to.
+fn device_host_class<'a>(provider: &'a Provider, name: &str) -> Option<&'a DeviceClassMapping> {
+    provider
+        .spec
+        .capabilities
+        .device_classes
+        .iter()
+        .find(|m| m.name == name)
+}
+
+/// Why `vm`, whose class asks for PCI devices, cannot be newly placed on
+/// `fd` (ADR-0136 Decision 9), or `None` when it can.
+///
+/// Each abstract class must resolve through the Provider's `deviceClasses`.
+/// A VM outside the Provider's home namespace needs a mapping with a
+/// non-empty `namespaceSelector`: the host provider matches the labels at
+/// assignment, which this controller does not read. The domain must publish
+/// device capacity for the host class, with `free` at least what this VM
+/// asks for plus what in-flight VMs placed there ask for. A device is never
+/// assumed: a domain that publishes no device capacity cannot host one,
+/// which also keeps device classes off every backend but Cloud Hypervisor.
+fn device_reject(
+    vm: &VirtualMachine,
+    class: &VMClass,
+    provider: &Provider,
+    fd: &FailureDomain,
+    existing_vms: &[VirtualMachine],
+    classes: &HashMap<String, &VMClass>,
+) -> Option<String> {
+    let mut wanted: BTreeMap<&str, u32> = BTreeMap::new();
+    for d in &class.spec.hardware.devices {
+        let Some(mapping) = device_host_class(provider, &d.device_class) else {
+            return Some(format!("device class '{}' not available", d.device_class));
+        };
+        let home = provider.namespace();
+        let selected = mapping
+            .namespace_selector
+            .as_ref()
+            .is_some_and(|s| !s.is_empty());
+        if vm.namespace() != home && !selected {
+            return Some(format!(
+                "namespace '{}' may not use device class '{}' (no namespaceSelector)",
+                vm.namespace().unwrap_or_default(),
+                d.device_class
+            ));
+        }
+        *wanted
+            .entry(mapping.target.host_class.as_str())
+            .or_default() += 1;
+    }
+    for (host_class, count) in wanted {
+        let Some(capacity) = fd
+            .attributes
+            .capacity
+            .as_ref()
+            .and_then(|c| c.device_for(host_class))
+        else {
+            return Some(format!(
+                "publishes no device capacity for class '{host_class}'"
+            ));
+        };
+        let in_flight =
+            devices_in_flight(vm, existing_vms, classes, provider, &fd.name, host_class);
+        if capacity.free < count.saturating_add(in_flight) {
+            return Some(format!(
+                "no free device of class '{host_class}' ({} free, {in_flight} in flight, {count} \
+                 wanted)",
+                capacity.free
+            ));
+        }
+    }
+    None
+}
+
+/// How many devices of `host_class` VMs other than `vm`, placed on
+/// `provider`/`failure_domain` and not yet provisioned, ask for: what the
+/// published `free` has not seen yet (ADR-0128's in-flight rule, applied to
+/// devices).
+fn devices_in_flight(
+    vm: &VirtualMachine,
+    existing_vms: &[VirtualMachine],
+    classes: &HashMap<String, &VMClass>,
+    provider: &Provider,
+    failure_domain: &str,
+    host_class: &str,
+) -> u32 {
+    // Namespace and name: a shared Provider serves several namespaces, and a
+    // same-named VM elsewhere is another VM.
+    let me = (vm.namespace(), vm.name_any());
+    let provider_name = provider.name_any();
+    let count = existing_vms
+        .iter()
+        .filter(|other| (other.namespace(), other.name_any()) != me && !is_provisioned(other))
+        .filter(|other| {
+            other
+                .status
+                .as_ref()
+                .and_then(|s| s.scheduled.as_ref())
+                .is_some_and(|s| {
+                    s.provider_name == provider_name && s.failure_domain == failure_domain
+                })
+        })
+        .filter_map(|other| classes.get(&other.spec.class_ref.name))
+        .flat_map(|c| c.spec.hardware.devices.iter())
+        .filter(|d| {
+            device_host_class(provider, &d.device_class)
+                .is_some_and(|m| m.target.host_class == host_class)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
 /// What in-flight VMs other than `vm` hold on `provider`: on one failure
 /// domain, or on any of the Provider's when `failure_domain` is `None` (for a
 /// shared store). A VM whose class is not found counts at zero, as in
@@ -1795,26 +1918,7 @@ pub(crate) fn label_selector_matches(
     sel: &LabelSelector,
     labels: &BTreeMap<String, String>,
 ) -> bool {
-    for (k, v) in &sel.match_labels {
-        if labels.get(k) != Some(v) {
-            return false;
-        }
-    }
-    for req in &sel.match_expressions {
-        let present = labels.get(&req.key);
-        let ok = match req.operator {
-            LabelSelectorOperator::In => present.is_some_and(|v| req.values.iter().any(|x| x == v)),
-            LabelSelectorOperator::NotIn => {
-                present.is_none_or(|v| !req.values.iter().any(|x| x == v))
-            }
-            LabelSelectorOperator::Exists => present.is_some(),
-            LabelSelectorOperator::DoesNotExist => present.is_none(),
-        };
-        if !ok {
-            return false;
-        }
-    }
-    true
+    sel.matches(labels)
 }
 
 // Convenience accessor used by tests + reconciler.

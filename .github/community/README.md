@@ -84,7 +84,7 @@ Phase 1A (controller + SDK)  ✅
 
    20 (Firecracker)          🔶   API and two libraries in the tree, no provider; the GuestReady gate is still open
 
-   21 (PCI passthrough)      ⛔   after 1F; ADR-0136 Proposed
+   21 (PCI passthrough)      ✅   after 1F; ADR-0136 implemented, run live
 
    22 (public-cloud base)    ⛔   provider shape, federation, cloud image publishing
          ├─→ 24 (EC2)        ⛔   recommended first

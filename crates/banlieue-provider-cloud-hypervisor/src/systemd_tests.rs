@@ -104,9 +104,16 @@ mod tests {
             assert_eq!(one(t, "Group"), "%i");
         }
         assert_eq!(one(TEMPLATE_VMM, "SupplementaryGroups"), "kvm");
+        // VFIO's container and group nodes (ADR-0136 Decision 5): a group
+        // node opens only for its owner, which root's grant makes one uid.
         assert_eq!(
             values(TEMPLATE_VMM, "DeviceAllow"),
-            vec!["/dev/kvm rw", "/dev/net/tun rw"]
+            vec![
+                "/dev/kvm rw",
+                "/dev/net/tun rw",
+                "/dev/vfio/vfio rw",
+                "char-vfio rw"
+            ]
         );
         assert!(values(TEMPLATE_SWTPM, "DeviceAllow").is_empty());
     }
@@ -222,6 +229,7 @@ mod tests {
     fn active_states_map() {
         assert!(UnitState::from_active_state("active").is_running());
         assert!(UnitState::from_active_state("activating").is_running());
+        assert!(!UnitState::from_active_state("deactivating").is_running());
         assert!(!UnitState::from_active_state("failed").is_running());
         assert_eq!(
             UnitState::from_active_state("inactive"),
@@ -231,6 +239,22 @@ mod tests {
             UnitState::from_active_state("maintenance"),
             UnitState::Other("maintenance".into())
         );
+    }
+
+    #[test]
+    fn orphan_recovery_treats_unsettled_unit_states_as_running() {
+        for state in ["active", "activating", "deactivating", "maintenance"] {
+            assert!(
+                UnitState::from_active_state(state).may_still_be_running(),
+                "{state}"
+            );
+        }
+        for state in ["inactive", "failed"] {
+            assert!(
+                !UnitState::from_active_state(state).may_still_be_running(),
+                "{state}"
+            );
+        }
     }
 
     // ------------------------------------------------- slice budget (ADR-0107)

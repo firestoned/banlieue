@@ -80,6 +80,7 @@ mod tests {
                 },
                 capabilities: ProviderCapabilities {
                     instance_sizes: Vec::new(),
+                    device_classes: Vec::new(),
                     storage_classes: vec![StorageClassMapping {
                         name: "ssd".into(),
                         target: Some(BTreeMap::from([("path".into(), "/srv/banlieue/ch".into())])),
@@ -114,6 +115,7 @@ mod tests {
                             memory_overhead_mi_b_per_vm: Some(64),
                             memory_available_mi_b: Some(free_mi_b),
                             storage: Vec::new(),
+                            devices: Vec::new(),
                         }),
                     },
                 }],
@@ -149,6 +151,7 @@ mod tests {
                         storage_class: "ssd".into(),
                         provisioning: DiskProvisioning::Thin,
                     }],
+                    devices: Vec::new(),
                 },
                 network: NetworkSpec {
                     interfaces: vec![NetworkInterfaceSpec {
@@ -441,6 +444,19 @@ mod tests {
         let mut w = world();
         w.class.spec.tpm_enabled = true;
         assert_eq!(w.rejected(), move_reasons::VTPM_NOT_MOVABLE);
+    }
+
+    /// ADR-0136 Decision 10: a VM whose class passes a PCI device through is
+    /// refused until a later decision says how its device is granted on the
+    /// destination.
+    #[test]
+    fn a_vm_with_a_pci_device_does_not_move() {
+        let mut w = world();
+        w.class.spec.hardware.devices = vec![banlieue_api::banlieue::DeviceSpec {
+            name: "gpu0".into(),
+            device_class: "accel".into(),
+        }];
+        assert_eq!(w.rejected(), move_reasons::DEVICES_NOT_MOVABLE);
     }
 
     #[test]

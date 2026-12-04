@@ -4,6 +4,7 @@
       "boot_vcpus": 2,
       "max_vcpus": 2,
       "kvm_hyperv": false,
+      "kvm_hint_realtime": false,
       "max_phys_bits": 46,
       "features": {
         "amx": false
@@ -19,7 +20,6 @@
       "shared": false,
       "hugepages": false,
       "prefault": false,
-      "reserve": false,
       "thp": true
     },
     "payload": {
@@ -48,8 +48,8 @@
       "src": "/dev/urandom"
     },
     "serial": {
-      "file": "/srv/banlieue/ch/0f3c9a1e-0000-4000-8000-000000000001/serial.log",
-      "mode": "File"
+      "mode": "File",
+      "file": "/srv/banlieue/ch/0f3c9a1e-0000-4000-8000-000000000001/serial.log"
     },
     "console": {
       "mode": "Off",
@@ -60,7 +60,6 @@
       "iobase": 233
     },
     "pvpanic": false,
-    "iommu": false,
     "watchdog": false,
     "landlock_enable": false
   },

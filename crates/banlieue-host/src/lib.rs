@@ -42,6 +42,7 @@ pub mod release;
 pub mod render;
 pub mod settings;
 pub mod stages;
+pub mod vfio_grant;
 
 pub use error::Error;
 
@@ -95,6 +96,13 @@ pub enum Verb {
     /// for banlieue guests, k0s bootstrap nodes and libvirt domains alike
     /// (ADR-0106). Changes nothing; needs no root.
     Overhead(overhead::OverheadArgs),
+    /// Give guest uid `--uid` the IOMMU group of the device its request
+    /// names (ADR-0136 Decision 5). Run by `banlieue-vfio@<uid>.service`,
+    /// as root; never by hand.
+    VfioGrant(vfio_grant::GrantArgs),
+    /// Return every declared group node `--uid` holds to root. Run when
+    /// `banlieue-vfio@<uid>.service` stops, as root.
+    VfioRelease(vfio_grant::GrantArgs),
 }
 
 /// `banlieue host cloud-hypervisor selftest`.
@@ -168,6 +176,24 @@ pub async fn run(cli: Cli) -> Result<(), Error> {
             stages::selftest(&host, &release, &s, &facts)
         }
         Verb::Overhead(args) => overhead::run(&args).await,
+        // systemd captures these root oneshots' stdout in the journal;
+        // report success without recording the guest uid or device address.
+        Verb::VfioGrant(args) => {
+            if !ops::Probe::is_root(&host) {
+                return Err(Error::NotRoot("vfio-grant"));
+            }
+            vfio_grant::grant(&vfio_grant::RealGrantIo::new(), args.uid)?;
+            println!("VFIO device grant is active");
+            Ok(())
+        }
+        Verb::VfioRelease(args) => {
+            if !ops::Probe::is_root(&host) {
+                return Err(Error::NotRoot("vfio-release"));
+            }
+            vfio_grant::release(&vfio_grant::RealGrantIo::new(), args.uid)?;
+            println!("VFIO device grant released");
+            Ok(())
+        }
         Verb::Install(args) => {
             // A config `install` keeps decides what the units name; one
             // `--force` regenerates is rendered from the flags alone.

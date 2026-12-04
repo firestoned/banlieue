@@ -1680,4 +1680,316 @@ mod tests {
         assert!(prepare(&h, &plan).await.is_err());
         assert!(h.state.lock().unwrap().calls.is_empty(), "nothing laid out");
     }
+    // ------------------------------------------------------------------
+    // PCI passthrough (ADR-0136)
+    // ------------------------------------------------------------------
+
+    const GPU: &str = "0000:01:00.0";
+    const GPU_GROUP: u32 = 1;
+    const OTHER_GUEST: u32 = 2_000_007;
+
+    fn gpu_config() -> crate::host_config::HostConfig {
+        let mut c = config();
+        c.device_classes = [("gpu".to_string(), vec![GPU.to_string()])].into();
+        c
+    }
+
+    fn reservation() -> banlieue_api::infrastructure::ChDeviceStatus {
+        banlieue_api::infrastructure::ChDeviceStatus {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+            address: GPU.into(),
+            iommu_group: GPU_GROUP,
+        }
+    }
+
+    fn gpu_plan() -> MachinePlan {
+        let mut s = spec();
+        s.devices = vec![banlieue_api::infrastructure::ChDeviceSpec {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+        }];
+        plan_machine(UID, MACHINE_NAME, "ch-a", &s, &gpu_config(), HOST_UID)
+            .unwrap()
+            .with_devices(&[reservation()])
+    }
+
+    /// A fake host with the GPU usable and its node `node`.
+    fn gpu_host(plan: &MachinePlan, node: crate::vfio::GroupNode) -> FakeHost {
+        let h = host(plan);
+        h.state.lock().unwrap().device_reports = [(
+            "gpu".to_string(),
+            crate::vfio::ClassReport {
+                usable: vec![crate::vfio::Device {
+                    address: GPU.into(),
+                    group: GPU_GROUP,
+                    vendor_device: Some("10de:1f02".into()),
+                    node,
+                }],
+                problems: vec![],
+            },
+        )]
+        .into();
+        if let crate::vfio::GroupNode::Held(uid) = node {
+            h.set_group_owner(GPU_GROUP, Some(uid));
+        }
+        h
+    }
+
+    fn node(h: &FakeHost) -> crate::vfio::GroupNode {
+        h.group_node(GPU_GROUP)
+    }
+
+    /// Root grants before the VMM starts; the VM is created with the
+    /// device by its sysfs path, and nothing else changes about the sandbox.
+    #[tokio::test]
+    async fn the_grant_runs_before_the_vmm_and_the_device_is_attached() {
+        let plan = gpu_plan();
+        let g = plan.grant.clone().unwrap();
+        assert_eq!(g.unit, "banlieue-vfio@2000000.service");
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        let o = run_until_running(&h, &plan).await;
+        assert!(o.devices_granted);
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let s = h.state.lock().unwrap();
+        assert_eq!(
+            s.grant_requests.get(&g.request).map(String::as_str),
+            Some("address=0000:01:00.0\n")
+        );
+        let grant_at = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("start_unit {}", g.unit));
+        let vmm_at = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("start_unit {}", plan.unit));
+        assert!(grant_at < vmm_at, "grant first: {:?}", s.calls);
+        assert_eq!(
+            s.vm_devices[&plan.unit],
+            vec![(
+                "gpu0".to_string(),
+                std::path::PathBuf::from("/sys/bus/pci/devices/0000:01:00.0")
+            )]
+        );
+        assert!(plan.guest.landlock, "the sandbox stays on");
+    }
+
+    /// The node's owner is the lock: a grant root refuses is reported as
+    /// GrantFailed, the unit cleared so the next pass retries, and no VMM is
+    /// started for a device the guest could not open.
+    #[tokio::test]
+    async fn a_refused_grant_is_reported_and_starts_no_vmm() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Held(OTHER_GUEST));
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.phase, Phase::GrantingDevice);
+        let e = converge(&h, &plan, "db-01", None, &PowerState::PoweredOn)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, Error::GrantFailed(ref why) if why.contains("held by guest uid 2000007")),
+            "{e}"
+        );
+        let s = h.state.lock().unwrap();
+        assert!(!s.units.contains_key(&plan.grant.clone().unwrap().unit));
+        assert!(!s.units.contains_key(&plan.unit), "no VMM");
+    }
+
+    /// Power-off keeps the grant: the reservation stands and no other
+    /// machine can take the device meanwhile.
+    #[tokio::test]
+    async fn power_off_keeps_the_grant() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        for _ in 0..3 {
+            pass(&h, &plan, &PowerState::PoweredOff).await;
+        }
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let o = run_until_running(&h, &plan).await;
+        assert!(o.devices_granted);
+    }
+
+    /// Deletion returns the group to root, after the VMM, and removes the
+    /// request.
+    #[tokio::test]
+    async fn teardown_releases_the_group_after_the_vmm() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        teardown(&h, &plan).await.unwrap();
+        assert_eq!(node(&h), crate::vfio::GroupNode::Free);
+        let s = h.state.lock().unwrap();
+        let g = plan.grant.clone().unwrap();
+        assert!(!s.grant_requests.contains_key(&g.request));
+        let vmm_stop = s
+            .calls
+            .iter()
+            .position(|c| *c == format!("stop_unit {}", plan.unit));
+        let grant_stop = s
+            .calls
+            .iter()
+            .rposition(|c| *c == format!("stop_unit {}", g.unit));
+        assert!(vmm_stop < grant_stop, "{:?}", s.calls);
+    }
+
+    /// A release that did not take keeps the finalizer (an error) and sets
+    /// the grant up again, so the next teardown's stop releases once more.
+    #[tokio::test]
+    async fn a_failed_release_is_retried() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        h.state.lock().unwrap().release_fails = true;
+        let e = teardown(&h, &plan).await.unwrap_err();
+        assert!(matches!(e, Error::GrantFailed(_)), "{e}");
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+        let g = plan.grant.clone().unwrap();
+        assert_eq!(
+            h.state.lock().unwrap().units.get(&g.unit),
+            Some(&UnitState::Active)
+        );
+        h.state.lock().unwrap().release_fails = false;
+        teardown(&h, &plan).await.unwrap();
+        assert_eq!(node(&h), crate::vfio::GroupNode::Free);
+    }
+
+    /// The VMM is never created for a device its uid does not hold: the fake
+    /// refuses it as the kernel would.
+    #[tokio::test]
+    async fn the_fake_refuses_a_device_the_guest_does_not_hold() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        h.state
+            .lock()
+            .unwrap()
+            .units
+            .insert(plan.unit.clone(), UnitState::Active);
+        let e = h.vm_create(&plan).await.unwrap_err();
+        assert!(e.to_string().contains("VFIO group"), "{e}");
+    }
+
+    #[test]
+    fn devices_assigned_is_true_once_granted_and_pending_before() {
+        let plan = gpu_plan();
+        let granted = Observed {
+            phase: Phase::Running,
+            devices_granted: true,
+            ..Observed::default()
+        };
+        let st = build_status(None, &granted, &plan, "ch-a", 1);
+        let c = st
+            .conditions
+            .iter()
+            .find(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+            .unwrap();
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("True", "DeviceGranted")
+        );
+        let pending = Observed {
+            phase: Phase::GrantingDevice,
+            ..Observed::default()
+        };
+        let st = build_status(None, &pending, &plan, "ch-a", 1);
+        let c = st
+            .conditions
+            .iter()
+            .find(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+            .unwrap();
+        assert_eq!(
+            (c.status.as_str(), c.reason.as_str()),
+            ("False", "GrantPending")
+        );
+        // A machine without devices has no such condition.
+        let st = build_status(None, &granted, &plan_for(&spec()), "ch-a", 1);
+        assert!(
+            !st.conditions
+                .iter()
+                .any(|c| c.type_ == crate::devices::DEVICES_ASSIGNED)
+        );
+    }
+    /// An active grant unit is not proof: a node recreated root's (a rebind,
+    /// a rescan, a udev event) while the unit stays up is granted again before
+    /// the VMM starts, instead of the VMM failing to open it (review #4).
+    #[tokio::test]
+    async fn a_node_recreated_under_an_active_grant_is_granted_again() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        for _ in 0..3 {
+            pass(&h, &plan, &PowerState::PoweredOff).await;
+        }
+        // The node comes back root's; the unit is still active.
+        h.set_group_owner(GPU_GROUP, None);
+        let g = plan.grant.clone().unwrap();
+        assert_eq!(
+            h.state.lock().unwrap().units.get(&g.unit),
+            Some(&UnitState::Active)
+        );
+        let o = run_until_running(&h, &plan).await;
+        assert!(o.devices_granted);
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+    }
+
+    /// Release is judged on every group node, declared or not: one the uid
+    /// still owns for a device no longer in the config keeps teardown from
+    /// finishing, so the uid is never handed out holding it (review #2).
+    #[tokio::test]
+    async fn a_node_still_owned_for_an_undeclared_device_keeps_teardown_open() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        run_until_running(&h, &plan).await;
+        // The device leaves the config while the guest holds it, and the
+        // release cannot see it.
+        h.state.lock().unwrap().device_reports.clear();
+        h.state.lock().unwrap().release_fails = true;
+        let e = teardown(&h, &plan).await.unwrap_err();
+        assert!(matches!(e, Error::GrantFailed(_)), "{e}");
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+    }
+
+    /// The fake releases only for an active unit, as systemd runs `ExecStop`
+    /// for nothing else (review #15).
+    #[tokio::test]
+    async fn stopping_a_failed_grant_releases_nothing() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        h.set_group_owner(GPU_GROUP, Some(HOST_UID));
+        let g = plan.grant.clone().unwrap();
+        h.state
+            .lock()
+            .unwrap()
+            .units
+            .insert(g.unit.clone(), UnitState::Failed);
+        h.stop_unit(&g.unit).await.unwrap();
+        assert_eq!(node(&h), crate::vfio::GroupNode::Held(HOST_UID));
+    }
+
+    /// Once granted, the start phases say so: `DevicesAssigned` does not drop
+    /// back to `GrantPending` while the VMM starts (review nit 8).
+    #[tokio::test]
+    async fn the_vmm_start_phases_report_the_device_granted() {
+        let plan = gpu_plan();
+        let h = gpu_host(&plan, crate::vfio::GroupNode::Free);
+        let mut seen = Vec::new();
+        for _ in 0..8 {
+            let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+            seen.push((o.phase.clone(), o.devices_granted));
+            if o.phase == Phase::Running {
+                break;
+            }
+        }
+        assert!(
+            seen.iter()
+                .filter(|(p, _)| *p == Phase::StartingVmm)
+                .all(|(_, granted)| *granted),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().any(|(p, _)| *p == Phase::StartingVmm),
+            "{seen:?}"
+        );
+    }
 }

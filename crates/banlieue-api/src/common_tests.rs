@@ -1062,6 +1062,58 @@ mod tests {
         };
         assert!(!sel.is_empty());
     }
+    #[test]
+    fn label_selector_matches_labels_and_every_operator() {
+        let labels: BTreeMap<String, String> = [("tier", "gpu"), ("team", "a")]
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        let req = |key: &str, operator: LabelSelectorOperator, values: &[&str]| {
+            LabelSelectorRequirement {
+                key: key.into(),
+                operator,
+                values: values.iter().map(|v| (*v).to_string()).collect(),
+            }
+        };
+        let sel = |labels: &[(&str, &str)], exprs: Vec<LabelSelectorRequirement>| LabelSelector {
+            match_labels: labels
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            match_expressions: exprs,
+        };
+        assert!(
+            sel(&[], vec![]).matches(&labels),
+            "empty matches everything"
+        );
+        assert!(sel(&[("tier", "gpu")], vec![]).matches(&labels));
+        assert!(!sel(&[("tier", "cpu")], vec![]).matches(&labels));
+        assert!(
+            sel(
+                &[],
+                vec![req("team", LabelSelectorOperator::In, &["a", "b"])]
+            )
+            .matches(&labels)
+        );
+        assert!(
+            !sel(&[], vec![req("team", LabelSelectorOperator::NotIn, &["a"])]).matches(&labels)
+        );
+        assert!(sel(&[], vec![req("tier", LabelSelectorOperator::Exists, &[])]).matches(&labels));
+        assert!(
+            !sel(
+                &[],
+                vec![req("tier", LabelSelectorOperator::DoesNotExist, &[])]
+            )
+            .matches(&labels)
+        );
+        assert!(
+            sel(
+                &[],
+                vec![req("zone", LabelSelectorOperator::DoesNotExist, &[])]
+            )
+            .matches(&labels)
+        );
+    }
 
     // ----------------------------------------------------------------------
     // allocation::exclusion_window (ADR-0173 Decision 4, ADR-0178)

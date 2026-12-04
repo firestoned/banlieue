@@ -70,6 +70,7 @@ mod tests {
                 identity: None,
                 move_in: None,
                 move_out: None,
+                devices: Default::default(),
             },
             status: host_uid.map(|u| CloudHypervisorMachineStatus {
                 host_uid: Some(u),
@@ -299,8 +300,8 @@ mod tests {
         assert!(is_permanent(&bad));
 
         let old = Error::Vmm(banlieue_cloud_hypervisor::Error::VersionUnsupported {
-            found: "52.0.0".into(),
-            minimum: "53.0".into(),
+            found: "53.0.0".into(),
+            minimum: "55.0".into(),
         });
         assert_eq!(failure_reason(&old), "VmmVersionUnsupported");
 

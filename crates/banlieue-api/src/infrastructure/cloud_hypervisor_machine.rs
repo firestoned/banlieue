@@ -73,6 +73,9 @@ pub fn cloud_hypervisor_provider_id(provider_name: &str, machine_uid: &str) -> S
 #[schemars(extend("x-kubernetes-validations" = [{
     "rule": "has(self.identity) == has(oldSelf.identity)",
     "message": "identity is set when the machine is created, or never",
+}, {
+    "rule": "has(self.devices) == has(oldSelf.devices)",
+    "message": "devices are set when the machine is created, or never",
 }]))]
 /// CloudHypervisorMachine — the concrete, scheduled VM request for a Cloud
 /// Hypervisor host.
@@ -178,6 +181,48 @@ pub struct CloudHypervisorMachineSpec {
     /// `banlieue-controller`; the host provider copies the guest out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub move_out: Option<ChMoveOut>,
+
+    /// Whole host PCI devices passed through to the guest (ADR-0136), each
+    /// naming a **host** device class the host declares in its local config,
+    /// resolved by `banlieue-controller` from the `VMClass`'s abstract class.
+    /// Never an address: the host provider picks a free device of the class
+    /// and records it in `status.devices`. At most one for now. Immutable,
+    /// and set when the machine is created or never.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 1))]
+    #[schemars(extend("x-kubernetes-validations" = [{
+        "rule": "self == oldSelf",
+        "message": "devices are immutable",
+    }]))]
+    pub devices: Vec<ChDeviceSpec>,
+}
+
+/// One passed-through device a machine asks for (ADR-0136 Decision 4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChDeviceSpec {
+    /// Stable name within the machine; the VMM's device id.
+    #[schemars(length(min = 1, max = 63))]
+    pub name: String,
+    /// Host device class, a name in the host's `[device_classes]`.
+    #[schemars(length(min = 1, max = 63))]
+    pub device_class: String,
+}
+
+/// A device the host provider reserved for a machine (ADR-0136 Decision 8).
+/// The set of these across a host's machines is the record of who holds
+/// which device; the host's group-node owner is the second, host-side check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ChDeviceStatus {
+    /// The `spec.devices[].name` this reservation is for.
+    pub name: String,
+    /// The host device class it came from.
+    pub device_class: String,
+    /// The PCI address, `DDDD:BB:DD.F`.
+    pub address: String,
+    /// The device's IOMMU group on the host.
+    pub iommu_group: u32,
 }
 
 impl CloudHypervisorMachineSpec {
@@ -469,6 +514,12 @@ pub struct CloudHypervisorMachineStatus {
     /// when the host withdraws it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation_subject: Option<String>,
+    /// The devices reserved for this machine on its host (ADR-0136 Decision
+    /// 8), written by the host provider before it grants the device. Kept
+    /// across power-off; cleared when the machine is deleted and the device
+    /// released.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<ChDeviceStatus>,
 
     /// Standard Kubernetes conditions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

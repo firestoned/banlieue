@@ -50,6 +50,29 @@ pub trait HostOps: Send + Sync {
         guests: crate::host_config::GuestsSection,
     ) -> Result<std::collections::BTreeSet<u32>>;
 
+    /// The host's declared device classes, checked now (ADR-0136 Decision
+    /// 2), with who holds each usable device's group node.
+    ///
+    /// # Errors
+    /// The checks could not run. Callers fail closed: nothing is assigned,
+    /// released or handed out on a report that does not exist.
+    async fn device_reports(
+        &self,
+        classes: &std::collections::BTreeMap<String, Vec<String>>,
+        guests: crate::host_config::GuestsSection,
+    ) -> Result<std::collections::BTreeMap<String, crate::vfio::ClassReport>>;
+    /// The owner of every VFIO group node on the host, by group, declared or
+    /// not (`vfio::group_nodes`): who holds a group, whatever the config says.
+    ///
+    /// # Errors
+    /// `/dev/vfio` could not be read.
+    async fn group_owners(&self) -> Result<std::collections::BTreeMap<u32, u32>>;
+    /// Write root's grant request (ADR-0136 Decision 5): `0600` in the
+    /// provider's own directory, through a temporary name and a rename.
+    async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()>;
+    /// Remove a grant request; absent is success.
+    async fn remove_grant_request(&self, path: &std::path::Path) -> Result<()>;
+
     /// Get the vTPM's directories ready (ADR-0065); a no-op without one.
     async fn prepare_tpm(&self, plan: &MachinePlan) -> Result<()>;
     /// A fresh state directory for manufacture (only just before it).
@@ -278,6 +301,47 @@ impl HostOps for RealHost {
     ) -> Result<std::collections::BTreeSet<u32>> {
         let run_root = run_root.to_path_buf();
         blocking(move || hostfs::run_root_uids(&run_root, guests)).await
+    }
+
+    async fn device_reports(
+        &self,
+        classes: &std::collections::BTreeMap<String, Vec<String>>,
+        guests: crate::host_config::GuestsSection,
+    ) -> Result<std::collections::BTreeMap<String, crate::vfio::ClassReport>> {
+        let classes = classes.clone();
+        blocking(move || {
+            Ok(crate::vfio::check_classes(
+                &crate::vfio::RealView,
+                &classes,
+                &guests,
+            ))
+        })
+        .await
+    }
+
+    async fn group_owners(&self) -> Result<std::collections::BTreeMap<u32, u32>> {
+        blocking(|| {
+            Ok(crate::vfio::group_nodes(&crate::vfio::RealView)
+                .into_iter()
+                .map(|(group, node)| (group, node.uid))
+                .collect())
+        })
+        .await
+    }
+
+    async fn write_grant_request(&self, path: &std::path::Path, text: &str) -> Result<()> {
+        let path = path.to_path_buf();
+        let text = text.to_string();
+        blocking(move || hostfs::write_env_file(&path, &text)).await
+    }
+
+    async fn remove_grant_request(&self, path: &std::path::Path) -> Result<()> {
+        let path = path.to_path_buf();
+        blocking(move || match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        })
+        .await
     }
 
     async fn prepare_tpm(&self, plan: &MachinePlan) -> Result<()> {

@@ -104,6 +104,7 @@ async fn create_read_back_delete_against_a_real_vmm() {
             readonly: false,
         }],
         nics: vec![],
+        devices: vec![],
         tpm_socket: None,
         vsock_socket: None,
         system_uuid: None,

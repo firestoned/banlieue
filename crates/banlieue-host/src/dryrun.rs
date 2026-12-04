@@ -5,6 +5,7 @@
 //! place, so what is printed is the difference.
 
 use crate::ops::{CgroupMode, Cmd, Host, Owner, Probe, Stat};
+use banlieue_provider_cloud_hypervisor::vfio::NodeInfo;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -76,6 +77,9 @@ impl Probe for DryRun<'_> {
     }
     fn pending_attestation_ca(&self, dir: &Path) -> Result<String, String> {
         self.inner.pending_attestation_ca(dir)
+    }
+    fn vfio_node(&self, path: &Path) -> Option<NodeInfo> {
+        self.inner.vfio_node(path)
     }
 }
 

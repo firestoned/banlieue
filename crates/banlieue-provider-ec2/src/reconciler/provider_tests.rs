@@ -33,6 +33,7 @@ mod tests {
             storage_classes: vec![storage("ssd", "gp3")],
             network_classes: vec![network("lan", &[ZONE_A, ZONE_B, ZONE_D])],
             features: Vec::new(),
+            device_classes: Vec::new(),
         }
     }
 

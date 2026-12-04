@@ -35,6 +35,9 @@ pub mod move_reasons {
     pub const MOVE_IN_PROGRESS: &str = "MoveInProgress";
     /// The VM has a vTPM, which moves only from Stage 2 (Decision 8).
     pub const VTPM_NOT_MOVABLE: &str = "VTPMNotMovable";
+    /// The VM's class passes a PCI device through, which does not move
+    /// (ADR-0136 Decision 10).
+    pub const DEVICES_NOT_MOVABLE: &str = "DevicesNotMovable";
     /// The source storage class does not reflink (Decision 7).
     pub const STORAGE_WITHOUT_REFLINK: &str = "StorageWithoutReflink";
     /// The VM's `migrationPolicy` is `Never`.

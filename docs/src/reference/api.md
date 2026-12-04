@@ -185,10 +185,55 @@ to be considered by the scheduler.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `deviceClasses` | object[] |  | Device classes the admin asserts this backend can pass through (ADR-0136). Each maps an abstract class, which a `VMClass` names, to a class the host declares. Only Cloud Hypervisor hosts serve devices. Keyed by `name`, and each host class is mapped at most once, so its `namespaceSelector` and `maxPerNamespace` are the ones that apply whichever way a machine reaches it. |
 | `features` | string[] |  | Feature flags admin asserts are available. Provider's controller may downgrade these in status if introspection finds otherwise. Well-known values: hotAddCPU, hotAddMemory, efiSecureBoot, nestedVirtualization, gpuPassthrough. |
 | `instanceSizes` | object[] |  | Cloud `Provider`s only: which instance size each `VMClass` runs as (ADR-0160 Decision 1). A `VMClass` with no entry is not schedulable on this `Provider`; nothing is guessed from vCPU and memory. |
 | `networkClasses` | object[] |  | Network classes the admin asserts are available on this backend. |
 | `storageClasses` | object[] |  | Storage classes the admin asserts are available on this backend. Each entry maps an abstract class name to a provider-interpreted concrete target. |
+
+##### `.spec.capabilities.deviceClasses[]`
+
+Device classes the admin asserts this backend can pass through
+(ADR-0136). Each maps an abstract class, which a `VMClass` names, to a
+class the host declares. Only Cloud Hypervisor hosts serve devices.
+Keyed by `name`, and each host class is mapped at most once, so its
+`namespaceSelector` and `maxPerNamespace` are the ones that apply
+whichever way a machine reaches it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `maxPerNamespace` | integer |  | How many of the class's devices the machines of one namespace may hold together, powered off or not. Absent: no limit. |
+| `name` | string | Yes | Abstract name referenced by `VMClass.spec.hardware.devices[].deviceClass`. |
+| `namespaceSelector` | object |  | Which of the namespaces this Provider serves may use the class. Absent: only the Provider's own namespace, as an absent serving selector means its own namespace only. An empty selector (`{}`) allows none. A machine elsewhere is refused. |
+| `target` | object | Yes | The host's class. |
+
+###### `.spec.capabilities.deviceClasses[].namespaceSelector`
+
+Which of the namespaces this Provider serves may use the class.
+Absent: only the Provider's own namespace, as an absent serving
+selector means its own namespace only. An empty selector (`{}`)
+allows none. A machine elsewhere is refused.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `matchExpressions` | object[] |  |  |
+| `matchLabels` | map[string]string |  |  |
+
+####### `.spec.capabilities.deviceClasses[].namespaceSelector.matchExpressions[]`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `key` | string | Yes |  |
+| `operator` | string | Yes | Allowed: `In`, `NotIn`, `Exists`, `DoesNotExist`. |
+| `values` | string[] |  |  |
+
+###### `.spec.capabilities.deviceClasses[].target`
+
+The host's class.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `hostClass` | string | Yes | A class name in the host's `[device_classes]`. |
 
 ##### `.spec.capabilities.instanceSizes[]`
 
@@ -602,10 +647,24 @@ publishes none is not filtered on capacity.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `cpus` | integer |  | Logical CPUs guests may use. vCPUs are placed up to this times the Provider's `scheduling.cpuOvercommitRatio`. |
+| `devices` | object[] |  | Passed-through devices per host device class (ADR-0136 Decision 3). Counts are whole devices and never overcommitted. A domain that publishes none can host no device request. |
 | `memoryAvailableMiB` | integer |  | Memory a new guest could take now, MiB, as the provider measured it (ADR-0128). Includes what running VMs already use, so the scheduler checks it for new placements only. Never more than `memoryMiB`. |
 | `memoryMiB` | integer |  | Memory guests may use, MiB: the host's, or a smaller budget the host declares for guests (a Cloud Hypervisor host's guests' slice, ADR-0105). Never overcommitted. |
 | `memoryOverheadMiBPerVM` | integer |  | Memory each VM costs beyond its class's `memoryMiB` (its VMM), MiB. |
 | `storage` | object[] |  | Size and free space of the store behind each available storage class, as the provider measured it (ADR-0128). |
+
+####### `.status.failureDomains[].attributes.capacity.devices[]`
+
+Passed-through devices per host device class (ADR-0136 Decision 3).
+Counts are whole devices and never overcommitted. A domain that
+publishes none can host no device request.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `deviceClass` | string | Yes | A host device class. |
+| `free` | integer | Yes | Of those, the ones no machine has reserved. |
+| `total` | integer | Yes | Devices the host declares in the class and that pass its checks. |
+| `vendorDevice` | string |  | `vendor:device` of the class's devices, as `lspci -n` prints it, when they all share one. |
 
 ####### `.status.failureDomains[].attributes.capacity.storage[]`
 
@@ -1919,8 +1978,22 @@ class is given.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `cpus` | integer | Yes | Number of virtual CPUs. |
+| `devices` | object[] |  | Whole host PCI devices, typically a GPU, passed through to every VM of this class (ADR-0136). Each names an abstract device class that the chosen Provider maps in `spec.capabilities.deviceClasses`; a VM never names a device or address. At most one for now. A VM with a device has all of its memory pinned on the host, and cannot be moved. |
 | `disks` | object[] | Yes | Disks in attachment order. The first disk is the OS disk and is backed by the VMImage resolved for the VirtualMachine; subsequent disks are blank and created with the requested size and storage class. |
 | `memoryMiB` | integer | Yes | Memory in MiB. |
+
+##### `.spec.hardware.devices[]`
+
+Whole host PCI devices, typically a GPU, passed through to every VM of
+this class (ADR-0136). Each names an abstract device class that the
+chosen Provider maps in `spec.capabilities.deviceClasses`; a VM never
+names a device or address. At most one for now. A VM with a device
+has all of its memory pinned on the host, and cannot be moved.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `deviceClass` | string | Yes | Abstract device class name. MUST be advertised in the chosen Provider's `spec.capabilities.deviceClasses`. |
+| `name` | string | Yes | Stable name within the VM; used in status. |
 
 ##### `.spec.hardware.disks[]`
 
@@ -2595,6 +2668,7 @@ provider on the chosen host runs it as a Cloud Hypervisor guest.
 | `bootSource` | object | Yes | Where the OS disk comes from. |
 | `cpus` | object | Yes | Virtual CPUs. |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `devices` | object[] |  | Whole host PCI devices passed through to the guest (ADR-0136), each naming a **host** device class the host declares in its local config, resolved by `banlieue-controller` from the `VMClass`'s abstract class. Never an address: the host provider picks a free device of the class and records it in `status.devices`. At most one for now. Immutable, and set when the machine is created or never. |
 | `failureDomain` | string |  | CAPI contract (optional): failure domain placement. One host is one failure domain on this backend, as on libvirt. |
 | `firstBootSealing` | object |  | First-boot sealing the guest must report before `GuestReady` (ADR-0088, ADR-0112), copied by `banlieue-controller` from the parent `VirtualMachine`'s `VMImage.spec.firstBootSealing` when the class is `tpmEnabled`. The guest reports over its vsock (`sealed=` beside `phase=installed`). `None` for every other machine, which keeps today's `GuestReady` meaning unchanged. |
 | `identity` | object |  | The guest identity this machine carries when it is not its own: set by `banlieue-controller` on a move's destination machine to the source's identity (ADR-0127 Decision 6). The provider derives the MAC, tap names, machine directory and EK certificate subject from it instead of from this machine's name and UID, so a moved guest keeps all of them. Absent on every machine that was never the destination of a move. Immutable. |
@@ -2626,6 +2700,20 @@ Virtual CPUs.
 | --- | --- | --- | --- |
 | `boot` | integer | Yes | vCPUs the guest boots with. |
 | `max` | integer |  | Hotplug headroom: the most vCPUs the guest may be resized to. Fixed when the VM is created. `None` means no headroom. |
+
+#### `.spec.devices[]`
+
+Whole host PCI devices passed through to the guest (ADR-0136), each
+naming a **host** device class the host declares in its local config,
+resolved by `banlieue-controller` from the `VMClass`'s abstract class.
+Never an address: the host provider picks a free device of the class
+and records it in `status.devices`. At most one for now. Immutable,
+and set when the machine is created or never.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `deviceClass` | string | Yes | Host device class, a name in the host's `[device_classes]`. |
+| `name` | string | Yes | Stable name within the machine; the VMM's device id. |
 
 #### `.spec.firstBootSealing`
 
@@ -2784,6 +2872,7 @@ backends alike.
 | `addresses` | object[] |  | CAPI contract field (optional): VM addresses. |
 | `attestationSubject` | string |  | The exact certificate subject CN the host's signer sets for this guest: this machine's `metadata.uid`, never a value from the guest (ADR-0146, after ADR-0143 Decision 3). Public and carrying no authorization; mirrored onto the bound claim so mediatore can compute the node entry's parent before the guest boots. Set by the provider only for a host that opted in to attestation; absent otherwise, and when the host withdraws it. |
 | `conditions` | object[] |  | Standard Kubernetes conditions. |
+| `devices` | object[] |  | The devices reserved for this machine on its host (ADR-0136 Decision 8), written by the host provider before it grants the device. Kept across power-off; cleared when the machine is deleted and the device released. |
 | `failureDomain` | string |  | CAPI contract field (optional): observed failure domain. |
 | `guestInstalled` | boolean |  | Whether the installed guest has announced itself (ADR-0043). Sticky once true. |
 | `hostUid` | integer |  | The unprivileged host uid this machine's units run as (ADR-0063 Decision 3). Recorded so the provider re-adopts a running guest without trusting its own memory. |
@@ -2818,6 +2907,20 @@ Standard Kubernetes conditions.
 | `reason` | string | Yes | reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty. |
 | `status` | string | Yes | status of the condition, one of True, False, Unknown. |
 | `type` | string | Yes | type of condition in CamelCase or in foo.example.com/CamelCase. |
+
+#### `.status.devices[]`
+
+The devices reserved for this machine on its host (ADR-0136 Decision
+8), written by the host provider before it grants the device. Kept
+across power-off; cleared when the machine is deleted and the device
+released.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | Yes | The PCI address, `DDDD:BB:DD.F`. |
+| `deviceClass` | string | Yes | The host device class it came from. |
+| `iommuGroup` | integer | Yes | The device's IOMMU group on the host. |
+| `name` | string | Yes | The `spec.devices[].name` this reservation is for. |
 
 #### `.status.initialization`
 
@@ -2887,6 +2990,7 @@ The CloudHypervisorMachine spec for machines created from this template.
 | `bootSource` | object | Yes | Where the OS disk comes from. |
 | `cpus` | object | Yes | Virtual CPUs. |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `devices` | object[] |  | Whole host PCI devices passed through to the guest (ADR-0136), each naming a **host** device class the host declares in its local config, resolved by `banlieue-controller` from the `VMClass`'s abstract class. Never an address: the host provider picks a free device of the class and records it in `status.devices`. At most one for now. Immutable, and set when the machine is created or never. |
 | `failureDomain` | string |  | CAPI contract (optional): failure domain placement. One host is one failure domain on this backend, as on libvirt. |
 | `firstBootSealing` | object |  | First-boot sealing the guest must report before `GuestReady` (ADR-0088, ADR-0112), copied by `banlieue-controller` from the parent `VirtualMachine`'s `VMImage.spec.firstBootSealing` when the class is `tpmEnabled`. The guest reports over its vsock (`sealed=` beside `phase=installed`). `None` for every other machine, which keeps today's `GuestReady` meaning unchanged. |
 | `identity` | object |  | The guest identity this machine carries when it is not its own: set by `banlieue-controller` on a move's destination machine to the source's identity (ADR-0127 Decision 6). The provider derives the MAC, tap names, machine directory and EK certificate subject from it instead of from this machine's name and UID, so a moved guest keeps all of them. Absent on every machine that was never the destination of a move. Immutable. |
@@ -2918,6 +3022,20 @@ Virtual CPUs.
 | --- | --- | --- | --- |
 | `boot` | integer | Yes | vCPUs the guest boots with. |
 | `max` | integer |  | Hotplug headroom: the most vCPUs the guest may be resized to. Fixed when the VM is created. `None` means no headroom. |
+
+###### `.spec.template.spec.devices[]`
+
+Whole host PCI devices passed through to the guest (ADR-0136), each
+naming a **host** device class the host declares in its local config,
+resolved by `banlieue-controller` from the `VMClass`'s abstract class.
+Never an address: the host provider picks a free device of the class
+and records it in `status.devices`. At most one for now. Immutable,
+and set when the machine is created or never.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `deviceClass` | string | Yes | Host device class, a name in the host's `[device_classes]`. |
+| `name` | string | Yes | Stable name within the machine; the VMM's device id. |
 
 ###### `.spec.template.spec.firstBootSealing`
 

@@ -69,6 +69,7 @@ mod tests {
                         ..Default::default()
                     }],
                     features: Vec::new(),
+                    device_classes: Vec::new(),
                 },
                 paused: false,
                 use_content_library: false,

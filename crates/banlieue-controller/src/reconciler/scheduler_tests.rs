@@ -111,6 +111,7 @@ mod tests {
                             provisioning: DiskProvisioning::Thin,
                         })
                         .collect(),
+                    devices: Vec::new(),
                 },
                 network: NetworkSpec {
                     interfaces: nics
@@ -296,6 +297,7 @@ mod tests {
                 })
                 .collect(),
             features: vec![],
+            device_classes: Vec::new(),
         }
     }
 
@@ -3662,5 +3664,146 @@ mod tests {
             &[],
         )
         .expect("aws1's row records nothing, so TPM support is not judged");
+    }
+    // --- Filter: PCI devices (ADR-0136 Decision 9) ---------------------------
+
+    fn gpu_cap(free: Option<u32>) -> FailureDomainCapacity {
+        FailureDomainCapacity {
+            devices: free
+                .map(|free| {
+                    vec![banlieue_api::banlieue::DeviceCapacity {
+                        device_class: "gpu".into(),
+                        total: 1,
+                        free,
+                        vendor_device: None,
+                    }]
+                })
+                .unwrap_or_default(),
+            ..FailureDomainCapacity::default()
+        }
+    }
+
+    /// `capacity_fixture` with the class asking for one `accel` device and
+    /// the Provider mapping `accel` to host class `gpu`, with `selector`.
+    fn device_fixture(
+        free: Option<u32>,
+        selector: Option<LabelSelector>,
+    ) -> (VirtualMachine, VMClass, VMImage, Provider) {
+        let (v, mut cls, img, mut p) = capacity_fixture(vec![("fd", Some(gpu_cap(free)))], None);
+        cls.spec.hardware.devices = vec![banlieue_api::banlieue::DeviceSpec {
+            name: "gpu0".into(),
+            device_class: "accel".into(),
+        }];
+        p.spec.capabilities.device_classes = vec![banlieue_api::banlieue::DeviceClassMapping {
+            name: "accel".into(),
+            target: banlieue_api::banlieue::DeviceClassTarget {
+                host_class: "gpu".into(),
+            },
+            namespace_selector: selector,
+            max_per_namespace: None,
+        }];
+        (v, cls, img, p)
+    }
+
+    #[test]
+    fn a_device_vm_is_placed_where_a_device_is_free() {
+        let (v, cls, img, p) = device_fixture(Some(1), None);
+        let d = schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).expect("placed");
+        assert_eq!(d.failure_domain_name, "fd");
+    }
+
+    /// A device is never assumed: no published capacity, no placement.
+    #[test]
+    fn a_domain_without_device_capacity_cannot_host_a_device() {
+        let (v, cls, img, p) = device_fixture(None, None);
+        let e = schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(
+            format!("{e}").contains("no device capacity for class 'gpu'"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_full_domain_cannot_host_a_new_device_vm() {
+        let (v, cls, img, p) = device_fixture(Some(0), None);
+        let e = schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(
+            format!("{e}").contains("no free device of class 'gpu'"),
+            "{e}"
+        );
+    }
+
+    /// The in-flight rule (ADR-0128) for devices: a VM placed but not yet
+    /// provisioned holds a device the published `free` has not seen.
+    #[test]
+    fn an_in_flight_device_vm_takes_the_free_device() {
+        let (v, cls, img, p) = device_fixture(Some(1), None);
+        let pending = scheduled_vm("pending", "banlieue-system", BTreeMap::new(), "p", "fd");
+        let e = schedule(&v, &cls, &img, &[p], &[pending], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(format!("{e}").contains("1 in flight"), "{e}");
+    }
+
+    /// A placed VM is not re-checked against `free`: its own device is out
+    /// of it, and checking would recreate it in a loop (ADR-0125).
+    #[test]
+    fn a_placed_device_vm_keeps_its_full_host() {
+        let (_, cls, img, p) = device_fixture(Some(0), None);
+        let me = provisioned(scheduled_vm(
+            "new",
+            "banlieue-system",
+            BTreeMap::new(),
+            "p",
+            "fd",
+        ));
+        let d = schedule(
+            &me,
+            &cls,
+            &img,
+            &[p],
+            std::slice::from_ref(&me),
+            std::slice::from_ref(&cls),
+        )
+        .expect("a placed VM keeps its placement");
+        assert_eq!(d.failure_domain_name, "fd");
+    }
+
+    #[test]
+    fn an_unmapped_device_class_is_not_available() {
+        let (v, cls, img, mut p) = device_fixture(Some(1), None);
+        p.spec.capabilities.device_classes.clear();
+        let e = schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(
+            format!("{e}").contains("device class 'accel' not available"),
+            "{e}"
+        );
+    }
+
+    /// Absent a selector, only the Provider's home namespace may use the
+    /// class; a non-empty selector lets the host decide by label.
+    #[test]
+    fn a_tenant_needs_a_namespace_selector() {
+        let (mut v, cls, img, p) = device_fixture(Some(1), None);
+        v.metadata.namespace = Some("team-a".into());
+        let e = schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(
+            format!("{e}").contains("may not use device class 'accel'"),
+            "{e}"
+        );
+
+        let (mut v, cls, img, p) = device_fixture(Some(1), Some(label_selector(&[("gpu", "yes")])));
+        v.metadata.namespace = Some("team-a".into());
+        schedule(&v, &cls, &img, &[p], &[], std::slice::from_ref(&cls)).expect("placed");
+    }
+    /// A pending VM of the same name in another namespace is still in flight:
+    /// two `gpu-01`s served by one shared Provider are not both placed on
+    /// one free device (review #6).
+    #[test]
+    fn a_same_named_vm_in_another_namespace_is_in_flight() {
+        let (v, cls, img, p) = device_fixture(Some(1), Some(label_selector(&[("gpu", "yes")])));
+        let mut v = v;
+        v.metadata.name = Some("gpu-01".into());
+        let other = scheduled_vm("gpu-01", "team-b", BTreeMap::new(), "p", "fd");
+        let e = schedule(&v, &cls, &img, &[p], &[other], std::slice::from_ref(&cls)).unwrap_err();
+        assert!(format!("{e}").contains("1 in flight"), "{e}");
     }
 }

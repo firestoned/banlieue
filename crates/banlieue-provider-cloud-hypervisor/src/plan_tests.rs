@@ -807,4 +807,71 @@ mod tests {
         });
         assert!(plan_machine(UID, MACHINE_NAME, "ch-a", &s, &config(), HOST_UID).is_err());
     }
+    // ------------------------------------------------------------------
+    // PCI devices (ADR-0136)
+    // ------------------------------------------------------------------
+
+    fn with_device(name: &str) -> CloudHypervisorMachineSpec {
+        let mut s = spec();
+        s.devices = vec![banlieue_api::infrastructure::ChDeviceSpec {
+            name: name.into(),
+            device_class: "gpu".into(),
+        }];
+        s
+    }
+
+    /// A device's name is its Cloud Hypervisor id: one that another device
+    /// of the VM already uses would make `vm.create` fail on every pass while
+    /// the machine holds the GPU, so it is refused when planned (review #9).
+    #[test]
+    fn a_device_named_like_another_vm_device_is_refused() {
+        for taken in [DISK_ID_OS, DISK_ID_SEED, DISK_ID_INSTALL, "eth0"] {
+            let e = plan_machine(
+                UID,
+                MACHINE_NAME,
+                "ch-a",
+                &with_device(taken),
+                &config(),
+                HOST_UID,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(e, PlanError::DeviceNameTaken(ref n) if n == taken),
+                "{taken}: {e}"
+            );
+        }
+        plan_machine(
+            UID,
+            MACHINE_NAME,
+            "ch-a",
+            &with_device("gpu0"),
+            &config(),
+            HOST_UID,
+        )
+        .expect("a free name plans");
+    }
+
+    /// The grant records the reserved device's group, which is what the
+    /// provider checks the owner of before each start (review #4).
+    #[test]
+    fn with_devices_records_the_reserved_group() {
+        let p = plan_machine(
+            UID,
+            MACHINE_NAME,
+            "ch-a",
+            &with_device("gpu0"),
+            &config(),
+            HOST_UID,
+        )
+        .unwrap()
+        .with_devices(&[banlieue_api::infrastructure::ChDeviceStatus {
+            name: "gpu0".into(),
+            device_class: "gpu".into(),
+            address: "0000:01:00.0".into(),
+            iommu_group: 1,
+        }]);
+        let g = p.grant.expect("a grant");
+        assert_eq!(g.address.as_deref(), Some("0000:01:00.0"));
+        assert_eq!(g.group, Some(1));
+    }
 }

@@ -9,8 +9,8 @@
 //!    `MoveFieldsUnguarded`: the policies are opt-in, and the mover fails closed without it;
 //! 2. no earlier move of the same VM is unfinished (Decision 2), else `MoveInProgress`;
 //! 3. the VM: `migrationPolicy` is not `Never`; it is placed on a `cloud-hypervisor` Provider;
-//!    it has no vTPM (until Stage 2); it is running, and a `Deferred` install has its guest
-//!    ready;
+//!    it has no vTPM (until Stage 2) and no PCI device (ADR-0136 Decision 10); it is running,
+//!    and a `Deferred` install has its guest ready;
 //! 4. the source: it is in a zone (`banlieue.io/zone`, non-empty), its failure domain advertises
 //!    `move`, and none of the VM's storage classes is one it cannot reflink (Decision 7);
 //! 5. the destination: another Provider in the same zone, inside the request's `target` if it
@@ -133,6 +133,15 @@ pub fn admit(i: &MoveInputs<'_>) -> Result<Admitted, Rejection> {
         return reject(
             move_reasons::VTPM_NOT_MOVABLE,
             format!("VM {vm_name} has a vTPM, which does not move yet"),
+        );
+    }
+    if !i.class.spec.hardware.devices.is_empty() {
+        return reject(
+            move_reasons::DEVICES_NOT_MOVABLE,
+            format!(
+                "VM {vm_name} has a PCI device, which does not move: its group is granted on \
+                 one host only"
+            ),
         );
     }
     if !running(i.vm, i.image) {

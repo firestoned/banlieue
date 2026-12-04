@@ -48,12 +48,13 @@ macro_rules! template {
     };
 }
 
-/// The four unit templates the provider starts instances of.
-pub const UNIT_TEMPLATES: [Template; 4] = [
+/// The unit templates the provider starts instances of.
+pub const UNIT_TEMPLATES: [Template; 5] = [
     template!("banlieue-ch@.service"),
     template!("banlieue-swtpm@.service"),
     template!("banlieue-swtpm-setup@.service"),
     template!("banlieue-ch-import@.service"),
+    template!("banlieue-vfio@.service"),
 ];
 /// The slice every guest and vTPM runs in (ADR-0105).
 pub const GUEST_SLICE: Template = template!("banlieue-guests.slice");
@@ -292,6 +293,7 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .as_ref()
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
             .map(|a| attestation::section(a.ttl)),
+        device_classes: s.devices.iter().cloned().collect(),
         // A move's link (ADR-0127 Decision 10): the flag's, or the kept section whole.
         r#move: s.r#move.clone(),
     };

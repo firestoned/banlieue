@@ -65,7 +65,7 @@ mod tests {
         assert_eq!(r.firmware_tag, FIRMWARE_TAG);
         assert_eq!(
             r.artifacts[0].dest,
-            std::path::Path::new("/opt/banlieue/cloud-hypervisor/v53.0/cloud-hypervisor")
+            std::path::Path::new("/opt/banlieue/cloud-hypervisor/v55.0/cloud-hypervisor")
         );
         assert_eq!(
             r.firmware,

@@ -11,8 +11,9 @@ use crate::hardening;
 use crate::ops::{CgroupMode, Probe};
 use crate::paths::HOST_CONFIG;
 use banlieue_provider_cloud_hypervisor::host_config::{HostConfig, MoveSection};
+use banlieue_provider_cloud_hypervisor::vfio;
 use clap::Args;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -102,6 +103,13 @@ pub struct HostArgs {
         value_name = "NAME"
     )]
     pub isolate_ports: Vec<String>,
+    /// A device class, `name=address[,address…]`: whole PCI functions, by
+    /// address, that guests naming the class may be given (ADR-0136). Repeat
+    /// for more classes. The host must already have the IOMMU on and the
+    /// devices bound to `vfio-pci`; banlieue checks, and changes neither.
+    /// Default: the kept host config's, else none.
+    #[arg(long = "device-class", value_name = "NAME=ADDRESS[,ADDRESS...]")]
+    pub device_classes: Vec<String>,
     /// First uid a guest runs as. Default: the kept host config's, else
     /// 2000000.
     #[arg(long, env = "BANLIEUE_HOST_GUEST_UID_BASE")]
@@ -419,6 +427,9 @@ pub struct Settings {
     pub accepted_reduced: Vec<String>,
     /// The attestation CA, when the host opted in (now or earlier).
     pub attestation: Option<AttestationPlan>,
+    /// Device classes and their PCI addresses (ADR-0136), in the kept
+    /// config's order when there is one.
+    pub devices: Vec<(String, Vec<String>)>,
 }
 
 impl Settings {
@@ -688,6 +699,75 @@ fn agree_classes<V: Clone + PartialEq + AsRef<str>>(
     Ok(kept.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
 }
 
+/// `--device-class` values: one class per flag, its addresses
+/// comma-separated, no class or address twice.
+fn device_classes(raw: &[String]) -> Result<Vec<(String, Vec<String>)>, Error> {
+    const FLAG: &str = "--device-class";
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for item in raw.iter().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let (name, list) = item
+            .split_once('=')
+            .ok_or_else(|| bad(FLAG, format!("{item:?} is not name=address[,address...]")))?;
+        if !valid_class_name(name) {
+            return Err(bad(
+                FLAG,
+                format!("class name {name:?}: lowercase letters, digits and '-' only"),
+            ));
+        }
+        if out.iter().any(|(n, _)| n == name) {
+            return Err(bad(FLAG, format!("class {name} given twice")));
+        }
+        let addresses: Vec<String> = list.split(',').map(|a| a.trim().to_string()).collect();
+        for a in &addresses {
+            if !vfio::valid_address(a) {
+                return Err(bad(
+                    FLAG,
+                    format!("{name}: {a:?} is not a PCI address (DDDD:BB:DD.F, lowercase)"),
+                ));
+            }
+            if !seen.insert(a.clone()) {
+                return Err(bad(FLAG, format!("device {a} given twice")));
+            }
+        }
+        out.push((name.to_string(), addresses));
+    }
+    Ok(out)
+}
+
+/// The given device classes, or the kept ones; refused when both exist and
+/// differ (the order given does not matter).
+fn agree_devices(
+    given: Vec<(String, Vec<String>)>,
+    kept: Option<&BTreeMap<String, Vec<String>>>,
+) -> Result<Vec<(String, Vec<String>)>, Error> {
+    let Some(kept) = kept else {
+        return Ok(given);
+    };
+    let list = |m: &BTreeMap<String, Vec<String>>| {
+        m.iter()
+            .map(|(k, v)| format!("{k}={}", v.join(",")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let as_map: BTreeMap<String, Vec<String>> = given.iter().cloned().collect();
+    // The same addresses in another order are the same class (review nit 11).
+    let as_sets = |m: &BTreeMap<String, Vec<String>>| -> BTreeMap<String, BTreeSet<String>> {
+        m.iter()
+            .map(|(k, v)| (k.clone(), v.iter().cloned().collect()))
+            .collect()
+    };
+    if !given.is_empty() && as_sets(&as_map) != as_sets(kept) {
+        let kept_text = if kept.is_empty() {
+            "no device classes".to_string()
+        } else {
+            list(kept)
+        };
+        return Err(contradicts("--device-class", &list(&as_map), &kept_text));
+    }
+    Ok(kept.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+}
+
 /// The given registry, or the kept one; refused when both exist and differ.
 fn agree_registry(
     given: Option<Registry>,
@@ -932,6 +1012,10 @@ fn resolve_with(
         accounts_reason,
         accepted_reduced,
         attestation,
+        devices: agree_devices(
+            device_classes(&args.device_classes)?,
+            kept.map(|c| &c.device_classes),
+        )?,
     })
 }
 

@@ -101,6 +101,36 @@ spec:
                 - PoweredOff
                 - Suspended
                 type: string
+              devices:
+                description: |-
+                  Whole host PCI devices passed through to the guest (ADR-0136), each
+                  naming a **host** device class the host declares in its local config,
+                  resolved by `banlieue-controller` from the `VMClass`'s abstract class.
+                  Never an address: the host provider picks a free device of the class
+                  and records it in `status.devices`. At most one for now. Immutable,
+                  and set when the machine is created or never.
+                items:
+                  description: One passed-through device a machine asks for (ADR-0136 Decision 4).
+                  properties:
+                    deviceClass:
+                      description: Host device class, a name in the host's `[device_classes]`.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                    name:
+                      description: Stable name within the machine; the VMM's device id.
+                      maxLength: 63
+                      minLength: 1
+                      type: string
+                  required:
+                  - deviceClass
+                  - name
+                  type: object
+                maxItems: 1
+                type: array
+                x-kubernetes-validations:
+                - message: devices are immutable
+                  rule: self == oldSelf
               failureDomain:
                 description: |-
                   CAPI contract (optional): failure domain placement. One host is one
@@ -424,6 +454,8 @@ spec:
             x-kubernetes-validations:
             - message: identity is set when the machine is created, or never
               rule: has(self.identity) == has(oldSelf.identity)
+            - message: devices are set when the machine is created, or never
+              rule: has(self.devices) == has(oldSelf.devices)
           status:
             description: |-
               Observed state of a CloudHypervisorMachine, shaped to the CAPI v1beta2
@@ -508,6 +540,38 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              devices:
+                description: |-
+                  The devices reserved for this machine on its host (ADR-0136 Decision
+                  8), written by the host provider before it grants the device. Kept
+                  across power-off; cleared when the machine is deleted and the device
+                  released.
+                items:
+                  description: |-
+                    A device the host provider reserved for a machine (ADR-0136 Decision 8).
+                    The set of these across a host's machines is the record of who holds
+                    which device; the host's group-node owner is the second, host-side check.
+                  properties:
+                    address:
+                      description: The PCI address, `DDDD:BB:DD.F`.
+                      type: string
+                    deviceClass:
+                      description: The host device class it came from.
+                      type: string
+                    iommuGroup:
+                      description: The device's IOMMU group on the host.
+                      minimum: 0.0
+                      type: integer
+                    name:
+                      description: The `spec.devices[].name` this reservation is for.
+                      type: string
+                  required:
+                  - address
+                  - deviceClass
+                  - iommuGroup
+                  - name
+                  type: object
+                type: array
               failureDomain:
                 description: "CAPI contract field (optional): observed failure domain."
                 nullable: true

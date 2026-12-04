@@ -69,7 +69,7 @@ use super::address_conflict::{
 use super::infra::{
     InfraBuildError, InfraKind, build_azure_virtual_machine, build_cloud_hypervisor_machine,
     build_ec2_machine, build_libvirt_machine, build_proxmox_machine, build_vsphere_machine,
-    install_mode, machine_name,
+    class_for_build, install_mode, keep_devices, machine_name,
 };
 use super::migration::{
     MESSAGE_PLACEMENT_INVALID, MigrationAction, PlacementDriftReason, REASON_PLACEMENT_INVALID,
@@ -535,6 +535,23 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
         }
     };
 
+    // ---- Devices are fixed when the machine is created (ADR-0136) ------
+    // An existing infra CR is rebuilt from the class without devices, and a
+    // Cloud Hypervisor machine keeps the devices it was created with: a
+    // later edit to the class or the Provider's mappings must not fail the
+    // apply of the immutable field, or refuse a running VM elsewhere.
+    let infra_exists = current_infra == InfraState::Present;
+    let build_class = class_for_build(&class, infra_exists);
+    let existing_devices = if infra_kind == InfraKind::CloudHypervisor && infra_exists {
+        infra_apis
+            .cloud_hypervisor
+            .get_opt(&machine_name(&vm))
+            .await?
+            .map(|m| m.spec.devices)
+    } else {
+        None
+    };
+
     // ---- Build + SSA the infra CR --------------------------------------
     // Both arms end at the same place: an applied object behind
     // `InfraMachineRead`, so everything below this match is backend-blind.
@@ -544,7 +561,7 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
         ($build:ident, $api:ident, $field:ident, $kind:literal) => {
             match $build(
                 &vm,
-                &class,
+                &build_class,
                 &image,
                 &decision,
                 chosen_provider,
@@ -577,12 +594,29 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "LibvirtMachine"
             )
         }
-        InfraKind::CloudHypervisor => build_and_apply!(
-            build_cloud_hypervisor_machine,
-            cloud_hypervisor,
-            cloud_hypervisor_machine,
-            "CloudHypervisorMachine"
-        ),
+        InfraKind::CloudHypervisor => {
+            match build_cloud_hypervisor_machine(
+                &vm,
+                &build_class,
+                &image,
+                &decision,
+                chosen_provider,
+                rendered_user_data.as_deref(),
+            ) {
+                Err(e) => Err(e),
+                Ok(mut infra) => {
+                    keep_devices(&mut infra, existing_devices);
+                    let m = server_side_apply(
+                        &infra_apis.cloud_hypervisor,
+                        FIELD_MANAGER_CONTROLLER,
+                        &infra,
+                    )
+                    .await?;
+                    debug!(cloud_hypervisor_machine = %m.name_any(), "applied CloudHypervisorMachine via SSA");
+                    Ok(Box::new(m) as Box<dyn InfraMachineRead + Send>)
+                }
+            }
+        }
         InfraKind::Proxmox => {
             build_and_apply!(
                 build_proxmox_machine,

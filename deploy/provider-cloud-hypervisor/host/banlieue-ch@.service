@@ -22,6 +22,12 @@ Group=%i
 Slice=banlieue-guests.slice
 SupplementaryGroups=kvm
 TasksMax=1024
+# A guest given a PCI device has all its memory pinned (ADR-0136 Decision 6).
+# Pinning allocates nothing: the pages are the guest memory this unit is
+# already charged for, so the guest's MemoryMax bounds it per guest and the
+# root-set banlieue-guests.slice MemoryMax bounds all guests together. An
+# exec property, so it cannot be set per guest at runtime.
+LimitMEMLOCK=infinity
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -38,3 +44,9 @@ PrivateIPC=yes
 DevicePolicy=closed
 DeviceAllow=/dev/kvm rw
 DeviceAllow=/dev/net/tun rw
+# VFIO (ADR-0136 Decision 5): the container, and every group node (major
+# "vfio" in /proc/devices). Coarse on purpose: a group node opens only for
+# its owner (0600), and root's banlieue-vfio@<uid> makes one group this
+# uid's. A guest with no device owns no group node and can open none.
+DeviceAllow=/dev/vfio/vfio rw
+DeviceAllow=char-vfio rw

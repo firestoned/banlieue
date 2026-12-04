@@ -324,7 +324,7 @@ flowchart TD
 
 ## Give a Cloud Hypervisor guest a host PCI device
 
-ADR-0136, PROPOSED. A VMClass (or a CloudHypervisorMachineTemplate) names a device class; the host decides which device, root grants the guest's uid exactly that device's IOMMU group, and the sandboxed VMM attaches it.
+ADR-0136, IMPLEMENTED and run live. A VMClass (or a CloudHypervisorMachineTemplate) names a device class; the host decides which device, root grants the guest's uid exactly that device's IOMMU group, and the sandboxed VMM attaches it.
 
 ```mermaid
 flowchart TD

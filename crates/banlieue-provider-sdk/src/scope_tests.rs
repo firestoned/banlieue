@@ -154,6 +154,23 @@ mod tests {
         assert!(NamespaceGate::none().names().is_empty());
     }
 
+    /// Labels come from the selected store; a namespace not in it, or a gate
+    /// with no store, has none to give (ADR-0136 Decision 3).
+    #[test]
+    fn gate_labels_are_the_stored_namespaces_labels() {
+        let (reader, mut writer) = reflector::store::<Namespace>();
+        let mut ns = namespace(FLAGGED);
+        ns.metadata.labels = Some([("gpu".to_string(), "yes".to_string())].into());
+        writer.apply_watcher_event(&Event::Apply(ns));
+        let gate = NamespaceGate::selected(reader);
+        assert_eq!(
+            gate.labels(FLAGGED).and_then(|l| l.get("gpu").cloned()),
+            Some("yes".to_string())
+        );
+        assert!(gate.labels("team-b").is_none());
+        assert!(NamespaceGate::none().labels(FLAGGED).is_none());
+    }
+
     /// A selector such as `!foo` matches every namespace without that label,
     /// kube-system included. Serving one is allowed, but it must be visible.
     #[test]

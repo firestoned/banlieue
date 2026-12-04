@@ -88,6 +88,7 @@ fn provider() -> Provider {
                 }],
                 network_classes: Vec::new(),
                 features: Vec::new(),
+                device_classes: Vec::new(),
             },
             paused: false,
             failure_domain_name_overrides: Default::default(),
