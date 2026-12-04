@@ -207,6 +207,42 @@ mod tests {
         assert_eq!(info.config.cpus.as_ref().map(|c| c.nested), Some(false));
     }
 
+    /// A VM's taps and their host-side MACs, which a move hands to the destination before its
+    /// VMM restores them (ADR-0127). Shaped as v53 serializes a `NetConfig`.
+    #[test]
+    fn a_vm_info_names_each_tap_and_its_host_mac() {
+        let json = serde_json::json!({
+            "config": { "net": [
+                { "tap": "bch5c100752380", "mac": "02:6e:46:02:b6:00",
+                  "host_mac": "ca:b6:76:ca:fc:c6", "num_queues": 2 },
+                { "tap": null, "mac": "02:6e:46:02:b6:01" },
+            ]},
+            "state": "Running",
+        });
+        let info: VmInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(info.config.net.len(), 2);
+        assert_eq!(info.config.net[0].tap.as_deref(), Some("bch5c100752380"));
+        assert_eq!(
+            info.config.net[0].host_mac(),
+            Some([0xca, 0xb6, 0x76, 0xca, 0xfc, 0xc6])
+        );
+        assert_eq!(info.config.net[1].host_mac(), None);
+    }
+
+    #[test]
+    fn a_malformed_host_mac_reads_as_none() {
+        for bad in [
+            "",
+            "ca:b6:76:ca:fc",
+            "ca:b6:76:ca:fc:c6:00",
+            "zz:b6:76:ca:fc:c6",
+        ] {
+            let n: NetConfig =
+                serde_json::from_value(serde_json::json!({ "host_mac": bad })).unwrap();
+            assert_eq!(n.host_mac(), None, "{bad:?}");
+        }
+    }
+
     /// Newer VMMs add fields and states. Decoding must not break on either.
     #[test]
     fn unknown_fields_and_states_are_tolerated() {

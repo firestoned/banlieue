@@ -110,6 +110,8 @@ pub struct State {
     pub release_fails: bool,
     /// Devices each VM was created with, by unit: `(id, sysfs path)`.
     pub vm_devices: BTreeMap<String, Vec<(String, std::path::PathBuf)>>,
+    /// Taps' host-side MACs: what `vm.info` reports for a VM, and what a move set.
+    pub tap_macs: BTreeMap<String, [u8; 6]>,
     /// Every call, in order, for assertions.
     pub calls: Vec<String>,
 }
@@ -789,6 +791,29 @@ impl HostOps for FakeHost {
         path: &std::path::Path,
     ) -> Result<bool> {
         Ok(path.exists())
+    }
+
+    async fn vm_tap_macs(&self, plan: &MachinePlan) -> Result<Vec<(String, [u8; 6])>> {
+        let s = self.lock();
+        Self::require_vmm(&s, plan)?;
+        Ok(plan
+            .nics
+            .iter()
+            .filter_map(|n| s.tap_macs.get(&n.tap).map(|m| (n.tap.clone(), *m)))
+            .collect())
+    }
+
+    async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push(format!("set_tap_mac {tap}"));
+        if !s.taps.contains_key(tap) {
+            return Err(io_err(
+                std::io::ErrorKind::NotFound,
+                format!("no tap {tap}"),
+            ));
+        }
+        s.tap_macs.insert(tap.to_string(), mac);
+        Ok(())
     }
 
     async fn empty_disk_for_move(&self, plan: &MachinePlan) -> Result<()> {

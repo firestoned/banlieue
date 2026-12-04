@@ -157,4 +157,41 @@ mod tests {
         drop(tx);
         assert!(receive(&mut rx, &out, MIB).await.is_err());
     }
+
+    // ---------------------------------------------------------- the taps' host-side MACs
+
+    /// Found live: the destination VMM restores each tap's host-side MAC from the migrated
+    /// config and, unprivileged, cannot set it. The source sends its taps' MACs so the
+    /// destination's provider sets them first.
+    #[tokio::test]
+    async fn taps_arrive_as_sent() {
+        let (mut tx, mut rx) = duplex(4096);
+        let taps = vec![
+            (
+                "bch5c100752380".to_string(),
+                [0xca, 0xb6, 0x76, 0xca, 0xfc, 0xc6],
+            ),
+            ("bch5c100752381".to_string(), [0x02, 0, 0, 0, 0, 1]),
+        ];
+        send_taps(&mut tx, &taps).await.unwrap();
+        assert_eq!(receive_taps(&mut rx).await.unwrap(), taps);
+        send_taps(&mut tx, &[]).await.unwrap();
+        assert!(receive_taps(&mut rx).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn too_many_taps_or_a_bad_name_is_refused() {
+        let many: Vec<_> = (0..=MAX_TAPS)
+            .map(|i| (format!("bch{i:011}"), [2, 0, 0, 0, 0, 1]))
+            .collect();
+        let (mut tx, _rx) = duplex(1 << 16);
+        assert!(send_taps(&mut tx, &many).await.is_err());
+        for bad in ["", "a/b", "a-name-far-too-long-for-linux"] {
+            let (mut tx, mut rx) = duplex(4096);
+            send_frame_taps_unchecked(&mut tx, &[(bad.to_string(), [2, 0, 0, 0, 0, 1])])
+                .await
+                .unwrap();
+            assert!(receive_taps(&mut rx).await.is_err(), "{bad:?}");
+        }
+    }
 }

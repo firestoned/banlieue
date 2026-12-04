@@ -16,7 +16,8 @@ SPDX-License-Identifier: Apache-2.0
   (Decisions 3, 4 and 11: how the controller side is built, below Decision 11); 2026-12-04
   (Decision 6: the destination takes the source's guest uid); 2026-12-03 (Decision 10: how the
   provider side is built, the listener, timeouts and an open check, below Decision 10; the check
-  is [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md))
+  is [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md));
+  2026-12-04 (Decision 10: what the first live moves found, below Decision 10)
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -351,6 +352,26 @@ must keep the VM there, not send it back.
       paused and reports `Failed`; a source already `Sent` stays stopped, and the destination
       reports `Failed` unless it already holds the guest `Received`. Commit was never written,
       so the controller aborts.
+    - **Found by the first live moves (2026-12-04), between two nested hosts:**
+      - *The taps' host-side MACs.* The migrated VM config carries each tap's host-side MAC,
+        and the destination VMM restores it with `SIOCSIFHWADDR`, which it may not do (it holds
+        no `CAP_NET_ADMIN`): the State step failed with `EPERM`. Cloud Hypervisor skips the
+        call when the tap already has that address, so the source now reads its VM's taps and
+        their host-side MACs from `vm.info` and sends them right after the hello (a taps frame,
+        at most 16, each an interface name), and the destination's provider sets them on its
+        own taps before `receive-migration`, refusing any tap not in its own plan
+        (`machine_move.rs`, `HostVmm::set_tap_mac`; `sys::set_hw_addr`, through the module's
+        closed ioctl set).
+      - *Connect before expect.* The controller writes both peers in one step, so the source
+        may connect before the destination's run expects it, and the listener refuses that
+        connection. The source retries within `[move] idle_timeout_secs`, from 250 ms doubling to
+        2 s, instead of failing the move.
+      - *A machine moves more than once.* A move that ended left its `spec.moveOut` on the
+        source, and `moveOut.moveId` is immutable, so the next move of that VM waited for ever.
+        The controller now removes a `moveOut` whose move is over (its report `Resumed` or
+        `Failed`, or none) before setting its own, and never one whose move may still run.
+      - Measured: a 1 GiB, 2-vCPU guest moved with its boot id, MAC and DHCP address unchanged;
+        it was paused about 16 s, the memory sent paused-to-paused over a nested network.
     - **Closed by [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md):
       the source's endpoint now comes from the destination host's own `Provider` status.** As
       first written: A host

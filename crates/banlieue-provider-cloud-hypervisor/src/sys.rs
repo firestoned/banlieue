@@ -77,6 +77,16 @@ impl IfReq {
     pub(crate) fn set_ifindex(&mut self, index: i32) {
         self.data[..4].copy_from_slice(&index.to_ne_bytes());
     }
+    /// `ifr_hwaddr` (a `struct sockaddr`): its family, then the address in `sa_data`.
+    pub(crate) fn hw_addr(&self) -> [u8; 6] {
+        let mut mac = [0u8; 6];
+        mac.copy_from_slice(&self.data[2..8]);
+        mac
+    }
+    pub(crate) fn set_hw_addr(&mut self, mac: [u8; 6]) {
+        self.data[..2].copy_from_slice(&libc::ARPHRD_ETHER.to_ne_bytes());
+        self.data[2..8].copy_from_slice(&mac);
+    }
 }
 
 /// The ioctls that take a `struct ifreq *`. Closed: nothing else can be
@@ -91,6 +101,10 @@ enum IfreqIoctl {
     SetFlags,
     /// Enslave the interface `ifr_ifindex` to the named bridge.
     BridgeAddIf,
+    /// Read `ifr_hwaddr`.
+    GetHwAddr,
+    /// Write `ifr_hwaddr`.
+    SetHwAddr,
 }
 
 impl IfreqIoctl {
@@ -100,6 +114,8 @@ impl IfreqIoctl {
             Self::GetFlags => libc::SIOCGIFFLAGS,
             Self::SetFlags => libc::SIOCSIFFLAGS,
             Self::BridgeAddIf => SIOCBRADDIF,
+            Self::GetHwAddr => libc::SIOCGIFHWADDR,
+            Self::SetHwAddr => libc::SIOCSIFHWADDR,
         }
     }
 }
@@ -428,6 +444,40 @@ pub fn set_link_up(name: &str) -> io::Result<()> {
     let up = i16::try_from(libc::IFF_UP).map_err(|_| io::Error::other("IFF_UP overflow"))?;
     req.set_flags(req.flags() | up);
     ioctl_ifreq(sock.as_fd(), IfreqIoctl::SetFlags, &mut req)
+}
+
+/// The interface's hardware address.
+///
+/// # Errors
+/// The OS error, or `InvalidInput` for an invalid name.
+pub fn hw_addr(name: &str) -> io::Result<[u8; 6]> {
+    let sock = control_socket()?;
+    let mut req = ifreq_named(name)?;
+    ioctl_ifreq(sock.as_fd(), IfreqIoctl::GetHwAddr, &mut req)?;
+    Ok(req.hw_addr())
+}
+
+/// Give the interface the hardware address `mac` (`CAP_NET_ADMIN`). Already that address is
+/// success, without the privileged call. A move's destination gives each of its guest's taps
+/// the source tap's address, which the guest's unprivileged VMM restores and cannot set
+/// (ADR-0127).
+///
+/// # Errors
+/// The OS error, or `InvalidInput` for an invalid name or a multicast address.
+pub fn set_hw_addr(name: &str, mac: [u8; 6]) -> io::Result<()> {
+    if mac[0] & 1 == 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a multicast address is not an interface address",
+        ));
+    }
+    if hw_addr(name)? == mac {
+        return Ok(());
+    }
+    let sock = control_socket()?;
+    let mut req = ifreq_named(name)?;
+    req.set_hw_addr(mac);
+    ioctl_ifreq(sock.as_fd(), IfreqIoctl::SetHwAddr, &mut req)
 }
 
 /// Enslave `port` to the Linux bridge `bridge`. Already a member is success.

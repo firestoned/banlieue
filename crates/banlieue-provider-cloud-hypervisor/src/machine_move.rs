@@ -74,6 +74,25 @@ impl MoveVmm for HostVmm {
             .await
             .map_err(|e| e.to_string())
     }
+    async fn tap_macs(&self) -> std::result::Result<Vec<(String, [u8; 6])>, String> {
+        self.host
+            .vm_tap_macs(&self.plan)
+            .await
+            .map_err(|e| e.to_string())
+    }
+    /// Only this guest's own taps: the peer names them, and a pinned peer is still not trusted
+    /// to re-address any other interface on this host.
+    async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> std::result::Result<(), String> {
+        if !self.plan.nics.iter().any(|n| n.tap == tap) {
+            return Err(format!(
+                "the source named tap {tap}, which is not this guest's"
+            ));
+        }
+        self.host
+            .set_tap_mac(tap, mac)
+            .await
+            .map_err(|e| format!("setting tap {tap}'s address: {e}"))
+    }
 }
 
 /// What a pass does about a move, and the status to publish with it.
@@ -320,3 +339,7 @@ pub(crate) async fn destination_pass(
         InStep::Lost => failed("the provider restarted during the move".into()),
     })
 }
+
+#[cfg(test)]
+#[path = "machine_move_tests.rs"]
+mod machine_move_tests;

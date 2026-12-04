@@ -44,7 +44,10 @@ use tokio_rustls::{LazyConfigAcceptor, TlsConnector};
 use tracing::{info, warn};
 
 use crate::move_link::{MoveKey, PEER_NAME, client_config, server_config};
-use crate::move_stream::{End, receive, receive_hello, send_delta, send_hello, send_precopy};
+use crate::move_stream::{
+    End, TapMac, receive, receive_hello, receive_taps, send_delta, send_hello, send_precopy,
+    send_taps,
+};
 
 /// How long a cutover may take, from the pause to the VMM state sent or received. The guest is
 /// paused throughout, so a link that hangs must not hold it paused for ever; past this the
@@ -52,6 +55,10 @@ use crate::move_stream::{End, receive, receive_hello, send_delta, send_hello, se
 pub const CUTOVER_LIMIT: Duration = Duration::from_secs(30 * 60);
 /// How long one TLS handshake on the listener may take.
 const HANDSHAKE_LIMIT: Duration = Duration::from_secs(10);
+/// The source's first pause between attempts to connect, doubling to [`CONNECT_RETRY_MAX`].
+const CONNECT_RETRY_FIRST: Duration = Duration::from_millis(250);
+/// The longest pause between the source's attempts to connect.
+const CONNECT_RETRY_MAX: Duration = Duration::from_secs(2);
 /// How often the destination looks for the VMM's migration socket.
 const SOCKET_POLL: Duration = Duration::from_millis(50);
 
@@ -177,6 +184,12 @@ pub trait MoveVmm: Send + Sync {
     async fn socket_ready(&self, path: &Path) -> Result<bool>;
     /// Stop the VMM: after a send its process stays up with no VM.
     async fn stop(&self) -> Result<()>;
+    /// The source: each tap of the running VM and its host-side MAC, as the VMM's config holds
+    /// them. They travel in the migrated config, and the destination's VMM restores them.
+    async fn tap_macs(&self) -> Result<Vec<TapMac>>;
+    /// The destination: give one of this guest's own taps `mac` before the VMM receives, which
+    /// runs without the privilege to set it and is refused otherwise.
+    async fn set_tap_mac(&self, tap: &str, mac: [u8; 6]) -> Result<()>;
 }
 
 /// The files a run touches, all in the guest's own directories.
@@ -225,20 +238,37 @@ pub async fn connect(
     peer_pem: &str,
     wait: Duration,
 ) -> Result<ClientTls> {
-    let config = client_config(own, peer_pem).map_err(|e| e.to_string())?;
+    let config = Arc::new(client_config(own, peer_pem).map_err(|e| e.to_string())?);
     let name = ServerName::try_from(sni(move_id)).map_err(|e| format!("move id: {e}"))?;
-    let attempt = async {
-        let tcp = TcpStream::connect(endpoint)
-            .await
-            .map_err(because("connecting to the destination"))?;
-        TlsConnector::from(Arc::new(config))
-            .connect(name, tcp)
-            .await
-            .map_err(because("the handshake with the destination"))
-    };
-    tokio::time::timeout(wait, attempt)
-        .await
-        .map_err(|_| format!("no link to the destination within {}s", wait.as_secs()))?
+    // The controller writes both peers in one step, so this side may connect before the
+    // destination's run expects it; the listener then refuses the connection. Try again until
+    // the wait is up: a destination that never expects this source still fails the move.
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut pause = CONNECT_RETRY_FIRST;
+    loop {
+        let attempt = async {
+            let tcp = TcpStream::connect(endpoint)
+                .await
+                .map_err(because("connecting to the destination"))?;
+            TlsConnector::from(config.clone())
+                .connect(name.clone(), tcp)
+                .await
+                .map_err(because("the handshake with the destination"))
+        };
+        let last = match tokio::time::timeout_at(deadline, attempt).await {
+            Ok(Ok(link)) => return Ok(link),
+            Ok(Err(why)) => why,
+            Err(_) => format!("no link to the destination within {}s", wait.as_secs()),
+        };
+        if tokio::time::Instant::now() + pause >= deadline {
+            return Err(format!(
+                "no link to the destination within {}s: {last}",
+                wait.as_secs()
+            ));
+        }
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(CONNECT_RETRY_MAX);
+    }
 }
 
 /// The moves a [`Listener`] waits for: the pinned config each must handshake with, and where to
@@ -252,8 +282,9 @@ type Expected =
 pub struct Listener {
     expected: Expected,
     bound: Arc<tokio::sync::Mutex<Option<SocketAddr>>>,
-    /// Woken when an expectation ends, so the accept loop can close an idle listener.
-    ended: Arc<tokio::sync::Notify>,
+    /// Woken when an expectation ends, so the accept loop can close an idle listener. Each
+    /// bound listener gets a fresh one: a wake-up stored before it was bound is not its own.
+    ended: Mutex<Arc<tokio::sync::Notify>>,
 }
 
 impl Listener {
@@ -279,11 +310,9 @@ impl Listener {
             .map_err(because("binding the move listener"))?;
         let local = l.local_addr().map_err(because("the move listener"))?;
         info!(listen = %local, "move listener up");
-        let (expected, bound_slot, ended) = (
-            self.expected.clone(),
-            self.bound.clone(),
-            self.ended.clone(),
-        );
+        let ended = Arc::new(tokio::sync::Notify::new());
+        *self.ended.lock().unwrap_or_else(PoisonError::into_inner) = ended.clone();
+        let (expected, bound_slot) = (self.expected.clone(), self.bound.clone());
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -341,7 +370,10 @@ impl Listener {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(move_id);
-        self.ended.notify_one();
+        self.ended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .notify_one();
     }
 
     /// The address listened on, if any.
@@ -505,6 +537,12 @@ async fn send(
     send_hello(&mut link, &move_id, size)
         .await
         .map_err(|e| e.to_string())?;
+    // The VM's taps and their host-side MACs, fixed since it booted: the destination sets them
+    // before its VMM restores the network devices.
+    let taps = vmm.tap_macs().await?;
+    send_taps(&mut link, &taps)
+        .await
+        .map_err(|e| e.to_string())?;
     let clone = std::fs::File::open(&files.clone).map_err(because("opening the clone"))?;
     let precopy = async {
         send_precopy(&mut link, &clone)
@@ -660,6 +698,10 @@ async fn receive_into(
     let size = receive_hello(&mut link, &move_id)
         .await
         .map_err(|e| e.to_string())?;
+    // Before anything else: the VMM restores each tap's host-side MAC and cannot set it.
+    for (tap, mac) in receive_taps(&mut link).await.map_err(|e| e.to_string())? {
+        vmm.set_tap_mac(&tap, mac).await?;
+    }
     let disk = std::fs::OpenOptions::new()
         .write(true)
         .open(&files.disk)
