@@ -62,6 +62,9 @@ pub enum Step {
     Wait,
     /// The move is finished.
     Done,
+    /// Remove an earlier, finished move's `spec.moveOut` from the source machine, so this move
+    /// can set its own (`moveOut.moveId` is immutable).
+    ClearMoveOut,
     /// Set `spec.moveOut` on the source machine.
     SetMoveOut,
     /// Create the destination machine.
@@ -156,6 +159,9 @@ pub fn next_step(i: &PlanInputs<'_>) -> Step {
             let Some(move_out) = source.spec.move_out.as_ref() else {
                 return Step::SetMoveOut;
             };
+            if move_out.move_id != id {
+                return earlier_move_out(source, &move_out.move_id);
+            }
             let Some(destination) = i.destination else {
                 return Step::CreateDestination;
             };
@@ -242,6 +248,22 @@ fn failure(
         ));
     }
     None
+}
+
+/// What to do about a source still marked by an earlier move (`earlier`): clear it once that
+/// move is over there (its report says `Resumed` or `Failed`, or it never reported), and wait
+/// while it may still run. One move per VM at a time is admission's rule (`MoveInProgress`).
+fn earlier_move_out(source: &CloudHypervisorMachine, earlier: &str) -> Step {
+    let reported = source
+        .status
+        .as_ref()
+        .and_then(|s| s.move_out.as_ref())
+        .filter(|r| r.move_id == earlier)
+        .map(|r| r.phase);
+    match reported {
+        None | Some(ChMoveOutPhase::Resumed | ChMoveOutPhase::Failed) => Step::ClearMoveOut,
+        Some(_) => Step::Wait,
+    }
 }
 
 /// Each side's peer, once both sides have published: the destination's certificate and its

@@ -166,6 +166,55 @@ mod tests {
         );
     }
 
+    /// The source marked by an earlier move of the same VM, which reported `phase` for it.
+    fn source_of_an_earlier_move(phase: Option<ChMoveOutPhase>) -> CloudHypervisorMachine {
+        let mut m = source(phase, true);
+        m.spec.move_out.as_mut().unwrap().move_id = "an-earlier-move".into();
+        m.spec.move_out.as_mut().unwrap().abort = true;
+        if let Some(r) = m.status.as_mut().unwrap().move_out.as_mut() {
+            r.move_id = "an-earlier-move".into();
+        }
+        m
+    }
+
+    /// Found live: a move that ended `Failed` left its `moveOut` on the source, and the next
+    /// move of the same VM waited for ever (`moveOut.moveId` is immutable). A `moveOut` whose
+    /// move is over is removed first, then this move's is set.
+    #[test]
+    fn a_finished_moves_move_out_is_cleared_before_the_next_move() {
+        for phase in [
+            None,
+            Some(ChMoveOutPhase::Resumed),
+            Some(ChMoveOutPhase::Failed),
+        ] {
+            let c = Case::new(
+                MovePhase::Preparing,
+                Some(source_of_an_earlier_move(phase)),
+                None,
+            );
+            assert_eq!(c.step(), Step::ClearMoveOut, "{phase:?}");
+        }
+    }
+
+    /// A `moveOut` whose move may still be running is never touched: the guest may be paused,
+    /// or already at the other host.
+    #[test]
+    fn a_running_moves_move_out_is_left_alone() {
+        for phase in [
+            ChMoveOutPhase::Preparing,
+            ChMoveOutPhase::Copying,
+            ChMoveOutPhase::Precopied,
+            ChMoveOutPhase::Sent,
+        ] {
+            let c = Case::new(
+                MovePhase::Preparing,
+                Some(source_of_an_earlier_move(Some(phase))),
+                None,
+            );
+            assert_eq!(c.step(), Step::Wait, "{phase:?}");
+        }
+    }
+
     #[test]
     fn the_destination_is_named_after_the_vm_and_the_move() {
         assert_eq!(destination_machine_name("web-0", ID), "web-0-0f1e2d3c");
