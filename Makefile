@@ -1204,48 +1204,88 @@ azure-guest-release-ref: ## Write AZURE_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to
 # image holding one static musl binary, built with the `guest` profile. The
 # image builder takes the published image by digest (--ec2-guest-image).
 
-EC2_GUEST_TRIPLE ?= x86_64-unknown-linux-musl
+# One build per architecture (ADR-0175, amendment 2026-12-03: Graviton):
+# EC2_GUEST_ARCH=amd64 (default) or arm64. The helper has no C dependency, so
+# the aarch64 build links with Rust's own rust-lld on an x86_64 host: no cross
+# toolchain.
+EC2_GUEST_ARCH ?= amd64
+EC2_GUEST_TRIPLE_amd64 := x86_64-unknown-linux-musl
+EC2_GUEST_TRIPLE_arm64 := aarch64-unknown-linux-musl
+EC2_GUEST_TRIPLE ?= $(EC2_GUEST_TRIPLE_$(EC2_GUEST_ARCH))
 EC2_GUEST_IMAGE  ?= $(REGISTRY)$(if $(strip $(ORG)),/$(ORG),)/banlieue-ec2-guest:$(IMAGE_TAG)
 EC2_GUEST_TARGET_DIR ?= $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
-# The published image by digest, `<repository>@sha256:<64 hex>`: the release
-# workflow passes the `docker-ec2-guest` job's push (ADR-0175 Decision 3).
-# `ec2-guest-release-ref` writes it to EC2_GUEST_REF_FILE and appends it to
-# the release notes, as azure-guest-release-ref does.
+# The published images by digest, `<repository>@sha256:<64 hex>`, one per
+# architecture: the release workflow passes the two platform manifests of the
+# `docker-ec2-guest` job's push (ADR-0175 Decision 3 and its 2026-12-03
+# amendment). `ec2-guest-release-ref` writes them to EC2_GUEST_REF_FILE and
+# EC2_GUEST_REF_FILE_ARM64 and appends them to the release notes, as
+# azure-guest-release-ref does.
 EC2_GUEST_IMAGE_REF ?=
 EC2_GUEST_REF_FILE  ?= release/ec2-guest-image.txt
+EC2_GUEST_IMAGE_REF_ARM64 ?=
+EC2_GUEST_REF_FILE_ARM64  ?= release/ec2-guest-image-arm64.txt
+# The multi-architecture index the job pushed, `<repository>@sha256:<hex>`,
+# for ec2-guest-platform-refs, and the command that prints a manifest's raw
+# JSON (CI has docker buildx; `crane manifest` works the same).
+EC2_GUEST_INDEX_REF ?=
+EC2_GUEST_MANIFEST_CMD ?= docker buildx imagetools inspect --raw
 
-.PHONY: ec2-guest-binary ec2-guest-image ec2-guest-release-ref
-ec2-guest-binary: ## Build the static EC2 guest helper and stage it at binaries/amd64/banlieue-ec2-guest (ADR-0175)
+.PHONY: ec2-guest-binary ec2-guest-binaries ec2-guest-image ec2-guest-platform-refs ec2-guest-release-ref
+ec2-guest-binary: ## Build the static EC2 guest helper for EC2_GUEST_ARCH (amd64|arm64), staged at binaries/<arch>/banlieue-ec2-guest (ADR-0175)
+	@test -n "$(EC2_GUEST_TRIPLE)" || { echo "EC2_GUEST_ARCH must be amd64 or arm64, not '$(EC2_GUEST_ARCH)'"; exit 1; }
 	@rustup target add $(EC2_GUEST_TRIPLE) >/dev/null 2>&1 || true
-	RUSTFLAGS="$(RUSTFLAGS) $(REMAP_RUSTFLAGS)" cargo build -p banlieue-guest-ec2 --profile guest --target $(EC2_GUEST_TRIPLE)
-	@mkdir -p binaries/amd64
-	@cp $(EC2_GUEST_TARGET_DIR)/$(EC2_GUEST_TRIPLE)/guest/banlieue-ec2-guest binaries/amd64/
-	@ls -l binaries/amd64/banlieue-ec2-guest
+	CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld \
+	  RUSTFLAGS="$(RUSTFLAGS) $(REMAP_RUSTFLAGS)" cargo build -p banlieue-guest-ec2 --profile guest --target $(EC2_GUEST_TRIPLE)
+	@mkdir -p binaries/$(EC2_GUEST_ARCH)
+	@cp $(EC2_GUEST_TARGET_DIR)/$(EC2_GUEST_TRIPLE)/guest/banlieue-ec2-guest binaries/$(EC2_GUEST_ARCH)/
+	@ls -l binaries/$(EC2_GUEST_ARCH)/banlieue-ec2-guest
 
-ec2-guest-image: ec2-guest-binary ## Build the FROM-scratch bundle image $(EC2_GUEST_IMAGE) (linux/amd64, loads to local docker)
-	docker buildx build --platform linux/amd64 --load \
+ec2-guest-binaries: ## Build the EC2 guest helper for both amd64 and arm64 (what Dockerfile.ec2-guest COPYs per platform)
+	@$(MAKE) ec2-guest-binary EC2_GUEST_ARCH=amd64
+	@$(MAKE) ec2-guest-binary EC2_GUEST_ARCH=arm64
+
+ec2-guest-image: ec2-guest-binary ## Build the FROM-scratch bundle image $(EC2_GUEST_IMAGE) for linux/EC2_GUEST_ARCH (loads to local docker)
+	docker buildx build --platform linux/$(EC2_GUEST_ARCH) --load \
 	  -f Dockerfile.ec2-guest -t $(EC2_GUEST_IMAGE) .
 
-ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF (<repo>@sha256:<hex>) to $(EC2_GUEST_REF_FILE) and the release notes (ADR-0175)
-	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
-	  echo "Set EC2_GUEST_IMAGE_REF=<registry>/banlieue-ec2-guest@sha256:<64 hex>"; exit 1; }
-	@mkdir -p $(dir $(EC2_GUEST_REF_FILE)) $(dir $(RELEASE_NOTES))
+ec2-guest-platform-refs: ## Print amd64=<repo>@sha256:<hex> and arm64=... for the platform manifests of EC2_GUEST_INDEX_REF (ADR-0175)
+	@printf '%s\n' "$(EC2_GUEST_INDEX_REF)" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
+	  echo "Set EC2_GUEST_INDEX_REF=<registry>/banlieue-ec2-guest@sha256:<64 hex>" >&2; exit 1; }
+	@ref="$(EC2_GUEST_INDEX_REF)"; repo=$${ref%@*}; \
+	raw=$$($(EC2_GUEST_MANIFEST_CMD) "$$ref"); \
+	for arch in amd64 arm64; do \
+	  d=$$(printf '%s' "$$raw" | jq -r --arg a "$$arch" \
+	    '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $$a)] | if length == 1 then .[0].digest else empty end'); \
+	  printf '%s\n' "$$d" | grep -Eq '^sha256:[0-9a-f]{64}$$' || { \
+	    echo "no single linux/$$arch manifest in $$ref" >&2; exit 1; }; \
+	  echo "$$arch=$$repo@$$d"; \
+	done
+
+ec2-guest-release-ref: ## Write EC2_GUEST_IMAGE_REF and EC2_GUEST_IMAGE_REF_ARM64 (<repo>@sha256:<hex>) to their files and the release notes (ADR-0175)
+	@for ref in "$(EC2_GUEST_IMAGE_REF)" "$(EC2_GUEST_IMAGE_REF_ARM64)"; do \
+	  printf '%s\n' "$$ref" | grep -Eq '^[^@[:space:]]+@sha256:[0-9a-f]{64}$$' || { \
+	    echo "Set EC2_GUEST_IMAGE_REF and EC2_GUEST_IMAGE_REF_ARM64=<registry>/banlieue-ec2-guest@sha256:<64 hex>"; exit 1; }; \
+	done
+	@mkdir -p $(dir $(EC2_GUEST_REF_FILE)) $(dir $(EC2_GUEST_REF_FILE_ARM64)) $(dir $(RELEASE_NOTES))
 	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF)" > $(EC2_GUEST_REF_FILE)
+	@printf '%s\n' "$(EC2_GUEST_IMAGE_REF_ARM64)" > $(EC2_GUEST_REF_FILE_ARM64)
 	@{ \
 	  echo; \
 	  echo "### EC2 guest helper image (ADR-0175)"; \
 	  echo; \
-	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle,"; \
-	  echo "and the image builder takes it by digest only. This release's image, signed"; \
-	  echo "with Cosign (keyless) by the release workflow:"; \
+	  echo "Every image built for an \`ec2\` source carries the \`banlieue-ec2-guest\` bundle"; \
+	  echo "of its architecture, and the image builder takes each by digest only. This"; \
+	  echo "release's images, signed with Cosign (keyless) by the release workflow:"; \
 	  echo; \
 	  echo '```sh'; \
-	  echo "banlieue bootstrap imagebuilder --ec2-guest-image $(EC2_GUEST_IMAGE_REF)"; \
+	  echo "banlieue bootstrap imagebuilder \\"; \
+	  echo "  --ec2-guest-image $(EC2_GUEST_IMAGE_REF) \\"; \
+	  echo "  --ec2-guest-image-arm64 $(EC2_GUEST_IMAGE_REF_ARM64)"; \
 	  echo '```'; \
 	  echo; \
-	  echo "The same reference is the \`$(notdir $(EC2_GUEST_REF_FILE))\` asset."; \
+	  echo "The same references are the \`$(notdir $(EC2_GUEST_REF_FILE))\` and \`$(notdir $(EC2_GUEST_REF_FILE_ARM64))\` assets."; \
 	} >> $(RELEASE_NOTES)
-	@echo "✓ $(EC2_GUEST_IMAGE_REF) -> $(EC2_GUEST_REF_FILE), $(RELEASE_NOTES)"
+	@echo "✓ $(EC2_GUEST_IMAGE_REF), $(EC2_GUEST_IMAGE_REF_ARM64) -> $(EC2_GUEST_REF_FILE), $(EC2_GUEST_REF_FILE_ARM64), $(RELEASE_NOTES)"
 
 # ----- Docker images --------------------------------------------------------
 

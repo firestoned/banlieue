@@ -31,7 +31,9 @@ FROM docker.io/library/debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30
 
 FROM ${BASE_IMAGE}
 
-# qemu-system-x86: the build boot; ovmf: its UEFI firmware; e2fsprogs:
+# qemu-system-x86: the build boot; ovmf: its UEFI firmware; qemu-system-arm
+# and qemu-efi-aarch64 (AAVMF): the build boot of an arm64 image, emulated on
+# an x86_64 node (ADR-0175, amendment 2026-12-03: Graviton); e2fsprogs:
 # mke2fs; gdisk: sgdisk -e; util-linux: losetup, blkid, mount; coreutils:
 # sha256sum/sha512sum, truncate, cp --sparse.
 #
@@ -55,7 +57,8 @@ RUN echo "apt refresh: ${APT_REFRESH}" \
  && apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      qemu-system-x86 ovmf e2fsprogs gdisk util-linux coreutils \
+      qemu-system-x86 ovmf qemu-system-arm qemu-efi-aarch64 \
+      e2fsprogs gdisk util-linux coreutils \
  && rm -rf /var/lib/apt/lists/*
 
 COPY scripts/prelay-kairos-raw.sh /usr/local/bin/prelay-kairos-raw.sh

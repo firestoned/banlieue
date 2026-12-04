@@ -36,12 +36,15 @@ SPDX-License-Identifier: Apache-2.0
   image for it. Since 2026-12-01 CI publishes the bundle (Decision 3): the
   `docker-ec2-guest` job pushes `ghcr.io/firestoned/banlieue-ec2-guest`,
   Cosign-signed with provenance and an SBOM, and a release names its digest
-  in `ec2-guest-image.txt` (`make ec2-guest-release-ref`). Not built: the
-  `aarch64` build.
+  in `ec2-guest-image.txt` (`make ec2-guest-release-ref`). Since 2026-12-03
+  the `aarch64` build too, one bundle per architecture, run live on
+  Graviton (*Amendment: Graviton*).
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-12-01 (Decision 2 is enforced: the image builder
   refuses an `ec2` build without `spec.prelay`; see *Amendment: pre-laying
-  is required*)
+  is required*); 2026-12-03 (Decision 3 for `aarch64`: one bundle per
+  architecture, and pre-laying an `arm64` image under emulation; see
+  *Amendment: Graviton*)
 - **Related:** Implements [ADR-0163](0163-guestready-on-a-cloud.md) for EC2,
   with the transport [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md)
   Decision 3 chose. Mirrors [ADR-0171](0171-azure-guest-layer.md) (the Azure
@@ -244,4 +247,85 @@ pre-lay script lays both partitions out on the host first (ADR-0113,
 - Revisit when a Kairos release carries the yip fix: pre-laying stays the
   rule for its own sake (about 50 s to `GuestReady` against minutes), but
   the refusal's message would no longer need to name the race.
+
+## Amendment: Graviton (2026-12-03)
+
+Decision 3 shipped `x86_64` first. Roadmap 24 now runs on Graviton, and an
+`arm64` image for EC2 needs three things the `x86_64` path did not:
+
+1. **An `aarch64` helper.** `banlieue-ec2-guest` is a static musl binary
+   with no C dependency, so it cross-compiles for
+   `aarch64-unknown-linux-musl` on an `x86_64` host with Rust's own linker
+   (`rust-lld`): no cross toolchain.
+2. **A way to choose the bundle.** The image builder had one
+   `--ec2-guest-image`, unpacked into every `ec2` build whatever its
+   `spec.architecture`.
+3. **A pre-lay of an `arm64` image.** Pre-laying is required for `ec2`
+   (the 2026-12-01 amendment) and boots the image once in
+   `qemu-system-x86_64` with KVM. No build node is `arm64`, and only bare
+   metal Graviton instances expose KVM.
+
+The control plane already handled `arm64`: `VMImage.spec.architecture`, the
+publish Job's `--arch` into `RegisterImage`, the instance types per
+architecture on `Provider.status` (from `DescribeInstanceTypes`) and the
+scheduler's `ArchitectureMismatch`. NitroTPM is offered on Graviton
+(M7g, M8g, C7g, T4g and others), and Graviton boots UEFI, as every AMI
+banlieue publishes does.
+
+**Decision.**
+
+- **One bundle per architecture, each pinned by digest.**
+  `--ec2-guest-image` stays the `amd64` bundle; `--ec2-guest-image-arm64`
+  (`BANLIEUE_EC2_GUEST_IMAGE_ARM64`) is the `arm64` one, on the image
+  builder and on `banlieue bootstrap imagebuilder`. An `ec2` build takes the
+  bundle of its `spec.architecture` and is refused (`Ec2GuestImageUnset`,
+  naming the flag of that architecture) when that one is unset. A
+  multi-architecture reference was not chosen: which platform kairos-operator
+  pulls would then rest on the build honouring the target architecture
+  rather than its node's, and a wrong guess puts an `x86_64` helper in an
+  `arm64` image that never reports `GuestReady`.
+- **CI publishes both.** `docker-ec2-guest` builds both binaries and pushes
+  one image for `linux/amd64` and `linux/arm64`. Each platform manifest in
+  that index is a single-architecture image with its own digest, and that
+  digest is the architecture's reference (`make ec2-guest-platform-refs`).
+  Cosign signs the index and each platform manifest (`--recursive`), so
+  either reference verifies on its own; a release names them in
+  `ec2-guest-image.txt` and `ec2-guest-image-arm64.txt`.
+- **An `arm64` image is pre-laid under emulation.** The pre-lay script takes
+  `PRELAY_ARCH` (`amd64` by default, or `arm64`); the image builder's pre-lay
+  Job sets it from `spec.architecture`. For `arm64` the build boot is
+  `qemu-system-aarch64 -machine virt -cpu max` under TCG with the AAVMF
+  firmware, on the same `x86_64` build nodes, with a longer default timeout;
+  `/dev/kvm` is not required for it. The pre-lay image carries both QEMU
+  systems and both firmwares. Everything else the script does (the host
+  layout, the checks, the image's own configs restored) is the same for both.
+- **Import.** VM Import documents `ARM64` VMs as unsupported, but banlieue
+  imports a disk with `ImportSnapshot` and registers the AMI itself, which
+  the documentation does not restrict by architecture. The live run settled
+  it: `ImportSnapshot` takes an `arm64` disk, so no fallback is needed (the
+  EBS direct APIs, which phase 0 of roadmap 24 booted a Kairos AMI through,
+  stay the answer if that ever changes).
+
+**Consequences.**
+
+- The pre-lay boot of an `arm64` image is slower: one boot under
+  emulation, once per image build, never per instance.
+- A site that builds only `amd64` images changes nothing: the new flag is
+  empty by default and only an `arm64` `ec2` build needs it.
+- The pre-lay image grows by `qemu-system-arm` and `qemu-efi-aarch64`, and
+  its Grype gate covers them.
+- **Run live 2026-12-03**, by hand with the same steps the cluster runs (the
+  build as kairos-operator v0.2.2 makes it, `auroraboot unpack --arch arm64`
+  of the source and then of the helper, Hadron v0.6.3 with Kairos v4.8.0;
+  the pre-lay script; the publish Job's command as the publisher role under
+  its boundary). Pre-lay under emulation: about 700 s per image (190 s for
+  `amd64` under KVM), every check passing. Publish: upload 4 min,
+  `ImportSnapshot` 13 min, an `arm64`, UEFI, ENA, IMDSv2 AMI, and with
+  `TpmSupport` for the sealed image. On `t4g.small`: the machine suite
+  (`GuestReady` with an address in 105 s, user data applied, IMDS off,
+  power off and on, nothing left) and the sealed pool suite (warm across two
+  zones in 120 s, two members from one AMI with distinct NitroTPM EKs, a
+  replacement `GuestReady` in 85 s with its own EK) both passed. The kernel
+  console of an `arm64` guest reaches the serial log under emulation, so the
+  script's boot-failure check works for it too.
 

@@ -55,9 +55,16 @@
 # it (ADR-0113, Amendment 2026-11-01).
 #
 # Environment:
-#   OVMF_CODE      UEFI firmware code (default: first of the usual paths)
+#   PRELAY_ARCH    the image's architecture, amd64 (default) or arm64
+#                  (ADR-0175, amendment 2026-12-03: Graviton). arm64 boots in
+#                  qemu-system-aarch64 (the virt machine, AAVMF firmware):
+#                  under KVM on an arm64 host, else emulated (TCG), which
+#                  needs no /dev/kvm and is several times slower
+#   OVMF_CODE      UEFI firmware code (default: first of the usual paths for
+#                  the architecture, OVMF or AAVMF)
 #   OVMF_VARS      UEFI variable template (default: next to OVMF_CODE)
-#   PRELAY_TIMEOUT seconds the build boot may take (default 900)
+#   PRELAY_TIMEOUT seconds the build boot may take (default 900, or 3600
+#                  when emulated)
 #   PRELAY_VERIFY_CHECKSUM  <alg>:<hex> (sha256 or sha512) the input must
 #                  match before anything is done to it (SEC-004)
 #   PRELAY_RESULT_FILE  where to write the output's sha256:<hex> when done
@@ -68,11 +75,15 @@
 #                  initramfs (where Kairos unlocks COS_PERSISTENT) on the
 #                  serial console (roadmap 18). No newline, no backslash.
 #
-# Needs: qemu-system-x86_64, sgdisk, losetup, blkid, mke2fs, mount, truncate.
+# Needs: qemu-system-x86_64 (amd64) or qemu-system-aarch64 (arm64), sgdisk,
+# losetup, blkid, mke2fs, mount, truncate.
 set -euo pipefail
 
 readonly DEFAULT_DISK_SIZE_GIB=20
 readonly DEFAULT_TIMEOUT_SECS=900
+# An emulated boot (an arm64 image on an x86_64 build node) runs the same
+# steps several times slower, including networkd's 120 s wait.
+readonly DEFAULT_TIMEOUT_SECS_EMULATED=3600
 readonly GRUBENV_BLOCK_BYTES=1024
 readonly GRUBENV_HEADER="# GRUB Environment Block"
 readonly RESET_CONFIG="01_reset.yaml"
@@ -88,12 +99,22 @@ readonly LINUX_FS_PARTITION_TYPE=8300
 # reconfiguring anything on the build node.
 readonly QEMU_SANDBOX="on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny"
 readonly BUILD_VCPUS=2
+# Multi-threaded TCG runs one host thread per vCPU, so an emulated boot gets
+# more of them.
+readonly BUILD_VCPUS_EMULATED=4
 readonly BUILD_MEMORY_MIB=4096
-readonly OVMF_CODE_CANDIDATES=(
+# Not readonly: the tests point them at their own files.
+OVMF_CODE_CANDIDATES=(
   /usr/share/OVMF/OVMF_CODE_4M.fd
   /usr/share/OVMF/OVMF_CODE.fd
   /usr/share/edk2/ovmf/OVMF_CODE.fd
   /usr/share/qemu/ovmf-x86_64-code.bin
+)
+# Debian's qemu-efi-aarch64 (both files padded to the virt machine's 64 MiB
+# flash), then Fedora's edk2-aarch64.
+AAVMF_CODE_CANDIDATES=(
+  /usr/share/AAVMF/AAVMF_CODE.fd
+  /usr/share/edk2/aarch64/QEMU_EFI-pflash.raw
 )
 
 die() { echo "prelay: $*" >&2; exit 1; }
@@ -230,11 +251,79 @@ verify_checksum() {
   [[ $actual == "$hex" ]] || die "checksum mismatch for $file: expected $expected, computed $alg:$actual"
 }
 
-find_ovmf() {
+# prelay_arch: the image's architecture from PRELAY_ARCH, amd64 when unset.
+# The Job always sets it from the VMImage's spec.architecture.
+prelay_arch() {
+  local arch=${PRELAY_ARCH:-amd64}
+  case $arch in
+    amd64 | arm64) echo "$arch" ;;
+    *) die "PRELAY_ARCH must be amd64 or arm64, not '$arch'" ;;
+  esac
+}
+
+# accel_for <arch> <host machine (uname -m)> <yes|no: /dev/kvm exists>: kvm
+# when the host can run the image natively, tcg (emulation) for an arm64
+# image anywhere else. An amd64 image is never emulated: KVM is required.
+accel_for() {
+  local arch=$1 host=$2 kvm=$3
+  case $arch in
+    amd64)
+      [[ $host == x86_64 && $kvm == yes ]] || die "/dev/kvm missing on an x86_64 host: an amd64 build boot needs KVM"
+      echo kvm ;;
+    arm64)
+      if [[ $host == aarch64 && $kvm == yes ]]; then echo kvm; else echo tcg; fi ;;
+  esac
+}
+
+# qemu_binary <arch>
+qemu_binary() {
+  case $1 in
+    amd64) echo qemu-system-x86_64 ;;
+    arm64) echo qemu-system-aarch64 ;;
+  esac
+}
+
+# default_timeout <accel>
+default_timeout() {
+  if [[ $1 == tcg ]]; then echo "$DEFAULT_TIMEOUT_SECS_EMULATED"; else echo "$DEFAULT_TIMEOUT_SECS"; fi
+}
+
+# find_firmware <arch>: OVMF_CODE, else the first candidate for the
+# architecture. Never the other architecture's firmware.
+find_firmware() {
   if [[ -n ${OVMF_CODE:-} ]]; then echo "$OVMF_CODE"; return; fi
-  local c
-  for c in "${OVMF_CODE_CANDIDATES[@]}"; do [[ -f $c ]] && { echo "$c"; return; }; done
-  die "no UEFI firmware found; set OVMF_CODE"
+  local c candidates
+  if [[ $1 == arm64 ]]; then candidates=("${AAVMF_CODE_CANDIDATES[@]}"); else candidates=("${OVMF_CODE_CANDIDATES[@]}"); fi
+  for c in "${candidates[@]}"; do [[ -f $c ]] && { echo "$c"; return; }; done
+  die "no UEFI firmware for $1 found; set OVMF_CODE"
+}
+
+# qemu_args <arch> <accel> <firmware code> <variables> <disk> <serial log>:
+# the build boot's QEMU arguments after the binary, one per line. The same
+# boot for both architectures: firmware, the disk on virtio, no network, the
+# seccomp sandbox, the console to a file, and QEMU exits at the reboot.
+qemu_args() {
+  local arch=$1 accel=$2 code=$3 vars=$4 disk=$5 serial=$6 vcpus=$BUILD_VCPUS
+  [[ $accel == tcg ]] && vcpus=$BUILD_VCPUS_EMULATED
+  local -a a=(-name prelay)
+  if [[ $arch == amd64 ]]; then
+    a+=(-enable-kvm -machine q35 -cpu host)
+  elif [[ $accel == kvm ]]; then
+    a+=(-machine virt -accel kvm -cpu host)
+  else
+    # pauth-impdef: QEMU's cheap pointer authentication, far faster to
+    # emulate than the architected algorithm. The commas are QEMU's option
+    # syntax, one array element each.
+    # shellcheck disable=SC2054
+    a+=(-machine virt -accel tcg,thread=multi -cpu max,pauth-impdef=on)
+  fi
+  a+=(-smp "$vcpus" -m "$BUILD_MEMORY_MIB" -no-reboot
+    -drive "if=pflash,format=raw,readonly=on,file=$code"
+    -drive "if=pflash,format=raw,file=$vars"
+    -drive "file=$disk,if=virtio,format=raw"
+    -nic none -sandbox "$QEMU_SANDBOX"
+    -display none -serial "file:$serial" -monitor none)
+  printf '%s\n' "${a[@]}"
 }
 
 main() {
@@ -249,13 +338,18 @@ main() {
   [[ -f $input ]] || die "input $input not found"
   [[ ! -e $out ]] || die "output $out exists; remove it first"
   ((EUID == 0)) || die "run as root (loop devices, mounts)"
+  local arch accel qemu kvm=no
+  arch=$(prelay_arch)
+  [[ -e /dev/kvm ]] && kvm=yes
+  accel=$(accel_for "$arch" "$(uname -m)" "$kvm")
+  qemu=$(qemu_binary "$arch")
   local t
-  for t in qemu-system-x86_64 sgdisk losetup blkid mke2fs mount truncate; do
+  for t in "$qemu" sgdisk losetup blkid mke2fs mount truncate; do
     command -v "$t" >/dev/null || die "$t not found"
   done
-  [[ -e /dev/kvm ]] || die "/dev/kvm missing: the build boot needs KVM"
-  local code vars timeout=${PRELAY_TIMEOUT:-$DEFAULT_TIMEOUT_SECS}
-  code=$(find_ovmf)
+  say "architecture $arch, build boot under $accel ($qemu)"
+  local code vars timeout=${PRELAY_TIMEOUT:-$(default_timeout "$accel")}
+  code=$(find_firmware "$arch")
   vars=${OVMF_VARS:-${code/CODE/VARS}}
   [[ -f $vars ]] || die "no UEFI variable template at $vars; set OVMF_VARS"
 
@@ -323,13 +417,9 @@ main() {
   cp "$vars" "$work/vars.fd"
   say "build boot (recovery, reset; QEMU exits at the reboot)"
   local started=$SECONDS rc=0
-  timeout "$timeout" qemu-system-x86_64 -name prelay -enable-kvm -machine q35 -cpu host \
-    -smp "$BUILD_VCPUS" -m "$BUILD_MEMORY_MIB" -no-reboot \
-    -drive if=pflash,format=raw,readonly=on,file="$code" \
-    -drive if=pflash,format=raw,file="$work/vars.fd" \
-    -drive file="$out",if=virtio,format=raw \
-    -nic none -sandbox "$QEMU_SANDBOX" \
-    -display none -serial file:"$work/serial.log" -monitor none || rc=$?
+  local -a qargs
+  mapfile -t qargs < <(qemu_args "$arch" "$accel" "$code" "$work/vars.fd" "$out" "$work/serial.log")
+  timeout "$timeout" "$qemu" "${qargs[@]}" || rc=$?
   ((rc == 0)) || die "build boot failed or timed out (rc=$rc); console kept as $out.failed-console.log"
   if grep -aq 'KAIROS BOOT FAILED' "$work/serial.log"; then
     grep -a -A12 'KAIROS BOOT FAILED' "$work/serial.log" | sed 's/\x1b\[[0-9;?]*[A-Za-z]//g' >&2

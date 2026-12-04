@@ -29,6 +29,7 @@ mod tests {
             prelay_image_digest: None,
             azure_guest_image: None,
             ec2_guest_image: None,
+            ec2_guest_image_arm64: None,
             watch_namespace_selector: None,
         }
     }
@@ -1654,6 +1655,71 @@ mod tests {
                 "imagebuilder",
                 "--ec2-guest-image",
                 "ghcr.io/firestoned/banlieue-ec2-guest:v0.6.1",
+            ])
+            .is_err()
+        );
+    }
+
+    /// The arm64 EC2 guest image (ADR-0175, amendment 2026-12-03) reaches
+    /// the imagebuilder as its own flag, independent of the amd64 one, and
+    /// never reaches another role.
+    #[test]
+    fn the_ec2_guest_image_arm64_reaches_only_the_imagebuilder() {
+        let pinned = PINNED_GUEST.replace("azure", "ec2");
+        let unset = InstallRole::Imagebuilder.args_with(&opts());
+        assert_eq!(flag_value(&unset, "--ec2-guest-image-arm64"), None);
+        let opts = opts().with_ec2_guest_image_arm64(Some(pinned.clone()));
+        let args = InstallRole::Imagebuilder.args_with(&opts);
+        assert_eq!(
+            flag_value(&args, "--ec2-guest-image-arm64"),
+            Some(pinned.as_str())
+        );
+        assert_eq!(flag_value(&args, "--ec2-guest-image"), None);
+        for role in [
+            InstallRole::Controller,
+            InstallRole::Operator,
+            InstallRole::Provider("ec2".to_string()),
+        ] {
+            assert_eq!(
+                flag_value(&role.args_with(&opts), "--ec2-guest-image-arm64"),
+                None,
+                "{role:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ec2_guest_image_arm64_flag_is_parsed_and_validated() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(subcommand)]
+            target: BootstrapTarget,
+        }
+        let pinned = PINNED_GUEST.replace("azure", "ec2");
+        let parsed = Wrapper::try_parse_from([
+            "bootstrap",
+            "imagebuilder",
+            "--ec2-guest-image-arm64",
+            pinned.as_str(),
+        ])
+        .expect("a digest-pinned reference parses");
+        let BootstrapTarget::Imagebuilder {
+            ec2_guest_image,
+            ec2_guest_image_arm64,
+            ..
+        } = parsed.target
+        else {
+            panic!("expected the imagebuilder target");
+        };
+        assert_eq!(ec2_guest_image, None);
+        assert_eq!(ec2_guest_image_arm64.as_deref(), Some(pinned.as_str()));
+        assert!(
+            Wrapper::try_parse_from([
+                "bootstrap",
+                "imagebuilder",
+                "--ec2-guest-image-arm64",
+                "ghcr.io/firestoned/banlieue-ec2-guest:v0.7.0-arm64",
             ])
             .is_err()
         );
