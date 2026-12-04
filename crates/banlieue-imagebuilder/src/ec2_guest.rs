@@ -31,7 +31,7 @@
 //! The layer sets no top-level key but `stages`: users, `install` and
 //! `kcrypt` stay the site's. Pure: no I/O, so every decision is unit tested.
 
-use banlieue_api::banlieue::ImageSource;
+use banlieue_api::banlieue::{Architecture, ImageSource};
 use serde_json::{Value, json};
 
 /// The provider class whose sources trigger this layer.
@@ -138,6 +138,57 @@ pub fn ec2_guest_layer() -> String {
     });
     let yaml = banlieue_api::yaml::to_string(&layer).unwrap_or_default();
     yaml.strip_prefix("---\n").unwrap_or(&yaml).to_string()
+}
+
+/// The image builder flag naming the `amd64` bundle.
+pub const FLAG_GUEST_IMAGE_AMD64: &str = "--ec2-guest-image";
+/// Its environment variable.
+pub const ENV_GUEST_IMAGE_AMD64: &str = "BANLIEUE_EC2_GUEST_IMAGE";
+/// The image builder flag naming the `arm64` bundle (ADR-0175, amendment
+/// 2026-12-03).
+pub const FLAG_GUEST_IMAGE_ARM64: &str = "--ec2-guest-image-arm64";
+/// Its environment variable.
+pub const ENV_GUEST_IMAGE_ARM64: &str = "BANLIEUE_EC2_GUEST_IMAGE_ARM64";
+
+/// The digest-pinned helper bundles, one per architecture (ADR-0175
+/// Decision 3, amendment 2026-12-03). An `ec2` build takes the one of its
+/// `spec.architecture`, never the other: an `x86_64` helper in an `arm64`
+/// image would never report `GuestReady`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ec2GuestImages {
+    /// `--ec2-guest-image`: the `amd64` bundle.
+    pub amd64: Option<String>,
+    /// `--ec2-guest-image-arm64`: the `arm64` bundle.
+    pub arm64: Option<String>,
+}
+
+impl Ec2GuestImages {
+    /// The bundle for `architecture`, or `None` when its flag is unset.
+    #[must_use]
+    pub fn for_architecture(&self, architecture: &Architecture) -> Option<&str> {
+        match architecture {
+            Architecture::Amd64 => self.amd64.as_deref(),
+            Architecture::Arm64 => self.arm64.as_deref(),
+        }
+    }
+}
+
+/// The flag that sets the bundle for `architecture`.
+#[must_use]
+pub fn guest_image_flag(architecture: &Architecture) -> &'static str {
+    match architecture {
+        Architecture::Amd64 => FLAG_GUEST_IMAGE_AMD64,
+        Architecture::Arm64 => FLAG_GUEST_IMAGE_ARM64,
+    }
+}
+
+/// The environment variable that sets the bundle for `architecture`.
+#[must_use]
+pub fn guest_image_env(architecture: &Architecture) -> &'static str {
+    match architecture {
+        Architecture::Amd64 => ENV_GUEST_IMAGE_AMD64,
+        Architecture::Arm64 => ENV_GUEST_IMAGE_ARM64,
+    }
 }
 
 fn ready_unit_step() -> Value {

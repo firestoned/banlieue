@@ -591,6 +591,21 @@ the upload, not the instance: keep it small and give the class's root
 volume at least that size; the helper grows `COS_PERSISTENT` to fill the
 volume on first boot.
 
+**For Graviton**, set `architecture: arm64` and build from an `arm64`
+Kairos image (Kairos publishes generic ones, such as
+`quay.io/kairos/hadron:<version>-standard-arm64-generic-<kairos>-<k8s>`).
+Three things differ from an `amd64` image:
+
+- the image builder needs the `aarch64` guest helper,
+  `--ec2-guest-image-arm64`, beside `--ec2-guest-image`; without it the
+  build is refused (`Ec2GuestImageUnset`, naming that flag);
+- pre-laying runs under emulation on the same `x86_64` build nodes and
+  takes several times longer (once per build);
+- the AMI is registered as `arm64`, so only a class whose instance type runs
+  `arm64` (`m7g`, `m8g`, `c7g`, `t4g`, ...) schedules it
+  (`ArchitectureMismatch` otherwise). NitroTPM, and so a `tpmEnabled` class,
+  is offered on Graviton types as on Intel and AMD ones.
+
 ### What it needs
 
 1. **`connection.ec2.publisher`** on the `Provider`: the `banlieue-publisher`

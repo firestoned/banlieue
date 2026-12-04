@@ -91,7 +91,7 @@ Phase 1A (controller + SDK)  ✅
          ├─→ 23 (Azure)      ⛔
          └─→ 25 (Lambda MicroVMs) ⛔   also after 20; go/no-go first
 
-   26 (post-quantum crypto)  ⛔   no preconditions; key exchange already done (ADR-0170)
+   26 (post-quantum crypto)  🔶   phase 0 done (ADR-0181); key exchange already done (ADR-0170)
 ```
 
 ## Updates to these docs

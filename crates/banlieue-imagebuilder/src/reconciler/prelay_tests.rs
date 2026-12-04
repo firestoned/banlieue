@@ -60,6 +60,7 @@ mod tests {
             verify_checksum: Some(DECLARED),
             tolerations: &[],
             node_selector: NO_SELECTOR,
+            architecture: &Architecture::Amd64,
         }
     }
 
@@ -284,5 +285,39 @@ mod tests {
         assert_eq!(a.reason.as_deref(), Some("PrelayImageUnset"));
         assert!(a.message.as_deref().unwrap().contains("--prelay-image"));
         assert_eq!(a.file, None);
+    }
+
+    // ---- the architecture (ADR-0175, amendment 2026-12-03) -------------------
+
+    /// The Job always names the architecture, so the script never guesses
+    /// from its own host.
+    #[test]
+    fn the_job_names_the_images_architecture() {
+        let a = artifact();
+        let amd64 = build_prelay_job(&inputs(&a));
+        assert_eq!(env(&amd64, "PRELAY_ARCH").as_deref(), Some("amd64"));
+        let arm64 = build_prelay_job(&PrelayJobInputs {
+            architecture: &Architecture::Arm64,
+            ..inputs(&a)
+        });
+        assert_eq!(env(&arm64, "PRELAY_ARCH").as_deref(), Some("arm64"));
+    }
+
+    /// An arm64 image is pre-laid under emulation on the same x86_64 build
+    /// nodes: the node selector is the build's, unchanged.
+    #[test]
+    fn an_arm64_prelay_runs_where_every_build_runs() {
+        let a = artifact();
+        let selector: BTreeMap<String, String> =
+            [("banlieue.io/kvm".to_string(), "true".to_string())].into();
+        let j = build_prelay_job(&PrelayJobInputs {
+            architecture: &Architecture::Arm64,
+            node_selector: &selector,
+            ..inputs(&a)
+        });
+        assert_eq!(
+            j["spec"]["template"]["spec"]["nodeSelector"]["banlieue.io/kvm"],
+            "true"
+        );
     }
 }

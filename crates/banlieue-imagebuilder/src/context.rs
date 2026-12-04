@@ -5,6 +5,7 @@
 use banlieue_provider_sdk::scheduling::BuildScheduling;
 use kube::Client;
 
+use crate::ec2_guest::Ec2GuestImages;
 use crate::importer_image::ImporterImage;
 use crate::reconciler::push::RegistryConfig;
 
@@ -49,11 +50,13 @@ pub struct Context {
     /// such a build is refused (`AzureGuestImageUnset`).
     pub azure_guest_image: Option<String>,
 
-    /// Digest-pinned OCI image carrying `banlieue-ec2-guest`, unpacked
-    /// into every build of a `VMImage` with an `ec2` source through
-    /// `spec.artifacts.bundles` (ADR-0175, `--ec2-guest-image`). `None`:
-    /// such a build is refused (`Ec2GuestImageUnset`).
-    pub ec2_guest_image: Option<String>,
+    /// Digest-pinned OCI images carrying `banlieue-ec2-guest`, one per
+    /// architecture, unpacked into every build of a `VMImage` with an `ec2`
+    /// source through `spec.artifacts.bundles` (ADR-0175 Decision 3 and its
+    /// 2026-12-03 amendment: `--ec2-guest-image` for `amd64`,
+    /// `--ec2-guest-image-arm64` for `arm64`). A build whose architecture has
+    /// none is refused (`Ec2GuestImageUnset`).
+    pub ec2_guest_images: Ec2GuestImages,
 }
 
 impl Context {
@@ -69,7 +72,7 @@ impl Context {
         prelay_image: Option<String>,
         helper_image: String,
         azure_guest_image: Option<String>,
-        ec2_guest_image: Option<String>,
+        ec2_guest_images: Ec2GuestImages,
     ) -> Self {
         Self {
             client,
@@ -80,7 +83,7 @@ impl Context {
             prelay_image,
             helper_image,
             azure_guest_image,
-            ec2_guest_image,
+            ec2_guest_images,
         }
     }
 }

@@ -14,8 +14,9 @@
 > or peer that forces it and when to revisit it. A CI gate fails on a new
 > exception.
 >
-> **Status (2026-12-03): not started.** Key exchange is already done (see
-> below). This roadmap is the rest.
+> **Status (2026-12-03): phase 0 done.** [ADR-0181](../../docs/adr/0181-all-cryptography-is-post-quantum.md)
+> is Accepted, with the library and verifier findings. Key exchange was
+> already done (see below). Phases A to E are the rest.
 
 Baseline when written: `f18fd26` (2026-12-03). This roadmap reserves
 **ADR-0181 to ADR-0183**.
@@ -57,25 +58,30 @@ Rows 8 to 10 are not banlieue's to fix, only to record and re-measure. Rows
 
 ## Phases
 
-### Phase 0: decide (ADR-0181)
+### Phase 0: decide (ADR-0181) ✅
 
-- [ ] **ADR-0181, post-quantum cryptography as a project rule**: adopt
+- [x] **ADR-0181, post-quantum cryptography as a project rule**: adopt
       `.claude/rules/post-quantum-crypto.md` as the decision of record:
       the library rule (aws-lc-rs only), ML-DSA-65 as the default signature,
       P-384 as the classical floor, the hybrid-recipient rule for data at
       rest, and the CI gate.
-- [ ] Confirm what each library can do at the versions pinned:
-      - rcgen 0.14: `PKCS_ML_DSA_44/65/87` exist; find which feature turns
-        them on (aws-lc-rs's `unstable` module) and whether that is
-        acceptable in a release build.
-      - rustls 0.23: whether its aws-lc-rs provider verifies ML-DSA
-        certificates and offers the ML-DSA signature schemes in a TLS 1.3
-        handshake.
-      - x509-parser `verify-aws`: whether it verifies an ML-DSA signature.
-- [ ] For each verifier in the table, find the version that accepts ML-DSA
+- [x] Confirm what each library can do at the versions pinned (ADR-0181
+      findings 1 to 5):
+      - rcgen 0.14.10: `PKCS_ML_DSA_44/65/87` behind the `aws_lc_rs`
+        feature banlieue already enables; no unstable feature.
+      - rustls 0.23.47 and rustls-webpki 0.103: verify ML-DSA
+        certificates, offer and sign the ML-DSA TLS 1.3 schemes.
+      - x509-parser 0.18.1 `verify_signature`: RSA, ECDSA and Ed25519
+        only, so no ML-DSA. Signature checks move to aws-lc-rs or webpki.
+- [x] For each verifier in the table, find the version that accepts ML-DSA
       (SPIRE and Go's `crypto/x509`, GnuTLS for libvirtd, Proxmox's
       pveproxy, Azure's SSH key types). Record the answer, with its source,
-      in the ADR.
+      in the ADR. Found (ADR-0181 findings 6 to 9): SPIRE `x509pop` takes
+      an RSA or ECDSA leaf only (its chain is Go `crypto/x509`, which has
+      ML-DSA at 1.27; measure in phase B); Azure takes RSA or Ed25519 SSH
+      keys only; GnuTLS signs TLS handshakes with ML-DSA from 3.8.10.
+      Proxmox VE, vCenter and the Kubernetes API server are still to
+      measure, so P-384 there until then.
 
 ### Phase A: guard rails
 
