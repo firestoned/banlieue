@@ -207,4 +207,58 @@ mod tests {
         );
         assert!(validate_helper_image("ghcr.io/x/banlieue-ec2-guest:v0.6.1").is_err());
     }
+
+    // ---- one bundle per architecture (ADR-0175, amendment 2026-12-03) ----
+
+    const AMD64_HELPER: &str = "registry.internal:5000/banlieue-ec2-guest@sha256:1111111111111111111111111111111111111111111111111111111111111111";
+    const ARM64_HELPER: &str = "registry.internal:5000/banlieue-ec2-guest@sha256:2222222222222222222222222222222222222222222222222222222222222222";
+
+    fn both() -> Ec2GuestImages {
+        Ec2GuestImages {
+            amd64: Some(AMD64_HELPER.to_string()),
+            arm64: Some(ARM64_HELPER.to_string()),
+        }
+    }
+
+    #[test]
+    fn each_architecture_takes_its_own_bundle() {
+        let images = both();
+        assert_eq!(
+            images.for_architecture(&Architecture::Amd64),
+            Some(AMD64_HELPER)
+        );
+        assert_eq!(
+            images.for_architecture(&Architecture::Arm64),
+            Some(ARM64_HELPER)
+        );
+    }
+
+    /// Never the other architecture's bundle as a fallback: an x86_64 helper
+    /// in an arm64 image never reports GuestReady.
+    #[test]
+    fn an_unset_architecture_has_no_bundle_even_when_the_other_is_set() {
+        let only_amd64 = Ec2GuestImages {
+            amd64: Some(AMD64_HELPER.to_string()),
+            arm64: None,
+        };
+        assert_eq!(only_amd64.for_architecture(&Architecture::Arm64), None);
+        let only_arm64 = Ec2GuestImages {
+            amd64: None,
+            arm64: Some(ARM64_HELPER.to_string()),
+        };
+        assert_eq!(only_arm64.for_architecture(&Architecture::Amd64), None);
+        assert_eq!(
+            Ec2GuestImages::default().for_architecture(&Architecture::Amd64),
+            None
+        );
+    }
+
+    #[test]
+    fn each_architecture_names_its_own_flag() {
+        assert_eq!(guest_image_flag(&Architecture::Amd64), "--ec2-guest-image");
+        assert_eq!(
+            guest_image_flag(&Architecture::Arm64),
+            "--ec2-guest-image-arm64"
+        );
+    }
 }

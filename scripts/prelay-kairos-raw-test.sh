@@ -154,6 +154,47 @@ else
   echo "SKIP add_reset_partitions: sgdisk not installed (not counted as passed)"
 fi
 
+# ---- the architecture (ADR-0175, amendment 2026-12-03: Graviton) -----------
+
+check "PRELAY_ARCH defaults to amd64" test "$(PRELAY_ARCH='' prelay_arch)" = amd64
+check "amd64 is accepted" test "$(PRELAY_ARCH=amd64 prelay_arch)" = amd64
+check "arm64 is accepted" test "$(PRELAY_ARCH=arm64 prelay_arch)" = arm64
+check "an unknown architecture is refused" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; PRELAY_ARCH=riscv64 prelay_arch) 2>/dev/null"
+check "Debian's x86_64 spelling is refused (the Job writes amd64)" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; PRELAY_ARCH=x86_64 prelay_arch) 2>/dev/null"
+
+check "amd64 on an x86_64 host with KVM boots under KVM" test "$(accel_for amd64 x86_64 yes)" = kvm
+check "amd64 on an x86_64 host without KVM is refused" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; accel_for amd64 x86_64 no) 2>/dev/null"
+check "arm64 on an x86_64 host is emulated, KVM or not" test "$(accel_for arm64 x86_64 yes)$(accel_for arm64 x86_64 no)" = tcgtcg
+check "arm64 on an arm64 host with KVM boots under KVM" test "$(accel_for arm64 aarch64 yes)" = kvm
+check "arm64 on an arm64 host without KVM is emulated" test "$(accel_for arm64 aarch64 no)" = tcg
+
+check "amd64 boots qemu-system-x86_64" test "$(qemu_binary amd64)" = qemu-system-x86_64
+check "arm64 boots qemu-system-aarch64" test "$(qemu_binary arm64)" = qemu-system-aarch64
+check "an emulated boot gets the longer timeout" test "$(default_timeout tcg)" -gt "$(default_timeout kvm)"
+
+mkdir -p "$WORK/fw"
+touch "$WORK/fw/AAVMF_CODE.fd" "$WORK/fw/OVMF_CODE_4M.fd"
+# The candidate arrays are read by find_firmware, in the same subshell.
+# shellcheck disable=SC2034
+check "arm64 takes AAVMF from its candidates" test "$(AAVMF_CODE_CANDIDATES=("$WORK/fw/AAVMF_CODE.fd"); find_firmware arm64)" = "$WORK/fw/AAVMF_CODE.fd"
+# shellcheck disable=SC2034
+check "amd64 takes OVMF from its candidates" test "$(OVMF_CODE_CANDIDATES=("$WORK/fw/OVMF_CODE_4M.fd"); find_firmware amd64)" = "$WORK/fw/OVMF_CODE_4M.fd"
+check "OVMF_CODE overrides either" test "$(OVMF_CODE=/x/CODE.fd find_firmware arm64)" = /x/CODE.fd
+check "arm64 never falls back to x86 firmware" bash -c "! (PRELAY_SOURCE_ONLY=1 source '$SCRIPT'; AAVMF_CODE_CANDIDATES=(/nope); OVMF_CODE_CANDIDATES=('$WORK/fw/OVMF_CODE_4M.fd'); find_firmware arm64) 2>/dev/null"
+
+argv() { qemu_args "$@" | tr '\n' ' '; }
+x86=$(argv amd64 kvm /c /v /d /s)
+arm=$(argv arm64 tcg /c /v /d /s)
+check "amd64: q35 under KVM with the host CPU" bash -c "[[ '$x86' == *'-enable-kvm -machine q35 -cpu host '* ]]"
+check "arm64 emulated: the virt machine under multi-threaded TCG" bash -c "[[ '$arm' == *'-machine virt -accel tcg,thread=multi -cpu max'* ]]"
+check "arm64 emulated: no -enable-kvm" bash -c "[[ '$arm' != *'-enable-kvm'* ]]"
+for a in "$x86" "$arm"; do
+  check "both: no network, the sandbox, no reboot, the disk on virtio" bash -c "[[ '$a' == *'-nic none -sandbox $QEMU_SANDBOX'* && '$a' == *'-no-reboot'* && '$a' == *'-drive file=/d,if=virtio,format=raw'* ]]"
+  check "both: read-only firmware code, writable variables" bash -c "[[ '$a' == *'if=pflash,format=raw,readonly=on,file=/c'* && '$a' == *'if=pflash,format=raw,file=/v'* ]]"
+  check "both: the console to the serial log" bash -c "[[ '$a' == *'-serial file:/s'* ]]"
+done
+check "arm64 under KVM uses the host CPU" bash -c "[[ '$(argv arm64 kvm /c /v /d /s)' == *'-machine virt -accel kvm -cpu host'* ]]"
+
 # ---- argument checks (before anything is touched) ---------------------------
 
 expect_fail() { # case name, expected message fragment, args...

@@ -1816,7 +1816,11 @@ mod tests {
 
     #[test]
     fn ec2_guest_refused_status_is_a_failed_build_naming_the_flag() {
-        let s = ec2_guest_refused_status("img-build", BuildArtifactKind::CloudImage);
+        let s = ec2_guest_refused_status(
+            "img-build",
+            BuildArtifactKind::CloudImage,
+            &Architecture::Amd64,
+        );
         assert_eq!(s.phase, BuildArtifactPhase::Failed);
         assert_eq!(s.reason.as_deref(), Some(REASON_EC2_GUEST_IMAGE_UNSET));
         assert!(
@@ -1825,5 +1829,26 @@ mod tests {
                 .is_some_and(|m| m.contains("--ec2-guest-image"))
         );
         assert_eq!(s.checksum, None);
+    }
+
+    /// An arm64 build refused for want of its bundle names the arm64 flag
+    /// and the architecture, not the amd64 flag (ADR-0175, amendment
+    /// 2026-12-03).
+    #[test]
+    fn ec2_guest_refused_status_for_arm64_names_the_arm64_flag() {
+        let s = ec2_guest_refused_status(
+            "img-build",
+            BuildArtifactKind::CloudImage,
+            &Architecture::Arm64,
+        );
+        assert_eq!(s.phase, BuildArtifactPhase::Failed);
+        assert_eq!(s.reason.as_deref(), Some(REASON_EC2_GUEST_IMAGE_UNSET));
+        let message = s.message.as_deref().unwrap_or_default();
+        assert!(message.contains("--ec2-guest-image-arm64"), "{message}");
+        assert!(
+            message.contains("BANLIEUE_EC2_GUEST_IMAGE_ARM64"),
+            "{message}"
+        );
+        assert!(message.contains("arm64"), "{message}");
     }
 }

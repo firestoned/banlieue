@@ -213,6 +213,13 @@ pub enum BootstrapTarget {
         /// builds (`Ec2GuestImageUnset`).
         #[arg(long, value_parser = parse_pinned_image)]
         ec2_guest_image: Option<String>,
+
+        /// The same for `arm64` images (ADR-0175, amendment 2026-12-03): the
+        /// `aarch64` build of `banlieue-ec2-guest`, digest-pinned. Without it
+        /// the imagebuilder refuses `arm64` EC2 builds (`Ec2GuestImageUnset`);
+        /// `amd64` builds take `--ec2-guest-image`.
+        #[arg(long, value_parser = parse_pinned_image)]
+        ec2_guest_image_arm64: Option<String>,
     },
 
     /// Issue a Cloud Hypervisor host its first credential: a kubeconfig and
@@ -294,6 +301,7 @@ impl CommonArgs {
                 prelay_image_digest: None,
                 azure_guest_image: None,
                 ec2_guest_image: None,
+                ec2_guest_image_arm64: None,
                 watch_namespace_selector: self.watch_namespace_selector.clone(),
             },
             self.dry_run,
@@ -336,8 +344,12 @@ pub struct InstallOptions {
     pub azure_guest_image: Option<String>,
     /// Digest-pinned EC2 guest helper bundle for the imagebuilder
     /// (`bootstrap imagebuilder --ec2-guest-image`, ADR-0175). `None` omits
-    /// the flag, and EC2 builds are refused.
+    /// the flag, and `amd64` EC2 builds are refused.
     pub ec2_guest_image: Option<String>,
+    /// The same for `arm64` images (`bootstrap imagebuilder
+    /// --ec2-guest-image-arm64`, ADR-0175 amendment 2026-12-03). `None`
+    /// omits the flag, and `arm64` EC2 builds are refused.
+    pub ec2_guest_image_arm64: Option<String>,
 }
 
 impl InstallOptions {
@@ -357,6 +369,16 @@ impl InstallOptions {
     pub fn with_ec2_guest_image(self, image: Option<String>) -> Self {
         Self {
             ec2_guest_image: image,
+            ..self
+        }
+    }
+
+    /// These options with the `arm64` EC2 guest helper bundle set to `image`
+    /// (or unset for `None`).
+    #[must_use]
+    pub fn with_ec2_guest_image_arm64(self, image: Option<String>) -> Self {
+        Self {
+            ec2_guest_image_arm64: image,
             ..self
         }
     }
@@ -477,6 +499,10 @@ impl InstallRole {
         }
         if let Some(image) = &opts.ec2_guest_image {
             args.push("--ec2-guest-image".to_string());
+            args.push(image.clone());
+        }
+        if let Some(image) = &opts.ec2_guest_image_arm64 {
+            args.push("--ec2-guest-image-arm64".to_string());
             args.push(image.clone());
         }
         args
@@ -645,7 +671,7 @@ pub fn parse_image_digest(value: &str) -> Result<String, String> {
         .map_err(|_| format!("{value:?} is not a digest: expected sha256:<64 lowercase hex>"))
 }
 
-/// `--azure-guest-image` and `--ec2-guest-image` value parser: a registry-qualified reference
+/// `--azure-guest-image`, `--ec2-guest-image` and `--ec2-guest-image-arm64` value parser: a registry-qualified reference
 /// pinned by a sha256 digest (`<registry>/<repository>@sha256:<hex>`).
 ///
 /// # Errors
@@ -1525,12 +1551,14 @@ pub async fn run(cli: Cli, backends: &[&str]) -> Result<()> {
             prelay_image_digest,
             azure_guest_image,
             ec2_guest_image,
+            ec2_guest_image_arm64,
         } => {
             let (opts, dry_run) = common.split();
             let opts = opts
                 .with_prelay_digest(prelay_image_digest.clone())
                 .with_azure_guest_image(azure_guest_image.clone())
-                .with_ec2_guest_image(ec2_guest_image.clone());
+                .with_ec2_guest_image(ec2_guest_image.clone())
+                .with_ec2_guest_image_arm64(ec2_guest_image_arm64.clone());
             (
                 build_role_install(&InstallRole::Imagebuilder, &opts)?,
                 dry_run,
