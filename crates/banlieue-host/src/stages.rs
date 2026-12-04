@@ -753,16 +753,17 @@ fn refresh_managed_sections(
         }
         Err(e) => return Err(e.into()),
     };
-    let updated = match render::with_managed(&existing, release, &s.accepted_reduced) {
-        Ok(Some(text)) => text,
-        Ok(None) => return Ok(()),
-        Err(e) => {
-            note(format!(
-                "!!! {HOST_CONFIG} is left as it is, its [vmm] not updated: {e}"
-            ));
-            return Ok(());
-        }
-    };
+    let updated =
+        match render::with_managed(&existing, release, &s.accepted_reduced, s.r#move.as_ref()) {
+            Ok(Some(text)) => text,
+            Ok(None) => return Ok(()),
+            Err(e) => {
+                note(format!(
+                    "!!! {HOST_CONFIG} is left as it is, its [vmm] not updated: {e}"
+                ));
+                return Ok(());
+            }
+        };
     put(
         host,
         Path::new(HOST_CONFIG),
@@ -772,10 +773,13 @@ fn refresh_managed_sections(
     )?;
     note(format!(
         "[vmm] in {HOST_CONFIG} now names cloud-hypervisor {} and firmware {}; \
-         [hardening] accepts {}; restart {PROVIDER_UNIT} so it reads them",
+         [hardening] accepts {}; [move] listens on {}; restart {PROVIDER_UNIT} so it reads them",
         release.version,
         release.firmware_tag,
-        accepted_display(&s.accepted_reduced)
+        accepted_display(&s.accepted_reduced),
+        s.r#move
+            .as_ref()
+            .map_or_else(|| "nothing".to_string(), |m| m.listen.to_string())
     ));
     Ok(())
 }

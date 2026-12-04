@@ -22,8 +22,8 @@ use crate::pins::Release;
 use crate::settings::Settings;
 use banlieue_provider_cloud_hypervisor::host_config::AttestationSection;
 use banlieue_provider_cloud_hypervisor::host_config::{
-    GuestsSection, HardeningSection, HostConfig, NetworkClass, NetworkClassTable, PathsSection,
-    ProviderSection, RegistrySection, TpmSection, VmmSection,
+    GuestsSection, HardeningSection, HostConfig, MoveSection, NetworkClass, NetworkClassTable,
+    PathsSection, ProviderSection, RegistrySection, TpmSection, VmmSection,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -208,8 +208,9 @@ fn hardening_section(accepted: &[String]) -> Option<HardeningSection> {
 /// An existing host config with the sections the installer owns brought up
 /// to date, or `None` when they already are: `[vmm]` names `release`
 /// (ADR-0084 Decision 5) and `[hardening]` holds exactly `accepted`
-/// (ADR-0139). Every other key keeps its value; comments an admin added are
-/// not kept.
+/// (ADR-0139), and `[move]` is `moves`, the settings' resolution of
+/// `--move-listen` against the kept section (ADR-0127 Decision 10). Every
+/// other key keeps its value; comments an admin added are not kept.
 ///
 /// # Errors
 /// [`Error::Config`] if `existing` does not parse as the provider would.
@@ -217,14 +218,17 @@ pub fn with_managed(
     existing: &str,
     release: &Release,
     accepted: &[String],
+    moves: Option<&MoveSection>,
 ) -> Result<Option<String>, Error> {
     let mut config = HostConfig::parse(existing).map_err(|e| Error::Config(e.to_string()))?;
     let (vmm, hardening) = (vmm_section(release), hardening_section(accepted));
-    if config.vmm == vmm && config.hardening == hardening {
+    let moves = moves.cloned();
+    if config.vmm == vmm && config.hardening == hardening && config.r#move == moves {
         return Ok(None);
     }
     config.vmm = vmm;
     config.hardening = hardening;
+    config.r#move = moves;
     serialize(&config).map(Some)
 }
 
