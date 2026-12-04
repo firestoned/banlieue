@@ -26,6 +26,33 @@ workflows on the merged tree.
 - [ ] Documentation only
 - [x] CI only (no shipped code changes)
 
+## [2026-12-04 01:45] - Release job: set-version moves Cargo.lock with Cargo.toml
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Makefile` `set-version`: also sets every workspace crate in `VERSION_LOCK` (default `Cargo.lock`) to the new
+  version. A workspace crate is a lockfile package with no `source`; only the ones at the old workspace version move.
+  It fails unless at least one moved and none is left at the old version. Plain perl, no cargo, since several release
+  jobs call it before installing a toolchain, or never install one.
+- `Makefile` `set-version-test`: runs set-version on a scratch copy of the tracked `Cargo.toml`, `Cargo.lock` and
+  `crates/`; checks Cargo.toml changes one line and Cargo.lock exactly one version line per workspace crate, that
+  `cargo metadata --locked --offline` accepts the result, and that a second run is a no-op. With the lockfile rewrite
+  removed, it fails.
+- `.github/workflows/build.yaml`: the set-version step comments say it covers Cargo.lock.
+
+### Why
+v0.7.1 was tagged with no release commit. set-version moved Cargo.toml to 0.7.1 but Cargo.lock stayed at 0.7.0, so
+the RHEL 8 build's `cargo vendor --locked` refused it ("cannot update the lock file ... because --locked was passed"),
+and the release uploaded no assets. A tag without a release commit now builds; a release commit is still the way to
+get the deploy pins, examples and CHANGELOG.md right.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-04 01:00] - chore(release): v0.7.1
 
 **Author:** Erick Bourgeois
