@@ -557,7 +557,13 @@ the same two kinds of thing, after the sealing layer and any Azure layer:
   publishes the image, `ghcr.io/firestoned/banlieue-ec2-guest`
   (Cosign-signed), and each release names its digest in the release notes
   and the `ec2-guest-image.txt` asset; there is no default, so pass it.
-  `make ec2-guest-image` builds your own from `Dockerfile.ec2-guest`;
+  That is the `amd64` helper. An `arm64` image (for Graviton instances)
+  takes the `aarch64` build instead, from `--ec2-guest-image-arm64`
+  (`BANLIEUE_EC2_GUEST_IMAGE_ARM64`), the release's
+  `ec2-guest-image-arm64.txt`: a build takes the helper of its
+  `spec.architecture`, never the other one. `make ec2-guest-image
+  EC2_GUEST_ARCH=amd64` (or `arm64`) builds your own from
+  `Dockerfile.ec2-guest`;
 - a cloud-config layer that, in the initramfs stage, masks
   `systemd-networkd-wait-online` for the boot and runs `banlieue-ec2-guest
   userdata` (user data through IMDSv2 into `/oem/91_ec2_userdata.yaml`, so
@@ -576,8 +582,16 @@ recovery boot, and `grow` fills the volume on first boot. Without
 partitions on every instance's first boot, a step an upstream udev race can
 break (kairos-io/kairos#6239). Pre-laying needs `/dev/kvm` on the build node
 (`--build-node-selector`, below). An image without an `ec2` source is built
-exactly as before. With `--ec2-guest-image` unset, the build is refused
-(`phase: Failed`, reason `Ec2GuestImageUnset`).
+exactly as before. With the helper of the image's architecture unset
+(`--ec2-guest-image` for `amd64`, `--ec2-guest-image-arm64` for `arm64`),
+the build is refused (`phase: Failed`, reason `Ec2GuestImageUnset`, naming
+the flag).
+
+An `arm64` image is pre-laid on the same `x86_64` build nodes, under
+emulation: the pre-lay Job boots it in `qemu-system-aarch64` without KVM,
+which takes several times longer than an `amd64` image's boot (the default
+time limit is an hour instead of 15 minutes). It happens once per build,
+never per instance.
 
 A site's base image must not, on EC2: run another IMDS consumer that applies
 user data or reports (cloud-init's EC2 datasource), ship its own
@@ -650,7 +664,9 @@ What happens, in order:
 
 The Job runs the pre-lay image banlieue publishes,
 `ghcr.io/firestoned/banlieue-prelay` (linux/amd64, Cosign-signed, built from
-`Dockerfile.prelay`).
+`Dockerfile.prelay`). It pre-lays `amd64` images under KVM and `arm64`
+images under emulation; the Job tells it which (`PRELAY_ARCH`, from the
+`VMImage`'s `spec.architecture`).
 Every published image passes its own Grype gate first: no high or critical
 finding that Debian has already fixed. Findings with no Debian fix ship, and
 are listed in the repository's Code Scanning (category

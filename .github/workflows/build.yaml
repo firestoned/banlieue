@@ -879,9 +879,13 @@ jobs:
   # rules: built from Dockerfile.ec2-guest on every event; pushed and
   # Cosign-signed under the same rules and tags (fork PRs build only; PR tags
   # never `latest` or a version). Provenance and SBOM on main/release.
-  # linux/amd64 only, like the EC2 images it goes into.
+  # linux/amd64 and linux/arm64 (ADR-0175, amendment 2026-12-03: Graviton):
+  # one push, one index; each platform manifest is a single-architecture
+  # image, and its digest is that architecture's reference
+  # (`--ec2-guest-image`, `--ec2-guest-image-arm64`), exported as ref-amd64
+  # and ref-arm64 by `make ec2-guest-platform-refs`.
   #
-  # The binary is compiled in this job by `make ec2-guest-binary` (the
+  # The binaries are compiled in this job by `make ec2-guest-binaries` (the
   # workspace's `guest` profile, with REMAP_RUSTFLAGS so no runner path is
   # embedded), never inside the image build. No Grype gate, for the reason
   # given on docker-azure-guest: no package database, one stripped binary.
@@ -898,6 +902,8 @@ jobs:
       attestations: write
     outputs:
       digest: ${{ steps.export-digest.outputs.digest }}
+      ref-amd64: ${{ steps.export-digest.outputs.amd64 }}
+      ref-arm64: ${{ steps.export-digest.outputs.arm64 }}
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -910,7 +916,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
         with:
-          targets: x86_64-unknown-linux-musl
+          targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - name: Cache cargo dependencies
         uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
@@ -919,9 +925,10 @@ jobs:
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # Stages binaries/amd64/banlieue-ec2-guest, what Dockerfile.ec2-guest COPYs.
-      - name: Build the static helper
-        run: make ec2-guest-binary
+      # Stages binaries/{amd64,arm64}/banlieue-ec2-guest, what
+      # Dockerfile.ec2-guest COPYs for each platform.
+      - name: Build the static helpers
+        run: make ec2-guest-binaries
 
       - name: Set up Docker (login + buildx)
         uses: firestoned/github-actions/docker/setup-docker@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
@@ -949,7 +956,7 @@ jobs:
         with:
           context: .
           file: Dockerfile.ec2-guest
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -967,7 +974,9 @@ jobs:
 
       - name: Cosign sign (keyless, by digest)
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        run: cosign sign --yes "ghcr.io/${{ github.repository }}-ec2-guest@${{ steps.docker_build.outputs.digest }}"
+        # --recursive: the index and each platform manifest, since the image
+        # builder pulls a platform manifest by its own digest.
+        run: cosign sign --yes --recursive "ghcr.io/${{ github.repository }}-ec2-guest@${{ steps.docker_build.outputs.digest }}"
 
       - name: Attest build provenance
         if: github.event_name != 'pull_request'
@@ -997,11 +1006,14 @@ jobs:
           if-no-files-found: error
 
       # Exported wherever the image was pushed (in-repo PRs too), like the
-      # pre-lay image's; the release's asset upload records it.
+      # pre-lay image's; the release's asset upload records it. The index's
+      # digest, and each platform manifest's reference (amd64=, arm64=).
       - name: Export digest
         id: export-digest
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        run: echo "digest=${{ steps.docker_build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "digest=${{ steps.docker_build.outputs.digest }}" >> "$GITHUB_OUTPUT"
+          make -s ec2-guest-platform-refs EC2_GUEST_INDEX_REF="ghcr.io/${{ github.repository }}-ec2-guest@${{ steps.docker_build.outputs.digest }}" >> "$GITHUB_OUTPUT"
 
   # ─────────────────────────────────────────────────────────────────────────────
   # Attest — GitHub build-provenance attestation for each pushed image.
@@ -1698,12 +1710,16 @@ jobs:
           AZURE_GUEST_REF_FILE: release/azure-guest-image.txt
         run: make azure-guest-release-ref
 
-      # The same for the EC2 guest helper (ADR-0175 Decision 3):
-      # release/ec2-guest-image.txt and a section in the notes.
-      - name: Record the EC2 guest helper image digest
+      # The same for the EC2 guest helper (ADR-0175 Decision 3), one
+      # reference per architecture (amendment 2026-12-03):
+      # release/ec2-guest-image.txt, release/ec2-guest-image-arm64.txt and a
+      # section in the notes.
+      - name: Record the EC2 guest helper image digests
         env:
-          EC2_GUEST_IMAGE_REF: ghcr.io/${{ github.repository }}-ec2-guest@${{ needs.docker-ec2-guest.outputs.digest }}
+          EC2_GUEST_IMAGE_REF: ${{ needs.docker-ec2-guest.outputs.ref-amd64 }}
           EC2_GUEST_REF_FILE: release/ec2-guest-image.txt
+          EC2_GUEST_IMAGE_REF_ARM64: ${{ needs.docker-ec2-guest.outputs.ref-arm64 }}
+          EC2_GUEST_REF_FILE_ARM64: release/ec2-guest-image-arm64.txt
         run: make ec2-guest-release-ref
 
       - name: Download all artifacts
@@ -1744,6 +1760,7 @@ jobs:
             release/checksums.sha256
             release/azure-guest-image.txt
             release/ec2-guest-image.txt
+            release/ec2-guest-image-arm64.txt
             sboms/*.json
             signatures/*.bundle
             release/*.yaml

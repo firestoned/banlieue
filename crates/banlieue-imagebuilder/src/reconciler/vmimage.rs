@@ -257,7 +257,7 @@ pub fn find_url_source(sources: &[ImageSource]) -> Option<&ImageSource> {
         .find(|s| s.kind == ImageSourceKind::Url && s.import_from.is_some())
 }
 
-fn arch_str(architecture: &Architecture) -> &'static str {
+pub(crate) fn arch_str(architecture: &Architecture) -> &'static str {
     match architecture {
         Architecture::Amd64 => "amd64",
         Architecture::Arm64 => "arm64",
@@ -1081,19 +1081,27 @@ pub fn azure_guest_refused_status(
 
 /// `status.buildArtifact` for a build refused before any `OSArtifact`
 /// exists because the image has an `ec2` source and no helper image is
-/// configured (ADR-0175 Decision 3).
+/// configured for its architecture (ADR-0175 Decision 3, amendment
+/// 2026-12-03): the message names that architecture's flag.
 #[must_use]
 pub fn ec2_guest_refused_status(
     os_artifact_name: &str,
     kind: BuildArtifactKind,
+    architecture: &Architecture,
 ) -> BuildArtifactStatus {
+    let message = format!(
+        "this {arch} VMImage has an ec2 source, and an image for EC2 must carry the \
+         banlieue-ec2-guest helper built for {arch}, but the imagebuilder has no {flag} \
+         ({env}) set (ADR-0175)",
+        arch = arch_str(architecture),
+        flag = crate::ec2_guest::guest_image_flag(architecture),
+        env = crate::ec2_guest::guest_image_env(architecture),
+    );
     guest_refused_status(
         os_artifact_name,
         kind,
         REASON_EC2_GUEST_IMAGE_UNSET,
-        "this VMImage has an ec2 source, and an image for EC2 must carry the \
-         banlieue-ec2-guest helper, but the imagebuilder has no --ec2-guest-image \
-         (BANLIEUE_EC2_GUEST_IMAGE) set (ADR-0175)",
+        &message,
     )
 }
 
@@ -1360,9 +1368,14 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     }
     // ADR-0175: likewise for an ec2 source and the EC2 guest helper; an
     // image without it never reports GuestReady on EC2.
-    if guests.ec2 && ctx.ec2_guest_image.is_none() {
-        warn!("VMImage has an ec2 source but --ec2-guest-image is unset; refusing the build");
-        let build_status = ec2_guest_refused_status(&os_name, kind.clone());
+    let ec2_guest_image = ctx
+        .ec2_guest_images
+        .for_architecture(&image.spec.architecture);
+    if guests.ec2 && ec2_guest_image.is_none() {
+        let flag = crate::ec2_guest::guest_image_flag(&image.spec.architecture);
+        warn!(%flag, "VMImage has an ec2 source but its architecture's guest image is unset; refusing the build");
+        let build_status =
+            ec2_guest_refused_status(&os_name, kind.clone(), &image.spec.architecture);
         patch_vmimage_status(&ctx, &name, build_status).await?;
         return Ok(requeue_long());
     }
@@ -1374,11 +1387,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         // Nothing changes until the VMImage does, and that is a new event.
         return Ok(requeue_long());
     }
-    let bundles = build_bundles(
-        guests,
-        ctx.azure_guest_image.as_deref(),
-        ctx.ec2_guest_image.as_deref(),
-    );
+    let bundles = build_bundles(guests, ctx.azure_guest_image.as_deref(), ec2_guest_image);
 
     let os_api: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),
@@ -1545,9 +1554,15 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             prelay::apply_refusal(&mut build_status, refusal);
         } else if build_status.phase == BuildArtifactPhase::Ready {
             let declared = source.checksum.as_deref();
-            let outcome =
-                reconcile_prelay(&ctx, &name, &build_status, request.disk_size_gi_b, declared)
-                    .await?;
+            let outcome = reconcile_prelay(
+                &ctx,
+                &name,
+                &build_status,
+                request.disk_size_gi_b,
+                declared,
+                &image.spec.architecture,
+            )
+            .await?;
             prelay::apply_prelay(&mut build_status, &outcome, request.disk_size_gi_b);
         }
     } else if build_status.phase == BuildArtifactPhase::Ready {
@@ -1766,6 +1781,7 @@ async fn reconcile_prelay(
     artifact: &BuildArtifactStatus,
     disk_size_gib: u32,
     declared: Option<&str>,
+    architecture: &Architecture,
 ) -> Result<prelay::PrelayOutcome> {
     let (Some(image), Some(uid)) = (
         ctx.prelay_image.as_deref(),
@@ -1786,6 +1802,7 @@ async fn reconcile_prelay(
             verify_checksum: declared,
             tolerations: &ctx.scheduling.tolerations,
             node_selector: &ctx.scheduling.node_selector,
+            architecture,
         })
     };
     Ok(

@@ -1,5 +1,73 @@
 # Changelog
 
+## [2026-12-03 23:55] - EC2 on Graviton: an arm64 guest helper and arm64 pre-laying (ADR-0175 amended, roadmap 24)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0175-ec2-guest-layer.md`: amendment 2026-12-03, *Graviton*. One digest-pinned helper bundle per
+  architecture; an `arm64` image pre-laid under emulation on the `x86_64` build nodes; `ImportSnapshot` for an
+  `arm64` disk left to the live run, with the EBS direct APIs as the fallback.
+- `crates/banlieue-imagebuilder`: `--ec2-guest-image-arm64` (`BANLIEUE_EC2_GUEST_IMAGE_ARM64`, digest-pinned or the
+  imagebuilder refuses to start). `Ec2GuestImages` in `ec2_guest.rs`: a build takes the bundle of its
+  `spec.architecture`, never the other's, and is refused (`Ec2GuestImageUnset`) naming that architecture's flag and
+  variable. The pre-lay Job sets `PRELAY_ARCH` from `spec.architecture` (`reconciler/prelay.rs`).
+- `crates/banlieue-operator/src/bootstrap.rs`: `banlieue bootstrap imagebuilder --ec2-guest-image-arm64`, passed only
+  to the imagebuilder.
+- `scripts/prelay-kairos-raw.sh`: `PRELAY_ARCH` (`amd64` default, `arm64`). `arm64` boots `qemu-system-aarch64`
+  (`virt`, AAVMF): under KVM on an `aarch64` host, else multi-threaded TCG with `-cpu max,pauth-impdef=on`, 4 vCPUs and
+  a one-hour default timeout; `/dev/kvm` is required only for a native boot. The QEMU arguments are one function,
+  `qemu_args`, with the same sandbox, no network and no TPM for both. `Dockerfile.prelay` adds `qemu-system-arm` and
+  `qemu-efi-aarch64`.
+- `Makefile`: `ec2-guest-binary` takes `EC2_GUEST_ARCH` (`amd64`, `arm64`; the `aarch64` musl build links with
+  `rust-lld`, no cross toolchain), `ec2-guest-binaries` builds both, `ec2-guest-image` builds the platform asked,
+  `ec2-guest-platform-refs` reads each platform manifest's reference out of the pushed index, and
+  `ec2-guest-release-ref` writes both references (`ec2-guest-image.txt`, `ec2-guest-image-arm64.txt`) and the notes.
+- `.github/workflows/build.yaml`: `docker-ec2-guest` builds both binaries, pushes `linux/amd64,linux/arm64`, signs
+  with `cosign sign --recursive`, and exports `ref-amd64` and `ref-arm64`; the release records and uploads both.
+- `crates/banlieue-provider-ec2/tests/e2e_sealing_isolation.rs`: the copy AMI takes the source image's architecture
+  instead of a fixed `x86_64`.
+- Docs: `docs/src/providers/ec2.md` (*For Graviton*), `docs/src/guides/using-banlieue-imagebuilder.md`,
+  `deploy/imagebuilder/configmap.yaml`; CALM (the helper flow and the pre-laid control); roadmap 24's `VMClass` row
+  no longer claims an admission check of the architecture (only the scheduler checks it).
+- `docs/src/security/threat-model.md`, full pass against ADR-0001 to ADR-0179 (last full pass stays 2026-12-03).
+  Trigger questions: no new component, CRD, credential, identity, namespace or external call; a new flag carrying a
+  digest-pinned image (the bundle row covers it); the pre-lay image gains packages (A-5, its Grype gate); a new
+  accelerator inside the existing pre-lay Job. The pre-lay component row and the QEMU-escape row name the emulated
+  boot; §8 gains *an `arm64` image is pre-laid under TCG*, which upstream QEMU does not support as a security
+  boundary, revisited when an `arm64` build node with KVM joins the pool or the Job runs unprivileged; §9 (n) names
+  the `arm64` flag. The §5 diagram is unchanged (same Job, same boundary).
+
+### Tests
+- `cargo fmt`, `cargo clippy --workspace --all-targets --all-features -D warnings` clean; workspace tests 4260 passed.
+  The two failures, both in `banlieue-provider-cloud-hypervisor`'s `moving_tests`, are a socket path over `SUN_LEN`
+  under the build host's temporary directory and are not touched by this change.
+- New: imagebuilder (the two flags independent, per-architecture selection, no fallback, the refusal naming the
+  `arm64` flag, `PRELAY_ARCH` on the Job), operator (the flag reaches only the imagebuilder, a tag refused),
+  `scripts/prelay-kairos-raw-test.sh` (architecture, accelerator, firmware with no cross-architecture fallback, the
+  QEMU arguments for each). `make ec2-guest-platform-refs` checked against a public multi-architecture index and
+  refused on a single-platform manifest; `actionlint` clean.
+
+### Verified live (2026-12-03, by hand with the cluster's steps)
+- An `arm64` Hadron v0.6.3 (Kairos v4.8.0) raw disk built as kairos-operator v0.2.2 builds one, with the `aarch64`
+  helper; the merged cloud-configs the cluster rendered for the `amd64` EC2 images (unsealed and sealed).
+- Pre-laid by the branch's script under TCG on an `x86_64` host: about 700 s per image, every check passing; the
+  `arm64` guest's kernel console reaches the serial log.
+- Published by `banlieue provider ec2 image-publish --arch arm64` as the publisher role under the split boundary (its
+  first publish under it): `ImportSnapshot` takes the `arm64` disk; `arm64`, UEFI, ENA, IMDSv2 AMIs, `TpmSupport` on
+  the sealed one.
+- On `t4g.small`: `make ec2-e2e` passed (623 s; `GuestReady` with an address in 105 s) and `make
+  ec2-sealed-pool-e2e` passed (745 s; warm across two zones in 120 s, distinct NitroTPM EKs, refill 85 s).
+- Everything created was removed afterwards: instances, both AMIs and snapshots, staging leftovers, the test classes
+  and images, the Provider's mapping.
+- Roadmap 24 done: phase 0 and phase D's `aarch64` item ticked, `ROADMAPS.md` row 24 ✅.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (a site building `arm64` EC2 images passes `--ec2-guest-image-arm64`)
+- [ ] Documentation only
+
 ## [2026-12-03 23:45] - Rule: all cryptography is post-quantum; roadmap 26 to get there
 
 **Author:** Erick Bourgeois

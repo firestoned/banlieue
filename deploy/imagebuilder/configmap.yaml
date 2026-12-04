@@ -54,3 +54,7 @@ data:
   # <repository>@sha256:<digest>; a tag refuses to start. Empty: such a
   # VMImage fails with Ec2GuestImageUnset.
   # BANLIEUE_EC2_GUEST_IMAGE: "ghcr.io/firestoned/banlieue-ec2-guest@sha256:<digest>"
+  # The same for arm64 VMImages (Graviton): the aarch64 build of the helper.
+  # Empty: an arm64 VMImage with an ec2 source fails with Ec2GuestImageUnset;
+  # amd64 builds take BANLIEUE_EC2_GUEST_IMAGE.
+  # BANLIEUE_EC2_GUEST_IMAGE_ARM64: "ghcr.io/firestoned/banlieue-ec2-guest@sha256:<digest>"
