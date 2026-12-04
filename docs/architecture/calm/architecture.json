@@ -6598,6 +6598,38 @@
           }
         }
       ]
+    },
+    "post-quantum-cryptography": {
+      "description": "ACCEPTED, NOT IMPLEMENTED (ADR-0181, roadmap 26; key exchange implemented by ADR-0170). Every primitive is post-quantum: aws-lc-rs is the only cryptographic library (rustls through crates/banlieue-tls, rcgen with aws_lc_rs, rustls-webpki; ring, openssl, native-tls and the RustCrypto signature and key-agreement crates banned in deny.toml); X25519MLKEM768 first on every TLS link and alone on a link whose two ends are banlieue; ML-DSA-65 for every key only banlieue verifies; ECDSA P-384 as the classical floor where another party verifies and cannot take ML-DSA, each such key recorded in threat model section 8; hybrid ML-KEM recipients for data at rest; AES-256-GCM or ChaCha20-Poly1305; SHA-256 or larger. Enforced by `make check-pqc` in CI. Rule: .claude/rules/post-quantum-crypto.md.",
+      "requirements": [
+        {
+          "requirement-url": "https://csrc.nist.gov/pubs/fips/203/final",
+          "config": {
+            "framework": "NIST FIPS 203",
+            "control": "ML-KEM key encapsulation",
+            "evidence": "crates/banlieue-tls, deny.toml"
+          }
+        },
+        {
+          "requirement-url": "https://csrc.nist.gov/pubs/fips/204/final",
+          "config": {
+            "framework": "NIST FIPS 204",
+            "control": "ML-DSA digital signatures",
+            "evidence": "docs/adr/0181-all-cryptography-is-post-quantum.md"
+          }
+        },
+        {
+          "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+          "config": {
+            "framework": "NIST SP 800-53",
+            "controls": [
+              "SC-8",
+              "SC-12",
+              "SC-13"
+            ]
+          }
+        }
+      ]
     }
   },
   "metadata": {
@@ -6770,6 +6802,7 @@
     "docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md",
     "docs/adr/0177-the-release-ships-a-glibc-2-28-binary-for-rhel-8-hosts.md",
     "docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md",
-    "docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md"
+    "docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md",
+    "docs/adr/0181-all-cryptography-is-post-quantum.md"
   ]
 }
