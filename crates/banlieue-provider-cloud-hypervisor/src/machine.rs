@@ -91,6 +91,8 @@ pub struct Observed {
     /// When the pass observed this, for the sealing deadline (ADR-0088
     /// Decision 5). The epoch when unset, which never times anything out.
     pub now: k8s_openapi::jiff::Timestamp,
+    /// The version the guest's VMM reported this pass (ADR-0127 Decision 3).
+    pub vmm_version: Option<String>,
 }
 
 /// Advance the machine one step toward `desired`.
@@ -176,7 +178,8 @@ pub async fn converge(
         return Ok(granted(Phase::StartingVmm));
     }
 
-    check_version(&host.vmm_ping(plan).await?)?;
+    let ping = host.vmm_ping(plan).await?;
+    check_version(&ping)?;
     match host.vm_info(plan).await?.map(|i| i.state) {
         None => {
             info!(unit = %plan.unit, "creating VM");
@@ -198,6 +201,7 @@ pub async fn converge(
         o.sealed = host.guest_reported_sealed(plan).await;
     }
     o.now = k8s_openapi::jiff::Timestamp::now();
+    o.vmm_version = Some(ping.version);
     if plan.has_install_media() {
         // The live half of the eject (ADR-0065 Decision 4): gone from the
         // running VMM, so a guest-initiated reboot cannot bring it back.
@@ -632,6 +636,13 @@ pub fn build_status(
         // neighbour observation replaces it.
         st.addresses = plan.declared_addresses.clone();
         st.address_source = Some(ChAddressSource::Static);
+    }
+    // The guest's own VMM, not the host's (ADR-0127 Decision 3): set when this pass reached
+    // it, dropped once no VMM runs, kept otherwise.
+    if o.vmm_version.is_some() {
+        st.vmm_version.clone_from(&o.vmm_version);
+    } else if o.phase == Phase::Stopped {
+        st.vmm_version = None;
     }
     st.observed_generation = Some(generation);
 

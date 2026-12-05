@@ -139,6 +139,32 @@ mod tests {
         assert_eq!(out_step(&abort, None, false), OutStep::AbortUnstarted);
     }
 
+    /// Found live: after an abort during Copying the destination went first, the stream broke,
+    /// and the source reported `Failed`. The guest runs here either way; with `abort` set, the
+    /// report says `Resumed` and keeps the stream's error as its message.
+    #[test]
+    fn a_failure_the_controller_asked_for_reads_as_resumed() {
+        let abort = ChMoveOut {
+            abort: true,
+            ..out_spec()
+        };
+        let mut failed = out_report(ChMoveOutPhase::Failed);
+        failed.message = Some("move stream: Connection reset by peer".into());
+        let settled = settle_out(&abort, failed.clone());
+        assert_eq!(settled.phase, ChMoveOutPhase::Resumed);
+        assert_eq!(settled.message, failed.message);
+        // Without an abort a failure stays a failure, and nothing else is rewritten.
+        assert_eq!(settle_out(&out_spec(), failed.clone()), failed);
+        for phase in [
+            ChMoveOutPhase::Sent,
+            ChMoveOutPhase::Copying,
+            ChMoveOutPhase::Resumed,
+        ] {
+            let r = out_report(phase);
+            assert_eq!(settle_out(&abort, r.clone()), r, "{phase:?}");
+        }
+    }
+
     // ------------------------------------------------------------- the destination's steps
 
     #[test]

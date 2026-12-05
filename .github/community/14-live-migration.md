@@ -311,10 +311,15 @@ would undo a move.
       during Copying aborted it with the guest untouched (same boot id, its
       heartbeat unbroken) and the clone removed; it also found an abort that
       could never finish on a source still marked by an earlier move (fixed).
-      Open: a failure during HandingOver on purpose (needs these controller
-      fixes on the cluster), the move on non-nested hosts, and the source's
-      report after an abort during Copying (`Failed: Connection reset by peer`
-      when the destination goes first; the guest is fine either way).
+      v0.7.2 (2026-12-05): a failure during HandingOver on purpose (the
+      destination's provider restarted) resumed the guest on the source, same
+      boot id, about 2 s paused; a full move on the release succeeded.
+- [x] Admission: the guest's own running VMM must be its host's
+      (`status.vmmVersion`, `GuestVmmDiffers`; ADR-0127 Decision 3 amended
+      2026-12-05), found when v0.7.2 moved the VMM pin to v55 under running
+      guests.
+- [ ] The move between two real, non-nested hosts with the same CPU model:
+      no such pair in the lab yet.
 - [ ] Docs: a guide (zone networking promise, `[move] listen`, firewall),
       CHANGELOG, threat-model pass (TB-10 host to host, the zone as a trust
       unit).

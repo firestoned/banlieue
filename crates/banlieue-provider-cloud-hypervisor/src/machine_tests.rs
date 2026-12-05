@@ -1992,4 +1992,25 @@ mod tests {
             "{seen:?}"
         );
     }
+
+    /// ADR-0127 Decision 3: a move compares the guest's running VMM with its host's, so a
+    /// running guest's machine reports the version its own VMM gives, and a stopped one none.
+    #[tokio::test]
+    async fn a_running_guest_reports_its_own_vmms_version() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.vmm_version.as_deref(), Some("55.0.0"));
+        let st = build_status(None, &o, &plan, "ch-a", 1);
+        assert_eq!(st.vmm_version.as_deref(), Some("55.0.0"));
+        let stopped = build_status(
+            Some(&st),
+            &observed(Phase::Stopped, vec![]),
+            &plan,
+            "ch-a",
+            2,
+        );
+        assert_eq!(stopped.vmm_version, None);
+    }
 }

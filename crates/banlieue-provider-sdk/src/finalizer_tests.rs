@@ -50,4 +50,21 @@ mod tests {
         let next = finalizer_list_without(&current, F).expect("Some");
         assert_eq!(next, vec!["other/x".to_string()]);
     }
+
+    fn api_error(code: u16) -> kube::Error {
+        kube::Error::Api(Box::new(
+            kube::core::Status::failure("nope", "Reason").with_code(code),
+        ))
+    }
+
+    /// Found live: a second queued reconcile removed the finalizer of an object the first had
+    /// already let go, and logged the 404 as an error. An object that is gone holds no
+    /// finalizer: that is success.
+    #[test]
+    fn only_a_not_found_means_the_object_is_already_gone() {
+        assert!(already_gone(&api_error(404)));
+        for code in [403, 409, 500] {
+            assert!(!already_gone(&api_error(code)), "{code}");
+        }
+    }
 }

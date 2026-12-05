@@ -2885,6 +2885,7 @@ backends alike.
 | `sealedPartitions` | string[] |  | Partitions the guest has reported sealed, as LUKS containers, on a first-boot sealing machine (ADR-0088, ADR-0112): from the `sealed=` line of its vsock report. **Sticky**: the report is re-sent every boot, and a powered-off machine has not become unsealed. Empty until reported, and on every machine without `spec.firstBootSealing`. Guest-supplied, so it is only ever used to *withhold* `GuestReady`. |
 | `tpmAttached` | boolean |  | Whether a vTPM was attached, when `spec.tpmEnabled` is set. |
 | `tpmEndorsementCertificates` | string[] |  | PEM EK certificates, validated against this machine (ADR-0045, ADR-0065). |
+| `vmmVersion` | string |  | The version the guest's running VMM reports (`vmm.ping`), for example `55.0.0`. A host upgraded to a new VMM keeps its running guests on the old one until each restarts, so this is the guest's, not the host's (`raw.vmm`); a move admits a guest only while the two agree (ADR-0127 Decision 3). Absent while no VMM runs for the guest. |
 
 #### `.status.addresses[]`
 

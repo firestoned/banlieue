@@ -277,6 +277,8 @@ mod tests {
         providers: Vec<Provider>,
         moves: Vec<VirtualMachineMove>,
         guarded: bool,
+        /// What the guest's running VMM reports (`status.vmmVersion` of its machine).
+        guest_vmm: Option<String>,
     }
 
     /// `web-0` on `src`, with `roomy` and `tight` as possible destinations.
@@ -294,6 +296,7 @@ mod tests {
                 host("tight", 8_000),
             ],
             guarded: true,
+            guest_vmm: Some("53.0.0".into()),
         }
     }
 
@@ -310,6 +313,7 @@ mod tests {
                 classes: &classes,
                 moves: &self.moves,
                 move_fields_guarded: self.guarded,
+                source_vmm_version: self.guest_vmm.as_deref(),
             })
         }
 
@@ -613,6 +617,42 @@ mod tests {
         );
     }
 
+    /// A host upgraded to a new VMM keeps running its guests on the old one until each
+    /// restarts. Such a guest is not moved: the destination's VMM is the new one, and a
+    /// migration between two VMM versions is what Decision 3 rules out.
+    #[test]
+    fn a_guest_still_on_an_older_vmm_than_its_host_does_not_move() {
+        let mut w = world();
+        w.guest_vmm = Some("52.0.0".into());
+        assert_eq!(w.rejected(), move_reasons::GUEST_VMM_DIFFERS);
+        let Err(r) = w.admit() else { unreachable!() };
+        assert!(
+            r.message.contains("52.0") && r.message.contains("53.0"),
+            "{}",
+            r.message
+        );
+    }
+
+    /// Fail closed: a guest whose machine reports no VMM version (an older provider, or a
+    /// VMM it could not reach) is not moved.
+    #[test]
+    fn a_guest_whose_vmm_version_is_unknown_does_not_move() {
+        let mut w = world();
+        w.guest_vmm = None;
+        assert_eq!(w.rejected(), move_reasons::GUEST_VMM_DIFFERS);
+    }
+
+    /// The versions compare by major and minor: `55.0.0` from the VMM, `v55.0` in the host's
+    /// `raw.vmm`.
+    #[test]
+    fn a_guest_on_its_hosts_vmm_moves() {
+        let mut w = world();
+        w.guest_vmm = Some("v53.0".into());
+        assert!(w.admit().is_ok());
+        w.guest_vmm = Some("53.0.0".into());
+        assert!(w.admit().is_ok());
+    }
+
     #[test]
     fn hosts_with_another_vmm_or_cpu_model_differ() {
         assert_eq!(
@@ -694,6 +734,7 @@ mod tests {
             classes: &classes,
             moves: &w.moves,
             move_fields_guarded: w.guarded,
+            source_vmm_version: w.guest_vmm.as_deref(),
         };
         assert_eq!(
             admit_to(&i, "tight").unwrap().destination.provider_name,
