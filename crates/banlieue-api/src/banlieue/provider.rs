@@ -13,8 +13,10 @@
 //! availability in status.
 
 use crate::aws;
+use crate::banlieue::vmimage::Architecture;
 use crate::banlieue::zone_skip::{MAX_ZONE_SKIPS, ZoneSkip};
 use crate::common::*;
+use crate::infrastructure::lambda_microvm_machine;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -98,7 +100,7 @@ pub struct ProviderSpec {
     ///
     /// For v1alpha1 the ProviderClass CRD is deferred; treat this as a name
     /// drawn from a well-known set: `vsphere`, `proxmox`, `libvirt`,
-    /// `cloud-hypervisor`, `azure`, `ec2`. A future
+    /// `cloud-hypervisor`, `firecracker`, `azure`, `ec2`, `lambda-microvms`. A future
     /// ProviderClass CRD will provide install metadata (image, RBAC) without
     /// changing this reference.
     pub provider_class_ref: LocalObjectReference,
@@ -373,6 +375,7 @@ pub struct ProviderConnection {
     ///   libvirt:  qemu+ssh://kvm-host.example.com/system
     ///   azure:    https://management.azure.com
     ///   ec2:      https://ec2.<region>.amazonaws.com (or a VPC endpoint of it)
+    ///   lambda-microvms: https://lambda.<region>.amazonaws.com (or a VPC endpoint of it)
     pub endpoint: String,
 
     /// Reference to a Secret in the Provider's namespace containing the
@@ -426,6 +429,303 @@ pub struct ProviderConnection {
     /// its only credential.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ec2: Option<Ec2Connection>,
+
+    /// `lambda-microvms` only: the region this `Provider` runs MicroVMs in,
+    /// the IAM role it assumes by web identity, the architecture of every
+    /// image it publishes and MicroVM it runs, and what each launch carries
+    /// (ADR-0169 Decision 1). `endpoint` is the region's Lambda endpoint
+    /// (`https://lambda.<region>.amazonaws.com`, or the DNS name of an
+    /// interface VPC endpoint for it) and `credentialsRef` is not set: the
+    /// provider's ServiceAccount token is its only credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lambda_microvms: Option<LambdaMicrovmsConnection>,
+}
+
+/// Lambda's endpoint name (`lambda.<region>.amazonaws.com`).
+const LAMBDA: &str = "lambda";
+/// STS's endpoint name (`sts.<region>.amazonaws.com`).
+const STS: &str = "sts";
+
+/// The least `idlePolicy.maxIdleSeconds` Lambda MicroVMs accepts: one minute.
+pub const MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS: u32 = 60;
+
+/// The key of a `lambda-microvms` network class's `target`: the ARN of the
+/// VPC egress network connector the class maps to (ADR-0169 Decision 1).
+pub const LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY: &str = "networkConnectorArn";
+
+/// Where a `lambda-microvms` `Provider` runs MicroVMs, who it acts as, and
+/// what every launch carries (ADR-0169 Decision 1). One `Provider` is one
+/// account, one region and one architecture; the region is its only failure
+/// domain. Every field is declared by the admin; nothing is discovered
+/// (non-negotiable 4).
+///
+/// [`validate`](Self::validate) is the provider's check; the CRD schema
+/// carries the same shapes as patterns, and
+/// `deploy/admission/provider-connection.yaml` and
+/// `provider-lambda-microvms-governance.yaml` refuse the rest at admission.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LambdaMicrovmsConnection {
+    /// The region, such as `ca-central-1`: the `Provider`'s only failure
+    /// domain. Only the `aws`, `aws-cn` and `aws-us-gov` partitions.
+    #[schemars(pattern(aws::REGION_PATTERN))]
+    pub region: String,
+
+    /// ARN of the IAM role the provider assumes with
+    /// `AssumeRoleWithWebIdentity`, whose trust policy names this provider's
+    /// ServiceAccount as the subject (ADR-0159). Its partition must be the
+    /// region's. It may run, read, suspend, resume and terminate MicroVMs of
+    /// this `Provider`'s own images only, and never mint a MicroVM token.
+    #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
+    pub role_arn: String,
+
+    /// The architecture of every image this `Provider` publishes and every
+    /// MicroVM it runs: `arm64` or `amd64`. A `VMImage` of another
+    /// architecture is not made ready here.
+    pub architecture: Architecture,
+
+    /// STS endpoint the ServiceAccount token is exchanged at. Unset: the
+    /// region's own (`https://sts.<region>.amazonaws.com`). Set only to the
+    /// regional name or the DNS name of an interface VPC endpoint for STS in
+    /// the same region; admission refuses any other host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sts_endpoint: Option<String>,
+
+    /// Service Quotas endpoint the baseline-memory quota is read from.
+    /// Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`).
+    /// Pinned as `stsEndpoint` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_quotas_endpoint: Option<String>,
+
+    /// ARN of the role passed to each MicroVM, in the `Provider`'s account.
+    /// Unset (the default): the guest has no AWS credentials at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
+    pub execution_role_arn: Option<String>,
+
+    /// ARN of a customer-managed KMS key that encrypts this `Provider`'s
+    /// images and run payloads. Unset: the service's own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(aws::KMS_KEY_ARN_PATTERN))]
+    pub kms_key_arn: Option<String>,
+
+    /// When a MicroVM suspends itself. Unset: a MicroVM never suspends on its
+    /// own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_policy: Option<LambdaMicrovmsIdlePolicy>,
+
+    /// Extra tags put on every MicroVM image this `Provider`'s publisher
+    /// creates, for an account whose service control or tag policies require
+    /// them. MicroVMs themselves cannot be tagged.
+    ///
+    /// banlieue's own tags always win: a key starting with `banlieue-` or
+    /// `aws:` (in any case) is refused, as is `Name`. At most 44; keys 1 to
+    /// 128 and values up to 256 characters of ASCII letters, digits, space
+    /// and `+ - = . _ : / @`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(extend("maxProperties" = aws::MAX_EXTRA_TAGS))]
+    pub extra_tags: BTreeMap<String, String>,
+
+    /// The image publisher's own identity and staging (ADR-0162 Decision 1),
+    /// separate from `roleArn`. Unset: no build context is published to this
+    /// `Provider` (`PublisherNotConfigured`); `Template` images need none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<LambdaMicrovmsPublisher>,
+}
+
+/// When a Lambda MicroVM suspends itself, and whether traffic resumes it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LambdaMicrovmsIdlePolicy {
+    /// Seconds without traffic before the MicroVM suspends itself. At least
+    /// 60.
+    #[schemars(range(min = MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS))]
+    pub max_idle_seconds: u32,
+
+    /// Resume a suspended MicroVM on its first request; the service holds
+    /// the request through the resume. With it, a pool's warm members may
+    /// sit suspended and still count as available.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub auto_resume: bool,
+
+    /// Seconds a MicroVM may stay suspended before the service terminates
+    /// it. Unset: until its maximum duration. Suspended time counts toward
+    /// the maximum duration either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub suspended_seconds: Option<u32>,
+}
+
+/// The identity and staging the Lambda MicroVM image publish Job uses
+/// (ADR-0162 Decision 1, ADR-0169 Decision 5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LambdaMicrovmsPublisher {
+    /// ARN of the publisher's IAM role, in the `Provider`'s account and not
+    /// the provider's own role. It may create, update and delete this
+    /// `Provider`'s images, write its staging prefix and pass `buildRoleArn`.
+    #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
+    pub role_arn: String,
+
+    /// The admin-owned S3 bucket a build context is staged in, under its
+    /// digest, in the `Provider`'s region. banlieue never creates or deletes
+    /// it. Dots are refused: they break virtual-hosted-style HTTPS.
+    #[schemars(pattern(aws::S3_BUCKET_NAME_PATTERN))]
+    pub staging_bucket: String,
+
+    /// ARN of the role the service builds images as: trusted by
+    /// `lambda.amazonaws.com`, it may read the staging prefix and write its
+    /// own build logs. In the `Provider`'s account, and neither the
+    /// provider's nor the publisher's role.
+    #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
+    pub build_role_arn: String,
+}
+
+impl LambdaMicrovmsConnection {
+    /// `stsEndpoint`, or the region's own STS endpoint when unset.
+    #[must_use]
+    pub fn sts_endpoint_or_default(&self) -> String {
+        self.sts_endpoint
+            .clone()
+            .unwrap_or_else(|| aws::regional_endpoint(STS, &self.region))
+    }
+
+    /// `serviceQuotasEndpoint`, or the region's own Service Quotas endpoint
+    /// when unset.
+    #[must_use]
+    pub fn service_quotas_endpoint_or_default(&self) -> String {
+        self.service_quotas_endpoint
+            .clone()
+            .unwrap_or_else(|| aws::regional_endpoint(SERVICE_QUOTAS, &self.region))
+    }
+
+    /// Checks the connection the provider is about to use: the region's
+    /// shape, a role ARN in the region's partition, `endpoint` (the
+    /// `Provider`'s `connection.endpoint`) and every optional endpoint pinned
+    /// to the region's own Lambda, STS and Service Quotas (or VPC endpoints
+    /// of them), an execution role in the provider's account, a KMS key ARN,
+    /// an idle policy the service accepts, the extra tags
+    /// ([`aws::validate_extra_tags`]), and a publisher in the same account
+    /// under separate roles.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate(&self, endpoint: &str) -> Result<(), String> {
+        if !aws::is_region(&self.region) {
+            return Err(format!(
+                "region {:?} is not an AWS region such as ca-central-1",
+                self.region
+            ));
+        }
+        let partition = aws::partition_of_region(&self.region);
+        check_role_arn("roleArn", &self.role_arn, partition)?;
+        let pinned = [
+            ("endpoint", Some(endpoint), LAMBDA),
+            ("stsEndpoint", self.sts_endpoint.as_deref(), STS),
+            (
+                "serviceQuotasEndpoint",
+                self.service_quotas_endpoint.as_deref(),
+                SERVICE_QUOTAS,
+            ),
+        ];
+        for (field, url, service) in pinned {
+            if let Some(url) = url
+                && !aws::is_service_endpoint(url, service, &self.region)
+            {
+                return Err(format!(
+                    "{field} {url:?} must be {} or a VPC endpoint of it",
+                    aws::regional_endpoint(service, &self.region)
+                ));
+            }
+        }
+        if let Some(role) = &self.execution_role_arn {
+            check_role_arn("executionRoleArn", role, partition)?;
+            check_same_account("executionRoleArn", role, &self.role_arn)?;
+        }
+        if let Some(key) = &self.kms_key_arn
+            && !aws::is_kms_key_arn(key)
+        {
+            return Err(format!(
+                "kmsKeyArn {key:?} is not a KMS key ARN (arn:aws:kms:<region>:<account>:key/<id>)"
+            ));
+        }
+        if let Some(idle) = &self.idle_policy {
+            idle.validate()?;
+        }
+        aws::validate_extra_tags(&self.extra_tags)?;
+        let Some(publisher) = &self.publisher else {
+            return Ok(());
+        };
+        publisher.validate(partition)?;
+        check_same_account("publisher.roleArn", &publisher.role_arn, &self.role_arn)?;
+        check_same_account(
+            "publisher.buildRoleArn",
+            &publisher.build_role_arn,
+            &self.role_arn,
+        )?;
+        if publisher.role_arn == self.role_arn {
+            return Err(
+                "publisher.roleArn must be a separate role from roleArn (ADR-0159 Decision 3)"
+                    .to_string(),
+            );
+        }
+        if publisher.build_role_arn == self.role_arn
+            || publisher.build_role_arn == publisher.role_arn
+        {
+            return Err(
+                "publisher.buildRoleArn must be a separate role from roleArn and publisher.roleArn"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+}
+
+impl LambdaMicrovmsIdlePolicy {
+    /// Checks the idle policy: `maxIdleSeconds` at least
+    /// [`MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS`], `suspendedSeconds` at least 1
+    /// when set.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_idle_seconds < MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS {
+            return Err(format!(
+                "idlePolicy.maxIdleSeconds must be at least {MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS} (got {})",
+                self.max_idle_seconds
+            ));
+        }
+        if self.suspended_seconds == Some(0) {
+            return Err("idlePolicy.suspendedSeconds must be at least 1".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl LambdaMicrovmsPublisher {
+    /// Checks the publisher's fields: role ARNs in `partition` and a bucket
+    /// S3 accepts.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate(&self, partition: &str) -> Result<(), String> {
+        check_role_arn("publisher.roleArn", &self.role_arn, partition)?;
+        if !aws::is_s3_bucket_name(&self.staging_bucket) {
+            return Err(format!(
+                "publisher.stagingBucket {:?} is not an S3 bucket name banlieue accepts (3 to 63 lowercase letters, digits and hyphens, no dots, none of S3's reserved prefixes or suffixes)",
+                self.staging_bucket
+            ));
+        }
+        check_role_arn("publisher.buildRoleArn", &self.build_role_arn, partition)
+    }
+}
+
+/// `field`'s ARN is in the same account as `reference`'s.
+fn check_same_account(field: &str, arn: &str, reference: &str) -> Result<(), String> {
+    if aws::account_of_arn(arn) != aws::account_of_arn(reference) {
+        return Err(format!("{field} must be in the same account as roleArn"));
+    }
+    Ok(())
 }
 
 /// Where an `ec2` `Provider` launches instances, and who it acts as. One
@@ -958,6 +1258,68 @@ impl ProviderCapabilities {
             .iter()
             .find(|m| m.vm_class == vm_class)
             .map(|m| m.size_for_zone(zone))
+    }
+
+    /// The MicroVM size, baseline memory in MiB, `vm_class` runs as on a
+    /// `lambda-microvms` `Provider`, or `None` when the class is not mapped
+    /// or its size is not one of the five (ADR-0169 Decision 1).
+    #[must_use]
+    pub fn lambda_microvm_size_for(&self, vm_class: &str) -> Option<u32> {
+        self.instance_sizes
+            .iter()
+            .find(|m| m.vm_class == vm_class)
+            .and_then(|m| m.size.parse::<u32>().ok())
+            .filter(|size| lambda_microvm_machine::is_size(*size))
+    }
+
+    /// Checks a `lambda-microvms` `Provider`'s capabilities (ADR-0169
+    /// Decision 1): every `instanceSizes` size is a MicroVM size in MiB
+    /// (`512`, `1024`, `2048`, `4096` or `8192`) with no `perZone` override
+    /// (the region is the only failure domain), and every network class's
+    /// `target` names a VPC egress network connector by ARN under
+    /// [`LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY`]. Whether each class's
+    /// vCPUs and memory fit its size's peak needs the `VMClass`, and is the
+    /// controller's check.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate_lambda_microvms(&self) -> Result<(), String> {
+        for mapping in &self.instance_sizes {
+            let size = mapping.size.parse::<u32>().ok();
+            if !size.is_some_and(lambda_microvm_machine::is_size) {
+                return Err(format!(
+                    "instanceSizes: {:?} for {} is not a MicroVM size (one of {:?}, MiB)",
+                    mapping.size,
+                    mapping.vm_class,
+                    lambda_microvm_machine::SIZES_MIB
+                ));
+            }
+            if !mapping.per_zone.is_empty() {
+                return Err(format!(
+                    "instanceSizes: {} sets perZone; a lambda-microvms Provider has no zones",
+                    mapping.vm_class
+                ));
+            }
+        }
+        for class in &self.network_classes {
+            let arn = class
+                .target
+                .as_ref()
+                .and_then(|t| t.get(LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY));
+            let Some(arn) = arn else {
+                return Err(format!(
+                    "networkClasses: {} needs target.{LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY}",
+                    class.name
+                ));
+            };
+            if !aws::is_regional_arn(arn) {
+                return Err(format!(
+                    "networkClasses: {}'s {LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY} {arn:?} is not an ARN",
+                    class.name
+                ));
+            }
+        }
+        Ok(())
     }
 }
 

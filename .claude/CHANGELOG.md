@@ -1,5 +1,40 @@
 # Changelog
 
+## [2026-12-05 18:00] - Lambda MicroVMs: API types, admission and the AWS client (ADR-0169, roadmap 25 phases A to C)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-api/src/infrastructure/lambda_microvm_machine.rs`: `LambdaMicrovmMachine` (short name `lmvm`) and `LambdaMicrovmMachineTemplate` (`lmvmt`) in `infrastructure.banlieue.io/v1alpha1`, satisfying the CAPI v1beta2 InfraMachine contract: `imageArn`, `imageVersion`, `size` (512, 1024, 2048, 4096 or 8192 MiB), `runHookPayload` (at most 4096 characters), `maximumDurationSeconds` (1 to 28800, default 28800), `egressNetworkConnectors` (at most one default route), `desiredPowerState` (`PoweredOn` or `Suspended`); status `microvmId`, `state`, `startedAt`, `expiresAt`, `terminationReason` (`Expired`, `Deleted`, `RunHookFailed`, `Failed`), `observedPowerState`. providerID `lambda-microvms:///<region>/<microvmId>`.
+- `Provider.spec.connection.lambdaMicrovms`: region, provider role, architecture, STS and Service Quotas endpoints, execution role, KMS key ARN, idle policy (`maxIdleSeconds` at least 60), `extraTags`, publisher (role, staging bucket, build role). The Lambda endpoint is `connection.endpoint`. `instanceSizes` on this class must be one of the five sizes; network classes name a `networkConnectorArn`.
+- `ImageSourceKind::BuildContext` with its `microvm` block (`baseImage`, pinned `baseImageVersion`, hook `port`, `hooks`, `readyTimeoutSeconds`); the ref is digest-pinned OCI or HTTPS with a `sha256:` checksum. `VMImage` status gains a `lambdaMicrovms` row (one image per size: ARN, version, source digest, base version); finalizer `banlieue.io/vmimage-lambda-microvms`; condition types `BaseImageDeprecated` and `BaseImageUnavailable`.
+- `VirtualMachine.status.expiresAt` and `VirtualMachinePool.spec.minRemainingLifetimeSeconds` (default 3600 when members have a lifetime). Types only; the pool behaviour is phase F.
+- Admission: `deploy/admission/lambdamicrovmmachine-spec.yaml`, `provider-lambda-microvms-governance.yaml`, `vmimage-lambda-microvms.yaml`; `provider-connection.yaml` and `machine-provider-ref.yaml` cover the new class and kinds. CEL test `scripts/test-lambda-microvms-policies.py` (`make lambda-microvms-policy-test`).
+- `deploy/capi/clusterrole-aggregate.yaml`: the two new kinds.
+- `examples/38-virtualmachine-lambda-microvms.yaml`, `39-virtualmachinepool-lambda-microvms.yaml`, `40-lambdamicrovmmachine.yaml`.
+- `crates/banlieue-aws`: `LambdaMicrovmsApi` (run, get, list, suspend, resume and terminate MicroVMs; create, update, get, list and delete images and versions; list managed base image versions; tags; the quota read), `LambdaMicrovmsClient` (REST-JSON, SigV4 service `lambda`, paths and members from the official SDK model, not a dependency), the strict fake `FakeLambdaMicrovms`, and `tests/live_lambda_microvms.rs` (`#[ignore]`, fails on leftovers, always terminates what it launched). `CreateMicrovmAuthToken` and `CreateMicrovmShellAuthToken` are not implemented.
+
+### Changed
+- `banlieue-aws`: EC2 and Lambda share one signed send and one retry loop (`client.rs`); `Error::Conflict` added; throttling honours the service's `Retry-After` up to 30 s and hands a longer wait back.
+- `banlieue-provider-libvirt` and `banlieue-provider-vsphere` report a `BuildContext` source as an unsupported kind, as for `OciArtifact`.
+- ADR-0169 amended: the Lambda endpoint is `connection.endpoint`; no `VMClass` lifetime field yet; image ARNs are `microvm-image:<name>`.
+- `deploy/crds/` and `docs/src/reference/api.md` regenerated.
+- Roadmap 25 phases A (done), B and C (in progress) and `ROADMAPS.md` row 25.
+
+### Why
+Roadmap 25 phases A to C: the types, refusals and client the provider (phase D) and the image publisher (phase E) build on.
+
+### Tests
+`cargo fmt`, `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `cargo test --workspace` 6189 passed, 0 failed (banlieue-api lib 783, examples 19, banlieue-aws lib 497 of which 75 new, operator admission policies 44). CEL: `test-provider-connection-policy.py` 62/62, `test-lambda-microvms-policies.py` 59/59 (21/59 with `--no-policy`: every reject case fails without the policy). `make check-infra-identifiers` and `make calm-validate` clean. The live tier is not run yet.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (new CRDs and admission policies; nothing reconciles them yet)
+- [ ] Config change only
+- [ ] Documentation only
+
+No threat-model pass: no process, identity or call to AWS runs yet. The full pass for ADR-0168 and ADR-0169 is phase G.
+
 ## [2026-12-05 12:30] - Cloud foundation: the shared banlieue-cloud crate, one build for every cloud, the cost guard (ADR-0158 amended, ADR-0184, roadmap 22)
 
 **Author:** Erick Bourgeois

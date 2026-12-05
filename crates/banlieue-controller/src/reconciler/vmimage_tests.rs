@@ -20,6 +20,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         }
     }
 
@@ -247,6 +248,7 @@ mod tests {
             reference: "k".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 

@@ -1,0 +1,98 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# What a VMImage may declare for the lambda-microvms class, and how a
+# BuildContext source is pinned (ADR-0169 Decisions 4 and 5):
+#
+# - a lambda-microvms source is a BuildContext or a Template, nothing else;
+#   a Template's ref is a MicroVM image ARN;
+# - a BuildContext source's ref is pinned: an OCI artifact by digest
+#   (<repository>@sha256:<64 lowercase hex>, no scheme) or an https:// URL
+#   with checksum sha256:<64 lowercase hex>; never a tag. importFrom is not
+#   used (ref is the context);
+# - a VMImage with a lambda-microvms source sets neither trustedBoot nor
+#   firstBootSealing: a MicroVM has no vTPM and no disk banlieue builds.
+#
+# A BuildContext source's microvm block, and its pinned baseImageVersion, are
+# CEL rules in the VMImage CRD schema. The same rules are the Rust check
+# ImageSource::validate (crates/banlieue-api/src/banlieue/vmimage.rs).
+#
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+# Offline test: make lambda-microvms-policy-test.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-vmimage-lambda-microvms
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["vmimages"]
+  matchConditions:
+    - name: lambda-microvms-or-build-context
+      expression: >-
+        object.spec.sources.exists(s,
+          s.providerClass == 'lambda-microvms' || s.kind == 'BuildContext')
+  validations:
+    - expression: >-
+        object.spec.sources.all(s, s.providerClass != 'lambda-microvms'
+          || s.kind in ['BuildContext', 'Template'])
+      message: >-
+        spec.sources[]: a lambda-microvms source is a BuildContext or a
+        Template.
+      reason: Invalid
+    - expression: >-
+        object.spec.sources.all(s, s.providerClass != 'lambda-microvms'
+          || s.kind != 'Template'
+          || s.ref.matches('^arn:aws(-cn|-us-gov)?:lambda:[a-z]{2}(-gov)?-[a-z]+-[0-9]{1,2}:[0-9]{12}:microvm-image:[A-Za-z0-9._-]+$'))
+      message: >-
+        spec.sources[].ref: a lambda-microvms Template names a MicroVM image
+        by ARN (arn:aws:lambda:<region>:<account>:microvm-image:<name>).
+      reason: Invalid
+    - expression: >-
+        object.spec.sources.all(s, s.kind != 'BuildContext'
+          || (s.ref.matches('^[^@ ]+@sha256:[0-9a-f]{64}$') && !s.ref.contains('://'))
+          || (s.ref.matches('^https://[^/ ][^ ]*$')
+              && has(s.checksum) && s.checksum.matches('^sha256:[0-9a-f]{64}$')))
+      message: >-
+        spec.sources[].ref: a BuildContext is pinned, an OCI artifact by
+        digest (repository@sha256:<64 lowercase hex>) or an https:// URL with
+        checksum sha256:<64 lowercase hex>; tags are rejected.
+      reason: Invalid
+    - expression: >-
+        object.spec.sources.all(s, s.kind != 'BuildContext' || !has(s.importFrom))
+      message: >-
+        spec.sources[].importFrom is not used by a BuildContext source: ref is
+        the context.
+      reason: Invalid
+    - expression: >-
+        !object.spec.sources.exists(s, s.providerClass == 'lambda-microvms')
+        || !has(object.spec.trustedBoot)
+      message: >-
+        spec.trustedBoot is not supported by the lambda-microvms class: a
+        MicroVM has no vTPM.
+      reason: Invalid
+    - expression: >-
+        !object.spec.sources.exists(s, s.providerClass == 'lambda-microvms')
+        || !has(object.spec.firstBootSealing)
+      message: >-
+        spec.firstBootSealing is not supported by the lambda-microvms class: a
+        MicroVM has no vTPM.
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-vmimage-lambda-microvms
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-vmimage-lambda-microvms
+  validationActions: ["Deny"]

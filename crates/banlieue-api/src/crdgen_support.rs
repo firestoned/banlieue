@@ -82,8 +82,9 @@ pub fn all_crds() -> Vec<CustomResourceDefinition> {
     use crate::infrastructure::{
         AzureVirtualMachine, AzureVirtualMachineTemplate, CloudHypervisorMachine,
         CloudHypervisorMachineTemplate, EC2Machine, EC2MachineTemplate, FirecrackerMachine,
-        FirecrackerMachineTemplate, LibvirtMachine, LibvirtMachineTemplate, ProxmoxMachine,
-        ProxmoxMachineTemplate, VSphereCluster, VSphereMachine, VSphereMachineTemplate,
+        FirecrackerMachineTemplate, LambdaMicrovmMachine, LambdaMicrovmMachineTemplate,
+        LibvirtMachine, LibvirtMachineTemplate, ProxmoxMachine, ProxmoxMachineTemplate,
+        VSphereCluster, VSphereMachine, VSphereMachineTemplate,
     };
     use kube::CustomResourceExt;
 
@@ -104,6 +105,8 @@ pub fn all_crds() -> Vec<CustomResourceDefinition> {
         prepared(EC2MachineTemplate::crd()),
         prepared(FirecrackerMachine::crd()),
         prepared(FirecrackerMachineTemplate::crd()),
+        prepared(LambdaMicrovmMachine::crd()),
+        prepared(LambdaMicrovmMachineTemplate::crd()),
         prepared(LibvirtMachine::crd()),
         prepared(LibvirtMachineTemplate::crd()),
         prepared(ProxmoxMachine::crd()),

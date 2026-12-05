@@ -235,6 +235,7 @@ fn vcenter_settings() -> Option<VCenterSettings> {
             ca_bundle: None,
             azure: None,
             ec2: None,
+            lambda_microvms: None,
         },
         credentials: Credentials { username, password },
         ca_bundle_pem,

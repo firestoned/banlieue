@@ -220,6 +220,13 @@ async fn reconcile_for_provider(
             Some("OciArtifact sources are a firecracker concept".to_string()),
             Vec::new(),
         ),
+        ImageSourceKind::BuildContext => row(
+            provider,
+            false,
+            reasons::UNSUPPORTED_SOURCE_KIND,
+            Some("BuildContext sources are a lambda-microvms concept".to_string()),
+            Vec::new(),
+        ),
     }
 }
 

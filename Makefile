@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test lambda-microvms-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -820,6 +820,9 @@ ec2-governance-policy-test: ## Evaluate the ec2 Provider extra-tags admission po
 
 ec2-attestation-keys-policy-test: ## Evaluate the EC2Machine EK-public-key admission policy (ADR-0167) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-ec2machine-attestation-keys-policy.py
+
+lambda-microvms-policy-test: ## Evaluate the lambda-microvms Provider, LambdaMicrovmMachine and VMImage admission policies (ADR-0169) offline as CEL (needs: pip install cel-python pyyaml)
+	python3 scripts/test-lambda-microvms-policies.py
 
 # ----- EC2 live e2e (roadmap 24) ---------------------------------------------
 # Against a real cluster running banlieue AND a real AWS account; LOCAL ONLY,

@@ -136,6 +136,16 @@ spec:
                   load a refill puts on the hosts that claimed members are running on.
                 minimum: 0.0
                 type: integer
+              minRemainingLifetimeSeconds:
+                description: |-
+                  For members whose machines have a lifetime (a Lambda MicroVM lives at
+                  most eight hours): recycle an unclaimed member once its remaining
+                  life (`status.expiresAt` less now) is under this many seconds.
+                  Unset: 3600 when members have a lifetime; ignored when they have
+                  none (ADR-0169 Decision 8).
+                minimum: 1.0
+                nullable: true
+                type: integer
               provisioningTimeoutSeconds:
                 default: 1800
                 description: |-

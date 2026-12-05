@@ -44,6 +44,7 @@ mod tests {
                     insecure_skip_tls_verify: false,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: ProviderCapabilities::default(),
                 paused: false,
@@ -138,6 +139,7 @@ mod tests {
                     reference: "ubuntu-22.04-cloudinit".into(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 }],
                 cloud_configs: vec![],
                 template: None,
@@ -159,6 +161,7 @@ mod tests {
                     min_os_disk_size_gib: None,
                     superseded_refs: Vec::new(),
                     ec2: None,
+                    lambda_microvms: None,
                 }],
                 build_artifact: None,
                 conditions: vec![],
@@ -777,6 +780,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         }];
         let m = build_vsphere_machine(
             &parent_vm(),
@@ -815,6 +819,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         }];
         image
     }
@@ -945,6 +950,7 @@ mod tests {
                 min_os_disk_size_gib: None,
                 superseded_refs: Vec::new(),
                 ec2: None,
+                lambda_microvms: None,
             }];
         }
         img
@@ -1350,6 +1356,7 @@ mod tests {
                 min_os_disk_size_gib: None,
                 superseded_refs: Vec::new(),
                 ec2: None,
+                lambda_microvms: None,
             }];
         }
         img
@@ -1610,6 +1617,7 @@ mod tests {
                 min_os_disk_size_gib: None,
                 superseded_refs: Vec::new(),
                 ec2: None,
+                lambda_microvms: None,
             }];
         }
         img
@@ -2171,6 +2179,7 @@ mod tests {
             reference: reference.into(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         if let Some(status) = img.status.as_mut() {
             status.per_provider = vec![ImagePerProviderStatus {
@@ -2185,6 +2194,7 @@ mod tests {
                 min_os_disk_size_gib: None,
                 superseded_refs: Vec::new(),
                 ec2: None,
+                lambda_microvms: None,
             }];
         }
         img
@@ -2832,6 +2842,7 @@ mod tests {
             reference: reference.into(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         if let Some(status) = img.status.as_mut() {
             status.per_provider = vec![ImagePerProviderStatus {
@@ -2846,6 +2857,7 @@ mod tests {
                 min_os_disk_size_gib: None,
                 superseded_refs: Vec::new(),
                 ec2: None,
+                lambda_microvms: None,
             }];
         }
         img

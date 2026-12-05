@@ -1,0 +1,49 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A warm sandbox pool on AWS Lambda MicroVMs (ADR-0168, ADR-0169 Decision 8).
+#
+# API TYPES ONLY (roadmap 25 phase A): the pool below is accepted by the
+# CRD, but the pool behaviour for members with a lifetime is a later phase.
+#
+# Pairs with examples/38-virtualmachine-lambda-microvms.yaml: the same
+# Provider (whose idlePolicy suspends an idle member and resumes it on the
+# broker's first request), VMImage and VMClass.
+#
+# A MicroVM lives at most eight hours, so a member has a lifetime: its
+# VirtualMachine reports status.expiresAt. The pool refills a member the
+# service ended at its maximum duration like a reaped one, recycles an
+# unclaimed member once less than minRemainingLifetimeSeconds of its life is
+# left, and binds a claim only to a member whose expiresAt is at least the
+# claim's TTL away.
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachinePool
+metadata:
+  name: microvm-sandboxes
+  namespace: banlieue-system
+spec:
+  warmReplicas: 4
+  maxReplicas: 16
+  maxSurge: 4
+  # A MicroVM is RUNNING only after its /run hook answered, and a suspended
+  # member stays GuestReady.
+  readiness: GuestReady
+  # A launch reaches RUNNING in about two seconds; a member still
+  # provisioning after five minutes is replaced.
+  provisioningTimeoutSeconds: 300
+  # Recycle an unclaimed member with under two hours of life left, so every
+  # claim of up to two hours finds a member that outlives it.
+  minRemainingLifetimeSeconds: 7200
+  template:
+    spec:
+      classRef:
+        name: microvm-small
+      imageRef:
+        name: sandbox-microvm
+      placement:
+        providerSelector:
+          matchLabels:
+            env: aws-microvms
+      desiredPowerState: PoweredOn
+      migrationPolicy: never

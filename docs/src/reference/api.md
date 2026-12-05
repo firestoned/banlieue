@@ -25,6 +25,8 @@ Every banlieue Custom Resource Definition, generated from the Rust types that ar
 - [EC2MachineTemplate](#ec2machinetemplate)
 - [FirecrackerMachine](#firecrackermachine)
 - [FirecrackerMachineTemplate](#firecrackermachinetemplate)
+- [LambdaMicrovmMachine](#lambdamicrovmmachine)
+- [LambdaMicrovmMachineTemplate](#lambdamicrovmmachinetemplate)
 - [LibvirtMachine](#libvirtmachine)
 - [LibvirtMachineTemplate](#libvirtmachinetemplate)
 - [ProxmoxMachine](#proxmoxmachine)
@@ -347,8 +349,9 @@ Connection details for the backend.
 | `caBundle` | object |  | Optional CA bundle to validate the endpoint's TLS certificate. |
 | `credentialsRef` | object |  | Reference to a Secret in the Provider's namespace containing the credentials. Required keys depend on provider class: vsphere: username, password proxmox: username (the full API token id, user@realm!tokenid), tokenValue (API tokens only; password/ticket auth is not supported, ADR-0074) libvirt: tls.crt, tls.key (mutual TLS, ADR-0011) |
 | `ec2` | object |  | `ec2` only: the region this `Provider` launches into and the IAM role it assumes by web identity (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of an interface VPC endpoint for it) and `credentialsRef` is not set: the provider's ServiceAccount token is its only credential. |
-| `endpoint` | string | Yes | Endpoint URL or URI. Format depends on provider class: vsphere: https://vcenter.example.com/sdk proxmox: https://pve.example.com:8006 libvirt: qemu+ssh://kvm-host.example.com/system azure: https://management.azure.com ec2: https://ec2.<region>.amazonaws.com (or a VPC endpoint of it) |
+| `endpoint` | string | Yes | Endpoint URL or URI. Format depends on provider class: vsphere: https://vcenter.example.com/sdk proxmox: https://pve.example.com:8006 libvirt: qemu+ssh://kvm-host.example.com/system azure: https://management.azure.com ec2: https://ec2.<region>.amazonaws.com (or a VPC endpoint of it) lambda-microvms: https://lambda.<region>.amazonaws.com (or a VPC endpoint of it) |
 | `insecureSkipTLSVerify` | boolean |  | Skip TLS verification. Applies to vsphere and proxmox. |
+| `lambdaMicrovms` | object |  | `lambda-microvms` only: the region this `Provider` runs MicroVMs in, the IAM role it assumes by web identity, the architecture of every image it publishes and MicroVM it runs, and what each launch carries (ADR-0169 Decision 1). `endpoint` is the region's Lambda endpoint (`https://lambda.<region>.amazonaws.com`, or the DNS name of an interface VPC endpoint for it) and `credentialsRef` is not set: the provider's ServiceAccount token is its only credential. |
 
 ##### `.spec.connection.azure`
 
@@ -507,6 +510,52 @@ Unset: no `Url` source is published to this `Provider`
 | `stagingBucket` | string | Yes | The admin-owned S3 bucket the disk is staged in, in the `Provider`'s region, with block public access on and a lifecycle rule expiring objects after a day. banlieue never creates or deletes it; it deletes each object once its import completes. Dots are refused: they break virtual-hosted-style HTTPS. |
 | `vmImportRoleName` | string | Yes | Name of the admin's VM Import service role (trusted by `vmie.amazonaws.com`; it reads only `stagingBucket` and may only copy and describe snapshots, which VM Import needs to write the encrypted snapshot), passed to `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s account. |
 
+##### `.spec.connection.lambdaMicrovms`
+
+`lambda-microvms` only: the region this `Provider` runs MicroVMs in,
+the IAM role it assumes by web identity, the architecture of every
+image it publishes and MicroVM it runs, and what each launch carries
+(ADR-0169 Decision 1). `endpoint` is the region's Lambda endpoint
+(`https://lambda.<region>.amazonaws.com`, or the DNS name of an
+interface VPC endpoint for it) and `credentialsRef` is not set: the
+provider's ServiceAccount token is its only credential.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `architecture` | string | Yes | The architecture of every image this `Provider` publishes and every MicroVM it runs: `arm64` or `amd64`. A `VMImage` of another architecture is not made ready here. Allowed: `amd64`, `arm64`. |
+| `executionRoleArn` | string |  | ARN of the role passed to each MicroVM, in the `Provider`'s account. Unset (the default): the guest has no AWS credentials at all. |
+| `extraTags` | map[string]string |  | Extra tags put on every MicroVM image this `Provider`'s publisher creates, for an account whose service control or tag policies require them. MicroVMs themselves cannot be tagged. |
+| `idlePolicy` | object |  | When a MicroVM suspends itself. Unset: a MicroVM never suspends on its own. |
+| `kmsKeyArn` | string |  | ARN of a customer-managed KMS key that encrypts this `Provider`'s images and run payloads. Unset: the service's own key. |
+| `publisher` | object |  | The image publisher's own identity and staging (ADR-0162 Decision 1), separate from `roleArn`. Unset: no build context is published to this `Provider` (`PublisherNotConfigured`); `Template` images need none. |
+| `region` | string | Yes | The region, such as `ca-central-1`: the `Provider`'s only failure domain. Only the `aws`, `aws-cn` and `aws-us-gov` partitions. |
+| `roleArn` | string | Yes | ARN of the IAM role the provider assumes with `AssumeRoleWithWebIdentity`, whose trust policy names this provider's ServiceAccount as the subject (ADR-0159). Its partition must be the region's. It may run, read, suspend, resume and terminate MicroVMs of this `Provider`'s own images only, and never mint a MicroVM token. |
+| `serviceQuotasEndpoint` | string |  | Service Quotas endpoint the baseline-memory quota is read from. Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`). Pinned as `stsEndpoint` is. |
+| `stsEndpoint` | string |  | STS endpoint the ServiceAccount token is exchanged at. Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the regional name or the DNS name of an interface VPC endpoint for STS in the same region; admission refuses any other host. |
+
+###### `.spec.connection.lambdaMicrovms.idlePolicy`
+
+When a MicroVM suspends itself. Unset: a MicroVM never suspends on its
+own.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `autoResume` | boolean |  | Resume a suspended MicroVM on its first request; the service holds the request through the resume. With it, a pool's warm members may sit suspended and still count as available. |
+| `maxIdleSeconds` | integer | Yes | Seconds without traffic before the MicroVM suspends itself. At least 60. |
+| `suspendedSeconds` | integer |  | Seconds a MicroVM may stay suspended before the service terminates it. Unset: until its maximum duration. Suspended time counts toward the maximum duration either way. |
+
+###### `.spec.connection.lambdaMicrovms.publisher`
+
+The image publisher's own identity and staging (ADR-0162 Decision 1),
+separate from `roleArn`. Unset: no build context is published to this
+`Provider` (`PublisherNotConfigured`); `Template` images need none.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `buildRoleArn` | string | Yes | ARN of the role the service builds images as: trusted by `lambda.amazonaws.com`, it may read the staging prefix and write its own build logs. In the `Provider`'s account, and neither the provider's nor the publisher's role. |
+| `roleArn` | string | Yes | ARN of the publisher's IAM role, in the `Provider`'s account and not the provider's own role. It may create, update and delete this `Provider`'s images, write its staging prefix and pass `buildRoleArn`. |
+| `stagingBucket` | string | Yes | The admin-owned S3 bucket a build context is staged in, under its digest, in the `Provider`'s region. banlieue never creates or deletes it. Dots are refused: they break virtual-hosted-style HTTPS. |
+
 #### `.spec.failureDomainNameOverrides[]`
 
 Explicit overrides for individual discovered failure domains'
@@ -563,7 +612,7 @@ Reference to a ProviderClass that identifies the backend type.
 
 For v1alpha1 the ProviderClass CRD is deferred; treat this as a name
 drawn from a well-known set: `vsphere`, `proxmox`, `libvirt`,
-`cloud-hypervisor`, `azure`, `ec2`. A future
+`cloud-hypervisor`, `firecracker`, `azure`, `ec2`, `lambda-microvms`. A future
 ProviderClass CRD will provide install metadata (image, RBAC) without
 changing this reference.
 
@@ -1157,6 +1206,7 @@ it owns, mirrored provisioning / address / power state, and conditions.
 | `addresses` | object[] |  | Mirrored from the infra CR's `status.addresses`. |
 | `attestationSubject` | string |  | Mirrored from the infra CR's `status.attestationSubject` (ADR-0143 Decision 3): the exact certificate subject CN the host's signer sets for a guest that attests with `x509pop` (the `firecracker` class, and a `cloud-hypervisor` host that opted in, ADR-0146). Public, carrying no authorization; mirrored onward onto a bound `VirtualMachineClaim`. |
 | `conditions` | object[] |  | Standard Kubernetes conditions. Required types: `Ready` — overall readiness `Scheduled` — placement decision exists and is current `PlacementValid` — current placement satisfies the spec `InfrastructureReady` — mirrors the infra CR's Ready condition Optional: `Migrating` — true while a migration is in progress `Paused` — present (True) only while `spec.paused` suspends reconciliation |
+| `expiresAt` | string |  | When the infrastructure will end this VM on its own, mirrored from the infra CR's `status.expiresAt` (ADR-0169 Decision 8): a Lambda MicroVM lives at most its maximum duration. Empty on classes whose machines have no lifetime. A pool recycles an unclaimed member close to it, and binds a claim only to a member whose `expiresAt` is at least the claim's TTL away. |
 | `heldAddresses` | object[] |  | Static addresses this VM's infrastructure CR was last applied with (ADR-0083). Written by the controller **only** when it applies the infra CR, and carried forward unchanged otherwise, so it records what the guest is configured with: it survives guest reboots and is the same on every backend. A held address is never given to another VM. |
 | `infrastructureRef` | object |  | Reference to the provider-specific infrastructure CR (e.g. `infrastructure.banlieue.io/v1alpha1/VSphereMachine`). Set after scheduling, owned by this VirtualMachine. |
 | `initialization` | object |  | Mirrored from the infra CR's `status.initialization`. |
@@ -1321,6 +1371,7 @@ also where the scheduler looks for candidate Providers.
 | `maxIdleSeconds` | integer |  | Replace a Ready member that has sat unclaimed this long. Bounds how stale an unpatched warm VM can get between image rebuilds. |
 | `maxReplicas` | integer | Yes | Hard ceiling on members of any phase, claimed ones included. Leave headroom above `warmReplicas` plus expected concurrent claims, or image rollouts have to trade warm capacity for replacements. |
 | `maxSurge` | integer |  | Most members allowed to be provisioning at once. Bounds the install load a refill puts on the hosts that claimed members are running on. |
+| `minRemainingLifetimeSeconds` | integer |  | For members whose machines have a lifetime (a Lambda MicroVM lives at most eight hours): recycle an unclaimed member once its remaining life (`status.expiresAt` less now) is under this many seconds. Unset: 3600 when members have a lifetime; ignored when they have none (ADR-0169 Decision 8). |
 | `provisioningTimeoutSeconds` | integer |  | A member still provisioning after this long is treated as poisoned and deleted, never repaired. |
 | `readiness` | string | Yes | Which member condition makes it claimable. See `PoolReadiness`. Allowed: `GuestReady`, `InfrastructureReady`. |
 | `recycleOnImageChange` | boolean |  | Replace warm members when the referenced `VMImage`'s build changes. |
@@ -2248,9 +2299,36 @@ has one, rather than leaving it to `find_url_source` /
 | --- | --- | --- | --- |
 | `checksum` | string |  | Optional checksum for imported images. Format: `<alg>:<hex>`, e.g. `sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b...`. Supported algorithms: `sha256`, `sha512`. For a `Url` source, `banlieue-imagebuilder` verifies the built artifact against this value once the build finishes and fails the build closed on mismatch or an unsupported algorithm (ADR-0010, amendment 2026-11-26); it is optional because the build measures the artifact itself. |
 | `importFrom` | string |  | Optional source URL. When set, providers that support image import will pull from here if the image isn't already present locally. |
-| `kind` | string | Yes | What kind of backend artifact `ref` refers to. Allowed: `Template`, `BackingFile`, `Url`, `OciArtifact`. |
+| `kind` | string | Yes | What kind of backend artifact `ref` refers to. Allowed: `Template`, `BackingFile`, `Url`, `OciArtifact`, `BuildContext`. |
+| `microvm` | object |  | `BuildContext` sources only, and required there: the managed base image the MicroVM image is built on, the port its runtime hooks listen on, which hooks it enables, and how long the build waits for it to be ready (ADR-0169 Decision 5). |
 | `providerClass` | string | Yes | Name of the ProviderClass this source applies to. Conventional values: `vsphere`, `proxmox`, `libvirt`. |
-| `ref` | string | Yes | Provider-interpreted reference: vsphere + Template: template name e.g. "ubuntu-22.04-cloudinit" proxmox + Template: template VMID e.g. "9000" libvirt + BackingFile: path e.g. "/var/lib/libvirt/images/ubuntu.qcow2" firecracker + OciArtifact: `<repository>@sha256:<manifest digest>` * + Url: ignored; uses `importFrom` |
+| `ref` | string | Yes | Provider-interpreted reference: vsphere + Template: template name e.g. "ubuntu-22.04-cloudinit" proxmox + Template: template VMID e.g. "9000" libvirt + BackingFile: path e.g. "/var/lib/libvirt/images/ubuntu.qcow2" firecracker + OciArtifact: `<repository>@sha256:<manifest digest>` lambda-microvms + BuildContext: `<repository>@sha256:<digest>`, or an `https://` URL with `checksum` lambda-microvms + Template: a MicroVM image ARN * + Url: ignored; uses `importFrom` |
+
+##### `.spec.sources[].microvm`
+
+`BuildContext` sources only, and required there: the managed base
+image the MicroVM image is built on, the port its runtime hooks
+listen on, which hooks it enables, and how long the build waits for
+it to be ready (ADR-0169 Decision 5).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `baseImage` | string | Yes | The managed base image name, such as `al2023-1`. |
+| `baseImageVersion` | string | Yes | The base image's version, pinned: never `latest`. A pinned base that the service deprecates sets `BaseImageDeprecated` on the `VMImage`, and one that is recalled or gone sets `BaseImageUnavailable`. |
+| `hooks` | object |  | Which runtime hooks the guest serves. |
+| `port` | integer | Yes | The port the guest's runtime hooks (`/ready`, `/run` and those enabled below) listen on. |
+| `readyTimeoutSeconds` | integer |  | Seconds the build waits for the guest's `/ready` hook before failing. Unset: the service's default. |
+
+###### `.spec.sources[].microvm.hooks`
+
+Which runtime hooks the guest serves.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `resume` | boolean |  | `/resume`: called after the MicroVM is resumed. |
+| `run` | boolean |  | `/run`: called once per MicroVM with its run hook payload; the MicroVM is `RUNNING` only after it answers 200. |
+| `suspend` | boolean |  | `/suspend`: called before the MicroVM is suspended. |
+| `terminate` | boolean |  | `/terminate`: called before the MicroVM is terminated. |
 
 #### `.spec.template`
 
@@ -2422,6 +2500,7 @@ row. That was a real, reproduced bug, not a theoretical one.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `ec2` | object |  | `ec2` `Provider`s only: what EC2's `DescribeImages` reports of the AMI in `resolvedRef`, read by the provider so the controller and the scheduler can decide without calling EC2 (roadmap 24 phase E). Unset on every other backend, and until the provider has read the AMI. |
+| `lambdaMicrovms` | object |  | `lambda-microvms` `Provider`s only: the MicroVM image published (or, for a `Template` source, named) for each size this `Provider` maps, one entry per size (ADR-0169 Decision 5). Unset on every other backend, and until the first image exists. |
 | `message` | string |  | Long human-readable detail. |
 | `minOsDiskSizeGiB` | integer |  | Cloud `Provider`s only (ADR-0162 Decision 4, ADR-0160 Decision 4): the smallest OS disk, in GiB, a VM booting the published image may have. Unset until the publish reports it. |
 | `providerName` | string | Yes | Name of the Provider. |
@@ -2447,6 +2526,29 @@ on every other backend, and until the provider has read the AMI.
 | `enaSupport` | boolean |  | `enaSupport`. |
 | `rootDeviceName` | string | Yes | The AMI's root device name (`/dev/xvda`, `/dev/sda1`): the device the `EC2Machine`'s root volume mapping must name, or EC2 adds the volume beside the AMI's own instead of resizing it. |
 | `tpmSupport` | string |  | `tpmSupport`: `v2.0` for an AMI registered for NitroTPM. |
+
+##### `.status.perProvider[].lambdaMicrovms`
+
+`lambda-microvms` `Provider`s only: the MicroVM image published (or,
+for a `Template` source, named) for each size this `Provider` maps,
+one entry per size (ADR-0169 Decision 5). Unset on every other
+backend, and until the first image exists.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `images` | object[] |  | One entry per size, keyed by `size`. |
+
+###### `.status.perProvider[].lambdaMicrovms.images[]`
+
+One entry per size, keyed by `size`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `baseVersion` | string |  | The base image version this version was built on. |
+| `imageArn` | string | Yes | The image's ARN, unqualified. |
+| `size` | integer | Yes | The size, baseline memory in MiB, the image was built for. |
+| `sourceDigest` | string |  | `sha256:<hex>` of the build context this version was built from. Unset for a `Template` source, which banlieue did not build. |
+| `version` | string | Yes | The image version machines launch: a rebuilt context is a new version of the same image. |
 
 ##### `.status.perProvider[].zones[]`
 
@@ -3614,6 +3716,187 @@ Static IPAM parameters (address, prefix, gateway, nameservers, domain).
 The `Provider` for the one host that runs this machine. Shared-capable
 from the first commit (ADR-0133): the namespace may name a `Provider`
 outside the machine's own, which only `banlieue-controller` may set.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | Yes | Name of the `Provider`. |
+| `namespace` | string |  | Namespace of the `Provider`. Defaults to the referrer's namespace. |
+
+---
+
+## LambdaMicrovmMachine
+
+**API:** `infrastructure.banlieue.io/v1alpha1` · **Kind:** `LambdaMicrovmMachine` · **Scope:** Namespaced · **Short names:** `lmvm`
+
+LambdaMicrovmMachine: the concrete, scheduled request for one AWS Lambda
+MicroVM.
+
+You normally do not create this by hand: banlieue's controller does,
+owned by the `VirtualMachine` it was scheduled from, and the
+`lambda-microvms` provider launches the MicroVM and reports CAPI-shaped
+status.
+
+**Printer columns** (`kubectl get`):
+
+| Name | Type | JSON path | Priority |
+| --- | --- | --- | --- |
+| Provider | string | `.spec.providerRef.name` | 0 |
+| Size | integer | `.spec.size` | 0 |
+| Provisioned | boolean | `.status.initialization.provisioned` | 0 |
+| State | string | `.status.state` | 0 |
+| Power | string | `.status.observedPowerState` | 0 |
+| Expires | date | `.status.expiresAt` | 0 |
+| ProviderID | string | `.spec.providerID` | 1 |
+| Age | date | `.metadata.creationTimestamp` | 0 |
+
+### `.spec`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`: `PoweredOn` or `Suspended`. `Suspended` suspends a running MicroVM (memory kept; storage billed, not compute) and `PoweredOn` resumes a suspended one. `PoweredOff` is refused: a MicroVM cannot be stopped, only suspended or terminated. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `egressNetworkConnectors` | object[] |  | VPC egress network connectors, from the `Provider`'s network class mapping. Empty: the service's default egress (the internet). At most one is the default route. |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the `Provider`'s one failure domain, its region. Immutable: a machine is placed once. |
+| `imageArn` | string | Yes | The MicroVM image to launch, from the `VMImage` row's entry for this machine's size: published by banlieue, or a hand-published `Template`. Unqualified; the version is `imageVersion`. |
+| `imageVersion` | string | Yes | The image version to launch, from the same row entry. A rebuilt context is a new version of the same image, never an overwrite. |
+| `maximumDurationSeconds` | integer |  | How long the MicroVM may live, seconds, 1 to 28800: the class's lifetime when it sets one, else 28800 (eight hours, the service's ceiling). The service terminates it then, and the machine reports `Expired`. Suspended time counts. |
+| `providerID` | string |  | CAPI contract: Provider ID. Format: `lambda-microvms:///<region>/<microvmId>`. Set once by the provider when `RunMicrovm` returned the MicroVM's ID. |
+| `providerRef` | object | Yes | The `Provider` whose connection names the region, the role to assume, and the execution role, key and idle policy every launch carries. |
+| `runHookPayload` | string |  | The payload the guest's `/run` hook receives: the `VirtualMachine`'s `userData`, resolved by `banlieue-controller`. At most 4096 characters. The provider reads no Secret or ConfigMap. |
+| `size` | integer | Yes | The size, baseline memory in MiB, mapped from the `VMClass` by the `Provider`'s `instanceSizes`: 512, 1024, 2048, 4096 or 8192. A property of the image, not of the launch: it says which of the image's per-size entries `imageArn` is. Allowed: `512`, `1024`, `2048`, `4096`, `8192`. |
+
+#### `.spec.egressNetworkConnectors[]`
+
+VPC egress network connectors, from the `Provider`'s network class
+mapping. Empty: the service's default egress (the internet). At most
+one is the default route.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `arn` | string | Yes | The connector's ARN, from the network class's `target`. |
+| `defaultRoute` | boolean |  | Whether this connector carries the MicroVM's default route. |
+
+#### `.spec.providerRef`
+
+The `Provider` whose connection names the region, the role to assume,
+and the execution role, key and idle policy every launch carries.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | Yes | Name of the `Provider`. |
+| `namespace` | string |  | Namespace of the `Provider`. Defaults to the referrer's namespace. |
+
+### `.status`
+
+Observed state of a LambdaMicrovmMachine, shaped to the CAPI v1beta2
+InfraMachine status contract. The non-contract fields mean what they mean
+on the siblings, so the controller's status mirror treats backends alike.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `addresses` | object[] |  | CAPI contract field (optional): one `ExternalDNS` address, the MicroVM's endpoint host. Reaching it needs a token banlieue does not mint (ADR-0168 Decision 3). |
+| `conditions` | object[] |  | Standard Kubernetes conditions. |
+| `createFailures` | integer |  | Consecutive failed launches of this generation (quota or capacity), with the shared back-off (ADR-0158 Decision 7). Reset when the MicroVM exists. |
+| `expiresAt` | string |  | When the service will terminate it: `startedAt` plus `spec.maximumDurationSeconds`. Mirrored onto the `VirtualMachine`. |
+| `initialization` | object |  | CAPI contract field. |
+| `microvmId` | string |  | The MicroVM's ID, recorded as soon as `RunMicrovm` returned it. A MicroVM cannot be tagged, so this is how the provider finds it again. |
+| `observedGeneration` | integer |  | The `metadata.generation` this status was computed from. |
+| `observedPowerState` | string |  | The MicroVM's last observed power state: `PoweredOn` while `RUNNING`, `Suspended` while `SUSPENDED`. A suspended machine stays `GuestReady`. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`, `null`. |
+| `startedAt` | string |  | When the MicroVM started, as the service reports it. |
+| `state` | string |  | The service's state, as last read (`PENDING`, `RUNNING`, `SUSPENDING`, `SUSPENDED`, `TERMINATING`, `TERMINATED`). |
+| `stateReason` | string |  | The service's reason for `state`, when it gives one. |
+| `terminationReason` | string |  | Why a MicroVM ended (ADR-0169 Decision 2). A terminated machine is never relaunched in place: its owner (a pool, or a person) decides what next. Allowed: `Expired`, `Deleted`, `RunHookFailed`, `Failed`. |
+
+#### `.status.addresses[]`
+
+CAPI contract field (optional): one `ExternalDNS` address, the
+MicroVM's endpoint host. Reaching it needs a token banlieue does not
+mint (ADR-0168 Decision 3).
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `address` | string | Yes | The address itself. |
+| `type` | string | Yes | Address type. Accepted: Hostname, ExternalIP, InternalIP, ExternalDNS, InternalDNS. Allowed: `Hostname`, `ExternalIP`, `InternalIP`, `ExternalDNS`, `InternalDNS`. |
+
+#### `.status.conditions[]`
+
+Standard Kubernetes conditions.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `lastTransitionTime` | string | Yes | lastTransitionTime is the last time the condition transitioned from one status to another. This should be when the underlying condition changed. If that is not known, then using the time when the API field changed is acceptable. |
+| `message` | string | Yes | message is a human readable message indicating details about the transition. This may be an empty string. |
+| `observedGeneration` | integer |  | observedGeneration represents the .metadata.generation that the condition was set based upon. For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date with respect to the current state of the instance. |
+| `reason` | string | Yes | reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty. |
+| `status` | string | Yes | status of the condition, one of True, False, Unknown. |
+| `type` | string | Yes | type of condition in CamelCase or in foo.example.com/CamelCase. |
+
+#### `.status.initialization`
+
+CAPI contract field.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `provisioned` | boolean |  | True when the infrastructure provider reports that the resource's infrastructure is fully provisioned. |
+
+---
+
+## LambdaMicrovmMachineTemplate
+
+**API:** `infrastructure.banlieue.io/v1alpha1` · **Kind:** `LambdaMicrovmMachineTemplate` · **Scope:** Namespaced · **Short names:** `lmvmt`
+
+LambdaMicrovmMachineTemplate: a stamped-out LambdaMicrovmMachine spec.
+
+CAPI requires an InfraMachineTemplate for every InfraMachine kind.
+banlieue ships it for contract completeness; a MicroVM is a sandbox pool
+member, not a Kubernetes node, and standalone VirtualMachine users do not
+need it.
+
+### `.spec`
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `template` | object | Yes | The spec stamped into every machine created from this template. |
+
+#### `.spec.template`
+
+The spec stamped into every machine created from this template.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `spec` | object | Yes | The LambdaMicrovmMachine spec for machines created from this template. |
+
+##### `.spec.template.spec`
+
+The LambdaMicrovmMachine spec for machines created from this template.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`: `PoweredOn` or `Suspended`. `Suspended` suspends a running MicroVM (memory kept; storage billed, not compute) and `PoweredOn` resumes a suspended one. `PoweredOff` is refused: a MicroVM cannot be stopped, only suspended or terminated. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `egressNetworkConnectors` | object[] |  | VPC egress network connectors, from the `Provider`'s network class mapping. Empty: the service's default egress (the internet). At most one is the default route. |
+| `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the `Provider`'s one failure domain, its region. Immutable: a machine is placed once. |
+| `imageArn` | string | Yes | The MicroVM image to launch, from the `VMImage` row's entry for this machine's size: published by banlieue, or a hand-published `Template`. Unqualified; the version is `imageVersion`. |
+| `imageVersion` | string | Yes | The image version to launch, from the same row entry. A rebuilt context is a new version of the same image, never an overwrite. |
+| `maximumDurationSeconds` | integer |  | How long the MicroVM may live, seconds, 1 to 28800: the class's lifetime when it sets one, else 28800 (eight hours, the service's ceiling). The service terminates it then, and the machine reports `Expired`. Suspended time counts. |
+| `providerID` | string |  | CAPI contract: Provider ID. Format: `lambda-microvms:///<region>/<microvmId>`. Set once by the provider when `RunMicrovm` returned the MicroVM's ID. |
+| `providerRef` | object | Yes | The `Provider` whose connection names the region, the role to assume, and the execution role, key and idle policy every launch carries. |
+| `runHookPayload` | string |  | The payload the guest's `/run` hook receives: the `VirtualMachine`'s `userData`, resolved by `banlieue-controller`. At most 4096 characters. The provider reads no Secret or ConfigMap. |
+| `size` | integer | Yes | The size, baseline memory in MiB, mapped from the `VMClass` by the `Provider`'s `instanceSizes`: 512, 1024, 2048, 4096 or 8192. A property of the image, not of the launch: it says which of the image's per-size entries `imageArn` is. Allowed: `512`, `1024`, `2048`, `4096`, `8192`. |
+
+###### `.spec.template.spec.egressNetworkConnectors[]`
+
+VPC egress network connectors, from the `Provider`'s network class
+mapping. Empty: the service's default egress (the internet). At most
+one is the default route.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `arn` | string | Yes | The connector's ARN, from the network class's `target`. |
+| `defaultRoute` | boolean |  | Whether this connector carries the MicroVM's default route. |
+
+###### `.spec.template.spec.providerRef`
+
+The `Provider` whose connection names the region, the role to assume,
+and the execution role, key and idle policy every launch carries.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

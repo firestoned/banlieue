@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Provider connection hardening (security review 2026-07-31 CHAIN-001, and
-# ADR-0159 for the azure and ec2 classes, ADR-0174 Decision 5 for ec2). A Provider's spec.connection.endpoint is spliced into URLs by
+# ADR-0159 for the azure, ec2 and lambda-microvms classes, ADR-0174 Decision 5
+# for ec2, ADR-0169 Decision 1 for lambda-microvms). A Provider's spec.connection.endpoint is spliced into URLs by
 # the provider's backend client, and the credentials named by credentialsRef
 # are POSTed there every reconcile. Without admission checks, anyone who may
 # create Providers can point a Provider at an attacker host — a confused-deputy
@@ -71,28 +72,56 @@ spec:
           && has(object.spec.connection.ec2.serviceQuotasEndpoint)
           ? object.spec.connection.ec2.serviceQuotasEndpoint
           : ''
+    # lambda-microvms (ADR-0169 Decision 1): the same shapes, read from its
+    # own block. The region's shape is pinned by the CRD schema as ec2's is.
+    - name: isLambdaMicrovms
+      expression: "object.spec.providerClassRef.name == 'lambda-microvms'"
+    - name: lmvmRegion
+      expression: >-
+        has(object.spec.connection.lambdaMicrovms)
+          ? object.spec.connection.lambdaMicrovms.region
+          : ''
+    - name: lmvmSuffix
+      expression: >-
+        variables.lmvmRegion.startsWith('cn-')
+          ? 'amazonaws[.]com[.]cn'
+          : 'amazonaws[.]com'
+    # Each '' when unset: the provider then uses the region's own endpoint.
+    - name: lmvmSts
+      expression: >-
+        has(object.spec.connection.lambdaMicrovms)
+          && has(object.spec.connection.lambdaMicrovms.stsEndpoint)
+          ? object.spec.connection.lambdaMicrovms.stsEndpoint
+          : ''
+    - name: lmvmQuotas
+      expression: >-
+        has(object.spec.connection.lambdaMicrovms)
+          && has(object.spec.connection.lambdaMicrovms.serviceQuotasEndpoint)
+          ? object.spec.connection.lambdaMicrovms.serviceQuotasEndpoint
+          : ''
   validations:
     - expression: "isURL(object.spec.connection.endpoint)"
       messageExpression: >-
         'spec.connection.endpoint must be an absolute URL (got '
         + object.spec.connection.endpoint + ').'
       reason: Invalid
-    # vsphere / proxmox / azure / ec2 speak HTTPS to the backend (azure: the
-    # ARM endpoint; ec2: the region's EC2 endpoint); libvirt uses its own
+    # vsphere / proxmox / azure / ec2 / lambda-microvms speak HTTPS to the
+    # backend (azure: the ARM endpoint; ec2: the region's EC2 endpoint;
+    # lambda-microvms: the region's Lambda endpoint); libvirt uses its own
     # schemes (qemu+ssh://, qemu+tls://, ...) and is governed by the URL and
     # userinfo/fragment checks instead.
     - expression: >-
-        !(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2'])
+        !(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2', 'lambda-microvms'])
         || object.spec.connection.endpoint.startsWith('https://')
-      message: spec.connection.endpoint must use https:// for vsphere/proxmox/azure/ec2 providers.
+      message: spec.connection.endpoint must use https:// for vsphere/proxmox/azure/ec2/lambda-microvms providers.
       reason: Invalid
     # credentialsRef became optional in the schema for ADR-0060 Decision 4;
     # every backend that authenticates to a remote endpoint with a stored
     # secret still needs one. cloud-hypervisor (runs on the host), azure and
-    # ec2 (workload identity federation, ADR-0159 Decision 1) must read no
-    # Secret and are handled below.
+    # ec2 and lambda-microvms (workload identity federation, ADR-0159
+    # Decision 1) must read no Secret and are handled below.
     - expression: >-
-        object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2']
+        object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2', 'lambda-microvms']
         || has(object.spec.connection.credentialsRef)
       message: spec.connection.credentialsRef is required for this provider class.
       reason: Invalid
@@ -228,6 +257,75 @@ spec:
         Quotas endpoint (https://servicequotas.' + variables.region + '.amazonaws.com)
         or the DNS name of an interface VPC endpoint for Service Quotas in that
         region (got ' + variables.quotas + ').'
+      reason: Invalid
+    # lambda-microvms authenticates as ec2 does (ADR-0169 Decision 1): its
+    # identity is spec.connection.lambdaMicrovms.roleArn, assumed with the
+    # projected ServiceAccount token, and no Secret is ever read.
+    - expression: >-
+        object.spec.providerClassRef.name != 'lambda-microvms'
+        || has(object.spec.connection.lambdaMicrovms)
+      message: >-
+        spec.connection.lambdaMicrovms (region, roleArn, architecture) is
+        required for lambda-microvms providers (ADR-0169).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'lambda-microvms'
+        || !has(object.spec.connection.credentialsRef)
+      message: >-
+        spec.connection.credentialsRef must not be set for lambda-microvms: the
+        provider authenticates by workload identity federation and reads no
+        Secret (ADR-0159 Decision 1).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name == 'lambda-microvms'
+        || !has(object.spec.connection.lambdaMicrovms)
+      message: spec.connection.lambdaMicrovms is only valid for lambda-microvms providers.
+      reason: Invalid
+    # lambda-microvms token destinations: every request to the endpoint (the
+    # Lambda endpoint) and the serviceQuotasEndpoint carries the STS session
+    # token, and the stsEndpoint receives the projected ServiceAccount token.
+    # Pinned as ec2's are, to the region's own names or the regional DNS name
+    # of an interface VPC endpoint for that service. The Rust check is
+    # LambdaMicrovmsConnection::validate
+    # (crates/banlieue-api/src/banlieue/provider.rs).
+    - expression: >-
+        !variables.isLambdaMicrovms
+        || variables.endpoint.matches(
+             '^https://(lambda[.]' + variables.lmvmRegion
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]lambda[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + variables.lmvmSuffix + '/?$')
+      messageExpression: >-
+        'spec.connection.endpoint must be the Lambda endpoint of the region,
+        https://lambda.' + variables.lmvmRegion + '.amazonaws.com (.amazonaws.com.cn
+        in China), or the DNS name of an interface VPC endpoint for Lambda in
+        that region, for lambda-microvms providers (got '
+        + object.spec.connection.endpoint + ').'
+      reason: Invalid
+    - expression: >-
+        !variables.isLambdaMicrovms
+        || variables.lmvmSts == ''
+        || variables.lmvmSts.matches(
+             '^https://(sts[.]' + variables.lmvmRegion
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]sts[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + variables.lmvmSuffix + '/?$')
+      messageExpression: >-
+        'spec.connection.lambdaMicrovms.stsEndpoint must be unset, the STS
+        endpoint (https://sts.' + variables.lmvmRegion + '.amazonaws.com) or the
+        DNS name of an interface VPC endpoint for STS in that region (got '
+        + variables.lmvmSts + ').'
+      reason: Invalid
+    - expression: >-
+        !variables.isLambdaMicrovms
+        || variables.lmvmQuotas == ''
+        || variables.lmvmQuotas.matches(
+             '^https://(servicequotas[.]' + variables.lmvmRegion
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]servicequotas[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + variables.lmvmSuffix + '/?$')
+      messageExpression: >-
+        'spec.connection.lambdaMicrovms.serviceQuotasEndpoint must be unset, the
+        Service Quotas endpoint (https://servicequotas.' + variables.lmvmRegion
+        + '.amazonaws.com) or the DNS name of an interface VPC endpoint for
+        Service Quotas in that region (got ' + variables.lmvmQuotas + ').'
       reason: Invalid
     - expression: >-
         object.spec.providerClassRef.name != 'cloud-hypervisor'

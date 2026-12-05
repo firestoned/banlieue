@@ -94,6 +94,7 @@ fn settings() -> Option<Settings> {
             ca_bundle: None,
             azure: None,
             ec2: None,
+            lambda_microvms: None,
         },
         credentials: Credentials { username, password },
         ca_bundle_pem,

@@ -67,6 +67,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: superseded.iter().map(|s| (*s).to_string()).collect(),
             ec2: None,
+            lambda_microvms: None,
         }
     }
 

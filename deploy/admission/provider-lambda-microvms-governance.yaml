@@ -1,0 +1,164 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# What a lambda-microvms Provider may declare, refused at admission
+# (ADR-0169 Decisions 1 and 4). Applies to any Provider with a
+# spec.connection.lambdaMicrovms block; provider-connection.yaml allows that
+# block on the lambda-microvms class only, and pins its endpoints.
+#
+# - spec.connection.lambdaMicrovms.idlePolicy: maxIdleSeconds at least 60
+#   (the service's minimum) and suspendedSeconds, when set, at least 1;
+# - spec.connection.lambdaMicrovms.extraTags: the extra-tag rules of
+#   provider-ec2-governance.yaml (at most 44; keys 1..128 and values 0..256
+#   characters of ASCII letters, digits, space and + - = . _ : / @; no key
+#   starting banlieue- or aws: in any case; not Name);
+# - spec.connection.lambdaMicrovms.publisher: roleArn is not the provider's
+#   roleArn, and buildRoleArn is neither;
+# - spec.capabilities.instanceSizes: every size is a MicroVM size, baseline
+#   memory in MiB ("512", "1024", "2048", "4096" or "8192"), with no perZone
+#   override (the region is the only failure domain);
+# - spec.capabilities.networkClasses: every target names a VPC egress
+#   network connector by ARN under networkConnectorArn.
+#
+# The shapes of region, the role ARNs, the KMS key ARN and the staging bucket
+# are patterns in the Provider CRD schema. What needs the Rust check
+# (LambdaMicrovmsConnection::validate and
+# ProviderCapabilities::validate_lambda_microvms in
+# crates/banlieue-api/src/banlieue/provider.rs): the role ARNs' partition
+# matching the region, and the execution, publisher and build roles being in
+# the provider role's account. Whether each mapped VMClass fits its size's
+# peak needs the VMClass, and is the controller's. The provider refuses those
+# (Provider Ready=False) and creates nothing.
+#
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+# Offline test: make lambda-microvms-policy-test.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-provider-lambda-microvms-governance
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["providers"]
+  matchConditions:
+    - name: lambda-microvms-block
+      expression: "has(object.spec.connection.lambdaMicrovms)"
+  variables:
+    - name: lmvm
+      expression: "object.spec.connection.lambdaMicrovms"
+  validations:
+    - expression: >-
+        !has(variables.lmvm.idlePolicy)
+        || variables.lmvm.idlePolicy.maxIdleSeconds >= 60
+      message: >-
+        spec.connection.lambdaMicrovms.idlePolicy.maxIdleSeconds: at least 60;
+        Lambda MicroVMs refuses a shorter idle timeout.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.idlePolicy)
+        || !has(variables.lmvm.idlePolicy.suspendedSeconds)
+        || variables.lmvm.idlePolicy.suspendedSeconds >= 1
+      message: >-
+        spec.connection.lambdaMicrovms.idlePolicy.suspendedSeconds: at least 1
+        when set.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || size(variables.lmvm.extraTags) <= 44
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: at most 44 extra tags fit
+        beside banlieue's own.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || variables.lmvm.extraTags.all(k, !k.matches('(?i)^banlieue-'))
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: keys starting with banlieue-
+        (in any case) are banlieue's own tags and cannot be set.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || variables.lmvm.extraTags.all(k, !k.matches('(?i)^aws:'))
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: keys starting with aws: (in
+        any case) are reserved by AWS.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || !('Name' in variables.lmvm.extraTags)
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: Name is reserved by banlieue.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || variables.lmvm.extraTags.all(k,
+             size(k) >= 1 && size(k) <= 128 && k.matches('^[a-zA-Z0-9 +=._:/@-]*$'))
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: a key is 1 to 128 characters
+        of ASCII letters, digits, space and + - = . _ : / @.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.extraTags)
+        || variables.lmvm.extraTags.all(k,
+             size(variables.lmvm.extraTags[k]) <= 256
+             && variables.lmvm.extraTags[k].matches('^[a-zA-Z0-9 +=._:/@-]*$'))
+      message: >-
+        spec.connection.lambdaMicrovms.extraTags: a value is at most 256
+        characters of ASCII letters, digits, space and + - = . _ : / @.
+      reason: Invalid
+    - expression: >-
+        !has(variables.lmvm.publisher)
+        || (variables.lmvm.publisher.roleArn != variables.lmvm.roleArn
+            && variables.lmvm.publisher.buildRoleArn != variables.lmvm.roleArn
+            && variables.lmvm.publisher.buildRoleArn != variables.lmvm.publisher.roleArn)
+      message: >-
+        spec.connection.lambdaMicrovms.publisher: roleArn and buildRoleArn are
+        separate roles, each distinct from the provider's roleArn.
+      reason: Invalid
+    - expression: >-
+        !has(object.spec.capabilities)
+        || !has(object.spec.capabilities.instanceSizes)
+        || object.spec.capabilities.instanceSizes.all(m,
+             m.size in ['512', '1024', '2048', '4096', '8192'])
+      message: >-
+        spec.capabilities.instanceSizes: a lambda-microvms size is baseline
+        memory in MiB, one of "512", "1024", "2048", "4096" or "8192".
+      reason: Invalid
+    - expression: >-
+        !has(object.spec.capabilities)
+        || !has(object.spec.capabilities.instanceSizes)
+        || object.spec.capabilities.instanceSizes.all(m,
+             !has(m.perZone) || size(m.perZone) == 0)
+      message: >-
+        spec.capabilities.instanceSizes: perZone is not valid on a
+        lambda-microvms Provider, whose region is its only failure domain.
+      reason: Invalid
+    - expression: >-
+        !has(object.spec.capabilities)
+        || !has(object.spec.capabilities.networkClasses)
+        || object.spec.capabilities.networkClasses.all(c,
+             has(c.target) && 'networkConnectorArn' in c.target
+             && c.target['networkConnectorArn'].matches(
+                  '^arn:aws(-cn|-us-gov)?:[a-z0-9-]+:[a-z0-9-]+:[0-9]{12}:[!-~]+$'))
+      message: >-
+        spec.capabilities.networkClasses: each target names a VPC egress
+        network connector by ARN under networkConnectorArn.
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-provider-lambda-microvms-governance
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-provider-lambda-microvms-governance
+  validationActions: ["Deny"]

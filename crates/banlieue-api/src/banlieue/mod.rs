@@ -17,8 +17,10 @@ pub use provider::{
     DEFAULT_CPU_OVERCOMMIT_RATIO, DEFAULT_STORAGE_RESERVE_PERCENT, DeviceCapacity,
     DeviceClassMapping, DeviceClassTarget, Ec2Connection, Ec2Publisher, FEATURE_MOVE,
     FailureDomain, FailureDomainAttributes, FailureDomainCapacity, FailureDomainNameOverride,
-    Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE, MAX_CPU_OVERCOMMIT_RATIO,
-    MAX_STORAGE_RESERVE_PERCENT, MIN_CPU_OVERCOMMIT_RATIO, NetworkClassMapping, Provider,
+    Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE,
+    LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY, LambdaMicrovmsConnection, LambdaMicrovmsIdlePolicy,
+    LambdaMicrovmsPublisher, MAX_CPU_OVERCOMMIT_RATIO, MAX_STORAGE_RESERVE_PERCENT,
+    MIN_CPU_OVERCOMMIT_RATIO, MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS, NetworkClassMapping, Provider,
     ProviderCapabilities, ProviderConnection, ProviderScheduling, ProviderSpec, ProviderStatus,
     ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM,
     ScopedSubnet, ScopedTarget, StorageCapacity, StorageClassMapping, SubnetShape, WorkloadMode,
@@ -47,10 +49,10 @@ pub use virtualmachinemove::{
     move_condition_types, move_reasons,
 };
 pub use virtualmachinepool::{
-    DEFAULT_POOL_MAX_SURGE, DEFAULT_POOL_PROVISIONING_TIMEOUT_SECS, LABEL_CLAIM, LABEL_POOL,
-    LABEL_POOL_IMAGE_REVISION, PoolAddressing, PoolReadiness, VirtualMachinePool,
-    VirtualMachinePoolSpec, VirtualMachinePoolStatus, VirtualMachineTemplate,
-    pool_condition_reasons, pool_condition_types,
+    DEFAULT_POOL_MAX_SURGE, DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS,
+    DEFAULT_POOL_PROVISIONING_TIMEOUT_SECS, LABEL_CLAIM, LABEL_POOL, LABEL_POOL_IMAGE_REVISION,
+    PoolAddressing, PoolReadiness, VirtualMachinePool, VirtualMachinePoolSpec,
+    VirtualMachinePoolStatus, VirtualMachineTemplate, pool_condition_reasons, pool_condition_types,
 };
 pub use vmclass::{
     DeviceSpec, DiskSpec, HardwareSpec, NetworkInterfaceSpec, NetworkSpec, VMClass, VMClassSpec,
@@ -59,8 +61,9 @@ pub use vmimage::{
     Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, DiskController,
     EC2_BOOT_MODE_UEFI, EC2_TPM_SUPPORT_V2, Ec2ImageAttributes, FirstBootSealingProvenance,
     GuestAgent, ImagePerProviderStatus, ImageSource, ImageSourceKind, InstallMode, IsoOverlayFile,
-    IsoOverlaySource, MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB, NicAdapter,
+    IsoOverlaySource, LAMBDA_MICROVMS_VM_IMAGE_FINALIZER, LambdaMicrovmImage, LambdaMicrovmImages,
+    MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB, MicrovmBuildSpec, MicrovmHooks, NicAdapter,
     OciArtifactPhase, OciArtifactStatus, OsFamily, PrelaySpec, TrustedBootSource, VMImage,
     VMImageSpec, VMImageStatus, VMImageTemplate, VMImageTemplateDisk, VMImageTemplateNic,
-    ZoneImageStatus,
+    ZoneImageStatus, vmimage_condition_types,
 };

@@ -10,6 +10,7 @@ pub mod azure_virtual_machine;
 pub mod cloud_hypervisor_machine;
 pub mod ec2_machine;
 pub mod firecracker_machine;
+pub mod lambda_microvm_machine;
 pub mod libvirt_machine;
 pub mod proxmox_machine;
 pub mod vsphere_cluster;
@@ -38,6 +39,16 @@ pub use firecracker_machine::{
     FIRECRACKER_PROVIDER_ID_SCHEME, FcNicSpec, FirecrackerMachine, FirecrackerMachineSpec,
     FirecrackerMachineStatus, FirecrackerMachineTemplate, FirecrackerMachineTemplateResource,
     FirecrackerMachineTemplateSpec, firecracker_provider_id,
+};
+pub use lambda_microvm_machine::{
+    LambdaMicrovmEgressConnector, LambdaMicrovmMachine, LambdaMicrovmMachineSpec,
+    LambdaMicrovmMachineStatus, LambdaMicrovmMachineTemplate, LambdaMicrovmMachineTemplateResource,
+    LambdaMicrovmMachineTemplateSpec, LambdaMicrovmTerminationReason,
+    MAX_RUN_HOOK_PAYLOAD_CHARS as LAMBDA_MICROVM_MAX_RUN_HOOK_PAYLOAD_CHARS,
+    PROVIDER_CLASS as LAMBDA_MICROVMS_PROVIDER_CLASS,
+    PROVIDER_ID_SCHEME as LAMBDA_MICROVMS_PROVIDER_ID_SCHEME,
+    SIZES_MIB as LAMBDA_MICROVM_SIZES_MIB, lambda_microvm_provider_id,
+    parse_lambda_microvm_provider_id,
 };
 pub use libvirt_machine::{
     LibvirtAddressSource, LibvirtBootSource, LibvirtBootSourceKind, LibvirtDiskBus,

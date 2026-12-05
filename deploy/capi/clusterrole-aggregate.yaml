@@ -63,4 +63,7 @@ rules:
       - firecrackermachines
       - firecrackermachines/status
       - firecrackermachinetemplates
+      - lambdamicrovmmachines
+      - lambdamicrovmmachines/status
+      - lambdamicrovmmachinetemplates
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]

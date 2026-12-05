@@ -1,0 +1,57 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A LambdaMicrovmMachine: the scheduled request for one AWS Lambda MicroVM
+# (ADR-0169 Decision 2). banlieue-controller normally creates this from a
+# VirtualMachine, resolving every field from the VMImage's row for the
+# Provider and the Provider's mappings; it is shown here so the shape is
+# visible.
+#
+# What is deliberately absent: no vCPU or memory (the size is a property of
+# the image), no disk, no vTPM, no address, no user data beyond the run hook
+# payload.
+#
+# Placeholders: `lambda-cc` is the Provider of
+# examples/38-virtualmachine-lambda-microvms.yaml; 111122223333 stands for
+# your account.
+apiVersion: infrastructure.banlieue.io/v1alpha1
+kind: LambdaMicrovmMachine
+metadata:
+  name: microvm-01
+  namespace: banlieue-system
+spec:
+  providerRef:
+    name: lambda-cc
+  # The VMImage row's entry for this size: an image per size, a version per
+  # rebuilt context.
+  imageArn: arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-microvm-1024
+  imageVersion: "1"
+  size: 1024
+  # The VirtualMachine's userData, at most 4096 characters.
+  runHookPayload: '{"task": "build", "repository": "https://git.example.com/app.git"}'
+  # Eight hours, the service's ceiling, unless the class sets less.
+  maximumDurationSeconds: 28800
+  egressNetworkConnectors:
+    - arn: arn:aws:lambda:ca-central-1:111122223333:network-connector:isolated-egress
+      defaultRoute: true
+  # PoweredOn or Suspended; never PoweredOff.
+  desiredPowerState: PoweredOn
+
+# What the provider publishes back, for reference (status is written by the
+# provider, never by you):
+#
+#   status:
+#     initialization:
+#       provisioned: true
+#     addresses:
+#       - type: ExternalDNS
+#         address: <the MicroVM's endpoint host>
+#     microvmId: <the service's MicroVM ID>
+#     state: RUNNING
+#     startedAt: "2026-12-05T10:00:00Z"
+#     expiresAt: "2026-12-05T18:00:00Z"
+#     observedPowerState: PoweredOn
+#
+# Once the service ends it, terminationReason says why: Expired (the maximum
+# duration), Deleted (banlieue terminated it), RunHookFailed (it never
+# reached RUNNING) or Failed. It is never relaunched in place.

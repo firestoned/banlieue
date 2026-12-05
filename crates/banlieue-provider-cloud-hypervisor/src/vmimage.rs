@@ -177,6 +177,7 @@ fn status_row(
         min_os_disk_size_gib: None,
         superseded_refs: Vec::new(),
         ec2: None,
+        lambda_microvms: None,
     }
 }
 

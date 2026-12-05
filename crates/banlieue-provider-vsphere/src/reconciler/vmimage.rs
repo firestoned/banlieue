@@ -726,6 +726,14 @@ pub async fn reconcile_for_provider(
                 Some("OciArtifact sources are not supported by the vsphere provider".to_string()),
             );
         }
+        ImageSourceKind::BuildContext => {
+            return image_row(
+                provider,
+                false,
+                reasons::UNSUPPORTED_SOURCE_KIND,
+                Some("BuildContext sources are not supported by the vsphere provider".to_string()),
+            );
+        }
         ImageSourceKind::Template => {}
     }
 
@@ -859,6 +867,7 @@ pub async fn compute_template_status(
         min_os_disk_size_gib: None,
         superseded_refs: Vec::new(),
         ec2: None,
+        lambda_microvms: None,
     }
 }
 
@@ -987,6 +996,7 @@ async fn reconcile_url_source(
         min_os_disk_size_gib: None,
         superseded_refs: Vec::new(),
         ec2: None,
+        lambda_microvms: None,
     }
 }
 

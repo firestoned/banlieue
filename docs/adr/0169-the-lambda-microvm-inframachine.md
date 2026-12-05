@@ -6,6 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 - **Status:** Accepted
 - **Date:** 2026-12-05
+- **Amended:** 2026-12-05 (Decision 1: the Lambda endpoint is `connection.endpoint`; Decision 2: no class lifetime field yet; Decision 7: image ARNs use `:`)
 - **Deciders:** Erick Bourgeois
 - **Related:** Implements [ADR-0168](0168-lambda-microvms-as-a-sandbox-pool-backend.md)
   (roadmap 25 phases A to F). Follows the cloud shape of
@@ -34,7 +35,7 @@ The class is `lambda-microvms`, deployment `Managed` (ADR-0158 Decision 2).
 | `region` | The region; the `Provider`'s only failure domain |
 | `roleArn` | The provider's role, assumed by web identity (ADR-0159) |
 | `architecture` | `arm64` or `amd64`: every image this `Provider` publishes and every MicroVM it runs |
-| `stsEndpoint`, `lambdaEndpoint`, `serviceQuotasEndpoint` | Optional, pinned to the region (as `connection.ec2`) |
+| `stsEndpoint`, `serviceQuotasEndpoint` | Optional, pinned to the region (as `connection.ec2`); the Lambda endpoint is `connection.endpoint`, as the EC2 endpoint is for `ec2` |
 | `executionRoleArn` | Optional role passed to each MicroVM; absent means the guest has no AWS credentials (the default) |
 | `kmsKeyArn` | Optional customer-managed key for images and run payloads |
 | `idlePolicy` | Optional: `maxIdleSeconds` (at least 60), `autoResume` and `suspendedSeconds`; absent means a MicroVM never suspends on its own |
@@ -65,7 +66,7 @@ the image's row for this `Provider`:
 | `imageArn`, `imageVersion` | The `VMImage` row's entry for the class's size |
 | `size` | The mapped size (MiB) |
 | `runHookPayload` | `VirtualMachine.spec.userData`, at most 4096 characters |
-| `maximumDurationSeconds` | 1 to 28800; the class's `maxLifetimeSeconds` when set, else 28800 |
+| `maximumDurationSeconds` | 1 to 28800, default 28800; `VMClass` has no lifetime field yet, so the controller writes the default until one is decided |
 | `egressNetworkConnectors` | From the network class mapping, at most one default route |
 | `desiredPowerState` | `PoweredOn` or `Suspended` |
 
@@ -153,7 +154,7 @@ memory of every MicroVM not terminated in the account, read by `ListMicrovms`.
 ### 7. IAM, least privilege
 
 - **Provider:** `RunMicrovm`, `GetMicrovm`, `SuspendMicrovm`,
-  `ResumeMicrovm`, `TerminateMicrovm` on `microvm-image/*` with
+  `ResumeMicrovm`, `TerminateMicrovm` on `microvm-image:*` with
   `aws:ResourceTag/banlieue-provider` equal to its own `Provider`;
   `ListMicrovms`, `ListMicrovmImages`, `ListManagedMicrovmImageVersions`
   (no resource); `PassNetworkConnector` on the mapped connectors only;

@@ -14,6 +14,7 @@ mod tests {
             reference: "ubuntu-22.04-cloudinit".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -105,6 +106,7 @@ mod tests {
             (ImageSourceKind::BackingFile, "BackingFile"),
             (ImageSourceKind::Url, "Url"),
             (ImageSourceKind::OciArtifact, "OciArtifact"),
+            (ImageSourceKind::BuildContext, "BuildContext"),
         ] {
             let json = serde_json::to_value(&variant).unwrap();
             assert_eq!(json, serde_json::json!(expected));
@@ -124,6 +126,7 @@ mod tests {
             reference: format!("registry.internal:5000/banlieue/sandbox@{digest}"),
             import_from: None,
             checksum: None,
+            microvm: None,
         };
         let json = serde_json::to_value(&src).unwrap();
         assert_eq!(json["kind"], "OciArtifact");
@@ -172,6 +175,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: Some("https://cloud-images.ubuntu.com/u.qcow2".to_string()),
             checksum: Some("sha256:deadbeef".to_string()),
+            microvm: None,
         };
         let json = serde_json::to_value(&src).unwrap();
         assert_eq!(
@@ -248,6 +252,7 @@ mod tests {
                     reference: "9000".to_string(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 },
                 ImageSource {
                     provider_class: "libvirt".to_string(),
@@ -255,6 +260,7 @@ mod tests {
                     reference: "/var/lib/libvirt/images/ubuntu.qcow2".to_string(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 },
             ],
             ..minimal_vmimage_spec()
@@ -290,6 +296,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&p).unwrap();
         let obj = json.as_object().unwrap();
@@ -315,6 +322,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&p).unwrap();
         let back: ImagePerProviderStatus = serde_json::from_value(json).unwrap();
@@ -445,6 +453,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&p).unwrap();
         assert_eq!(json["zones"].as_array().unwrap().len(), 2);
@@ -1213,8 +1222,285 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: vec![],
             ec2: None,
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&row).unwrap();
         assert!(json.get("ec2").is_none(), "{json}");
+    }
+
+    // ----------------------------------------------------------------------
+    // BuildContext sources and the lambda-microvms row (ADR-0169 Decision 5)
+    // ----------------------------------------------------------------------
+
+    const CONTEXT_DIGEST: &str =
+        "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const LMVM_IMAGE: &str = "arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-1024";
+
+    fn microvm_build() -> MicrovmBuildSpec {
+        MicrovmBuildSpec {
+            base_image: "al2023-1".to_string(),
+            base_image_version: "2026.11.0".to_string(),
+            port: 8080,
+            hooks: MicrovmHooks {
+                run: true,
+                suspend: true,
+                resume: true,
+                terminate: false,
+            },
+            ready_timeout_seconds: Some(120),
+        }
+    }
+
+    fn build_context(reference: &str, checksum: Option<&str>) -> ImageSource {
+        ImageSource {
+            provider_class: LAMBDA_MICROVMS_PROVIDER_CLASS.to_string(),
+            kind: ImageSourceKind::BuildContext,
+            reference: reference.to_string(),
+            import_from: None,
+            checksum: checksum.map(str::to_string),
+            microvm: Some(microvm_build()),
+        }
+    }
+
+    fn oci_context() -> ImageSource {
+        build_context(
+            &format!("registry.internal:5000/sandbox/context@{CONTEXT_DIGEST}"),
+            None,
+        )
+    }
+
+    fn refused(src: &ImageSource, why: &str) {
+        let err = src.validate().expect_err("refused");
+        assert!(err.contains(why), "expected {why:?} in {err:?}");
+    }
+
+    #[test]
+    fn a_build_context_source_round_trips_in_camel_case() {
+        let src = oci_context();
+        let json = serde_json::to_value(&src).unwrap();
+        assert_eq!(json["kind"], "BuildContext");
+        assert_eq!(json["microvm"]["baseImage"], "al2023-1");
+        assert_eq!(json["microvm"]["baseImageVersion"], "2026.11.0");
+        assert_eq!(json["microvm"]["port"], 8080);
+        assert_eq!(json["microvm"]["hooks"]["run"], true);
+        assert!(json["microvm"]["hooks"].get("terminate").is_none());
+        assert_eq!(json["microvm"]["readyTimeoutSeconds"], 120);
+        let back: ImageSource = serde_json::from_value(json).unwrap();
+        assert_eq!(back, src);
+    }
+
+    #[test]
+    fn a_build_context_by_oci_digest_is_valid() {
+        assert_eq!(oci_context().validate(), Ok(()));
+    }
+
+    #[test]
+    fn a_build_context_by_https_url_with_a_checksum_is_valid() {
+        let src = build_context(
+            "https://artifacts.example.com/sandbox/context.zip",
+            Some(CONTEXT_DIGEST),
+        );
+        assert_eq!(src.validate(), Ok(()));
+    }
+
+    /// Never a tag: a tag can be moved after review, a digest cannot.
+    #[test]
+    fn a_build_context_must_be_pinned() {
+        refused(
+            &build_context("registry.internal:5000/sandbox/context:v1", None),
+            "ref",
+        );
+        refused(
+            &build_context("registry.internal:5000/sandbox/context@sha256:abc", None),
+            "ref",
+        );
+        refused(
+            &build_context("https://artifacts.example.com/context.zip", None),
+            "checksum",
+        );
+        refused(
+            &build_context(
+                "https://artifacts.example.com/context.zip",
+                Some("sha1:0123456789abcdef0123456789abcdef01234567"),
+            ),
+            "checksum",
+        );
+        refused(
+            &build_context(
+                "http://artifacts.example.com/context.zip",
+                Some(CONTEXT_DIGEST),
+            ),
+            "ref",
+        );
+    }
+
+    #[test]
+    fn a_build_context_needs_its_microvm_block_and_no_import_from() {
+        let mut src = oci_context();
+        src.microvm = None;
+        refused(&src, "microvm");
+
+        let mut src = oci_context();
+        src.import_from = Some("quay.io/x/y@sha256:00".to_string());
+        refused(&src, "importFrom");
+    }
+
+    #[test]
+    fn the_microvm_block_is_checked() {
+        let mut src = oci_context();
+        src.microvm.as_mut().unwrap().base_image = String::new();
+        refused(&src, "microvm.baseImage");
+
+        let mut src = oci_context();
+        src.microvm.as_mut().unwrap().base_image_version = "latest".to_string();
+        refused(&src, "microvm.baseImageVersion");
+
+        let mut src = oci_context();
+        src.microvm.as_mut().unwrap().port = 0;
+        refused(&src, "microvm.port");
+
+        let mut src = oci_context();
+        src.microvm.as_mut().unwrap().ready_timeout_seconds = Some(0);
+        refused(&src, "microvm.readyTimeoutSeconds");
+    }
+
+    #[test]
+    fn a_microvm_block_belongs_to_a_build_context_only() {
+        let mut src = sample_image_source("vsphere");
+        src.microvm = Some(microvm_build());
+        refused(&src, "microvm");
+        assert_eq!(sample_image_source("vsphere").validate(), Ok(()));
+    }
+
+    /// The class runs a MicroVM build context or a published image named by
+    /// ARN, nothing else.
+    #[test]
+    fn a_lambda_microvms_source_is_a_build_context_or_a_template_arn() {
+        let template = ImageSource {
+            provider_class: LAMBDA_MICROVMS_PROVIDER_CLASS.to_string(),
+            kind: ImageSourceKind::Template,
+            reference: LMVM_IMAGE.to_string(),
+            import_from: None,
+            checksum: None,
+            microvm: None,
+        };
+        assert_eq!(template.validate(), Ok(()));
+        let mut bad = template.clone();
+        bad.reference = "ami-0123456789abcdef0".to_string();
+        refused(&bad, "ref");
+        for kind in [
+            ImageSourceKind::Url,
+            ImageSourceKind::BackingFile,
+            ImageSourceKind::OciArtifact,
+        ] {
+            let mut bad = template.clone();
+            bad.kind = kind;
+            refused(&bad, "lambda-microvms");
+        }
+    }
+
+    #[test]
+    fn the_schema_ties_the_microvm_block_to_build_context() {
+        let crd = VMImage::crd();
+        let schema = serde_json::to_value(
+            crd.spec.versions[0]
+                .schema
+                .clone()
+                .unwrap()
+                .open_api_v3_schema
+                .unwrap(),
+        )
+        .unwrap();
+        let source = &schema["properties"]["spec"]["properties"]["sources"]["items"];
+        let rules = source["x-kubernetes-validations"].to_string();
+        assert!(rules.contains("BuildContext"), "{rules}");
+        assert!(rules.contains("microvm"), "{rules}");
+        let microvm = &source["properties"]["microvm"]["properties"];
+        assert_eq!(microvm["port"]["minimum"].as_f64(), Some(1.0));
+        assert!(
+            source["properties"]["kind"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("BuildContext"))
+        );
+    }
+
+    #[test]
+    fn the_lambda_microvms_row_carries_one_entry_per_size() {
+        let json = serde_json::json!({
+            "providerName": "lambda-cc",
+            "providerNamespace": "banlieue-system",
+            "ready": true,
+            "sourceDigest": CONTEXT_DIGEST,
+            "lambdaMicrovms": {
+                "images": [
+                    {
+                        "size": 1024,
+                        "imageArn": LMVM_IMAGE,
+                        "version": "3",
+                        "sourceDigest": CONTEXT_DIGEST,
+                        "baseVersion": "2026.11.0",
+                    },
+                    {
+                        "size": 2048,
+                        "imageArn": "arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-2048",
+                        "version": "1",
+                    },
+                ],
+            },
+        });
+        let row: ImagePerProviderStatus = serde_json::from_value(json.clone()).unwrap();
+        let lmvm = row.lambda_microvms.as_ref().unwrap();
+        assert_eq!(lmvm.images.len(), 2);
+        assert_eq!(lmvm.image_for(1024).unwrap().version, "3");
+        assert!(lmvm.image_for(512).is_none());
+        assert_eq!(serde_json::to_value(&row).unwrap(), json);
+
+        let bare: ImagePerProviderStatus = serde_json::from_value(serde_json::json!({
+            "providerName": "p",
+            "providerNamespace": "n",
+            "ready": false,
+        }))
+        .unwrap();
+        assert!(bare.lambda_microvms.is_none());
+        let obj = serde_json::to_value(&bare).unwrap();
+        assert!(obj.get("lambdaMicrovms").is_none(), "{obj}");
+    }
+
+    #[test]
+    fn the_lambda_microvms_row_is_merge_keyed_by_size() {
+        let crd = VMImage::crd();
+        let schema = serde_json::to_value(
+            crd.spec.versions[0]
+                .schema
+                .clone()
+                .unwrap()
+                .open_api_v3_schema
+                .unwrap(),
+        )
+        .unwrap();
+        let images = &schema["properties"]["status"]["properties"]["perProvider"]["items"]["properties"]
+            ["lambdaMicrovms"]["properties"]["images"];
+        assert_eq!(images["x-kubernetes-list-type"], "map");
+        assert_eq!(
+            images["x-kubernetes-list-map-keys"],
+            serde_json::json!(["size"])
+        );
+    }
+
+    #[test]
+    fn the_lambda_microvms_constants_are_the_contract() {
+        assert_eq!(
+            LAMBDA_MICROVMS_VM_IMAGE_FINALIZER,
+            "banlieue.io/vmimage-lambda-microvms"
+        );
+        assert_eq!(
+            vmimage_condition_types::BASE_IMAGE_DEPRECATED,
+            "BaseImageDeprecated"
+        );
+        assert_eq!(
+            vmimage_condition_types::BASE_IMAGE_UNAVAILABLE,
+            "BaseImageUnavailable"
+        );
     }
 }

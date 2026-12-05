@@ -1,0 +1,181 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  labels:
+    cluster.x-k8s.io/v1beta2: v1alpha1
+  name: lambdamicrovmmachinetemplates.infrastructure.banlieue.io
+spec:
+  group: infrastructure.banlieue.io
+  names:
+    kind: LambdaMicrovmMachineTemplate
+    plural: lambdamicrovmmachinetemplates
+    shortNames:
+    - lmvmt
+    singular: lambdamicrovmmachinetemplate
+  scope: Namespaced
+  versions:
+  - name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          LambdaMicrovmMachineTemplate: a stamped-out LambdaMicrovmMachine spec.
+
+          CAPI requires an InfraMachineTemplate for every InfraMachine kind.
+          banlieue ships it for contract completeness; a MicroVM is a sandbox pool
+          member, not a Kubernetes node, and standalone VirtualMachine users do not
+          need it.
+        properties:
+          spec:
+            description: |-
+              LambdaMicrovmMachineTemplate: a stamped-out LambdaMicrovmMachine spec.
+
+              CAPI requires an InfraMachineTemplate for every InfraMachine kind.
+              banlieue ships it for contract completeness; a MicroVM is a sandbox pool
+              member, not a Kubernetes node, and standalone VirtualMachine users do not
+              need it.
+            properties:
+              template:
+                description: The spec stamped into every machine created from this template.
+                properties:
+                  spec:
+                    description: The LambdaMicrovmMachine spec for machines created from this template.
+                    properties:
+                      desiredPowerState:
+                        default: PoweredOn
+                        description: |-
+                          Desired power state, resolved from the parent `VirtualMachine`:
+                          `PoweredOn` or `Suspended`. `Suspended` suspends a running MicroVM
+                          (memory kept; storage billed, not compute) and `PoweredOn` resumes a
+                          suspended one. `PoweredOff` is refused: a MicroVM cannot be stopped,
+                          only suspended or terminated.
+                        enum:
+                        - PoweredOn
+                        - PoweredOff
+                        - Suspended
+                        type: string
+                        x-kubernetes-validations:
+                        - message: desiredPowerState PoweredOff is not supported by Lambda MicroVMs; use Suspended
+                          rule: self != 'PoweredOff'
+                      egressNetworkConnectors:
+                        description: |-
+                          VPC egress network connectors, from the `Provider`'s network class
+                          mapping. Empty: the service's default egress (the internet). At most
+                          one is the default route.
+                        items:
+                          description: One VPC egress network connector a MicroVM is launched with.
+                          properties:
+                            arn:
+                              description: The connector's ARN, from the network class's `target`.
+                              pattern: ^arn:aws(-cn|-us-gov)?:[a-z0-9-]+:[a-z0-9-]+:[0-9]{12}:[!-~]+$
+                              type: string
+                            defaultRoute:
+                              description: Whether this connector carries the MicroVM's default route.
+                              type: boolean
+                          required:
+                          - arn
+                          type: object
+                        maxItems: 16
+                        type: array
+                        x-kubernetes-validations:
+                        - message: at most one egress network connector is the default route
+                          rule: self.filter(c, has(c.defaultRoute) && c.defaultRoute).size() <= 1
+                      failureDomain:
+                        description: |-
+                          CAPI contract (optional): failure domain placement, the `Provider`'s
+                          one failure domain, its region. Immutable: a machine is placed once.
+                        nullable: true
+                        type: string
+                        x-kubernetes-validations:
+                        - message: failureDomain is immutable
+                          rule: self == oldSelf
+                      imageArn:
+                        description: |-
+                          The MicroVM image to launch, from the `VMImage` row's entry for this
+                          machine's size: published by banlieue, or a hand-published `Template`.
+                          Unqualified; the version is `imageVersion`.
+                        pattern: ^arn:aws(-cn|-us-gov)?:lambda:[a-z]{2}(-gov)?-[a-z]+-[0-9]{1,2}:[0-9]{12}:microvm-image:[A-Za-z0-9._-]+$
+                        type: string
+                      imageVersion:
+                        description: |-
+                          The image version to launch, from the same row entry. A rebuilt
+                          context is a new version of the same image, never an overwrite.
+                        maxLength: 64
+                        minLength: 1
+                        type: string
+                      maximumDurationSeconds:
+                        default: 28800
+                        description: |-
+                          How long the MicroVM may live, seconds, 1 to 28800: the class's
+                          lifetime when it sets one, else 28800 (eight hours, the service's
+                          ceiling). The service terminates it then, and the machine reports
+                          `Expired`. Suspended time counts.
+                        maximum: 28800.0
+                        minimum: 1.0
+                        type: integer
+                      providerID:
+                        description: |-
+                          CAPI contract: Provider ID. Format:
+                          `lambda-microvms:///<region>/<microvmId>`. Set once by the provider
+                          when `RunMicrovm` returned the MicroVM's ID.
+                        nullable: true
+                        type: string
+                      providerRef:
+                        description: |-
+                          The `Provider` whose connection names the region, the role to assume,
+                          and the execution role, key and idle policy every launch carries.
+                        properties:
+                          name:
+                            description: Name of the `Provider`.
+                            type: string
+                          namespace:
+                            description: |-
+                              Namespace of the `Provider`. Defaults to the referrer's namespace.
+
+                              Only `banlieue-controller` may set this: a machine naming a provider in
+                              another namespace is a placement that skipped scheduling, so an
+                              admission policy reserves the field to the controller's identity.
+                            nullable: true
+                            type: string
+                        required:
+                        - name
+                        type: object
+                      runHookPayload:
+                        description: |-
+                          The payload the guest's `/run` hook receives: the `VirtualMachine`'s
+                          `userData`, resolved by `banlieue-controller`. At most 4096
+                          characters. The provider reads no Secret or ConfigMap.
+                        maxLength: 4096
+                        nullable: true
+                        type: string
+                      size:
+                        description: |-
+                          The size, baseline memory in MiB, mapped from the `VMClass` by the
+                          `Provider`'s `instanceSizes`: 512, 1024, 2048, 4096 or 8192. A
+                          property of the image, not of the launch: it says which of the
+                          image's per-size entries `imageArn` is.
+                        enum:
+                        - 512
+                        - 1024
+                        - 2048
+                        - 4096
+                        - 8192
+                        minimum: 0.0
+                        type: integer
+                    required:
+                    - imageArn
+                    - imageVersion
+                    - providerRef
+                    - size
+                    type: object
+                required:
+                - spec
+                type: object
+            required:
+            - template
+            type: object
+        required:
+        - spec
+        title: LambdaMicrovmMachineTemplate
+        type: object
+    served: true
+    storage: true

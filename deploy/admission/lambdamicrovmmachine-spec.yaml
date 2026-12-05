@@ -1,0 +1,93 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# What a LambdaMicrovmMachine (or a LambdaMicrovmMachineTemplate's
+# spec.template.spec) may ask the Lambda MicroVMs service for, refused when
+# the object is stored rather than at RunMicrovm (ADR-0169 Decisions 2 and 4):
+#
+# - runHookPayload: at most 4096 characters (measured: 4096 delivered intact,
+#   5000 refused by the service);
+# - maximumDurationSeconds: 1 to 28800 (eight hours, the service's ceiling);
+# - size: a MicroVM size, baseline memory in MiB: 512, 1024, 2048, 4096 or
+#   8192;
+# - desiredPowerState: PoweredOn or Suspended, never PoweredOff (a MicroVM
+#   cannot be stopped, only suspended or terminated);
+# - egressNetworkConnectors: at most one default route.
+#
+# The CRD schema states the same limits; this policy is the floor under a
+# cluster whose CRD lags the policy, and the provider checks them again
+# (LambdaMicrovmMachineSpec::validate in
+# crates/banlieue-api/src/infrastructure/lambda_microvm_machine.rs).
+#
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+# Offline test: make lambda-microvms-policy-test.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-lambdamicrovmmachine-spec
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["infrastructure.banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["lambdamicrovmmachines", "lambdamicrovmmachinetemplates"]
+  variables:
+    # The machine spec, on a machine or inside a template.
+    - name: spec
+      expression: >-
+        object.kind == 'LambdaMicrovmMachineTemplate'
+          ? object.spec.template.spec
+          : object.spec
+  validations:
+    - expression: >-
+        !has(variables.spec.runHookPayload)
+        || size(variables.spec.runHookPayload) <= 4096
+      message: >-
+        spec.runHookPayload: at most 4096 characters; Lambda MicroVMs refuses
+        a longer run hook payload.
+      reason: Invalid
+    - expression: >-
+        !has(variables.spec.maximumDurationSeconds)
+        || (variables.spec.maximumDurationSeconds >= 1
+            && variables.spec.maximumDurationSeconds <= 28800)
+      message: >-
+        spec.maximumDurationSeconds: 1 to 28800 (a MicroVM lives at most
+        eight hours).
+      reason: Invalid
+    - expression: >-
+        variables.spec.size in [512, 1024, 2048, 4096, 8192]
+      message: >-
+        spec.size: a MicroVM size is baseline memory in MiB, one of 512, 1024,
+        2048, 4096 or 8192.
+      reason: Invalid
+    - expression: >-
+        !has(variables.spec.desiredPowerState)
+        || variables.spec.desiredPowerState != 'PoweredOff'
+      message: >-
+        spec.desiredPowerState: PoweredOff is not supported by the
+        lambda-microvms class; use Suspended.
+      reason: Invalid
+    - expression: >-
+        !has(variables.spec.egressNetworkConnectors)
+        || variables.spec.egressNetworkConnectors
+             .filter(c, has(c.defaultRoute) && c.defaultRoute).size() <= 1
+      message: >-
+        spec.egressNetworkConnectors: at most one connector is the default
+        route.
+      reason: Invalid
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-lambdamicrovmmachine-spec
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-lambdamicrovmmachine-spec
+  validationActions: ["Deny"]

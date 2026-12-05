@@ -68,6 +68,7 @@ mod tests {
                     ca_bundle: None,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: Default::default(),
                 paused: false,
@@ -102,6 +103,7 @@ mod tests {
             reference: template_name.to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -147,6 +149,7 @@ mod tests {
                 reference: "9000".to_string(),
                 import_from: None,
                 checksum: None,
+                microvm: None,
             },
             vsphere_image_source("ubuntu-22.04"),
         ];
@@ -164,6 +167,7 @@ mod tests {
             reference: String::new(),
             import_from: Some("quay.io/kairos/ubuntu:24.04".to_string()),
             checksum: None,
+            microvm: None,
         }];
         let picked = find_vsphere_source(&sources).unwrap();
         assert_eq!(picked.kind, ImageSourceKind::Url);
@@ -178,6 +182,7 @@ mod tests {
             reference: "/var/lib/libvirt/ubuntu.qcow2".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         assert!(find_vsphere_source(&sources).is_none());
     }
@@ -190,6 +195,7 @@ mod tests {
             reference: "/var/lib/libvirt/ubuntu.qcow2".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         assert!(find_vsphere_source(&sources).is_none());
     }

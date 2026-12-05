@@ -19,6 +19,7 @@ mod tests {
             reference: "kairos".to_string(),
             import_from: Some("quay.io/kairos/ubuntu:24.04".to_string()),
             checksum: None,
+            microvm: None,
         }
     }
 

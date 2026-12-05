@@ -55,6 +55,7 @@ mod tests {
                     ca_bundle: None,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: ProviderCapabilities {
                     instance_sizes: Vec::new(),

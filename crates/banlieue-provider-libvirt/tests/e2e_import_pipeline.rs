@@ -204,6 +204,7 @@ async fn a_vmimage_is_built_once_and_imported_into_every_declared_pool() {
             reference: "unused-for-url-sources".to_string(),
             import_from: Some(KAIROS_IMAGE.to_string()),
             checksum: None,
+            microvm: None,
         }],
         cloud_configs: vec![],
         template: None,

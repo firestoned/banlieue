@@ -41,6 +41,9 @@ pub const DEFAULT_POOL_MAX_SURGE: u32 = 2;
 /// Generous on purpose: a Deferred-mode member is not Ready until a full
 /// unattended install plus a reboot have finished (ADR-0040).
 pub const DEFAULT_POOL_PROVISIONING_TIMEOUT_SECS: u64 = 1800;
+/// Default for [`VirtualMachinePoolSpec::min_remaining_lifetime_seconds`]:
+/// an hour, applied only when members have a lifetime (ADR-0169 Decision 8).
+pub const DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS: u64 = 3600;
 
 pub mod pool_condition_types {
     /// `True` when `status.available >= spec.warmReplicas`.
@@ -158,6 +161,26 @@ pub struct VirtualMachinePoolSpec {
     /// Replace warm members when the referenced `VMImage`'s build changes.
     #[serde(default = "default_true")]
     pub recycle_on_image_change: bool,
+
+    /// For members whose machines have a lifetime (a Lambda MicroVM lives at
+    /// most eight hours): recycle an unclaimed member once its remaining
+    /// life (`status.expiresAt` less now) is under this many seconds.
+    /// Unset: 3600 when members have a lifetime; ignored when they have
+    /// none (ADR-0169 Decision 8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub min_remaining_lifetime_seconds: Option<u64>,
+}
+
+impl VirtualMachinePoolSpec {
+    /// `minRemainingLifetimeSeconds`, or
+    /// [`DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS`] when unset. Meaningful
+    /// only for members with a lifetime.
+    #[must_use]
+    pub fn min_remaining_lifetime_seconds_or_default(&self) -> u64 {
+        self.min_remaining_lifetime_seconds
+            .unwrap_or(DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS)
+    }
 }
 
 fn default_max_surge() -> u32 {
