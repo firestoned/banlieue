@@ -549,6 +549,20 @@ async fn destination_machine(
 
 /// Aborts before commit (Decision 12): the source resumes its guest, the destination machine
 /// goes with everything it received, and the move is `Failed`, reason `Aborted`.
+/// The spec patch that tells the source to give up, when the source's `moveOut` is this move's.
+/// A source marked by another move, or by none, is not this move's to abort: writing this
+/// move's id there would be refused (`moveOut.moveId` is immutable) and leave the move unable
+/// to finish.
+#[must_use]
+pub fn source_abort_patch(source: &CloudHypervisorMachine, move_id: &str) -> Option<Value> {
+    source
+        .spec
+        .move_out
+        .as_ref()
+        .filter(|m| m.move_id == move_id)
+        .map(|_| json!({ "moveOut": { "moveId": move_id, "abort": true } }))
+}
+
 async fn abort(
     api: &Api<VirtualMachineMove>,
     machines: &Api<CloudHypervisorMachine>,
@@ -559,13 +573,8 @@ async fn abort(
     message: &str,
 ) -> Result<Action> {
     warn!(r#move = %name, reason = move_reasons::ABORTED, message, "move aborted");
-    if let Some(source) = source.filter(|s| s.spec.move_out.is_some()) {
-        patch_machine(
-            machines,
-            &source.name_any(),
-            json!({ "moveOut": { "moveId": move_id, "abort": true } }),
-        )
-        .await?;
+    if let Some((source, patch)) = source.and_then(|s| Some((s, source_abort_patch(s, move_id)?))) {
+        patch_machine(machines, &source.name_any(), patch).await?;
     }
     if let Some(destination) = destination {
         delete_ignoring_404(machines, &destination.name_any(), &DeleteParams::default()).await?;

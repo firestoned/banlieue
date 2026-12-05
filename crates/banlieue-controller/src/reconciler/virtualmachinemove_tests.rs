@@ -62,4 +62,56 @@ mod tests {
             false
         ));
     }
+
+    // ------------------------------------------------------------------ abort
+
+    fn source_marked_by(move_id: Option<&str>) -> CloudHypervisorMachine {
+        let mut m: CloudHypervisorMachine = serde_json::from_value(serde_json::json!({
+            "apiVersion": "infrastructure.banlieue.io/v1alpha1",
+            "kind": "CloudHypervisorMachine",
+            "metadata": {"name": "web-0", "namespace": "apps"},
+            "spec": {
+                "providerRef": { "name": "src" },
+                "cpus": { "boot": 2 },
+                "memory": { "sizeMiB": 2048 },
+                "storageClass": "default",
+                "bootSource": { "kind": "image", "image": "debian-13.raw" },
+                "osDiskSizeGiB": 10,
+                "nics": []
+            },
+        }))
+        .unwrap();
+        m.spec.move_out = move_id.map(|id| banlieue_api::infrastructure::ChMoveOut {
+            move_id: id.into(),
+            peer: None,
+            cutover: false,
+            abort: false,
+        });
+        m
+    }
+
+    /// The abort marks the source only when the source's `moveOut` is this move's.
+    #[test]
+    fn an_abort_marks_a_source_this_move_marked() {
+        let patch = source_abort_patch(&source_marked_by(Some("this-move")), "this-move");
+        assert_eq!(
+            patch,
+            Some(serde_json::json!({ "moveOut": { "moveId": "this-move", "abort": true } }))
+        );
+    }
+
+    /// Found live: a move deleted while the source still carried an earlier move's `moveOut`
+    /// wrote its own id there, which the immutable `moveId` refused, so the move never finished
+    /// deleting. That `moveOut` is not this move's to abort; nothing is written.
+    #[test]
+    fn an_abort_leaves_another_moves_move_out_and_an_unmarked_source_alone() {
+        assert_eq!(
+            source_abort_patch(&source_marked_by(Some("an-earlier-move")), "this-move"),
+            None
+        );
+        assert_eq!(
+            source_abort_patch(&source_marked_by(None), "this-move"),
+            None
+        );
+    }
 }

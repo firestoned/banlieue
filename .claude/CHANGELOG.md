@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026-12-04 20:15] - CH moves: an abort never writes another move's moveOut (ADR-0127, roadmap 14)
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `banlieue-controller`: aborting a move wrote `moveOut: {moveId: <this move>, abort: true}` to
+  the source whenever it had any `moveOut`. A source still carrying an earlier move's `moveOut`
+  refused it (`moveId` is immutable), so a move deleted in Preparing could never finish deleting.
+  The abort now marks the source only when its `moveOut` is this move's
+  (`source_abort_patch`). Found live, deleting a move on the nested host pair.
+
+### Verified live
+- Deleting a move during Copying: aborted, the guest untouched (same boot id, heartbeat
+  unbroken), the destination machine deleted, the precopy clone removed.
+
 ## [2026-12-04 16:30] - CH moves: what the first live moves found (ADR-0127, roadmap 14)
 
 **Author:** Erick Bourgeois
