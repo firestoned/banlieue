@@ -27,8 +27,9 @@ ExecStart=@PROVIDER_BINARY@ provider cloud-hypervisor --config @HOST_CONFIG@
 #   CAP_NET_ADMIN  create, own and persist taps; enslave them; bring them up
 #   CAP_CHOWN      hand machine directories, disks and seeds to guest uids
 #   CAP_FOWNER     re-mode guest-owned directories and the VMM's API socket
-#   CAP_NET_RAW    one packet socket per tap, bound to it and to ARP, to hear
-#                  the address a DHCP guest names in its own ARP; it sends
+#   CAP_NET_RAW    one packet socket per tap, bound to it and filtered in the
+#                  kernel to the ARP its guest transmits, to hear the
+#                  address a DHCP guest names in its own ARP; it sends
 #                  nothing. Without it, addresses come from the neighbour
 #                  table only.
 AmbientCapabilities=CAP_NET_ADMIN CAP_CHOWN CAP_FOWNER CAP_NET_RAW

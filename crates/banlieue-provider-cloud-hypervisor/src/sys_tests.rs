@@ -240,4 +240,92 @@ mod tests {
         );
         assert!(hw_addr("no/such").is_err());
     }
+
+    /// Run `ARP_FILTER` on a frame as the kernel would, for the five opcodes it
+    /// uses; anything else fails the test rather than guessing. Returns the
+    /// bytes kept (0 is dropped).
+    fn run_arp_filter(frame: &[u8], pkttype: u32) -> u32 {
+        let mut a: u32 = 0;
+        let mut pc = 0_usize;
+        loop {
+            let i = ARP_FILTER[pc];
+            match i.code {
+                BPF_LDH_ABS => {
+                    let at = i.k as usize;
+                    let Some(b) = frame.get(at..at + 2) else {
+                        return 0;
+                    };
+                    a = u32::from(u16::from_be_bytes([b[0], b[1]]));
+                }
+                BPF_LD_ABS => {
+                    assert_eq!(i.k, SKF_AD_PKTTYPE, "the only word load is pkttype");
+                    a = pkttype;
+                }
+                BPF_JEQ_K => {
+                    pc += usize::from(if a == i.k { i.jt } else { i.jf });
+                }
+                BPF_RET_K => return i.k,
+                other => panic!("opcode {other:#x} is not modelled"),
+            }
+            pc += 1;
+        }
+    }
+
+    const PACKET_HOST: u32 = 0;
+    const PACKET_BROADCAST: u32 = 1;
+    const PACKET_OTHERHOST: u32 = 3;
+
+    fn frame(ethertype: u16) -> Vec<u8> {
+        let mut f = vec![0xff; 6];
+        f.extend_from_slice(&[0x02, 0x7d, 0x4e, 0x2a, 0x9c, 0x00]);
+        f.extend_from_slice(&ethertype.to_be_bytes());
+        f.resize(60, 0);
+        f
+    }
+
+    /// What the guest transmits arrives on its tap as host, broadcast or
+    /// other-host traffic: its ARP is kept whole, whatever the destination.
+    #[test]
+    fn the_filter_keeps_the_arp_a_guest_transmits() {
+        for pkttype in [PACKET_HOST, PACKET_BROADCAST, PACKET_OTHERHOST] {
+            assert_eq!(run_arp_filter(&frame(0x0806), pkttype), ARP_FILTER_KEEP);
+        }
+    }
+
+    /// ARP going toward the guest (the host's, or another port's forwarded by
+    /// the bridge) is outgoing on the tap, and would teach the watcher an
+    /// address the guest never claimed.
+    #[test]
+    fn the_filter_drops_arp_on_its_way_to_the_guest() {
+        assert_eq!(run_arp_filter(&frame(0x0806), PACKET_OUTGOING), 0);
+    }
+
+    #[test]
+    fn the_filter_drops_everything_that_is_not_arp() {
+        for ethertype in [0x0800, 0x86dd, 0x8100, 0x8035, 0x0000, 0xffff] {
+            for pkttype in [PACKET_HOST, PACKET_BROADCAST, PACKET_OUTGOING] {
+                assert_eq!(
+                    run_arp_filter(&frame(ethertype), pkttype),
+                    0,
+                    "{ethertype:#06x}"
+                );
+            }
+        }
+        assert_eq!(run_arp_filter(&[0; 13], PACKET_HOST), 0, "a runt frame");
+    }
+
+    /// The kernel rejects a program whose jumps leave it or that can fall off
+    /// its end; check both here so a bad edit fails without privilege.
+    #[test]
+    fn the_filter_is_a_well_formed_program() {
+        let n = ARP_FILTER.len();
+        for (pc, i) in ARP_FILTER.iter().enumerate() {
+            if i.code == BPF_JEQ_K {
+                assert!(pc + 1 + usize::from(i.jt) < n, "jt at {pc}");
+                assert!(pc + 1 + usize::from(i.jf) < n, "jf at {pc}");
+            }
+        }
+        assert_eq!(ARP_FILTER[n - 1].code, BPF_RET_K);
+        assert!(n <= usize::from(u16::MAX));
+    }
 }

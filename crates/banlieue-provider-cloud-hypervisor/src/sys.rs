@@ -4,15 +4,17 @@
 //! bridge membership, link state and reflink copies.
 //!
 //! The crate root denies `unsafe`; this module is the one exception, with
-//! exactly five blocks: `ioctl_ifreq` and `ioctl_tun_int`; `extents`, the
+//! exactly six blocks: `ioctl_ifreq` and `ioctl_tun_int`; `extents`, the
 //! `FS_IOC_FIEMAP` read of a disk's extents for a move's delta (ADR-0127), which
 //! `rustix` does not wrap, into a fixed-layout buffer; and, for the packet
-//! socket that hears a guest's ARP on its tap (ADR-0179), `bind_packet`, which
-//! `rustix` cannot express (it has no link-layer address), and `async_reader`,
-//! which hands that socket to tokio (whose safe constructor is deprecated as
-//! unsound). The first three take their request or protocol from a closed
-//! enum, so no caller can pair one with the wrong kind of argument; the fourth
-//! takes only an `OwnedFd`. Everything else
+//! socket that hears a guest's ARP on its tap (ADR-0179), `attach_arp_filter`,
+//! which installs a constant classic BPF program `rustix` does not wrap,
+//! `bind_packet`, which `rustix` cannot express (it has no link-layer
+//! address), and `async_reader`, which hands that socket to tokio (whose safe
+//! constructor is deprecated as unsound). The ioctls and the bind take their
+//! request or protocol from a closed enum, so no caller can pair one with the
+//! wrong kind of argument; the filter is a constant; `async_reader` takes only
+//! an `OwnedFd`. Everything else
 //! goes through `rustix`'s safe wrappers (sockets, interface index, reflink,
 //! ids).
 //! Tap devices are created with the tun ioctls rather than `rtnetlink`
@@ -20,11 +22,12 @@
 //! creates a tap, and bridge membership and link state are one ioctl each.
 //! No new dependency, and nothing here runs a subprocess.
 
-// The one module allowed `unsafe` (the crate root denies it). Five blocks:
+// The one module allowed `unsafe` (the crate root denies it). Six blocks:
 // two `ioctl` calls and one `bind`, each taking its request or protocol from a
 // closed enum below, so none can be paired with the wrong kind of argument;
 // the FIEMAP `ioctl`, whose request is a constant and whose buffer has an
-// asserted layout; and the tokio registration of an `OwnedFd`.
+// asserted layout; the `SO_ATTACH_FILTER` of a constant program; and the tokio
+// registration of an `OwnedFd`.
 #![allow(unsafe_code)]
 
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
@@ -320,13 +323,19 @@ pub fn delete_persistent_tap(name: &str) -> io::Result<()> {
 /// transmits, and nothing else (ADR-0179 Decision 1). Nonblocking, for an
 /// async reader.
 ///
-/// It is created with protocol 0, which receives nothing, and only then bound
-/// to the tap's index and `ETH_P_ARP`, so no frame from another interface is
-/// ever queued on it. A socket bound to one protocol is handed only frames the
-/// interface receives, which on a tap are the frames its guest transmits; what
-/// the host sends toward the guest reaches only `ETH_P_ALL` sockets
-/// (`dev_queue_xmit_nit`). `live_arpwatch` proves both. It is read, never
-/// written. Needs `CAP_NET_RAW`.
+/// The provider's taps are bridge ports, and a frame a bridge port receives
+/// is consumed by the bridge (its `rx_handler`) before any socket bound to one
+/// protocol on that port is handed it. Only `ETH_P_ALL` sockets see it, so the
+/// socket is bound to `ETH_P_ALL` and narrowed in the kernel by
+/// [`ARP_FILTER`]: ARP only, and never `PACKET_OUTGOING`, which on a tap is
+/// what goes toward the guest (from the host, or forwarded by the bridge from
+/// another port). What is left is the ARP the guest itself transmits.
+///
+/// Order matters: the socket is created with protocol 0, which receives
+/// nothing; the filter is attached; only then is it bound to the tap's index,
+/// so no unfiltered frame, and none from another interface, is ever queued.
+/// `live_arpwatch` proves it on a lone tap and on a bridge port. It is read,
+/// never written. Needs `CAP_NET_RAW`.
 ///
 /// # Errors
 /// `InvalidInput` for an invalid name, `NotFound` if the interface does not
@@ -352,24 +361,116 @@ pub fn open_arp_socket(name: &str) -> io::Result<OwnedFd> {
     })?;
     let index = i32::try_from(index)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "interface index overflow"))?;
-    bind_packet(sock.as_fd(), index, PacketProtocol::Arp)?;
+    attach_arp_filter(sock.as_fd())?;
+    bind_packet(sock.as_fd(), index, PacketProtocol::All)?;
     Ok(sock)
 }
 
 /// The protocols a packet socket here is bound to. Closed.
 #[derive(Clone, Copy, Debug)]
 enum PacketProtocol {
-    /// `ETH_P_ARP`.
-    Arp,
+    /// `ETH_P_ALL`: every frame, as the kernel hands it to taps before a
+    /// bridge port's `rx_handler`. Only ever bound after [`ARP_FILTER`].
+    All,
 }
 
 impl PacketProtocol {
     /// The protocol as `sll_protocol` wants it: network byte order.
     fn network_order(self) -> u16 {
         match self {
-            Self::Arp => u16::try_from(libc::ETH_P_ARP).unwrap_or(0x0806).to_be(),
+            Self::All => u16::try_from(libc::ETH_P_ALL).unwrap_or(0x0003).to_be(),
         }
     }
+}
+
+/// `SKF_AD_OFF + SKF_AD_PKTTYPE` (`<linux/filter.h>`): a classic BPF load from
+/// this offset reads the frame's `pkttype`, not its bytes.
+const SKF_AD_PKTTYPE: u32 = 0xffff_f000 + 4;
+/// `PACKET_OUTGOING` (`<linux/if_packet.h>`): a frame this host transmits.
+const PACKET_OUTGOING: u32 = 4;
+/// The EtherType for ARP.
+const ETHERTYPE_ARP: u32 = 0x0806;
+/// What the filter keeps of a frame it accepts: all of it. An ARP frame is 42
+/// bytes; this is the kernel's usual "whole packet".
+const ARP_FILTER_KEEP: u32 = 0x0004_0000;
+
+/// One classic BPF instruction, `struct sock_filter`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Bpf {
+    code: u16,
+    jt: u8,
+    jf: u8,
+    k: u32,
+}
+
+/// One instruction, as `BPF_STMT` / `BPF_JUMP` write it in C.
+const fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> Bpf {
+    Bpf { code, jt, jf, k }
+}
+
+/// `BPF_LD | BPF_H | BPF_ABS`: load the 16-bit word at `k`.
+const BPF_LDH_ABS: u16 = 0x28;
+/// `BPF_LD | BPF_W | BPF_ABS`: load the 32-bit word at `k` (or an ancillary
+/// value, for `k` at or above `SKF_AD_OFF`).
+const BPF_LD_ABS: u16 = 0x20;
+/// `BPF_JMP | BPF_JEQ | BPF_K`: if A == k skip `jt`, else skip `jf`.
+const BPF_JEQ_K: u16 = 0x15;
+/// `BPF_RET | BPF_K`: accept `k` bytes of the frame (0 drops it).
+const BPF_RET_K: u16 = 0x06;
+
+/// The kernel-side filter on the ARP socket: keep an ARP frame unless it is
+/// outgoing; drop everything else. Constant, so the program is reviewed here
+/// once and cannot be built from input.
+const ARP_FILTER: [Bpf; 6] = [
+    // 0: A = EtherType
+    bpf(BPF_LDH_ABS, 0, 0, 12),
+    // 1: ARP? go on : drop
+    bpf(BPF_JEQ_K, 0, 3, ETHERTYPE_ARP),
+    // 2: A = pkttype
+    bpf(BPF_LD_ABS, 0, 0, SKF_AD_PKTTYPE),
+    // 3: outgoing (toward the guest)? drop : keep
+    bpf(BPF_JEQ_K, 1, 0, PACKET_OUTGOING),
+    // 4: keep
+    bpf(BPF_RET_K, 0, 0, ARP_FILTER_KEEP),
+    // 5: drop
+    bpf(BPF_RET_K, 0, 0, 0),
+];
+
+/// Attach [`ARP_FILTER`] to `fd` (`SO_ATTACH_FILTER`). The socket never
+/// leaves this process and nothing here detaches it.
+fn attach_arp_filter(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let mut program = ARP_FILTER.map(|i| libc::sock_filter {
+        code: i.code,
+        jt: i.jt,
+        jf: i.jf,
+        k: i.k,
+    });
+    let prog = libc::sock_fprog {
+        len: libc::c_ushort::try_from(program.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "filter length overflow"))?,
+        filter: program.as_mut_ptr(),
+    };
+    let len = libc::socklen_t::try_from(std::mem::size_of::<libc::sock_fprog>())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "option length overflow"))?;
+    // SAFETY: `fd` is a live socket for the duration of the borrow.
+    // SO_ATTACH_FILTER reads a `struct sock_fprog` whose `filter` points at
+    // `len` `struct sock_filter`s; `prog` is one, and `program` (its target,
+    // exactly `prog.len` entries) and `prog` both live on this frame past the
+    // call. The kernel copies the program and only reads both.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe {
+        libc::setsockopt(
+            fd.as_raw_fd(),
+            libc::SOL_SOCKET,
+            libc::SO_ATTACH_FILTER,
+            std::ptr::from_ref(&prog).cast::<libc::c_void>(),
+            len,
+        )
+    };
+    if rc < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn bind_packet(fd: BorrowedFd<'_>, ifindex: i32, protocol: PacketProtocol) -> io::Result<()> {
