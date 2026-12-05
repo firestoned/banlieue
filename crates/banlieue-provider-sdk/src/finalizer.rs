@@ -83,13 +83,26 @@ where
         return Ok(());
     };
     let patch = json!({ "metadata": { "finalizers": next } });
-    api.patch(
-        &object.name_any(),
-        &PatchParams::default(),
-        &Patch::Merge(&patch),
-    )
-    .await?;
-    Ok(())
+    match api
+        .patch(
+            &object.name_any(),
+            &PatchParams::default(),
+            &Patch::Merge(&patch),
+        )
+        .await
+    {
+        Ok(_) => Ok(()),
+        // A second reconcile queued behind the one that let the object go: gone, so it holds
+        // no finalizer.
+        Err(e) if already_gone(&e) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether `e` says the object no longer exists.
+#[must_use]
+pub fn already_gone(e: &kube::Error) -> bool {
+    matches!(e, kube::Error::Api(status) if status.code == 404)
 }
 
 #[cfg(test)]
