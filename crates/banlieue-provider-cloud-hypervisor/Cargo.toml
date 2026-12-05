@@ -27,7 +27,7 @@ anyhow.workspace = true
 base64.workspace = true
 clap.workspace = true
 futures.workspace = true
-# Tap and bridge ioctls, and the packet socket's bind (ADR-0179),
+# Tap and bridge ioctls, and the packet socket's filter and bind (ADR-0179),
 # with no safe wrapper anywhere (sys.rs, audited `unsafe` blocks);
 # already in Cargo.lock.
 libc = "0.2"

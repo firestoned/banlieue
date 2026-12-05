@@ -3651,6 +3651,25 @@
       "related_bugs": [],
       "occurrences": 2,
       "last_seen": "2026-12-01T19:48:43.000Z"
+    },
+    {
+      "id": "bug-200",
+      "timestamp": "2026-12-04T12:00:00.000Z",
+      "error_message": "Cloud Hypervisor guest on a bridged class never gets an address from its tap ARP (ADR-0179); open_arp_socket's socket receives nothing",
+      "file": "crates/banlieue-provider-cloud-hypervisor/src/sys.rs",
+      "root_cause": "The socket was bound to ETH_P_ARP on the tap. Every provider tap is a bridge port, and a frame a bridge port receives goes to ptype_all (ETH_P_ALL) sockets, then to the bridge's rx_handler, which consumes it before protocol-specific delivery. The live test used a lone tap, so it passed.",
+      "fix": "Create with protocol 0, attach a constant classic BPF filter (ARP and not PACKET_OUTGOING) with SO_ATTACH_FILTER, then bind ETH_P_ALL to the tap index. live_arpwatch now runs on a bridge port too; sys_tests interprets the filter. ADR-0179 Amendment: bridge ports.",
+      "tags": [
+        "cloud-hypervisor",
+        "arp",
+        "af_packet",
+        "bridge",
+        "bpf",
+        "live-test"
+      ],
+      "related_bugs": [],
+      "occurrences": 1,
+      "last_seen": "2026-12-04T12:00:00.000Z"
     }
   ]
 }

@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Live test of the packet socket that hears a guest's ARP on its tap
 //! (ADR-0179): `sys::open_arp_socket` and `arpwatch::Watchers` against real
-//! taps.
+//! taps, alone and as ports of a bridge, which is how the provider runs them
+//! (`sys::ensure_tap` joins every tap to its Network's bridge). On a bridge
+//! port the bridge consumes what the guest transmits before any socket bound
+//! to one protocol sees it, so the bridged cases are the ones that matter.
 //!
 //! The test plays the guest: it attaches to the tap through `/dev/net/tun`, as
 //! the VMM does, and what it writes there is what a guest transmits. Needs
@@ -30,6 +33,23 @@ use std::time::{Duration, Instant};
 const GUEST_MAC: [u8; 6] = [0x02, 0x7d, 0x4e, 0x2a, 0x9c, 0x00];
 const GUEST: &str = "02:7d:4e:2a:9c:00";
 const ROUTER_MAC: [u8; 6] = [0x02, 0x00, 0x5e, 0x00, 0x00, 0x01];
+const OTHER_MAC: [u8; 6] = [0x02, 0x7d, 0x4e, 0x2a, 0x9c, 0x01];
+
+/// `SIOCBRADDBR` from `<linux/sockios.h>`: create a bridge. Test-only; the
+/// provider never creates bridges (the host owner does, see the guide).
+const SIOCBRADDBR: libc::c_ulong = 0x89a0;
+
+/// A bridge, up, as the host owner would have made it.
+fn bridge(name: &str) {
+    let sock = std::net::UdpSocket::bind("127.0.0.1:0").expect("socket");
+    let c = std::ffi::CString::new(name).unwrap();
+    // SAFETY: `sock` is a live socket; SIOCBRADDBR takes a pointer to a
+    // NUL-terminated name, and `c` is one, alive for the call.
+    // nosemgrep: rust.lang.security.unsafe-usage.unsafe-usage
+    let rc = unsafe { libc::ioctl(sock.as_raw_fd(), SIOCBRADDBR, c.as_ptr()) };
+    assert_eq!(rc, 0, "SIOCBRADDBR: {}", std::io::Error::last_os_error());
+    sys::set_link_up(name).expect("bridge up");
+}
 
 fn arp(src: [u8; 6], spa: [u8; 4], tpa: [u8; 4]) -> Vec<u8> {
     let mut f = vec![0xff; 6];
@@ -152,35 +172,48 @@ fn host_sends(name: &str, frame: &[u8]) {
     assert!(rc >= 0, "sendto: {}", std::io::Error::last_os_error());
 }
 
-#[test]
-#[ignore = "needs CAP_NET_ADMIN, CAP_NET_RAW and a fresh sysfs: see the module docs"]
-fn the_socket_hears_only_the_arp_its_guest_transmits() {
-    const TAP: &str = "bchtestarp0";
-    const OTHER_TAP: &str = "bchtestarp1";
-    let mut guest = tap_with_guest(TAP);
-    let mut other_guest = tap_with_guest(OTHER_TAP);
-    let sock = sys::open_arp_socket(TAP).expect("open the ARP socket");
+/// The guest on `tap` transmits an IPv4 frame and one ARP request; the guest
+/// on `other_tap` transmits an ARP request from another MAC; the host sends an
+/// ARP toward the first guest. The socket on `tap` must queue the first
+/// guest's ARP and nothing else. On a bridge, the other guest's broadcast is
+/// also forwarded out of `tap` toward the first guest, and must not be heard.
+fn hears_only_its_guests_arp(tap: &str, other_tap: &str, bridged: Option<&str>) {
+    let mut guest = tap_with_guest(tap);
+    let mut other_guest = tap_with_guest(other_tap);
+    if let Some(br) = bridged {
+        bridge(br);
+        sys::add_to_bridge(br, tap).expect("join the bridge");
+        sys::add_to_bridge(br, other_tap).expect("join the bridge");
+    }
+    let sock = sys::open_arp_socket(tap).expect("open the ARP socket");
 
     let gateway_request = arp(GUEST_MAC, [198, 51, 100, 23], [198, 51, 100, 1]);
     guest.write_all(&ipv4(GUEST_MAC)).unwrap();
     guest.write_all(&gateway_request).unwrap();
-    other_guest
-        .write_all(&arp(GUEST_MAC, [198, 51, 100, 99], [198, 51, 100, 1]))
-        .unwrap();
+    let other_request = arp(OTHER_MAC, [198, 51, 100, 99], [198, 51, 100, 1]);
+    other_guest.write_all(&other_request).unwrap();
     let toward_guest = arp(ROUTER_MAC, [198, 51, 100, 1], [198, 51, 100, 23]);
-    host_sends(TAP, &toward_guest);
-    // The host's frame really went out: the guest received it. Without this
-    // the assertion below could pass on a frame that was never sent.
+    host_sends(tap, &toward_guest);
+    // The host's frame really went out: the guest received it (and, bridged,
+    // so did the other guest's broadcast). Without this the assertion below
+    // could pass on a frame that was never sent.
+    let received = guest_reads(&guest, Duration::from_millis(300));
     assert!(
-        guest_reads(&guest, Duration::from_millis(300)).contains(&toward_guest),
+        received.contains(&toward_guest),
         "the guest received the host's ARP"
     );
+    if bridged.is_some() {
+        assert!(
+            received.contains(&other_request),
+            "the bridge forwarded the other guest's ARP to this guest"
+        );
+    }
 
     let frames = drain(&sock, Duration::from_millis(300));
     assert_eq!(
-        frames.len(),
-        1,
-        "only the guest's own ARP on this tap: not IPv4, not another tap, not the host's: {frames:?}"
+        frames,
+        vec![gateway_request],
+        "only the guest's own ARP on this tap: not IPv4, not another tap, not what goes toward the guest"
     );
     assert_eq!(
         banlieue_provider_cloud_hypervisor::neigh::arp_sender(&frames[0], &GUEST_MAC),
@@ -188,15 +221,32 @@ fn the_socket_hears_only_the_arp_its_guest_transmits() {
     );
 
     drop((guest, other_guest, sock));
-    sys::delete_persistent_tap(TAP).unwrap();
-    sys::delete_persistent_tap(OTHER_TAP).unwrap();
+    sys::delete_persistent_tap(tap).unwrap();
+    sys::delete_persistent_tap(other_tap).unwrap();
+    // The bridge stays: it is up, so SIOCBRDELBR would refuse it, and it
+    // goes with the namespace.
 }
 
 #[test]
 #[ignore = "needs CAP_NET_ADMIN, CAP_NET_RAW and a fresh sysfs: see the module docs"]
-fn the_watcher_learns_the_address_a_guest_announces() {
+fn the_socket_hears_only_the_arp_its_guest_transmits() {
+    hears_only_its_guests_arp("bchtestarp0", "bchtestarp1", None);
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN, CAP_NET_RAW and a fresh sysfs: see the module docs"]
+fn on_a_bridge_port_the_socket_still_hears_its_guests_arp() {
+    hears_only_its_guests_arp("bchtestarp3", "bchtestarp4", Some("bchtestarpbr"));
+}
+
+#[test]
+#[ignore = "needs CAP_NET_ADMIN, CAP_NET_RAW and a fresh sysfs: see the module docs"]
+fn the_watcher_learns_the_address_a_guest_announces_on_a_bridge_port() {
     const TAP: &str = "bchtestarp2";
+    const BRIDGE: &str = "bchtestarpbr2";
     let mut guest = tap_with_guest(TAP);
+    bridge(BRIDGE);
+    sys::add_to_bridge(BRIDGE, TAP).expect("join the bridge");
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

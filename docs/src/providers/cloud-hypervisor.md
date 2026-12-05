@@ -869,8 +869,9 @@ no agent to ask. The provider learns it two ways and publishes both in
 
 1. **The guest's own ARP on its tap**, listed first. Every ARP a guest sends
    names its own address, and every frame it sends crosses its tap. The provider
-   keeps one packet socket per tap, bound to that tap and to ARP alone, opened
-   before the VMM starts, so the ARP the guest sends while it takes its lease is
+   keeps one packet socket per tap, bound to that tap, with a kernel filter that
+   keeps only the ARP the guest transmits (so it works on a bridge port, which is
+   every tap the provider makes), opened before the VMM starts, so the ARP the guest sends while it takes its lease is
    heard. A frame counts only when both its Ethernet source and its ARP sender
    are the NIC's MAC. The provider sends nothing.
 2. **The host's neighbour table** for the NIC's MAC on its bridge, which knows a

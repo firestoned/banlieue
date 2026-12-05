@@ -7,6 +7,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-12-01
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-12-04 (Decisions 1 and 4: the socket is bound to
+  `ETH_P_ALL` behind a kernel filter, because a bridge port hands its guest's
+  frames to the bridge before any socket bound to `ETH_P_ARP`; see
+  *Amendment: bridge ports*)
 - **Amends:** [ADR-0062](0062-cloudhypervisormachine-inframachine-contract.md)
   Decision 5 (where a DHCP guest's address comes from) and
   [ADR-0063](0063-cloud-hypervisor-host-supervision.md) Decision 6 (the
@@ -57,7 +61,9 @@ The alternatives, and why not:
    handed only the frames its interface receives, which on a tap are the frames
    the guest transmits; what the host sends toward the guest reaches only
    `ETH_P_ALL` sockets. A live test proves both, with a frame the guest is shown
-   to receive. It is opened with the tap, before the VMM starts, so the ARP a
+   to receive. (Amended 2026-12-04: on a bridge port that socket hears nothing;
+   it is now bound to `ETH_P_ALL` behind a filter, see *Amendment: bridge
+   ports*.) It is opened with the tap, before the VMM starts, so the ARP a
    guest sends while it takes its DHCP lease is not missed. It sends nothing.
 2. **A frame counts only when it is the guest speaking for itself.** The
    Ethernet source and the ARP sender hardware address are both the NIC's MAC;
@@ -123,3 +129,42 @@ Firecracker provider (roadmap 20) observes addresses the same way.
 
 **Unlike ADR-0123's probe**, this sends nothing, makes no machine wait, cannot
 be blocked by another host answering, and does not trip ARP inspection.
+
+## Amendment: bridge ports (2026-12-04)
+
+Decision 1 as shipped in v0.7.0 does not work on the taps the provider actually
+makes. `sys::ensure_tap` joins every tap to its Network's bridge, and a frame a
+bridge port receives is handed to the bridge (the port's `rx_handler`) before
+the kernel delivers it to sockets bound to one protocol on that port. Only
+`ETH_P_ALL` sockets (`ptype_all`) see it, because they are served first. The
+socket bound to `ETH_P_ARP` therefore heard nothing from a bridged guest, and
+v0.7.0 and v0.7.1 published no address from the tap. The live test used a lone
+tap, which is not how the provider runs one, so it passed.
+
+1. **The socket is bound to `ETH_P_ALL`, narrowed by a classic BPF filter.**
+   It is still created with protocol 0, so it receives nothing; the filter is
+   attached (`SO_ATTACH_FILTER`); only then is it bound to the tap's index. No
+   unfiltered frame and no frame from another interface is ever queued. The
+   filter is a constant six-instruction program (`sys.rs::ARP_FILTER`): keep
+   the frame if its EtherType is ARP and its `pkttype` is not
+   `PACKET_OUTGOING`; drop everything else. On a tap, outgoing is what goes
+   toward the guest: from the host, or forwarded by the bridge from another
+   port. What is left is the ARP the guest transmits, which is what Decision 1
+   asked for. Decision 2's checks still apply to every frame.
+2. **Decision 4 gains one `unsafe` block**, `attach_arp_filter`, which passes
+   the constant program to `setsockopt` (`rustix` does not wrap it), with its
+   `SAFETY` note. The capability does not change: `CAP_NET_RAW` already allows
+   an `ETH_P_ALL` socket.
+3. **The tests now model the bridge.** `tests/live_arpwatch.rs` runs the socket
+   test on a lone tap and on a bridge port, where another port's broadcast ARP
+   is forwarded to the guest and must not be heard, and runs the watcher test
+   on a bridge port. Both bridged cases failed against the v0.7.1 socket and
+   pass with the filter; dropping the outgoing check from the filter fails both
+   socket cases. `sys_tests.rs` runs the program through a small interpreter
+   (keep the guest's ARP for every incoming `pkttype`; drop outgoing ARP and
+   every other EtherType; a well-formed program), so a bad edit fails without
+   privilege.
+
+The cost: the kernel now runs the filter on every frame crossing the tap, in
+both directions, before dropping it. It is six instructions and copies nothing
+it drops.

@@ -42,6 +42,29 @@
 ### Docs
 - ADR-0127 Decision 10 amended; threat model TB-26 row for the taps frame; roadmap 14.
 
+## [2026-12-04 14:00] - Cloud Hypervisor: tap ARP address discovery works on bridge ports (ADR-0179 amended)
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `banlieue-provider-cloud-hypervisor` (`sys.rs`): `open_arp_socket` heard nothing from a guest whose tap is
+  a bridge port, which is every tap the provider makes, so v0.7.0 and v0.7.1 published no address from the
+  tap. A bridge port hands its guest's frames to the bridge before any socket bound to `ETH_P_ARP`; only
+  `ETH_P_ALL` sockets see them. The socket is now created with protocol 0, given a constant classic BPF
+  filter (`ARP_FILTER`: ARP that is not `PACKET_OUTGOING`) with `SO_ATTACH_FILTER` (`attach_arp_filter`, one
+  new audited `unsafe` block), then bound to `ETH_P_ALL` on the tap's index.
+
+### Tests
+- `tests/live_arpwatch.rs`: the socket test runs on a lone tap and on a bridge port (another port's broadcast
+  ARP, forwarded to the guest, must not be heard); the watcher test runs on a bridge port. The bridged cases
+  failed against v0.7.1 and pass; removing the outgoing check from the filter fails both socket cases.
+- `sys_tests.rs`: an interpreter runs `ARP_FILTER` (keeps the guest's ARP for host, broadcast and other-host
+  frames; drops outgoing ARP, other EtherTypes and runts; jumps stay inside the program).
+
+### Docs
+- ADR-0179 *Amendment: bridge ports*; the provider guide, the host systemd guide, the unit file's capability
+  comment, the CALM node and the threat model (`unsafe` inventory, the ARP socket rows).
+
 ## [2026-12-04 12:00] - PCI passthrough: review fixes, merge of main, moves of device guests refused (ADR-0136)
 
 **Author:** Daniel Guns
