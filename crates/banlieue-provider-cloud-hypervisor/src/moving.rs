@@ -141,6 +141,18 @@ pub fn in_step(spec: &ChMoveIn, reported: Option<&ChMoveInStatus>, running: bool
     }
 }
 
+/// A source run's report as published under `spec`: a run that failed while the controller
+/// was aborting the move resumed its guest (every failure before `Sent` does), and the
+/// destination's teardown may have broken the stream first. With `abort` set, that is
+/// `Resumed`, with the error kept as the message; anything else is left as it is.
+#[must_use]
+pub fn settle_out(spec: &ChMoveOut, mut report: ChMoveOutStatus) -> ChMoveOutStatus {
+    if spec.abort && report.phase == ChMoveOutPhase::Failed {
+        report.phase = ChMoveOutPhase::Resumed;
+    }
+    report
+}
+
 /// The first report of a source run.
 #[must_use]
 pub fn initial_out(move_id: &str) -> ChMoveOutStatus {

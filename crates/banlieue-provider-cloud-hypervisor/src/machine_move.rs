@@ -20,7 +20,7 @@ use crate::error::Result;
 use crate::host::HostOps;
 use crate::machine::prepare_move_in;
 use crate::moving::{
-    GuestFiles, InStep, MoveVmm, OutStep, in_step, initial_in, initial_out, out_step,
+    GuestFiles, InStep, MoveVmm, OutStep, in_step, initial_in, initial_out, out_step, settle_out,
 };
 use crate::plan::MachinePlan;
 use crate::reconciler::Context;
@@ -211,7 +211,7 @@ pub(crate) async fn source_pass(
                 status: Some(with_out(previous, initial_out(&mo.move_id))),
             }
         }
-        OutStep::Drive => match ctx.moves.drive_out(uid, mo) {
+        OutStep::Drive => match ctx.moves.drive_out(uid, mo).map(|r| settle_out(mo, r)) {
             Some(r) => MovePass {
                 action: Some(Action::requeue(MOVE_POLL)),
                 status: (reported != Some(&r)).then(|| with_out(previous, r)),

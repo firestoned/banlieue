@@ -1,5 +1,39 @@
 # Changelog
 
+## [2026-12-05 09:30] - CH moves: an aborted source says Resumed; no NotFound after a finalizer
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `banlieue-provider-cloud-hypervisor`: after an abort during Copying the destination's teardown
+  could break the stream first, and the source published `Failed: Connection reset by peer`.
+  Under `spec.moveOut.abort` a failed run is published as `Resumed` (every failure before
+  `Sent` resumes the guest), with the error kept as its message (`moving::settle_out`).
+- `banlieue-provider-sdk`: `remove_finalizer` treats a 404 as success. A second reconcile queued
+  behind the one that let a `VirtualMachineMove` go logged a `NotFound` error for an object that
+  was already gone (`finalizer::already_gone`).
+
+### Noted
+- The missing guest addresses on bridged taps seen on the nested pair are fixed by #319
+  (ADR-0179 amended); to be seen live on the next release.
+
+## [2026-12-05 09:00] - CH moves: a guest moves only on its host's own VMM (ADR-0127 Decision 3 amended)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `CloudHypervisorMachine.status.vmmVersion`: the version the guest's running VMM reports
+  (`vmm.ping`), set by the provider each pass that reaches it, dropped once the guest stops.
+- `move_reasons::GUEST_VMM_DIFFERS` (`GuestVmmDiffers`).
+
+### Changed
+- `banlieue-controller`: admission refuses a guest whose running VMM's major and minor differ
+  from its host's `raw.vmm`, or whose version is not reported. v0.7.2 moved the VMM pin to v55
+  while running guests stayed on v53 until restarted; `raw.vmm` alone would have admitted a
+  migration from one VMM version to the other.
+- CRDs and the API reference regenerated; ADR-0127 Decision 3 amended; threat model TB-26 row,
+  stamp 2026-12-05; roadmap 14.
+
 ## [2026-12-04 20:15] - CH moves: an abort never writes another move's moveOut (ADR-0127, roadmap 14)
 
 **Author:** Erick Bourgeois
