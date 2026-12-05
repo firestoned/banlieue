@@ -111,6 +111,8 @@ struct World {
     providers: Vec<banlieue_api::banlieue::Provider>,
     existing_vms: Vec<VirtualMachine>,
     classes: Vec<VMClass>,
+    /// The version the guest's running VMM reports, from its machine's `status.vmmVersion`.
+    source_vmm_version: Option<String>,
 }
 
 impl World {
@@ -126,6 +128,19 @@ impl World {
         let candidates = candidate_providers(ctx, namespace).await?;
         let existing_vms = placement_peers(ctx, namespace, candidates.source).await?;
         let classes = class_api.list(&ListParams::default()).await?.items;
+        // The guest's machine, by the name the VM records: what its running VMM reports.
+        let machines: Api<CloudHypervisorMachine> = Api::namespaced(ctx.client.clone(), namespace);
+        let source_vmm_version = match vm
+            .status
+            .as_ref()
+            .and_then(|s| s.infrastructure_ref.as_ref())
+        {
+            Some(r) => machines
+                .get_opt(&r.name)
+                .await?
+                .and_then(|m| m.status?.vmm_version),
+            None => None,
+        };
         Ok(Some(Self {
             vm,
             class,
@@ -133,6 +148,7 @@ impl World {
             providers: candidates.providers,
             existing_vms,
             classes,
+            source_vmm_version,
         }))
     }
 
@@ -152,6 +168,7 @@ impl World {
             classes: &self.classes,
             moves,
             move_fields_guarded,
+            source_vmm_version: self.source_vmm_version.as_deref(),
         }
     }
 }

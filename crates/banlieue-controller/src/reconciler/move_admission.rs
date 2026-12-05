@@ -64,6 +64,8 @@ pub struct MoveInputs<'a> {
     pub moves: &'a [VirtualMachineMove],
     /// Whether the move-fields admission policy is bound in `Deny`.
     pub move_fields_guarded: bool,
+    /// The version the guest's running VMM reports, from its machine's `status.vmmVersion`.
+    pub source_vmm_version: Option<&'a str>,
 }
 
 /// An admitted move: where from, and where to.
@@ -194,6 +196,9 @@ pub fn admit(i: &MoveInputs<'_>) -> Result<Admitted, Rejection> {
                 placed.provider_name
             ),
         );
+    }
+    if let Some(why) = guest_vmm_differs(i.source_vmm_version, source_fd) {
+        return reject(move_reasons::GUEST_VMM_DIFFERS, why);
     }
     let destination = destination(i, source, zone, source_fd)?;
     Ok(Admitted {
@@ -458,6 +463,38 @@ pub(crate) fn image_for_destination(
         });
     }
     image
+}
+
+/// `major.minor` of a VMM version as the VMM (`55.0.0`, `v55.0`) or a host (`cloud-hypervisor
+/// v55.0-build`) writes it.
+fn major_minor(text: &str) -> Option<(u32, u32)> {
+    let start = text.find(|c: char| c.is_ascii_digit())?;
+    let mut parts = text[start..].split(|c: char| !c.is_ascii_digit());
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// Why the guest's running VMM is not its host's, if it is not (Decision 3): a host upgraded
+/// to a new VMM keeps its guests on the old one until each restarts, and the destination runs
+/// the new one. An unknown version is refused.
+fn guest_vmm_differs(guest: Option<&str>, source_fd: &FailureDomain) -> Option<String> {
+    let host = source_fd.attributes.raw.get(RAW_VMM).map(String::as_str);
+    let Some(guest_version) = guest.and_then(major_minor) else {
+        return Some(
+            "the guest's VMM version is not reported on its machine (status.vmmVersion)".into(),
+        );
+    };
+    match host.and_then(major_minor) {
+        Some(host_version) if host_version == guest_version => None,
+        _ => Some(format!(
+            "the guest runs VMM {}.{} and its host is configured for {}: restart the guest on \
+             its host's VMM before moving it",
+            guest_version.0,
+            guest_version.1,
+            host.unwrap_or("(none)")
+        )),
+    }
 }
 
 /// Why the destination's VMM or CPU model is not the source's, if it is not.

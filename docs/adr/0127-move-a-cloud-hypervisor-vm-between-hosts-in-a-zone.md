@@ -17,7 +17,8 @@ SPDX-License-Identifier: Apache-2.0
   (Decision 6: the destination takes the source's guest uid); 2026-12-03 (Decision 10: how the
   provider side is built, the listener, timeouts and an open check, below Decision 10; the check
   is [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md));
-  2026-12-04 (Decision 10: what the first live moves found, below Decision 10)
+  2026-12-04 (Decision 10: what the first live moves found, below Decision 10); 2026-12-05
+  (Decision 3: the guest's own running VMM must be its host's)
 - **Deciders:** Erick Bourgeois
 - **Related:** Phase A of [ADR-0036](0036-live-migration-phased-approach.md) for the Cloud
   Hypervisor class (execution plan: roadmap 14). Amends
@@ -143,6 +144,13 @@ must keep the VM there, not send it back.
    - identical `raw.vmm` (VMM version string) and identical `raw.cpuModel` on both hosts. Cloud
      Hypervisor exposes the host CPU to the guest; moving between different CPU models is not
      safe without a CPU baseline, which is out of scope;
+   - *amended 2026-12-05:* the **guest's own running VMM** is its host's. A host upgraded to a
+     new VMM keeps its running guests on the old process until each restarts (ADR-0136
+     Decision 7), so `raw.vmm` alone would admit a migration from the old VMM to the new one.
+     The provider reports the version the guest's VMM gives on its machine
+     (`status.vmmVersion`), and admission compares its major and minor with the source host's
+     `raw.vmm`; a guest that differs, or whose version is not reported, is rejected with
+     `GuestVmmDiffers` and a message to restart it first;
    - the destination is `Ready`, `Alive`, not cordoned, advertises the VM's storage class,
      network classes and `vtpm` (if `tpmEnabled`), passes the capacity fit (ADR-0107), and
      satisfies the VM's own `placement` (a move never takes a VM somewhere its spec forbids);

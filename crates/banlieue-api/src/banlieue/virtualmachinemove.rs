@@ -50,6 +50,10 @@ pub mod move_reasons {
     pub const HOSTS_DIFFER: &str = "HostsDiffer";
     /// No host in the zone passes every check for this VM.
     pub const NO_DESTINATION: &str = "NoDestination";
+    /// The guest's running VMM is not its host's (`status.vmmVersion` of its machine against
+    /// `raw.vmm`): a host upgraded to a new VMM keeps its guests on the old one until each
+    /// restarts. Also when the guest's VMM version is not reported.
+    pub const GUEST_VMM_DIFFERS: &str = "GuestVmmDiffers";
     /// The VM is not running, or is still installing.
     pub const NOT_RUNNING: &str = "NotRunning";
     /// The source or destination does not advertise the `move` feature.
