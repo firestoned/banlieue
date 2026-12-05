@@ -115,6 +115,11 @@ flowchart LR
     network-aws-imds["EC2 Instance Metadata Service (link-local, external)"]
     data-asset-ec2-machine-cr["EC2Machine Custom Resource"]
     system-ec2-guest["EC2 NitroTPM guest"]
+    service-provider-lambda-microvms["banlieue-provider-lambda-microvms"]
+    service-lambda-microvms-image-publisher["Lambda MicroVM image publish Job"]
+    network-aws-lambda-microvms["AWS Lambda MicroVMs API (external)"]
+    system-lambda-microvm["Lambda MicroVM (AWS-run Firecracker guest)"]
+    data-asset-lambda-microvm-machine-cr["LambdaMicrovmMachine Custom Resource"]
     service-openbao-oidc-signer["OpenBao identity engine as federation assertion signer (internal, operator-run)"]
     network-openbao-oidc-publication["Published OpenBao OIDC documents (operator-provided)"]
     subgraph sg_system-banlieue-binary [System Banlieue Binary]
@@ -126,6 +131,7 @@ flowchart LR
         service-banlieue-imagebuilder
         service-provider-azure
         service-provider-ec2
+        service-provider-lambda-microvms
     end
     subgraph sg_ecosystem-management-cluster [Ecosystem Management Cluster]
         service-banlieue-controller
@@ -139,6 +145,7 @@ flowchart LR
         service-kairos-operator
         service-provider-azure
         service-provider-ec2
+        service-provider-lambda-microvms
     end
     subgraph sg_service-kubernetes-api [Service Kubernetes Api]
         data-asset-virtualmachine-cr
@@ -152,6 +159,7 @@ flowchart LR
         data-asset-capi-cluster-cr
         data-asset-capi-bootstrap-secret
         data-asset-firecracker-machine-cr
+        data-asset-lambda-microvm-machine-cr
     end
     actor-vm-consumer --> data-asset-virtualmachine-cr
     actor-vm-consumer --> data-asset-vmclass-cr
@@ -338,6 +346,11 @@ flowchart LR
     actor-platform-operator --> network-openbao-oidc-publication
     service-provider-ec2 --> service-cloud-provider-layer
     service-provider-azure --> service-cloud-provider-layer
+    service-provider-lambda-microvms --> network-aws-sts
+    service-provider-lambda-microvms --> network-aws-lambda-microvms
+    service-lambda-microvms-image-publisher --> network-aws-lambda-microvms
+    network-aws-lambda-microvms --> system-lambda-microvm
+    service-provider-lambda-microvms --> service-cloud-provider-layer
 ```
 
 <sub>Source: nodes and relationships in `architecture.json`.</sub>
