@@ -137,6 +137,24 @@ pub struct Volume {
     pub tags: BTreeMap<String, String>,
 }
 
+/// A volume as a tagged resource, for a live run's check of what an
+/// earlier run left (ADR-0158 Decision 8): one `deleting` or `deleted` is
+/// already going away. EC2's `createTime` is not read, so the orphan sweep
+/// (which never judges a resource without one) never judges a volume.
+impl banlieue_cloud::sweep::Tagged for Volume {
+    fn tags(&self) -> &BTreeMap<String, String> {
+        &self.tags
+    }
+
+    fn created(&self) -> Option<jiff::Timestamp> {
+        None
+    }
+
+    fn is_gone(&self) -> bool {
+        self.state.is_gone()
+    }
+}
+
 /// Whether `volume_id` is `vol-` and 8 or 17 lowercase hex digits, the
 /// shape EC2 issues.
 #[must_use]

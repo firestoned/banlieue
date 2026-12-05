@@ -29,16 +29,12 @@ mod tests {
         );
     }
 
-    // ---- names: one set on both clouds (ADR-0158) ----
+    // ---- names: the shared ones are banlieue-cloud's, `Name` is EC2's ----
 
     #[test]
-    fn tag_names_match_the_azure_provider() {
-        assert_eq!(TAG_OWNER_UID, "banlieue-owner-uid");
-        assert_eq!(TAG_OWNER_KIND, "banlieue-owner-kind");
-        assert_eq!(TAG_PROVIDER, "banlieue-provider");
-        assert_eq!(TAG_OWNER_NAMESPACE, "banlieue-owner-namespace");
-        assert_eq!(TAG_SOURCE_SHA256, "banlieue-source-sha256");
+    fn the_name_tag_is_ec2s_own() {
         assert_eq!(TAG_NAME, "Name");
+        assert_eq!(BANLIEUE_TAG_COUNT, OWNERSHIP_TAG_COUNT + 1);
     }
 
     #[test]
@@ -56,57 +52,6 @@ mod tests {
         );
         assert!(validate_tags(&map).is_ok());
     }
-
-    #[test]
-    fn the_owner_namespace_is_added_when_given() {
-        let map = ownership().with_owner_namespace("tenant-a").to_map();
-        assert_eq!(map.len(), 4);
-        assert_eq!(
-            map.get(TAG_OWNER_NAMESPACE).map(String::as_str),
-            Some("tenant-a")
-        );
-    }
-
-    #[test]
-    fn ownership_reads_back_from_tags() {
-        let tags = ownership().with_owner_namespace("tenant-a").to_map();
-        let read = OwnershipTags::from_tags(&tags);
-        assert_eq!(read, Some(ownership().with_owner_namespace("tenant-a")));
-    }
-
-    #[test]
-    fn ownership_does_not_read_back_without_all_three() {
-        let mut tags = ownership().to_map();
-        tags.remove(TAG_PROVIDER);
-        assert_eq!(OwnershipTags::from_tags(&tags), None);
-    }
-
-    // ---- ownership checks ----
-
-    #[test]
-    fn owned_by_is_true_only_for_the_exact_uid() {
-        let tags = ownership().to_map();
-        assert!(owned_by(&tags, UID));
-        assert!(ownership().owns(&tags));
-    }
-
-    #[test]
-    fn owned_by_is_false_for_another_uid_or_no_uid() {
-        let tags = ownership().to_map();
-        assert!(!owned_by(&tags, "another-uid"));
-        assert!(!owned_by(&tags, ""));
-        assert!(!owned_by(&tags, &UID.to_uppercase()));
-        assert!(!owned_by(&BTreeMap::new(), UID));
-        assert!(!owned_by(&BTreeMap::new(), ""));
-    }
-
-    #[test]
-    fn owned_by_ignores_a_uid_in_any_other_tag() {
-        let tags = extra(&[(TAG_NAME, UID), ("Banlieue-Owner-Uid", UID)]);
-        assert!(!owned_by(&tags, UID));
-    }
-
-    // ---- key and value rules ----
 
     #[test]
     fn a_key_of_one_to_128_characters_is_accepted() {

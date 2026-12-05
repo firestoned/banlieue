@@ -63,6 +63,15 @@
 //! Every run names its objects with a unique prefix and removes exactly
 //! those, including after a failure, and reports anything left at ARM rather
 //! than swallowing it.
+//!
+//! **Cost guard** (ADR-0158 Decision 8): before it creates anything, a run
+//! lists the resource group and fails, naming each one, on a VM, NIC or
+//! disk an earlier run left. ARM names them from their owner's UID, not
+//! from anything the suite chose, so "left" is read from the `Provider`'s
+//! own tags: `banlieue-provider` this `Provider`, `banlieue-owner-kind`
+//! `AzureVirtualMachine`, `banlieue-owner-namespace` the suite's namespace,
+//! and a `banlieue-owner-uid` that no `AzureVirtualMachine` there has. It
+//! never deletes them (the orphan sweep, or a person, does).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -75,14 +84,17 @@ use banlieue_api::banlieue::{
 };
 use banlieue_api::infrastructure::AzureVirtualMachine;
 use banlieue_azure::auth::{ENV_AUTHORITY_HOST, ENV_CLIENT_ID, ENV_TENANT_ID};
-use banlieue_azure::tags::TAG_OWNER_UID;
+use banlieue_azure::tags::{TAG_OWNER_KIND, TAG_OWNER_UID};
 use banlieue_azure::types::{Power, Provisioning};
 use banlieue_azure::vm::{nic_name, vm_name};
 use banlieue_azure::{
     ArmApi, ArmClient, ArmConfig, FederatedConfig, FederatedToken, FileAccessToken, TokenProvider,
 };
+use banlieue_cloud::leftovers::{Leftover, ensure_none_left, orphaned};
 use banlieue_provider_azure::reconciler::provider::{KEY_ZONE, LABEL_NAME};
-use banlieue_provider_azure::reconciler::resources::{RESOURCE_TYPE_NIC, RESOURCE_TYPE_VM};
+use banlieue_provider_azure::reconciler::resources::{
+    OWNER_KIND, RESOURCE_TYPE_NIC, RESOURCE_TYPE_VM,
+};
 use futures::FutureExt as _;
 use k8s_openapi::api::core::v1::ConfigMap;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
@@ -126,6 +138,8 @@ const USER_DATA_KEY: &str = "user-data";
 /// Template label naming this run; the zone anti-affinity selects on it.
 const RUN_LABEL: &str = "e2e.banlieue.io/run";
 const ENV_ACCESS_TOKEN_FILE: &str = "AZURE_ACCESS_TOKEN_FILE";
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_pool_claim";
 
 // ---------------------------------------------------------------------------
 // Settings and small helpers
@@ -283,6 +297,35 @@ impl Arm {
         eprintln!("  ✓ ARM: resource group {} readable", self.resource_group);
     }
 
+    /// The cost guard (ADR-0158 Decision 8, see the module docs): fails,
+    /// naming each one, when the resource group holds a machine resource
+    /// of `provider_tag` for `namespace` whose owner is not in `live`.
+    /// Never deletes what it finds.
+    async fn refuse_leftovers(&self, provider_tag: &str, namespace: &str, live: &BTreeSet<String>) {
+        let listed = self
+            .api
+            .list_resources(&self.resource_group)
+            .await
+            .unwrap_or_else(|e| panic!("{SUITE}: listing what an earlier run left: {e}"));
+        let found: Vec<Leftover> = orphaned(&listed, provider_tag, OWNER_KIND, namespace, live)
+            .into_iter()
+            .map(|r| {
+                let owner = r.tags.get(TAG_OWNER_UID).map_or("", String::as_str);
+                Leftover::new(
+                    &r.resource_type,
+                    &r.name,
+                    &format!("{TAG_OWNER_UID}={owner}"),
+                )
+            })
+            .collect();
+        let marker = format!(
+            "banlieue-provider={provider_tag}, {TAG_OWNER_KIND}={OWNER_KIND} in {namespace}, owner gone"
+        );
+        if let Err(message) = ensure_none_left(SUITE, &marker, &found) {
+            panic!("{message}");
+        }
+    }
+
     /// Everything of `m` still at ARM. Empty means the sandbox is gone. A
     /// failed read is reported as a trace, never as absence.
     async fn traces(&self, m: &Member) -> Vec<String> {
@@ -409,6 +452,21 @@ impl Scratch {
         );
         let arm = Arm::for_provider(&provider);
         arm.require_access().await;
+        let live: BTreeSet<String> =
+            Api::<AzureVirtualMachine>::namespaced(client.clone(), &s.namespace)
+                .list(&ListParams::default())
+                .await
+                .unwrap_or_else(|e| panic!("{SUITE}: listing AzureVirtualMachines: {e}"))
+                .items
+                .iter()
+                .filter_map(ResourceExt::uid)
+                .collect();
+        arm.refuse_leftovers(
+            &format!("{}.{}", s.namespace, s.provider),
+            &s.namespace,
+            &live,
+        )
+        .await;
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock after the epoch")

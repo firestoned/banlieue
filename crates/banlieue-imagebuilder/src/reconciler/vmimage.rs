@@ -45,9 +45,9 @@ use kube::{Resource, ResourceExt};
 use serde_json::{Value, json};
 use tracing::{info, warn};
 
-use crate::azure_guest::{azure_guest_layer, has_azure_source};
+use crate::azure_guest::{PROVIDER_CLASS_AZURE, azure_guest_layer, has_azure_source};
 use crate::cloud_config_merge::merge_cloud_configs;
-use crate::ec2_guest::{ec2_guest_layer, has_ec2_source};
+use crate::ec2_guest::{PROVIDER_CLASS_EC2, ec2_guest_layer, has_ec2_source};
 
 use crate::context::Context;
 use crate::error::{Error, Result};
@@ -901,8 +901,89 @@ pub fn merge_with_sealing(
 }
 
 /// `buildArtifact.reason` when a `VMImage` has an `azure` source but the
-/// imagebuilder has no `--azure-guest-image` to put in it (ADR-0171).
+/// imagebuilder has no `--azure-guest-image` to put in it (ADR-0171), or
+/// the image is for an architecture no Azure helper is published for
+/// (ADR-0184 Decision 4).
 pub const REASON_AZURE_GUEST_IMAGE_UNSET: &str = "AzureGuestImageUnset";
+
+/// `buildArtifact.reason` when a `VMImage` has a `Url` source for a cloud
+/// class beside a source whose build is an ISO (ADR-0184 Decision 3).
+pub const REASON_MIXED_BUILD_KINDS: &str = "MixedBuildKinds";
+
+/// The provider classes whose `Url` sources need a raw disk from the build
+/// (ADR-0162 Decision 4): never an ISO.
+const CLOUD_CLASSES: [&str; 2] = [PROVIDER_CLASS_EC2, PROVIDER_CLASS_AZURE];
+
+/// The Azure helper bundle a build for `architecture` carries: the
+/// configured `--azure-guest-image` for `amd64`, and `None` for any other
+/// architecture, since the helper is published for `amd64` only (ADR-0184
+/// Decision 4). No build ever carries a helper for another architecture.
+#[must_use]
+pub fn azure_guest_image_for<'a>(
+    configured: Option<&'a str>,
+    architecture: &Architecture,
+) -> Option<&'a str> {
+    match architecture {
+        Architecture::Amd64 => configured,
+        Architecture::Arm64 => None,
+    }
+}
+
+/// Why a `VMImage`'s sources cannot share one build: a `Url` source for a
+/// cloud class (`ec2`, `azure`) needs a raw disk, and a `Url` source whose
+/// build is an ISO ([`artifact_kind_for`] under `install_mode`: vSphere, or
+/// a `Deferred` libvirt or Cloud Hypervisor install) needs the installer.
+/// Returns the message naming every such source, or `None` when the build
+/// kinds agree. Only `Url` sources with `importFrom` are built from, so only
+/// they count. The answer never depends on the order of `sources`
+/// (ADR-0184 Decision 3). Pure.
+#[must_use]
+pub fn mixed_build_kinds(sources: &[ImageSource], install_mode: &InstallMode) -> Option<String> {
+    let built = || {
+        sources
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.kind == ImageSourceKind::Url && s.import_from.is_some())
+    };
+    let describe =
+        |(i, s): (usize, &ImageSource)| format!("spec.sources[{i}] ({})", s.provider_class);
+    let cloud: Vec<String> = built()
+        .filter(|(_, s)| CLOUD_CLASSES.contains(&s.provider_class.as_str()))
+        .map(describe)
+        .collect();
+    let iso: Vec<String> = built()
+        .filter(|(_, s)| {
+            artifact_kind_for(&s.provider_class, install_mode) == BuildArtifactKind::Iso
+        })
+        .map(describe)
+        .collect();
+    if cloud.is_empty() || iso.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "this VMImage has cloud sources that need a raw disk ({}) and sources whose build is \
+         an installer ISO ({}); one build cannot be both: put them in two VMImages (ADR-0184)",
+        cloud.join(", "),
+        iso.join(", "),
+    ))
+}
+
+/// `status.buildArtifact` for a build refused before any `OSArtifact`
+/// exists because its sources need both an ISO and a raw disk
+/// ([`mixed_build_kinds`]). The kind is reported as `cloudImage`, the one
+/// the cloud sources wait on, so it never depends on the order of the list.
+#[must_use]
+pub fn mixed_build_kinds_refused_status(
+    os_artifact_name: &str,
+    message: &str,
+) -> BuildArtifactStatus {
+    guest_refused_status(
+        os_artifact_name,
+        BuildArtifactKind::CloudImage,
+        REASON_MIXED_BUILD_KINDS,
+        message,
+    )
+}
 
 /// `buildArtifact.reason` when a `VMImage` has an `ec2` source but the
 /// imagebuilder has no `--ec2-guest-image` to put in it (ADR-0175).
@@ -1038,7 +1119,7 @@ pub fn bundles_match(data: &Value, bundles: &[String]) -> bool {
 }
 
 /// A build refused before any `OSArtifact` exists, for want of a guest
-/// helper image.
+/// helper image or because its sources cannot share one build.
 fn guest_refused_status(
     os_artifact_name: &str,
     kind: BuildArtifactKind,
@@ -1062,20 +1143,35 @@ fn guest_refused_status(
 }
 
 /// `status.buildArtifact` for a build refused before any `OSArtifact`
-/// exists because the image has an `azure` source and no helper image is
-/// configured (ADR-0171).
+/// exists because the image has an `azure` source and no helper image for
+/// its architecture: none configured (ADR-0171), or an architecture the
+/// helper is not published for ([`azure_guest_image_for`], ADR-0184
+/// Decision 4), which the message names.
 #[must_use]
 pub fn azure_guest_refused_status(
     os_artifact_name: &str,
     kind: BuildArtifactKind,
+    architecture: &Architecture,
 ) -> BuildArtifactStatus {
+    let message = match architecture {
+        Architecture::Amd64 => {
+            "this VMImage has an azure source, and an image for Azure must carry the \
+             banlieue-azure-guest helper, but the imagebuilder has no --azure-guest-image \
+             (BANLIEUE_AZURE_GUEST_IMAGE) set (ADR-0171)"
+                .to_string()
+        }
+        Architecture::Arm64 => format!(
+            "this {arch} VMImage has an azure source, and an image for Azure must carry the \
+             banlieue-azure-guest helper built for {arch}, but that helper is published for \
+             amd64 only (ADR-0184)",
+            arch = arch_str(architecture),
+        ),
+    };
     guest_refused_status(
         os_artifact_name,
         kind,
         REASON_AZURE_GUEST_IMAGE_UNSET,
-        "this VMImage has an azure source, and an image for Azure must carry the \
-         banlieue-azure-guest helper, but the imagebuilder has no --azure-guest-image \
-         (BANLIEUE_AZURE_GUEST_IMAGE) set (ADR-0171)",
+        &message,
     )
 }
 
@@ -1312,6 +1408,17 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         .map_or(InstallMode::default(), |t| t.install_mode);
     let kind = artifact_kind_for(&source.provider_class, &install_mode);
 
+    // ADR-0184 Decision 3: a cloud source needs a raw disk, so it never
+    // shares a build with a source whose build is an ISO. Refused before
+    // any OSArtifact exists, whatever the order of the list.
+    if let Some(message) = mixed_build_kinds(&image.spec.sources, &install_mode) {
+        warn!(%message, "VMImage mixes cloud and ISO-built sources; refusing the build");
+        let build_status = mixed_build_kinds_refused_status(&os_name, &message);
+        patch_vmimage_status(&ctx, &name, build_status).await?;
+        // Nothing changes until the VMImage does, and that is a new event.
+        return Ok(requeue_long());
+    }
+
     // ADR-0051 Decision #3: validate a trustedBoot Secret declares all six
     // required key names *before* touching any OSArtifact — an invalid
     // Secret would otherwise surface only as an opaque kairos-operator
@@ -1358,10 +1465,18 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     // and layer. Without a helper image to put in it the build is refused
     // before any OSArtifact exists: an image that cannot report ready would
     // fail every Azure VM after 20 minutes.
+    // ADR-0184 Decision 4: the helper is amd64 only, so an image for any
+    // other architecture is refused the same way.
     let guests = CloudGuests::of(&image.spec.sources);
-    if guests.azure && ctx.azure_guest_image.is_none() {
-        warn!("VMImage has an azure source but --azure-guest-image is unset; refusing the build");
-        let build_status = azure_guest_refused_status(&os_name, kind.clone());
+    let azure_guest_image =
+        azure_guest_image_for(ctx.azure_guest_image.as_deref(), &image.spec.architecture);
+    if guests.azure && azure_guest_image.is_none() {
+        warn!(
+            architecture = arch_str(&image.spec.architecture),
+            "VMImage has an azure source but no Azure guest image for its architecture; refusing the build"
+        );
+        let build_status =
+            azure_guest_refused_status(&os_name, kind.clone(), &image.spec.architecture);
         patch_vmimage_status(&ctx, &name, build_status).await?;
         // Nothing changes until the imagebuilder restarts with the flag.
         return Ok(requeue_long());
@@ -1387,7 +1502,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         // Nothing changes until the VMImage does, and that is a new event.
         return Ok(requeue_long());
     }
-    let bundles = build_bundles(guests, ctx.azure_guest_image.as_deref(), ec2_guest_image);
+    let bundles = build_bundles(guests, azure_guest_image, ec2_guest_image);
 
     let os_api: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),

@@ -15,7 +15,7 @@ mod tests {
     use banlieue_aws::publish::{Ec2ImageApi, ImageArchitecture, RegisterImageRequest};
     use banlieue_aws::s3::S3Api;
     use banlieue_aws::tags::{
-        OwnershipTags, TAG_OWNER_UID, TAG_SOURCE_SHA256, description_with_digest,
+        OwnershipTags, ResourceTags, TAG_OWNER_UID, TAG_SOURCE_SHA256, description_with_digest,
         digest_from_description,
     };
     use sha2::{Digest, Sha256};

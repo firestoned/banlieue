@@ -264,11 +264,13 @@ impl RegionView {
     /// smallest headroom among their buckets, or `None` when no bucket has
     /// a known quota.
     fn zone_headroom(&self, types: &[&str]) -> Option<u32> {
-        types
-            .iter()
-            .filter_map(|t| vcpu_quota_code(t))
-            .filter_map(|code| self.quota_headroom.get(code).copied())
-            .min()
+        banlieue_cloud::capacity::zone_capacity(
+            types
+                .iter()
+                .filter_map(|t| vcpu_quota_code(t))
+                .filter_map(|code| self.quota_headroom.get(code).copied())
+                .map(u64::from),
+        )
     }
 }
 
@@ -301,7 +303,7 @@ pub fn quota_headroom(
         .iter()
         .map(|(code, limit)| {
             let spent = used.get(code.as_str()).copied().unwrap_or(0);
-            let left = u64::from(*limit).saturating_sub(spent);
+            let left = banlieue_cloud::capacity::headroom(u64::from(*limit), spent);
             (code.clone(), u32::try_from(left).unwrap_or(u32::MAX))
         })
         .collect()
@@ -510,6 +512,8 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         workload: None,
         observed_generation: Some(generation),
         ek_ca_certificates: vec![],
+        // Never applied here: the machine reconciler writes it (ADR-0178
+        // Decision 2, wired for EC2 by ADR-0158 Decision 7).
         zone_skips: Vec::new(),
     }
 }
@@ -520,6 +524,9 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
 pub fn throttled_status(prior: Option<&ProviderStatus>, generation: i64) -> ProviderStatus {
     let mut status = prior.cloned().unwrap_or_default();
     status.workload = None;
+    // The machine reconciler's field (ADR-0178 Decision 2): applying it here
+    // would make this field manager a co-owner of every entry.
+    status.zone_skips.clear();
     set_condition(
         &mut status.conditions,
         condition_types::READY,
@@ -768,7 +775,7 @@ async fn run_sweep(ctx: &Context, api: &dyn Ec2Api, home: &str, key: &str) {
                 deleted = report.deleted.len(),
                 failed = report.failed.len(),
                 deferred = report.deferred,
-                throttled = report.throttled,
+                throttled = report.throttled.is_some(),
                 "orphan sweep finished"
             );
             ctx.sweep_metrics.record(key, &report);

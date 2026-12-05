@@ -1,0 +1,34 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "banlieue-guest-disk"
+# Internal to the workspace: only banlieue-api is published (ADR-0100).
+publish = false
+description = "Growing a Kairos guest's COS_PERSISTENT partition to fill its disk, online: GPT, ext4 superblock, CRC-32 and the grow itself, shared by the in-guest cloud helpers (ADR-0175, ADR-0184)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# A library linked into banlieue-guest-ec2 and banlieue-guest-azure, both
+# shipped as static musl binaries built with the workspace's `guest`
+# profile (ADR-0171, ADR-0175, ADR-0184 Decision 2). It adds nothing to
+# them: `libc` for the partition-resize ioctl, `thiserror`, and GPT and
+# CRC-32 in the crate. No `growpart`, `parted` or `sfdisk` in the image.
+#
+# The `test-support` feature exposes the in-memory disks, fake sysfs and
+# fake system the helpers' own unit tests share. Only their
+# `[dev-dependencies]` turn it on, so it never reaches a guest binary.
+
+[features]
+test-support = ["dep:tempfile"]
+
+[dependencies]
+libc.workspace = true
+thiserror.workspace = true
+tempfile = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

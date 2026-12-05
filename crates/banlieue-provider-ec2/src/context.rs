@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Shared reconcile context for the EC2 provider.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
 
 use banlieue_api::common::ProviderReference;
 use banlieue_provider_sdk::scope::{NamespaceGate, ProviderScope, SharedServing};
@@ -16,33 +14,9 @@ use k8s_openapi::api::core::v1::Toleration;
 use crate::client::Ec2ClientFactory;
 use crate::metrics::SweepMetrics;
 
-/// When each `Provider`'s orphan sweep last ran (ADR-0158 Decision 5).
-///
-/// Only a rate limiter: the `Provider` reconcile also runs on its own status
-/// changes, and the sweep must keep its slow cadence. Losing it on restart
-/// costs one early sweep, which the grace period already makes safe.
-#[derive(Debug, Default)]
-pub struct SweepClock {
-    last: Mutex<BTreeMap<String, Instant>>,
-}
-
-impl SweepClock {
-    /// Whether the sweep for `key` is due at `now` with `interval` between
-    /// passes; records `now` when it is, so concurrent callers run it once.
-    pub fn due(&self, key: &str, now: Instant, interval: Duration) -> bool {
-        let mut last = self
-            .last
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(previous) = last.get(key)
-            && now.saturating_duration_since(*previous) < interval
-        {
-            return false;
-        }
-        last.insert(key.to_string(), now);
-        true
-    }
-}
+/// When each `Provider`'s orphan sweep last ran (ADR-0158 Decision 5): the
+/// shared clock of every cloud provider.
+pub use banlieue_cloud::sweep::SweepClock;
 
 /// What publishing a `VMImage` needs besides the `Provider`'s own settings
 /// (roadmap 24 phase D): the Job's image, where it runs, who it runs as.

@@ -16,7 +16,7 @@ mod tests {
     use crate::instance::{
         EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest, VolumeType, client_token_for,
     };
-    use crate::tags::{OwnershipTags, TAG_OWNER_UID};
+    use crate::tags::{OwnershipTags, ResourceTags, TAG_OWNER_UID};
     use crate::types::{InstanceState, InstanceTypeInfo};
     use crate::volume::VolumeState;
 

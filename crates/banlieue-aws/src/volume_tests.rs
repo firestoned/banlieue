@@ -136,4 +136,21 @@ mod tests {
             assert_eq!(state.is_gone(), gone, "{name}");
         }
     }
+
+    #[test]
+    fn a_volume_is_tagged_undated_and_gone_once_deleting() {
+        use banlieue_cloud::sweep::Tagged;
+        let mut volume = Volume {
+            volume_id: "vol-0123456789abcdef0".into(),
+            state: VolumeState::Available,
+            zone_name: String::new(),
+            attachments: Vec::new(),
+            tags: BTreeMap::from([("k".to_string(), "v".to_string())]),
+        };
+        assert_eq!(volume.tag("k"), Some("v"));
+        assert_eq!(volume.created(), None, "never judged by the sweep");
+        assert!(!Tagged::is_gone(&volume));
+        volume.state = VolumeState::Deleting;
+        assert!(Tagged::is_gone(&volume));
+    }
 }

@@ -8,7 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-24
 - **Proposed:** 2026-11-24
 - **Amended:** 2026-11-25 (Decision 4 adds `banlieue-owner-namespace`;
-  Decision 5 bounds a home-only provider's sweep to its home namespace)
+  Decision 5 bounds a home-only provider's sweep to its home namespace);
+  2026-12-05 (Decision 7: one shared crate, `banlieue-cloud`, for the rules
+  every cloud provider applies; Decision 8: a live or e2e run fails on what
+  an earlier run left)
 - **Deciders:** Erick Bourgeois
 - **Related:** Roadmap 22 (public-cloud foundation) and roadmap 23 (Azure),
   whose phase 0 investigation this records; roadmap 24 (EC2) confirms the AWS half.
@@ -135,6 +138,49 @@ machine deletes the VM, then confirms by tag that its NIC and disks are gone,
 deleting any that remain. A delete of a resource that is already gone is
 success, never an error.
 
+### 7. One shared crate for the rules, none for the clouds (amended 2026-12-05)
+
+Decisions 4 and 5, quota as capacity (ADR-0161) and the zone retry on a
+capacity refusal (ADR-0161, ADR-0178) were written twice, once in each cloud
+provider, as near copies. They now live once, in **`banlieue-cloud`**, beside
+`banlieue-provider-sdk`. It depends on `banlieue-api` and on neither cloud
+client: it holds the rules, and each cloud keeps what is its own (the calls,
+the error codes, the tag syntax and limits, how a resource is listed).
+
+| Module | Holds | Each cloud supplies |
+| --- | --- | --- |
+| `tags` | the tag keys of Decision 4, `OwnershipTags`, `owned_by`, merging the site's extra tags under the cloud's validator, and the ownership verdict (ours, foreign, absent) with its message | its tag validator and wire encoding |
+| `sweep` | Decision 5's cadence, grace and per-pass cap, the candidate filter over any tagged resource, the report, the clock and its metric | a `Tagged` view of its resource (tags, creation time, gone or not) and the list and delete calls |
+| `capacity` | headroom as `limit - used` and a zone's capacity as the least headroom over its usable sizes | reading the quota and mapping a size to its quota bucket |
+| `create_retry` | the create back-off (300 s doubling to 3600 s), its remaining time, recording a failure, and the zone refusal of ADR-0178 with its `Provider.status.zoneSkips` write | which of its error codes mean "this zone cannot take this size", quota, or transient |
+
+Merging the copies settles two differences in favour of the stricter one:
+
+- **An empty `banlieue-owner-uid` is never ours.** The AWS copy refused it;
+  the Azure copy matched an empty UID against an empty owner. A resource with
+  an empty owner tag is now foreign on both, and the sweep never judges it.
+- **A throttled sweep carries the cloud's retry hint** (`Option<Duration>`)
+  on both, so the next pass waits at least that long.
+
+And it wires what ADR-0178 left open: **the EC2 provider records a zone that
+refuses a size and publishes it in `zoneSkips`**, as the Azure provider
+does, so the scheduler stops placing that size there for the skip's lifetime.
+
+A third cloud provider (Lambda MicroVMs, roadmap 25) takes from the same
+crate what applies to it; what does not (a resource that cannot be tagged)
+is that provider's own decision, recorded in its ADR.
+
+### 8. A live run fails on what an earlier run left (amended 2026-12-05)
+
+Every live and e2e test that creates billable cloud resources starts by
+listing what an earlier run of the same suite could have left (by the
+suite's own tag, never by name alone) and **fails, naming each resource**,
+when anything is still there. It never deletes what it finds: what it finds
+was not created by this run, and deleting it is a person's call. A run still
+removes its own resources in a drop guard and checks, at the end, that its
+own tags hold nothing. The account and region come from the environment
+(`rules/no-real-infrastructure.md`).
+
 ## Consequences
 
 - A cloud `Provider` is cheap to add (one per region) and its failure domains
@@ -151,6 +197,11 @@ success, never an error.
 - The EC2 half (tags, zones as `us-east-1a`, idempotency through
   `RunInstances` client tokens) follows the same rules; roadmap 24's investigation
   confirms it before code.
+- (2026-12-05) A rule changes in one place for every cloud. The crate is
+  pure or Kubernetes-only, so its unit tests need no cloud fake; each
+  provider keeps tests for its own half (error classification, listing).
+- (2026-12-05) A suite that finds leftovers fails before it spends anything,
+  and says what to remove; the person running it decides.
 
 ## Alternatives considered
 

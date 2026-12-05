@@ -10,7 +10,8 @@
 //!   read) and write it to `/oem/91_ec2_userdata.yaml` (mode 0600,
 //!   atomically) in the initramfs stage, so the same boot applies it.
 //! - [`grow`]: grow `COS_PERSISTENT` (its GPT entry, the kernel's view, its
-//!   LUKS mapping and its ext4 filesystem) to fill the volume, online.
+//!   LUKS mapping and its ext4 filesystem) to fill the volume, online, with
+//!   the grow `banlieue-guest-disk` shares with the Azure helper (ADR-0184).
 //! - [`ready`]: write `banlieue-ec2-guest: GuestReady instance=<id>` to
 //!   `/dev/kmsg` at level 3 once user data applied, which the provider reads
 //!   from the serial console.
@@ -20,15 +21,12 @@
 //! `/dev/kmsg` ([`kmsg`]) and never log user data.
 //!
 //! IMDS, block devices, programs and the clock are behind traits
-//! ([`imds::Imds`], [`system::System`], [`clock::Clock`]), so every decision
-//! is unit tested without root or a network.
+//! ([`imds::Imds`], `banlieue_guest_disk::system::System`, [`clock::Clock`]),
+//! so every decision is unit tested without root or a network.
 
 pub mod cli;
 pub mod clock;
-pub mod crc32;
 pub mod ec2;
-pub mod ext4;
-pub mod gpt;
 pub mod grow;
 pub mod http;
 pub mod imds;
@@ -36,8 +34,6 @@ pub mod kmsg;
 pub mod oemfile;
 pub mod ready;
 pub mod state;
-pub mod system;
-pub mod topology;
 pub mod userdata;
 
 #[cfg(test)]

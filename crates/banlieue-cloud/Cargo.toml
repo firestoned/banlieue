@@ -1,0 +1,46 @@
+[package]
+name = "banlieue-cloud"
+# Internal to the workspace: only banlieue-api is published (ADR-0100).
+publish = false
+description = "The rules every banlieue cloud provider applies, written once: ownership tags, the orphan sweep, quota as capacity, and the create retry with its Provider-wide zone skip (ADR-0158 Decision 7)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Depends on neither cloud client (ADR-0158 Decision 7): the clients depend
+# on it, with default features off, for the pure halves (`tags`, `capacity`,
+# the sweep's `Tagged` view and candidate filter, the create failure
+# classifier). Everything that needs banlieue-api, kube or the metrics
+# registry sits behind `provider`, which only the provider crates turn on.
+
+[features]
+default = ["provider"]
+provider = [
+    "dep:banlieue-api",
+    "dep:banlieue-provider-sdk",
+    "dep:k8s-openapi",
+    "dep:kube",
+    "dep:prometheus-client",
+    "dep:serde_json",
+    "dep:tracing",
+]
+
+[dependencies]
+# The sweep's grace period: the same timestamp type both clients return.
+jiff.workspace = true
+
+banlieue-api = { path = "../banlieue-api", optional = true }
+banlieue-provider-sdk = { path = "../banlieue-provider-sdk", optional = true }
+k8s-openapi = { workspace = true, optional = true }
+kube = { workspace = true, optional = true }
+# The orphan sweep's counters, in the SDK's per-process registry (ADR-0091).
+prometheus-client = { workspace = true, optional = true }
+# The `status.zoneSkips` merge patch (ADR-0178 Decision 2).
+serde_json = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

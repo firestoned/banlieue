@@ -11,19 +11,18 @@
 //! - [`InstanceView`]: provisioning and power state; `Succeeded` is
 //!   `GuestReady` on Azure (ADR-0163).
 //! - [`primary_private_ip`]: the address a `VirtualMachine` reports.
-//! - [`orphans`]: tagged resources whose owner is gone (ADR-0158 Decision 5).
+//! - [`TaggedResource`]: a listed resource, which the orphan sweep reads
+//!   through `banlieue_cloud::sweep::Tagged` (ADR-0158 Decision 5).
 //!
 //! ARM's casing is irregular: a resource group name came back upper-cased
 //! inside disk IDs, and family names mix `Standard` and `standard`. IDs and
 //! families are compared case-insensitively.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
 
 use serde::Deserialize;
 
 use crate::error::{Error, Result, truncate};
-use crate::tags::{TAG_OWNER_UID, TAG_PROVIDER};
 
 const VM_RESOURCE_TYPE: &str = "virtualMachines";
 const RESTRICTION_ZONE: &str = "Zone";
@@ -220,7 +219,7 @@ pub struct Usage {
 
 impl Usage {
     fn headroom(&self) -> u64 {
-        self.limit.saturating_sub(self.current)
+        banlieue_cloud::capacity::headroom(self.limit, self.current)
     }
 }
 
@@ -500,34 +499,17 @@ pub fn parse_vm_tags(body: &[u8]) -> Result<BTreeMap<String, String>> {
     Ok(raw.tags)
 }
 
-/// The resources the orphan sweep may delete: tagged for `provider`, owned
-/// by a UID not in `live_uids`, and created at least `grace` before `now`
-/// (ADR-0158 Decision 5). A resource with no creation time is never
-/// returned: the sweep cannot prove it is not a create in flight.
-#[must_use]
-pub fn orphans<'a>(
-    resources: &'a [TaggedResource],
-    provider: &str,
-    live_uids: &BTreeSet<String>,
-    now: jiff::Timestamp,
-    grace: Duration,
-) -> Vec<&'a TaggedResource> {
-    let Ok(grace) = jiff::SignedDuration::try_from(grace) else {
-        return Vec::new();
-    };
-    resources
-        .iter()
-        .filter(|r| r.tags.get(TAG_PROVIDER).map(String::as_str) == Some(provider))
-        .filter(|r| {
-            r.tags
-                .get(TAG_OWNER_UID)
-                .is_some_and(|uid| !live_uids.contains(uid))
-        })
-        .filter(|r| {
-            r.created_time
-                .is_some_and(|created| now.duration_since(created) >= grace)
-        })
-        .collect()
+/// The orphan sweep's view of a listed resource (ADR-0158 Decision 5): its
+/// ARM `createdTime` is its creation. The candidate filter itself is
+/// `banlieue_cloud::sweep`'s, the same on every cloud.
+impl banlieue_cloud::sweep::Tagged for TaggedResource {
+    fn tags(&self) -> &BTreeMap<String, String> {
+        &self.tags
+    }
+
+    fn created(&self) -> Option<jiff::Timestamp> {
+        self.created_time
+    }
 }
 
 #[cfg(test)]

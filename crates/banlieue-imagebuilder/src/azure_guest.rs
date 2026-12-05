@@ -23,6 +23,10 @@
 //!      image's first (recovery) boot writes `/oem/91_azure_customdata.yaml`
 //!      before AuroraBoot's reset, and the first active boot applies it from
 //!      its first stage;
+//!    - `boot`: `banlieue-azure-guest grow`, after customData, filling the
+//!      OS disk with `COS_PERSISTENT` when the image was pre-laid smaller
+//!      than the disk (ADR-0184 Decision 2; the helper acts only on an
+//!      installed boot, and on a disk already filled it changes nothing);
 //!    - `banlieue-azure-ready.service`: `banlieue-azure-guest ready`, ordered
 //!      after `cos-setup-network.service` (Kairos's last boot stage, so after
 //!      every stage of customData) and only on an active or passive boot.
@@ -104,6 +108,8 @@ pub const STEP_NO_QEMU_GA: &str = "banlieue-azure-no-qemu-guest-agent";
 pub const STEP_READY_UNIT: &str = "banlieue-azure-ready-unit";
 /// The customData read.
 pub const STEP_CUSTOM_DATA: &str = "banlieue-azure-customdata";
+/// The persistent partition grow (ADR-0184 Decision 2).
+pub const STEP_GROW: &str = "banlieue-azure-grow";
 
 /// True when any of `sources` is for the `azure` provider class, whatever
 /// its kind: the build is shared, so an image also built for another class
@@ -188,11 +194,18 @@ pub fn azure_guest_layer() -> String {
                     )],
                 },
             ],
-            "boot": [{
-                "name": STEP_CUSTOM_DATA,
-                "if": AZURE_GUARD,
-                "commands": [format!("{HELPER_PATH} customdata")],
-            }],
+            "boot": [
+                {
+                    "name": STEP_CUSTOM_DATA,
+                    "if": AZURE_GUARD,
+                    "commands": [format!("{HELPER_PATH} customdata")],
+                },
+                {
+                    "name": STEP_GROW,
+                    "if": AZURE_GUARD,
+                    "commands": [format!("{HELPER_PATH} grow")],
+                },
+            ],
         },
     });
     let yaml = banlieue_api::yaml::to_string(&layer).unwrap_or_default();

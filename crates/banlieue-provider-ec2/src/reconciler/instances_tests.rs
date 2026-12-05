@@ -9,6 +9,7 @@ mod tests {
     use std::time::Duration;
 
     use banlieue_aws::FakeEc2;
+    use banlieue_aws::tags::{TAG_OWNER_KIND, TAG_OWNER_NAMESPACE};
     use banlieue_aws::types::InstanceState;
 
     use super::super::*;
@@ -50,8 +51,8 @@ mod tests {
     #[test]
     fn the_constants_are_named_for_what_they_bound() {
         assert_eq!(OWNER_KIND, "EC2Machine");
-        assert!(SWEEP_GRACE > SWEEP_INTERVAL);
         assert_eq!(KEY, format!("{HOME}.{PROVIDER}"));
+        assert_eq!(THROTTLE_HINT, Duration::ZERO, "EC2 sends no retry hint");
     }
 
     #[test]
@@ -183,7 +184,7 @@ mod tests {
             .expect("sweeps");
         assert_eq!(report.found, 1);
         assert_eq!(report.deleted, [orphan.as_str()]);
-        assert!(!report.throttled);
+        assert_eq!(report.throttled, None);
         assert_eq!(fake.peek_state(&orphan), Some(InstanceState::ShuttingDown));
         assert_eq!(fake.peek_state(&alive), Some(InstanceState::Running));
     }
@@ -213,6 +214,16 @@ mod tests {
         assert_eq!(report.found, MAX_SWEEP_DELETES_PER_PASS + extra);
         assert_eq!(report.deleted.len(), MAX_SWEEP_DELETES_PER_PASS);
         assert_eq!(report.deferred, extra);
+    }
+
+    /// ADR-0158 Decision 7: an instance whose owner tag is empty is never
+    /// judged, and no machine owns it.
+    #[test]
+    fn an_empty_owner_uid_is_never_a_candidate_nor_owned() {
+        let empty = instance("i-0000000000000000a", "", HOME, InstanceState::Running);
+        let all = [empty];
+        assert!(sweep_candidates(&all, KEY, &live(), None, later(HOUR), SWEEP_GRACE).is_empty());
+        assert!(owned_instances(&all, "").is_empty());
     }
 
     #[tokio::test]

@@ -47,10 +47,10 @@ use banlieue_azure::gallery::{
     PROVISIONING_SUCCEEDED, SnapshotRequest, UPLOAD_ACCESS_SECONDS, UploadDiskRequest, image_offer,
     is_valid_image_definition_name, is_valid_version_name, snapshot_name, upload_disk_name,
 };
-use banlieue_azure::tags::{TAG_OWNER_UID, validate_extra_tags};
+use banlieue_azure::tags::validate_extra_tags;
 use banlieue_azure::upload::{HttpPageWriterFactory, UploadOptions, upload_pages};
 use banlieue_azure::{
-    ArmClient, ArmConfig, DiskAccess, FederatedConfig, FederatedToken, FileAccessToken,
+    ArmClient, ArmConfig, DiskAccess, FederatedConfig, FederatedToken, FileAccessToken, MergedTags,
     OperationHandle, OperationStatus, OwnershipTags, PageWriterFactory, PublishApi, SasUrl,
     TAG_SOURCE_SHA256, TokenProvider, gallery_version_name,
 };
@@ -505,8 +505,10 @@ async fn wait_operation(
     }
 }
 
+/// Whether a resource with `tags` is the VMImage `owner_uid`'s: the shared
+/// rule, under which an empty UID owns nothing (ADR-0158 Decision 7).
 fn owned_by(tags: &std::collections::BTreeMap<String, String>, owner_uid: &str) -> bool {
-    tags.get(TAG_OWNER_UID).map(String::as_str) == Some(owner_uid)
+    banlieue_azure::tags::owned_by(tags, owner_uid)
 }
 
 fn foreign(what: &str, name: &str) -> PublishError {

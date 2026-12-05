@@ -1,5 +1,44 @@
 # Changelog
 
+## [2026-12-05 12:30] - Cloud foundation: the shared banlieue-cloud crate, one build for every cloud, the cost guard (ADR-0158 amended, ADR-0184, roadmap 22)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0184-one-build-serves-every-cloud.md` (Accepted): one `VMImage` naming several clouds builds and pre-lays once; the Azure helper grows a pre-laid disk; a cloud source beside an ISO-built source is refused; an `arm64` image with an `azure` source is refused; a content-addressed build across `VMImage`s deferred.
+- `docs/adr/0158-shape-of-a-cloud-provider-class.md`, amendment 2026-12-05: Decision 7 (one shared crate, `banlieue-cloud`, for the rules every cloud provider applies), Decision 8 (a live or e2e run fails on what an earlier run left).
+- `crates/banlieue-cloud`: `tags`, `sweep`, `capacity`, `create_retry`, `leftovers`. Depends on neither cloud client; its default features (std, jiff) are what `banlieue-aws` and `banlieue-azure` use, and the `provider` feature (banlieue-api, provider-sdk, kube, prometheus-client, all already in the workspace) is what the providers use. No new third-party dependency.
+- `crates/banlieue-guest-disk`: GPT, ext4 superblock, CRC-32, the block-device and sysfs topology and the persistent-partition grow, moved out of `banlieue-guest-ec2` with their tests; a `Log` trait so each helper keeps its own log prefix. No new third-party dependency; `tempfile` only behind the `test-support` feature for dev builds.
+- `banlieue-azure-guest grow` (`crates/banlieue-guest-azure/src/grow.rs`), and the Azure layer's `boot` step `banlieue-azure-grow`, guarded by the Azure asset tag (`crates/banlieue-imagebuilder/src/azure_guest.rs`).
+- `examples/37-vmimage-kairos-ec2-and-azure.yaml`.
+- `docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md` and `docs/adr/0169-the-lambda-microvm-inframachine.md` (Accepted, not implemented): roadmap 25 phase 0's go decision and the InfraMachine design. Implementation follows in its own change.
+
+### Changed
+- `banlieue-provider-ec2`, `banlieue-provider-azure`: the duplicated ownership, orphan sweep, quota-as-capacity and create back-off code replaced by `banlieue-cloud`; each keeps its own calls, error codes and listing. Metric names, condition reasons, tag keys and log messages unchanged.
+- An empty `banlieue-owner-uid` is never ours on Azure either (`owns`, the sweep filter, `publish.rs`, `gallery.rs`); before, Azure matched it against an empty owner.
+- `SweepReport.throttled` is `Option<Duration>` on both providers (EC2 reports no hint).
+- The EC2 provider records a zone that refuses an instance type and publishes it in `Provider.status.zoneSkips` (ADR-0178 Decision 2), under the field manager `banlieue.io/provider-ec2-zone-skips`; its `Provider` reconciler never applies the field.
+- `banlieue-aws::tags` and `banlieue-azure::tags` re-export the shared tag items; `resource_tags` and `merged_with` are now the extension traits `ResourceTags` and `MergedTags` (callers import the trait). `banlieue_azure::types::orphans` removed (the shared sweep replaces it).
+- `banlieue-imagebuilder`: refusal `MixedBuildKinds` (a cloud `Url` source beside one that builds an ISO, naming both); `AzureGuestImageUnset` also for an `arm64` image with an `azure` source.
+- Cost guard: the four EC2 e2e suites (`Fixture::refuse_leftovers`), `live_ec2`'s launch test and the two Azure e2e suites now fail at start on what an earlier run of the same suite left, naming each resource and deleting nothing.
+- `ProviderStatus.zone_skips` rustdoc names both field managers; `deploy/crds/banlieue.io_providers.yaml` and `docs/src/reference/api.md` regenerated.
+- Docs: `docs/src/guides/using-banlieue-imagebuilder.md` (Azure `grow`, *One image for every cloud*, `MixedBuildKinds`), `docs/src/providers/azure.md` (the `grow` step, the shared build, the `arm64` refusal), `docs/src/providers/ec2.md` (both clouds from one image, zone skips and their troubleshooting row). ADR-0178's consequence records EC2 wired. ADR-0184 says plainly that `cryptsetup` and `resize2fs` come from the image and only the partition table is rewritten in Rust.
+- CALM: node `service-cloud-provider-layer` and its two `interacts` relationships with control `single-copy-of-cloud-ownership-rules`; control `one-build-serves-every-cloud`; the Azure helper control and the EC2 grow evidence path updated. `calm-validate` clean.
+- Threat model, full pass against ADR-0001 to ADR-0184 (last full pass 2026-12-05). Trigger questions: a new library crate shared by two existing providers (no new process or identity); a second writer of `Provider.status` on EC2 (`zoneSkips`, same RBAC as Azure's); a new step in the Azure guest that writes its own partition table (as the EC2 helper's does, inside the guest); two new refusals; no new credential, namespace, boundary or external call. §1 (the shared `BLKPG` ioctl and both helpers' subprocesses), §2 (the Azure helper's `grow`), §5 diagram (Azure `grow`; zone skips from either cloud), §6 (zone-skip RBAC on EC2, the sweep rule shared and empty owner UID never ours, the Azure bundle's architecture and mixed-kind refusals), §8 (the zone-skip risk no longer `azure` only). No new accepted risk.
+- Roadmap 22 (phases 0, C, D, F, G and the status) and `ROADMAPS.md` row 22. Roadmap 25: phase 0 done (go), "What the service is" corrected from the API reference and live runs, `ROADMAPS.md` row 25 to 🔶.
+
+### Tests
+- On the build host: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features -D warnings`, `cargo deny check` (advisories, bans, licenses, sources) clean; `cargo tree -i ring` empty; **6053 workspace tests passed, 0 failed**. New: `banlieue-cloud` 46, `banlieue-guest-disk` 54 (moved), Azure `grow` 11, the two refusals 7, EC2 zone skips 5, the empty-UID tests on Azure (failing before the change). `make azure-guest-binary` and `make ec2-guest-binary EC2_GUEST_ARCH=amd64` still produce static binaries.
+
+### Verified live (2026-12-05)
+- EC2 image deletion lifecycle: deleting two EC2 `VMImage`s ran one delete Job each; CloudTrail shows the AMIs deregistered and their snapshots deleted by the publisher role two seconds later, and nothing else in the account changed. Not yet run live: one `VMImage` published to both clouds.
+
+### Impact
+- [ ] Breaking change (the `banlieue-aws`/`banlieue-azure` library API changed as above; no CRD, flag or manifest change)
+- [x] Requires cluster rollout (EC2 zone skips, the Azure `grow`, the refusals)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-05 09:30] - CH moves: an aborted source says Resumed; no NotFound after a finalizer
 
 **Author:** Erick Bourgeois

@@ -250,6 +250,29 @@ fn truncate(message: &str) -> String {
     message.chars().take(MAX_MESSAGE_LEN).collect()
 }
 
+/// What a refused `RunInstances` means (ADR-0158 Decision 7): no capacity
+/// or the type not offered in the zone is the zone's; the vCPU or instance
+/// quota is the account's; throttling, a 5xx, the transport, a body that
+/// did not parse and the credential may pass soon; anything else is a
+/// refusal.
+impl banlieue_cloud::create_retry::CreateFailure for Error {
+    fn create_failure(&self) -> banlieue_cloud::create_retry::CreateFailureClass {
+        use banlieue_cloud::create_retry::CreateFailureClass;
+        if self.is_zone_unavailable() {
+            return CreateFailureClass::ZoneUnavailable;
+        }
+        match self {
+            Self::QuotaExceeded(_) => CreateFailureClass::QuotaExceeded,
+            Self::Throttled(_)
+            | Self::Server(_)
+            | Self::Transport(_)
+            | Self::Decode(_)
+            | Self::Unauthenticated(_) => CreateFailureClass::Transient,
+            _ => CreateFailureClass::Refused,
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "error_tests.rs"]
 mod error_tests;

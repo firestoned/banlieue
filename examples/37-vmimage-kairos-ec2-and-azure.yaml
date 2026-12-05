@@ -1,0 +1,88 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# One Kairos VMImage published to EC2 and to Azure from ONE build (roadmap 22
+# phase G; ADR-0184). The imagebuilder builds and pre-lays the disk once; the
+# EC2 publish Job turns it into an AMI and the Azure publish Job into a
+# gallery image version, both reading the same disk, and each records its
+# own row in status.perProvider. Writing one VMImage per cloud still works;
+# it just builds the same disk twice.
+#
+# Providers, classes and VirtualMachines for each cloud are in
+# examples/31-virtualmachine-azure.yaml and examples/33-virtualmachine-ec2.yaml;
+# the EC2-only form of this image is examples/32-vmimage-kairos-ec2.yaml.
+#
+# WHAT BANLIEUE ADDS ON ITS OWN
+#
+#   The build carries both guest layers and both helper bundles
+#   (banlieue-ec2-guest and banlieue-azure-guest, each digest-pinned; the
+#   image builder needs --ec2-guest-image and --azure-guest-image). Every
+#   step of each layer is guarded by its own cloud's firmware identity, so
+#   on EC2 only the EC2 steps run and on Azure only the Azure ones. On
+#   both, the helper grows COS_PERSISTENT to fill the instance's disk on
+#   first boot, so the OS disk size the class asks for is all usable.
+#
+# WHAT THE IMAGE BUILDER REFUSES (status.buildArtifact.reason)
+#
+#   - MixedBuildKinds: an ec2 or azure source beside a source whose build is
+#     an installer ISO (vsphere, or a Deferred libvirt or cloud-hypervisor
+#     install). A cloud needs a raw disk; put the ISO image in its own
+#     VMImage. A libvirt or cloud-hypervisor source with the default
+#     Immediate install builds the same raw disk and may be listed here.
+#   - AzureGuestImageUnset: an azure source on an arm64 image (the Azure
+#     helper is published for amd64 only), or no --azure-guest-image.
+#   - Ec2GuestImageUnset, Ec2NeedsPrelay: as for an EC2-only image.
+#
+# spec.prelay is required by the ec2 source and serves Azure too: the disk
+# boots straight into the installed system on both clouds. Keep diskSizeGiB
+# small (each upload carries it) and give each class's OS disk at least
+# this size.
+#
+# Every identifier is a placeholder: pin your own image by digest.
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kairos-cloud-cloud-config
+  # Create this Secret in the namespace banlieue-imagebuilder builds in; a
+  # VMImage's cloudConfigs are read from there.
+type: Opaque
+stringData:
+  cloud-config.yaml: |
+    #cloud-config
+    # The site's own configuration, the same on both clouds. Kairos runs no
+    # configured stage without a user.
+    users:
+      - name: kairos
+        groups: [admin]
+        lock_passwd: true
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: kairos-hadron-cloud
+spec:
+  osFamily: linux
+  osDistribution: hadron
+  osVersion: "0.6.3"
+  # amd64: an arm64 image with an azure source is refused.
+  architecture: amd64
+  guestAgent: cloud-init
+  # One importFrom for both sources: the same Kairos image is built once.
+  sources:
+    - providerClass: ec2
+      kind: Url
+      ref: unused-for-url-sources # required by the schema; ignored for kind: Url
+      importFrom: ghcr.io/example/kairos-hadron:v0.6.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder: pin your own image's digest
+    - providerClass: azure
+      kind: Url
+      ref: unused-for-url-sources # required by the schema; ignored for kind: Url
+      importFrom: ghcr.io/example/kairos-hadron:v0.6.3@sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder: pin your own image's digest
+  cloudConfigs:
+    - secretRef:
+        name: kairos-cloud-cloud-config
+        key: cloud-config.yaml
+  # Laid out once at build time for a 10 GiB disk; each cloud's OS disk may
+  # be larger, and the helper grows COS_PERSISTENT to fill it.
+  prelay:
+    diskSizeGiB: 10

@@ -1583,6 +1583,7 @@ mod tests {
                 "operator-step",
                 crate::first_boot_sealing::REPORT_STEP_NAME,
                 crate::azure_guest::STEP_CUSTOM_DATA,
+                crate::azure_guest::STEP_GROW,
             ]
         );
         let initramfs = step_names(&yaml, "initramfs");
@@ -1666,7 +1667,11 @@ mod tests {
 
     #[test]
     fn azure_guest_refused_status_is_a_failed_build_naming_the_flag() {
-        let s = azure_guest_refused_status("img-build", BuildArtifactKind::CloudImage);
+        let s = azure_guest_refused_status(
+            "img-build",
+            BuildArtifactKind::CloudImage,
+            &Architecture::Amd64,
+        );
         assert_eq!(s.phase, BuildArtifactPhase::Failed);
         assert_eq!(s.reason.as_deref(), Some(REASON_AZURE_GUEST_IMAGE_UNSET));
         assert!(
@@ -1761,6 +1766,7 @@ mod tests {
             step_names(&yaml, "boot"),
             [
                 crate::azure_guest::STEP_CUSTOM_DATA,
+                crate::azure_guest::STEP_GROW,
                 crate::ec2_guest::STEP_GROW,
             ]
         );
@@ -1850,5 +1856,121 @@ mod tests {
             "{message}"
         );
         assert!(message.contains("arm64"), "{message}");
+    }
+
+    // ---- one build serves every cloud (ADR-0184) ----
+
+    fn class_url(class: &str) -> ImageSource {
+        ImageSource {
+            provider_class: class.to_string(),
+            kind: ImageSourceKind::Url,
+            reference: "ignored".to_string(),
+            import_from: Some("quay.io/kairos/ubuntu:24.04-core-amd64-generic-v3.6.0".to_string()),
+            checksum: None,
+        }
+    }
+
+    /// Decision 3: a cloud source and an ISO-built source never share a
+    /// build, in either order, and the message names both.
+    #[test]
+    fn a_cloud_source_beside_an_iso_source_is_mixed_in_either_order() {
+        use banlieue_api::banlieue::InstallMode;
+        for sources in [
+            vec![class_url("vsphere"), class_url("ec2")],
+            vec![class_url("ec2"), class_url("vsphere")],
+            vec![class_url("azure"), class_url("libvirt")],
+        ] {
+            let mode = if sources.iter().any(|s| s.provider_class == "libvirt") {
+                InstallMode::Deferred
+            } else {
+                InstallMode::Immediate
+            };
+            let message = mixed_build_kinds(&sources, &mode).expect("mixed");
+            for (i, s) in sources.iter().enumerate() {
+                assert!(
+                    message.contains(&format!("spec.sources[{i}] ({})", s.provider_class)),
+                    "{message}"
+                );
+            }
+        }
+    }
+
+    /// A Deferred libvirt or Cloud Hypervisor install builds an ISO, so it
+    /// is mixed beside a cloud source; an Immediate one builds the same raw
+    /// disk and is not.
+    #[test]
+    fn a_deferred_kvm_source_is_iso_built_and_an_immediate_one_is_not() {
+        use banlieue_api::banlieue::InstallMode;
+        let sources = [class_url("ec2"), class_url("cloud-hypervisor")];
+        assert!(mixed_build_kinds(&sources, &InstallMode::Deferred).is_some());
+        assert_eq!(mixed_build_kinds(&sources, &InstallMode::Immediate), None);
+    }
+
+    #[test]
+    fn cloud_sources_together_or_beside_raw_disk_sources_are_not_mixed() {
+        use banlieue_api::banlieue::InstallMode;
+        let mode = InstallMode::Immediate;
+        assert_eq!(
+            mixed_build_kinds(&[class_url("ec2"), class_url("azure")], &mode),
+            None
+        );
+        assert_eq!(
+            mixed_build_kinds(
+                &[class_url("libvirt"), class_url("azure"), class_url("ec2")],
+                &mode
+            ),
+            None
+        );
+        // No cloud source: the existing single-kind behaviour is untouched.
+        assert_eq!(
+            mixed_build_kinds(&[class_url("vsphere"), class_url("libvirt")], &mode),
+            None
+        );
+    }
+
+    /// Only sources a build is made from count: a vSphere `Template` beside
+    /// an `ec2` `Url` source builds nothing, so nothing is mixed.
+    #[test]
+    fn a_template_source_never_makes_a_build_mixed() {
+        use banlieue_api::banlieue::InstallMode;
+        let sources = [class_url("ec2"), template_source()];
+        assert_eq!(mixed_build_kinds(&sources, &InstallMode::Immediate), None);
+    }
+
+    #[test]
+    fn mixed_build_kinds_refused_status_is_a_failed_build_with_the_reason() {
+        let s = mixed_build_kinds_refused_status("img-build", "the message");
+        assert_eq!(s.phase, BuildArtifactPhase::Failed);
+        assert_eq!(s.reason.as_deref(), Some(REASON_MIXED_BUILD_KINDS));
+        assert_eq!(REASON_MIXED_BUILD_KINDS, "MixedBuildKinds");
+        assert_eq!(s.message.as_deref(), Some("the message"));
+        assert_eq!(s.kind, BuildArtifactKind::CloudImage);
+        assert_eq!(s.os_artifact_uid, None);
+        assert_eq!(s.file, None);
+    }
+
+    /// Decision 4: the Azure helper is published for amd64 only, so an
+    /// arm64 build has no Azure bundle, whatever is configured.
+    #[test]
+    fn the_azure_helper_serves_amd64_only() {
+        let helper = Some("registry.internal:5000/banlieue-azure-guest@sha256:00");
+        assert_eq!(azure_guest_image_for(helper, &Architecture::Amd64), helper);
+        assert_eq!(azure_guest_image_for(helper, &Architecture::Arm64), None);
+        assert_eq!(azure_guest_image_for(None, &Architecture::Amd64), None);
+    }
+
+    #[test]
+    fn azure_guest_refused_status_for_arm64_names_the_architecture() {
+        let s = azure_guest_refused_status(
+            "img-build",
+            BuildArtifactKind::CloudImage,
+            &Architecture::Arm64,
+        );
+        assert_eq!(s.phase, BuildArtifactPhase::Failed);
+        assert_eq!(s.reason.as_deref(), Some(REASON_AZURE_GUEST_IMAGE_UNSET));
+        let message = s.message.as_deref().unwrap_or_default();
+        assert!(message.contains("arm64"), "{message}");
+        assert!(message.contains("amd64 only"), "{message}");
+        assert!(!message.contains("--azure-guest-image"), "{message}");
     }
 }

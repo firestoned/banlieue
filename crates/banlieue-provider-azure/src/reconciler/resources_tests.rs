@@ -260,6 +260,29 @@ mod tests {
         assert_eq!(names, ["orphan-vm", "orphan-nic"]);
     }
 
+    /// ADR-0158 Decision 7: a resource whose owner tag is empty is never
+    /// ours, so the sweep never judges it, and nothing is owned by an empty
+    /// UID.
+    #[test]
+    fn an_empty_owner_uid_is_never_a_candidate_nor_owned() {
+        let resources = vec![resource(
+            "empty-owner-nic",
+            RESOURCE_TYPE_NIC,
+            tags("", OWNER_KIND, PROVIDER),
+            AN_HOUR,
+        )];
+        let candidates = sweep_candidates(
+            &resources,
+            &provider_tag(),
+            &BTreeSet::new(),
+            None,
+            later(),
+            SWEEP_GRACE,
+        );
+        assert!(candidates.is_empty(), "an empty owner tag is never judged");
+        assert!(owned_by(&resources, "").is_empty());
+    }
+
     /// A NIC left behind by a refused VM create, owned by a machine that is
     /// gone, is swept; a live machine's, another Provider's and an untagged
     /// NIC are not touched.

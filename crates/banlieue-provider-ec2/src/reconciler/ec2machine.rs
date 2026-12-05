@@ -83,6 +83,11 @@
 //! When it cannot, this object stays and the create is retried here after
 //! the back-off.
 //!
+//! In the same pass the refusal is recorded on the `Provider`'s
+//! `status.zoneSkips` ([`crate::reconciler::zone_skip`], ADR-0178 Decision
+//! 2), so every other machine of the type avoids the zone for the skip's
+//! lifetime, as on Azure.
+//!
 //! # Deletion and leftover volumes
 //!
 //! The finalizer terminates every instance tagged with the machine's UID
@@ -117,10 +122,17 @@ use banlieue_api::infrastructure::{
 };
 use banlieue_aws::console::{ReadyState, ready_state};
 use banlieue_aws::instance::{EkKeyType, RunInstancesRequest, VolumeType, client_token_for};
-use banlieue_aws::tags::{OwnershipTags, TAG_OWNER_KIND, TAG_OWNER_UID, TAG_PROVIDER, owned_by};
+use banlieue_aws::tags::{
+    OwnershipTags, ResourceTags, TAG_OWNER_KIND, TAG_OWNER_UID, TAG_PROVIDER, owned_by,
+};
 use banlieue_aws::types::{Instance, InstanceState, to_pem_spki};
 use banlieue_aws::volume::{Volume, VolumeState};
 use banlieue_aws::{Ec2Api, Error as AwsError};
+use banlieue_cloud::create_retry::{self, CreateFailure, publish_zone_skip};
+pub use banlieue_cloud::create_retry::{
+    CREATE_RETRY_BACKOFF, CREATE_RETRY_BACKOFF_FACTOR, CREATE_RETRY_BACKOFF_MAX, create_backoff,
+};
+use banlieue_cloud::tags::describe_owner;
 use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::ssa::{FIELD_MANAGER_PROVIDER_EC2, apply_provider_id, apply_status};
 use banlieue_provider_sdk::status::{condition_status, find_condition, set_condition};
@@ -132,6 +144,7 @@ use crate::client::checked_ec2_connection;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::reconciler::instances::{OWNER_KIND, owned_instances};
+use crate::reconciler::zone_skip::{FIELD_MANAGER_ZONE_SKIPS, zone_refusal};
 
 /// Finalizer holding an `EC2Machine` until its instances are terminated and
 /// its volumes deleted.
@@ -150,13 +163,6 @@ pub const FAST_POLL_WINDOW: Duration = Duration::from_secs(180);
 pub const SLOW_POLL: Duration = Duration::from_secs(30);
 /// How soon a terminating instance is read again during deletion.
 pub const DELETE_POLL: Duration = Duration::from_secs(10);
-/// How long the first refused create waits before it is tried again
-/// (ADR-0161 Decision 2 starts its back-off at 5 minutes).
-pub const CREATE_RETRY_BACKOFF: Duration = Duration::from_secs(300);
-/// The longest wait between create attempts (ADR-0173 Decision 5).
-pub const CREATE_RETRY_BACKOFF_MAX: Duration = Duration::from_secs(3600);
-/// Each consecutive failed create multiplies the wait by this.
-pub const CREATE_RETRY_BACKOFF_FACTOR: u32 = 2;
 /// How often a settled instance is observed again.
 pub const STEADY_REQUEUE: Duration = Duration::from_secs(300);
 /// After EC2 throttled a call: the client has already retried it with
@@ -185,11 +191,11 @@ pub mod reasons {
     pub const INSTANCE_PENDING: &str = "InstancePending";
     /// No capacity, or the type not offered, in this zone (ADR-0173): the
     /// controller re-places it elsewhere when it can.
-    pub const ZONE_UNAVAILABLE: &str = banlieue_api::common::allocation::ZONE_UNAVAILABLE;
+    pub const ZONE_UNAVAILABLE: &str = banlieue_cloud::create_retry::reasons::ZONE_UNAVAILABLE;
     /// The account's vCPU or instance quota would be exceeded.
-    pub const QUOTA_EXCEEDED: &str = "QuotaExceeded";
+    pub const QUOTA_EXCEEDED: &str = banlieue_cloud::create_retry::reasons::QUOTA_EXCEEDED;
     /// EC2 or the role's policy refused the create for another reason.
-    pub const CREATE_REFUSED: &str = "CreateRefused";
+    pub const CREATE_REFUSED: &str = banlieue_cloud::create_retry::reasons::CREATE_REFUSED;
     /// The stored instance ID names an instance not tagged as this machine's.
     pub const FOREIGN_RESOURCE: &str = "ForeignResource";
     /// EC2 throttled the call.
@@ -413,22 +419,6 @@ pub fn addresses(instance: &Instance) -> Vec<MachineAddress> {
     ip.chain(dns).collect()
 }
 
-/// How long to wait after the `failures`-th consecutive failed create:
-/// [`CREATE_RETRY_BACKOFF`] doubled for each failure after the first, at
-/// most [`CREATE_RETRY_BACKOFF_MAX`] (ADR-0173 Decision 5). Zero failures
-/// waits as one does.
-#[must_use]
-pub fn create_backoff(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1);
-    CREATE_RETRY_BACKOFF_FACTOR
-        .checked_pow(doublings)
-        .map_or(CREATE_RETRY_BACKOFF_MAX, |factor| {
-            CREATE_RETRY_BACKOFF
-                .saturating_mul(factor)
-                .min(CREATE_RETRY_BACKOFF_MAX)
-        })
-}
-
 /// Time left before a failed create may be tried again: `Some` only while
 /// `VMCreated` is `False` for a back-off reason, for this generation, and
 /// younger than [`create_backoff`] of `status.createFailures`.
@@ -438,36 +428,22 @@ pub fn create_backoff_remaining(
     generation: i64,
     now: jiff::Timestamp,
 ) -> Option<Duration> {
-    let c = find_condition(&status.conditions, VM_CREATED)?;
-    if c.status != condition_status::FALSE
-        || !BACKOFF_REASONS.contains(&c.reason.as_str())
-        || c.observed_generation != Some(generation)
-    {
-        return None;
-    }
-    let elapsed = Duration::try_from(now.duration_since(c.last_transition_time.0)).ok()?;
-    create_backoff(status.create_failures)
-        .checked_sub(elapsed)
-        .filter(|d| !d.is_zero())
+    create_retry::create_backoff_remaining(
+        &status.conditions,
+        status.create_failures,
+        &BACKOFF_REASONS,
+        generation,
+        now,
+    )
 }
 
 /// The `VMCreated` reason for a create EC2 refused; `None` for a failure a
 /// retry may fix soon (throttling, a 5xx, the transport, the credential),
-/// which is not counted as a failed create.
+/// which is not counted as a failed create. The classification is
+/// `banlieue_aws`'s ([`CreateFailure`]).
 #[must_use]
 pub fn create_failure_reason(error: &AwsError) -> Option<&'static str> {
-    if error.is_zone_unavailable() {
-        return Some(reasons::ZONE_UNAVAILABLE);
-    }
-    match error {
-        AwsError::QuotaExceeded(_) => Some(reasons::QUOTA_EXCEEDED),
-        AwsError::Throttled(_)
-        | AwsError::Server(_)
-        | AwsError::Transport(_)
-        | AwsError::Decode(_)
-        | AwsError::Unauthenticated(_) => None,
-        _ => Some(reasons::CREATE_REFUSED),
-    }
+    error.create_failure().reason()
 }
 
 fn cond(
@@ -511,11 +487,8 @@ fn stamp_vm_created(status: &mut EC2MachineStatus, now: jiff::Timestamp) {
     }
 }
 
-/// Records a failed create on `VMCreated` and `Ready`. `lastTransitionTime`
-/// becomes `now` on every failure, so the back-off counts from the latest,
-/// and the controller sees each failure as new (ADR-0173 Decision 3).
-/// `createFailures` counts consecutive failures of this generation; a new
-/// generation starts again at one.
+/// Records a failed create on `VMCreated` and `Ready`, counting it in
+/// `createFailures` (`banlieue_cloud::create_retry::record_create_failure`).
 fn record_create_failure(
     status: &mut EC2MachineStatus,
     reason: &str,
@@ -524,24 +497,14 @@ fn record_create_failure(
     now: jiff::Timestamp,
 ) {
     warn!(reason, message, "instance create failed");
-    let same_generation = find_condition(&status.conditions, VM_CREATED).is_some_and(|c| {
-        c.status == condition_status::FALSE && c.observed_generation == Some(generation)
-    });
-    status.create_failures = if same_generation {
-        status.create_failures.saturating_add(1)
-    } else {
-        1
-    };
-    cond(
-        status,
-        VM_CREATED,
-        condition_status::FALSE,
+    create_retry::record_create_failure(
+        &mut status.conditions,
+        &mut status.create_failures,
         reason,
         message,
         generation,
+        now,
     );
-    stamp_vm_created(status, now);
-    not_ready(status, reason, message, generation);
 }
 
 /// The pass after an AWS error: throttling and transient failures wait and
@@ -679,10 +642,7 @@ pub async fn converge(
 
     // Adopt only what is tagged as ours: an ID alone is not ownership.
     if !owned_by(&instance.tags, m.uid) {
-        let owner = instance.tags.get(TAG_OWNER_UID).map_or_else(
-            || format!("carries no {TAG_OWNER_UID} tag"),
-            |uid| format!("is tagged {TAG_OWNER_UID}={uid}"),
-        );
+        let owner = describe_owner(instance.tags.get(TAG_OWNER_UID).map(String::as_str));
         let message = format!(
             "instance {} {owner}; it is not this machine's and is left alone",
             instance.instance_id
@@ -1338,6 +1298,17 @@ pub async fn reconcile(machine: Arc<EC2Machine>, ctx: Arc<Context>) -> Result<Ac
         && machine.spec.provider_id.as_deref() != Some(id)
     {
         apply_provider_id(&api, &name, FIELD_MANAGER_PROVIDER_EC2, id).await?;
+    }
+    // ADR-0178 Decision 2 (wired for EC2 by ADR-0158 Decision 7): a zone
+    // that refused this instance type is news for every placement of the
+    // type, recorded before the controller can delete the machine to
+    // re-place it. Best effort: the machine's own re-placement (ADR-0173)
+    // does not depend on it.
+    if let Some(refusal) = zone_refusal(&machine.spec, &pass.status)
+        && let Err(e) =
+            publish_zone_skip(&providers, &provider, &refusal, FIELD_MANAGER_ZONE_SKIPS).await
+    {
+        warn!(error = %e, "could not record the zone skip on the Provider");
     }
     Ok(Action::requeue(pass.requeue))
 }

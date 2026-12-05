@@ -103,18 +103,24 @@ use banlieue_api::infrastructure::{
 };
 use banlieue_azure::error::operation_failure;
 use banlieue_azure::gallery::{check_security_type, parse_gallery_image_version_id};
-use banlieue_azure::tags::TAG_OWNER_UID;
 use banlieue_azure::types::{InstanceView, Power, Provisioning};
 use banlieue_azure::vm::{DEFAULT_ADMIN_USERNAME, nic_name, os_disk_name, vm_name};
 use banlieue_azure::{
-    ArmApi, NicRequest, OperationHandle, OperationKind, OperationStatus, OwnershipTags,
+    ArmApi, MergedTags, NicRequest, OperationHandle, OperationKind, OperationStatus, OwnershipTags,
     PowerAction, VmRequest,
 };
+use banlieue_cloud::create_retry::{self, CreateFailure, CreateFailureClass, publish_zone_skip};
+pub use banlieue_cloud::create_retry::{
+    CREATE_RETRY_BACKOFF, CREATE_RETRY_BACKOFF_FACTOR, CREATE_RETRY_BACKOFF_MAX, create_backoff,
+};
+/// Whom an existing VM with this machine's name belongs to: the shared
+/// verdict of every cloud (ADR-0158 Decision 7).
+pub use banlieue_cloud::tags::Ownership as VmOwnership;
+use banlieue_cloud::tags::describe_owner;
 use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::reconciler::REQUEUE_ON_ERROR_SECS;
 use banlieue_provider_sdk::ssa::{FIELD_MANAGER_PROVIDER_AZURE, apply_provider_id, apply_status};
-use banlieue_provider_sdk::status::{condition_status, find_condition, set_condition};
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+use banlieue_provider_sdk::status::{condition_status, set_condition};
 use kube::{ResourceExt, api::Api, runtime::controller::Action};
 use tracing::{debug, info, warn};
 
@@ -122,7 +128,7 @@ use crate::client::{azure_connection, check_governance};
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::reconciler::resources::{OWNER_KIND, OwnedKind, delete_owned, owned_by};
-use crate::reconciler::zone_skip::{publish_zone_skip, zone_refusal};
+use crate::reconciler::zone_skip::{FIELD_MANAGER_ZONE_SKIPS, zone_refusal};
 use crate::sshkey::throwaway_public_key;
 
 /// Finalizer holding an `AzureVirtualMachine` until its VM, NIC and any
@@ -135,13 +141,6 @@ pub const VM_CREATED: &str = allocation::VM_CREATED;
 pub const OPERATION_POLL: Duration = Duration::from_secs(10);
 /// How soon a VM still provisioning, or changing power state, is read again.
 pub const OBSERVE_POLL: Duration = Duration::from_secs(15);
-/// How long the first refused or failed create waits before it is tried
-/// again (ADR-0161 Decision 2 starts its back-off at 5 minutes).
-pub const CREATE_RETRY_BACKOFF: Duration = Duration::from_secs(300);
-/// The longest wait between create attempts (ADR-0173 Decision 5).
-pub const CREATE_RETRY_BACKOFF_MAX: Duration = Duration::from_secs(3600);
-/// Each consecutive failed create multiplies the wait by this.
-pub const CREATE_RETRY_BACKOFF_FACTOR: u32 = 2;
 /// How often a settled VM is observed again.
 pub const STEADY_REQUEUE: Duration = Duration::from_secs(300);
 /// After an ARM error that may pass.
@@ -169,11 +168,11 @@ pub mod reasons {
     /// The size is not available or has no capacity in this zone
     /// (ADR-0161 Decision 2): the controller re-places it elsewhere when
     /// it can (ADR-0173).
-    pub const ZONE_UNAVAILABLE: &str = banlieue_api::common::allocation::ZONE_UNAVAILABLE;
+    pub const ZONE_UNAVAILABLE: &str = banlieue_cloud::create_retry::reasons::ZONE_UNAVAILABLE;
     /// The subscription's vCPU quota would be exceeded.
-    pub const QUOTA_EXCEEDED: &str = "QuotaExceeded";
+    pub const QUOTA_EXCEEDED: &str = banlieue_cloud::create_retry::reasons::QUOTA_EXCEEDED;
     /// ARM refused the create for another reason (image, identity, ...).
-    pub const CREATE_REFUSED: &str = "CreateRefused";
+    pub const CREATE_REFUSED: &str = banlieue_cloud::create_retry::reasons::CREATE_REFUSED;
     /// The gallery image definition's `SecurityType` does not allow the
     /// VM's (`tpmEnabled` against a definition without Trusted Launch, or
     /// the reverse); nothing was created (ADR-0165 Decision 5, amended
@@ -438,22 +437,6 @@ fn not_ready(
     );
 }
 
-/// How long to wait after the `failures`-th consecutive failed create:
-/// [`CREATE_RETRY_BACKOFF`] doubled for each failure after the first, at
-/// most [`CREATE_RETRY_BACKOFF_MAX`] (ADR-0173 Decision 5). Zero failures
-/// waits as one does.
-#[must_use]
-pub fn create_backoff(failures: u32) -> Duration {
-    let doublings = failures.saturating_sub(1);
-    CREATE_RETRY_BACKOFF_FACTOR
-        .checked_pow(doublings)
-        .map_or(CREATE_RETRY_BACKOFF_MAX, |factor| {
-            CREATE_RETRY_BACKOFF
-                .saturating_mul(factor)
-                .min(CREATE_RETRY_BACKOFF_MAX)
-        })
-}
-
 /// Time left before a failed create may be tried again: `Some` only while
 /// `VMCreated` is `False` for a back-off reason, for this generation, and
 /// younger than [`create_backoff`] of `status.createFailures`.
@@ -463,24 +446,17 @@ pub fn create_backoff_remaining(
     generation: i64,
     now: jiff::Timestamp,
 ) -> Option<Duration> {
-    let c = find_condition(&status.conditions, VM_CREATED)?;
-    if c.status != condition_status::FALSE
-        || !BACKOFF_REASONS.contains(&c.reason.as_str())
-        || c.observed_generation != Some(generation)
-    {
-        return None;
-    }
-    let elapsed = Duration::try_from(now.duration_since(c.last_transition_time.0)).ok()?;
-    create_backoff(status.create_failures)
-        .checked_sub(elapsed)
-        .filter(|d| !d.is_zero())
+    create_retry::create_backoff_remaining(
+        &status.conditions,
+        status.create_failures,
+        &BACKOFF_REASONS,
+        generation,
+        now,
+    )
 }
 
-/// Records a failed create on `VMCreated` and `Ready`. `lastTransitionTime`
-/// becomes `now` on every failure, so the back-off counts from the latest,
-/// and the controller sees each failure as new (ADR-0173 Decision 3).
-/// `createFailures` counts consecutive failures of this generation; a new
-/// generation starts again at one.
+/// Records a failed create on `VMCreated` and `Ready`, counting it in
+/// `createFailures` (`banlieue_cloud::create_retry::record_create_failure`).
 fn record_create_failure(
     status: &mut AzureVirtualMachineStatus,
     reason: &str,
@@ -489,40 +465,28 @@ fn record_create_failure(
     now: jiff::Timestamp,
 ) {
     warn!(reason, message, "VM create failed");
-    let same_generation = find_condition(&status.conditions, VM_CREATED).is_some_and(|c| {
-        c.status == condition_status::FALSE && c.observed_generation == Some(generation)
-    });
-    status.create_failures = if same_generation {
-        status.create_failures.saturating_add(1)
-    } else {
-        1
-    };
-    cond(
-        status,
-        VM_CREATED,
-        condition_status::FALSE,
+    create_retry::record_create_failure(
+        &mut status.conditions,
+        &mut status.create_failures,
         reason,
         message,
         generation,
+        now,
     );
-    if let Some(c) = status.conditions.iter_mut().find(|c| c.type_ == VM_CREATED) {
-        c.last_transition_time = Time(now);
-    }
-    not_ready(status, reason, message, generation);
 }
 
-/// The `VMCreated` reason for a create ARM refused or failed.
+/// The `VMCreated` reason for a create ARM refused or failed: the shared
+/// classification (`banlieue_azure`'s [`CreateFailure`]), with a failed
+/// long-running operation named as such.
 fn create_failure_reason(error: &banlieue_azure::Error) -> &'static str {
-    if error.is_zone_specific() {
-        return reasons::ZONE_UNAVAILABLE;
+    match error.create_failure() {
+        CreateFailureClass::ZoneUnavailable => reasons::ZONE_UNAVAILABLE,
+        CreateFailureClass::QuotaExceeded => reasons::QUOTA_EXCEEDED,
+        _ if matches!(error, banlieue_azure::Error::OperationFailed { .. }) => {
+            reasons::OPERATION_FAILED
+        }
+        _ => reasons::CREATE_REFUSED,
     }
-    if matches!(error, banlieue_azure::Error::QuotaExceeded { .. }) {
-        return reasons::QUOTA_EXCEEDED;
-    }
-    if matches!(error, banlieue_azure::Error::OperationFailed { .. }) {
-        return reasons::OPERATION_FAILED;
-    }
-    reasons::CREATE_REFUSED
 }
 
 /// The pass after an ARM error: throttling waits for ARM's hint, anything
@@ -780,40 +744,6 @@ async fn instance_view(
     }
 }
 
-/// Whom an existing VM with this machine's name belongs to.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VmOwnership {
-    /// Tagged with this machine's UID.
-    Ours,
-    /// Exists, but its `banlieue-owner-uid` tag is another UID (`Some`) or
-    /// absent (`None`).
-    Foreign(Option<String>),
-    /// No VM by that name.
-    Absent,
-}
-
-impl VmOwnership {
-    /// Classifies a VM read: `tags` is `None` when there is no VM.
-    #[must_use]
-    pub fn of(tags: Option<&BTreeMap<String, String>>, owner: &OwnershipTags) -> Self {
-        let Some(tags) = tags else {
-            return Self::Absent;
-        };
-        if owner.owns(tags) {
-            return Self::Ours;
-        }
-        Self::Foreign(tags.get(TAG_OWNER_UID).cloned())
-    }
-
-    /// A human description of a foreign owner, for conditions and logs.
-    fn describe(owner: Option<&str>) -> String {
-        owner.map_or_else(
-            || format!("carries no {TAG_OWNER_UID} tag"),
-            |uid| format!("is tagged {TAG_OWNER_UID}={uid}"),
-        )
-    }
-}
-
 /// Reads `vm`'s tags and classifies its owner against `m`.
 async fn vm_ownership(
     api: &dyn ArmApi,
@@ -822,10 +752,7 @@ async fn vm_ownership(
     vm: &str,
 ) -> banlieue_azure::Result<VmOwnership> {
     let tags = api.vm_tags(&target.resource_group, vm).await?;
-    Ok(VmOwnership::of(
-        tags.as_ref(),
-        &target.ownership(m.uid, m.namespace),
-    ))
+    Ok(VmOwnership::of(tags.as_ref(), m.uid))
 }
 
 /// Brings Azure in line with `spec` and reports what was observed.
@@ -986,7 +913,7 @@ pub async fn converge(
         Ok(VmOwnership::Foreign(owner)) => {
             let message = format!(
                 "VM {vm} exists but {}; it is not adopted and is left alone",
-                VmOwnership::describe(owner.as_deref())
+                describe_owner(owner.as_deref())
             );
             warn!(%vm, owner = ?owner, "a VM with this machine's name is not tagged as ours");
             status.initialization.provisioned = Some(false);
@@ -1281,7 +1208,7 @@ pub async fn finalize(
             %vm,
             owner = ?owner,
             "NOT deleting a VM with this machine's name: it {}; finalizing as if this machine's VM were gone",
-            VmOwnership::describe(owner.as_deref())
+            describe_owner(owner.as_deref())
         ),
         VmOwnership::Absent => debug!(%vm, "no VM to delete"),
     }
@@ -1400,7 +1327,8 @@ pub async fn reconcile(machine: Arc<AzureVirtualMachine>, ctx: Arc<Context>) -> 
     // machine to re-place it. Best effort: the machine's own re-placement
     // (ADR-0173) does not depend on it.
     if let Some(refusal) = zone_refusal(&machine.spec, &pass.status)
-        && let Err(e) = publish_zone_skip(&providers, &provider, &refusal).await
+        && let Err(e) =
+            publish_zone_skip(&providers, &provider, &refusal, FIELD_MANAGER_ZONE_SKIPS).await
     {
         warn!(error = %e, "could not record the zone skip on the Provider");
     }

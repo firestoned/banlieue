@@ -4,7 +4,7 @@
 name = "banlieue-guest-azure"
 # Internal to the workspace: only banlieue-api is published (ADR-0100).
 publish = false
-description = "In-guest helper for Kairos images on Azure: reads customData from the local provisioning disk and reports ready to WireServer (ADR-0163, ADR-0171)."
+description = "In-guest helper for Kairos images on Azure: reads customData from the local provisioning disk, grows the persistent partition online and reports ready to WireServer (ADR-0163, ADR-0171, ADR-0184)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,17 +21,20 @@ authors.workspace = true
 #
 # Deliberately tiny: std's TcpStream for WireServer (plain HTTP on the
 # host-local link, so no TLS stack and no reqwest), `libc` for mount(2),
-# `base64` (decode only) for customData. No async runtime, no logging
-# framework, no CLI parser.
+# `base64` (decode only) for customData, and the persistent-partition grow
+# from the workspace's own `banlieue-guest-disk` (ADR-0184). No async
+# runtime, no logging framework, no CLI parser.
 
 [[bin]]
 name = "banlieue-azure-guest"
 path = "src/main.rs"
 
 [dependencies]
+banlieue-guest-disk.workspace = true
 base64.workspace = true
 libc.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+banlieue-guest-disk = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

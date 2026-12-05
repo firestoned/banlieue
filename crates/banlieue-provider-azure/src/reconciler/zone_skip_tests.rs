@@ -4,7 +4,7 @@
 
 #[cfg(test)]
 mod tests {
-    use banlieue_api::banlieue::{ZoneRefusal, ZoneSkip};
+    use banlieue_api::banlieue::ZoneRefusal;
     use banlieue_api::common::allocation::{VM_CREATED, ZONE_UNAVAILABLE};
     use banlieue_api::infrastructure::{AzureVirtualMachineSpec, AzureVirtualMachineStatus};
     use banlieue_provider_sdk::status::{condition_status, set_condition};
@@ -110,30 +110,6 @@ mod tests {
         let mut no_size = spec();
         no_size.size.clear();
         assert_eq!(zone_refusal(&no_size, &status), None);
-    }
-
-    #[test]
-    fn the_patch_names_only_zone_skips_and_the_resource_version() {
-        let skips = vec![ZoneSkip {
-            zone: ZONE.into(),
-            size: USABLE_SIZE.into(),
-            reason: ZONE_UNAVAILABLE.into(),
-            failures: 1,
-            last_failure_time: Time(at()),
-        }];
-        let patch = zone_skips_patch(&skips, "42");
-        assert_eq!(patch["metadata"]["resourceVersion"], "42");
-        let status = patch["status"].as_object().expect("status");
-        assert_eq!(status.keys().collect::<Vec<_>>(), ["zoneSkips"]);
-        assert_eq!(patch["status"]["zoneSkips"][0]["zone"], ZONE);
-        assert_eq!(patch["status"]["zoneSkips"][0]["size"], USABLE_SIZE);
-    }
-
-    #[test]
-    fn an_emptied_list_is_written_as_an_empty_array() {
-        // A merge patch drops a key set to null; an empty list must clear.
-        let patch = zone_skips_patch(&[], "7");
-        assert_eq!(patch["status"]["zoneSkips"], serde_json::json!([]));
     }
 
     #[test]

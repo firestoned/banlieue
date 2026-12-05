@@ -5,9 +5,6 @@
 
 #[cfg(test)]
 mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::time::Duration;
-
     use serde_json::json;
 
     use super::super::*;
@@ -234,70 +231,21 @@ mod tests {
         assert!(!same_resource_id("/a/b/c", "/a/b/d"));
     }
 
-    fn resource(name: &str, tags: &BTreeMap<String, String>, created: &str) -> serde_json::Value {
-        json!({
-            "id": format!("/subscriptions/s/resourceGroups/g/providers/Microsoft.Network/networkInterfaces/{name}"),
-            "name": name,
+    #[test]
+    fn the_sweep_reads_a_listed_resources_tags_and_creation_time() {
+        use banlieue_cloud::sweep::Tagged;
+        let owner = OwnershipTags::new("dead-uid", "AzureVirtualMachine", "ns", "p");
+        let body = json!({"value": [{
+            "id": "/subscriptions/s/resourceGroups/g/providers/Microsoft.Network/networkInterfaces/n",
+            "name": "n",
             "type": "Microsoft.Network/networkInterfaces",
-            "tags": tags,
-            "createdTime": created
-        })
-    }
-
-    #[test]
-    fn orphans_are_ours_with_a_dead_owner_and_older_than_the_grace() {
-        let provider = "banlieue-system.azure-eastus2";
-        let live = OwnershipTags::new(
-            "live-uid",
-            "AzureVirtualMachine",
-            "banlieue-system",
-            "azure-eastus2",
-        );
-        let dead = OwnershipTags::new(
-            "dead-uid",
-            "AzureVirtualMachine",
-            "banlieue-system",
-            "azure-eastus2",
-        );
-        let other_provider = OwnershipTags::new(
-            "dead-uid",
-            "AzureVirtualMachine",
-            "banlieue-system",
-            "azure-westus3",
-        );
-        let body = json!({"value": [
-            resource("live-old", &live.to_map(), "2026-11-24T00:00:00Z"),
-            resource("dead-old", &dead.to_map(), "2026-11-24T00:00:00Z"),
-            resource("dead-young", &dead.to_map(), "2026-11-24T00:50:00Z"),
-            resource("other-provider", &other_provider.to_map(), "2026-11-24T00:00:00Z"),
-            resource("untagged", &BTreeMap::new(), "2026-11-24T00:00:00Z"),
-        ]});
+            "tags": owner.to_map(),
+            "createdTime": "2026-11-24T00:00:00Z"
+        }]});
         let resources = parse_resources(body.to_string().as_bytes()).expect("parses");
-        let live_uids = BTreeSet::from(["live-uid".to_string()]);
-        let now: jiff::Timestamp = "2026-11-24T01:00:00Z".parse().expect("time");
-
-        let found: Vec<&str> = orphans(
-            &resources,
-            provider,
-            &live_uids,
-            now,
-            Duration::from_secs(15 * 60),
-        )
-        .into_iter()
-        .map(|r| r.name.as_str())
-        .collect();
-        assert_eq!(found, ["dead-old"]);
-    }
-
-    #[test]
-    fn a_resource_without_creation_time_is_never_swept() {
-        let dead = OwnershipTags::new("dead-uid", "AzureVirtualMachine", "ns", "p");
-        let mut r = resource("no-time", &dead.to_map(), "x");
-        r.as_object_mut().expect("object").remove("createdTime");
-        let resources =
-            parse_resources(json!({"value": [r]}).to_string().as_bytes()).expect("parses");
-        let now: jiff::Timestamp = "2030-01-01T00:00:00Z".parse().expect("time");
-        assert!(orphans(&resources, "ns.p", &BTreeSet::new(), now, Duration::ZERO).is_empty());
-        assert!(resources[0].tags.contains_key(TAG_OWNER_UID));
+        let created: jiff::Timestamp = "2026-11-24T00:00:00Z".parse().expect("time");
+        assert_eq!(resources[0].tag(TAG_OWNER_UID), Some("dead-uid"));
+        assert_eq!(resources[0].created(), Some(created));
+        assert!(!resources[0].is_gone());
     }
 }

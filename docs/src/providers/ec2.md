@@ -591,6 +591,11 @@ the upload, not the instance: keep it small and give the class's root
 volume at least that size; the helper grows `COS_PERSISTENT` to fill the
 volume on first boot.
 
+**The same image on Azure too.** Add an `azure` `Url` source to the same
+`VMImage` and it is built and pre-laid once and published to both clouds
+(`examples/37-vmimage-kairos-ec2-and-azure.yaml`); each cloud's helper acts
+only on its own cloud, and both grow the persistent partition on first boot.
+
 **For Graviton**, set `architecture: arm64` and build from an `arm64`
 Kairos image (Kairos publishes generic ones, such as
 `quay.io/kairos/hadron:<version>-standard-arm64-generic-<kairos>-<k8s>`).
@@ -913,6 +918,15 @@ and recreated there (`PlacementValid=False`, reason `ZoneUnavailable`;
 a new client token, so EC2 does not answer with the refused request. A
 machine that has provisioned is never moved this way.
 
+The refusal also counts for every other VM of that instance type: the
+provider adds the zone and type to its `Provider`'s `status.zoneSkips`, and
+new placements of any `VMClass` mapped to that type avoid the zone while the
+skip lasts (5 minutes, growing to an hour on repeated refusals), exactly as
+on Azure (see [The refusal is news for every VM of that size](azure.md#a-zone-that-refuses-the-vm)).
+It is a preference: with no other zone that fits, the scheduler still places
+there. The provider writes only that field, under its own field manager
+(`banlieue.io/provider-ec2-zone-skips`).
+
 **A machine's zone is immutable.** `EC2Machine.spec.zone` and
 `spec.failureDomain` carry `self == oldSelf` rules, so the API server refuses
 a change to an existing machine: a machine is placed once, and every move
@@ -958,6 +972,7 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 | `VMImage` row `PublishFailed` | The publish Job failed; its log and the row's message carry the error. Common causes: the staging bucket policy or the VM Import role's trust, a missing `iam:PassRole`, an extra tag key not in the publisher's allowed list |
 | `VMCreated=False`, `CreateRefused`, `UnauthorizedOperation` | The launch policy refused it: the security group or AMI is not tagged `banlieue-provider=<namespace>.<name>`, the subnet is in another account, an extra tag key is not in the policy's allowed list, or a KMS key the role may not use |
 | `VMCreated=False`, `ZoneUnavailable` | No capacity for the type in that zone, or the type is not offered there. The controller moves the machine to another zone when its placement allows; otherwise it retries in place with the back-off |
+| New VMs of one instance type avoid a zone that has capacity again | The zone is in the `Provider`'s `status.zoneSkips` for that type: it refused a create in the last few minutes (at most an hour). It is a preference and expires on its own; nothing needs doing |
 | `VMCreated=False`, `QuotaExceeded` | The account's vCPU or instance quota. Raise it in Service Quotas, or delete machines |
 | `VMCreated=False`, `ForeignResource` | The stored instance ID names an instance not tagged as this machine's. It is never stopped or terminated; check who changed its tags |
 | `Ready=False`, `InstanceTerminated` | The instance was terminated outside banlieue. Delete the `VirtualMachine` (or let the pool replace the member) |

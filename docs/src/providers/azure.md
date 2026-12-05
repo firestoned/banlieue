@@ -1211,11 +1211,18 @@ image, a gateway image):
   | `rootfs.before`, `initramfs` | writes `/etc/systemd/network/10-banlieue-azure-vf-unmanaged.network`, so the VF (`mana`, `mlx4_core`, `mlx5_core`) is never configured, in the initramfs or the real root |
   | `initramfs` | masks `qemu-guest-agent.service` for the boot, and installs `banlieue-azure-ready.service` |
   | `boot` | `banlieue-azure-guest customdata`: mounts the provisioning disk read-only, takes `CustomData` out of `ovf-env.xml` (at most 64 KiB, and only a `#cloud-config` document), and writes it to `/oem/91_azure_customdata.yaml`, mode 0600 |
+  | `boot` | `banlieue-azure-guest grow`, on an active or passive boot: grows the persistent partition (`COS_PERSISTENT`, found by its label, never by device name), its LUKS mapping when sealed, and its filesystem to fill the OS disk. A pre-laid image needs it; on a disk the partition already fills it changes nothing |
   | after `cos-setup-network.service` | `banlieue-azure-ready.service` runs `banlieue-azure-guest ready` on an active or passive boot only: goal state, then `Health` `Ready` to `168.63.129.16`, retried with back-off for up to 15 minutes |
 
 Every step is gated on Azure's DMI chassis asset tag, so the same image
 behaves exactly as before on libvirt, Cloud Hypervisor or vSphere. An image
 without an `azure` source is built byte for byte as before.
+
+The same `VMImage` can also carry an `ec2` source: the image is then built
+and pre-laid once and published to both clouds, each layer acting only on its
+own cloud (see the image builder guide's *One image for every cloud*). The
+helper is published for `amd64` only, so an `arm64` image with an `azure`
+source is refused (`AzureGuestImageUnset`, naming the architecture).
 
 The order is what makes "ready" mean "configured as asked": a raw image's
 first boot is a recovery boot that writes `/oem/91_azure_customdata.yaml`
@@ -1307,7 +1314,7 @@ Boot diagnostics are always on, so the serial log is there when a VM fails:
 | --- | --- |
 | `GuestReady=False`, reason `OSProvisioningTimedOut`, after about 20 minutes | The image never reported ready: it has no ready step, it could not reach WireServer (no route, often the VF took the default route on an accelerated-networking size), or first boot took longer than the window. Read the boot log. After this failure Azure refuses every update to the VM; delete and recreate it. |
 | The VM boots but ignores its user data | The image reads `customData` from a metadata address, or applies it on the next boot (after the report). For a banlieue-built image, the boot log (`banlieue-azure-guest:` lines) says why: no provisioning disk, no customData, or customData refused (not a `#cloud-config` document, over 64 KiB). See [What the image must do](#what-the-image-must-do-and-what-banlieue-adds-for-you). |
-| A `VMImage` with an `azure` source fails to build, reason `AzureGuestImageUnset` | The image builder has no `BANLIEUE_AZURE_GUEST_IMAGE`. Set it to the `banlieue-azure-guest` image, pinned by digest (the release's `azure-guest-image.txt` asset names it): in the ConfigMap for a kustomize install, with `bootstrap imagebuilder --azure-guest-image` for a bootstrap install. |
+| A `VMImage` with an `azure` source fails to build, reason `AzureGuestImageUnset` | For an `arm64` image: no `aarch64` Azure helper is published; build the image for `amd64`. Otherwise the image builder has no `BANLIEUE_AZURE_GUEST_IMAGE`. Set it to the `banlieue-azure-guest` image, pinned by digest (the release's `azure-guest-image.txt` asset names it): in the ConfigMap for a kustomize install, with `bootstrap imagebuilder --azure-guest-image` for a bootstrap install. |
 | A zone missing from the `Provider`'s failure domains, or `NotAvailableForSubscription` | The size is offered in that zone but restricted for this subscription. `az vm list-skus --location <region> --size <size>` shows the restrictions. Map another size for that zone with `instanceSizes[].perZone`, or request access. |
 | A `VirtualMachine` stays unscheduled on Azure, reason `insufficient quota: vCPUs ...` | The published quota headroom (`capacity.cpus`) does not fit the VM. Raise the region's or the size family's vCPU quota (`az vm list-usage` shows usage and limit); quota is an action outside banlieue. |
 | `VMCreated=False`, reason `QuotaExceeded` | The scheduler admitted the VM but ARM refused it over quota (see [Failure domains and capacity](#failure-domains-and-capacity)). The create is retried after 5 minutes, then 10, 20, 40 and every hour (`status.createFailures` counts); raise the quota or delete the `VirtualMachine`. |

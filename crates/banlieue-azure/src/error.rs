@@ -309,6 +309,26 @@ impl Error {
     }
 }
 
+/// What a refused create means (ADR-0158 Decision 7): a size not available
+/// or not allocatable in the zone is the zone's; `QuotaExceeded` is the
+/// subscription's; what [`Error::is_retryable`] says may pass soon is
+/// transient; anything else is a refusal.
+impl banlieue_cloud::create_retry::CreateFailure for Error {
+    fn create_failure(&self) -> banlieue_cloud::create_retry::CreateFailureClass {
+        use banlieue_cloud::create_retry::CreateFailureClass;
+        if self.is_zone_specific() {
+            return CreateFailureClass::ZoneUnavailable;
+        }
+        if matches!(self, Self::QuotaExceeded { .. }) {
+            return CreateFailureClass::QuotaExceeded;
+        }
+        if self.is_retryable() {
+            return CreateFailureClass::Transient;
+        }
+        CreateFailureClass::Refused
+    }
+}
+
 #[cfg(test)]
 #[path = "error_tests.rs"]
 mod error_tests;

@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::ec2::trim_sysfs;
+use crate::sysfs::trim_sysfs;
 
 /// Kairos's persistent partition's label.
 pub const PERSISTENT_LABEL: &str = "COS_PERSISTENT";

@@ -106,6 +106,7 @@ flowchart LR
     network-azure-disk-upload["Azure managed-disk upload endpoint (external)"]
     data-asset-azure-disk-encryption-set["Azure disk encryption set (external, admin-owned)"]
     service-provider-ec2["banlieue-provider-ec2"]
+    service-cloud-provider-layer["banlieue-cloud (shared cloud provider rules, library)"]
     service-ec2-image-publisher["EC2 image publish Job"]
     network-aws-sts["AWS Security Token Service (external)"]
     network-aws-ec2["Amazon EC2 Query API (external)"]
@@ -335,6 +336,8 @@ flowchart LR
     network-entra-id -->|HTTPS| network-openbao-oidc-publication
     actor-platform-operator --> service-openbao-oidc-signer
     actor-platform-operator --> network-openbao-oidc-publication
+    service-provider-ec2 --> service-cloud-provider-layer
+    service-provider-azure --> service-cloud-provider-layer
 ```
 
 <sub>Source: nodes and relationships in `architecture.json`.</sub>

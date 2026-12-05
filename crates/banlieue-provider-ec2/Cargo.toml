@@ -19,6 +19,9 @@ banlieue-api = { path = "../banlieue-api" }
 banlieue-aws = { path = "../banlieue-aws" }
 banlieue-diskformat = { path = "../banlieue-diskformat" }
 banlieue-provider-sdk = { path = "../banlieue-provider-sdk" }
+# The rules every cloud provider shares (ADR-0158 Decision 7): tags, the
+# orphan sweep, quota headroom, the create retry and the zone skip write.
+banlieue-cloud = { workspace = true, features = ["provider"] }
 
 kube.workspace = true
 k8s-openapi.workspace = true

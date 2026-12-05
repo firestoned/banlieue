@@ -71,8 +71,8 @@ use banlieue_aws::publish::{
 use banlieue_aws::tags::{TAG_NAME, TAG_PROVIDER};
 use banlieue_aws::types::InstanceState;
 use common::{
-    Actor, ENV_TPM_CLASS, Fixture, TAG_E2E_RUN, condition_true, run_prefix, short, wait_for,
-    wait_for_opt,
+    Actor, ENV_TPM_CLASS, Fixture, TAG_E2E_RUN, condition_true, refuse, run_pattern, run_prefix,
+    short, wait_for, wait_for_opt,
 };
 use futures::FutureExt as _;
 use k8s_openapi::api::core::v1::ConfigMap;
@@ -112,6 +112,11 @@ const REFUSALS: [&str; 3] = [
     "NitroTpmUnsupported",
 ];
 const EC2_PROVIDER_CLASS: &str = "ec2";
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_sealing_isolation";
+/// This suite's run label: every object is named, and every AMI and
+/// snapshot tagged, `e2e-ec2-isolation-...`.
+const RUN_LABEL: &str = "isolation";
 
 #[tokio::test]
 #[ignore = "needs a cluster running banlieue, an AWS account with NitroTPM and the actor role: see the module docs"]
@@ -126,7 +131,19 @@ async fn a_sealed_volume_does_not_unlock_under_another_nitrotpm() {
         .map(|c| c.region.clone())
         .expect("connection.ec2");
     let actor = Actor::new(&region);
-    let prefix = run_prefix("isolation");
+    // ADR-0158 Decision 8: the instances and volumes, then the actor's own
+    // AMIs and snapshots, an earlier run left. Nothing is created first.
+    fx.refuse_leftovers(SUITE, RUN_LABEL).await;
+    let copies = actor
+        .leftovers(RUN_LABEL)
+        .await
+        .unwrap_or_else(|e| panic!("{SUITE}: listing what an earlier run left: {e}"));
+    refuse(
+        SUITE,
+        &format!("{TAG_E2E_RUN}={}", run_pattern(RUN_LABEL)),
+        &copies,
+    );
+    let prefix = run_prefix(RUN_LABEL);
     let mut run = Run::default();
 
     let outcome = std::panic::AssertUnwindSafe(case(&fx, &actor, &prefix, &mut run))

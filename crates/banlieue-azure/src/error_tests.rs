@@ -206,4 +206,46 @@ mod tests {
         assert!(!message.contains("sas-secret"), "{message}");
         assert!(!message.contains("secret-path"), "{message}");
     }
+
+    #[test]
+    fn a_create_failure_is_the_zones_the_quotas_transient_or_a_refusal() {
+        use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
+        let arm = |code: &str| (code.to_string(), "m".to_string());
+        let (code, message) = arm("SkuNotAvailable");
+        assert_eq!(
+            Error::SkuNotAvailable { code, message }.create_failure(),
+            CreateFailureClass::ZoneUnavailable
+        );
+        let (code, message) = arm("ZonalAllocationFailed");
+        assert_eq!(
+            Error::AllocationFailed { code, message }.create_failure(),
+            CreateFailureClass::ZoneUnavailable
+        );
+        let (code, message) = arm("QuotaExceeded");
+        assert_eq!(
+            Error::QuotaExceeded { code, message }.create_failure(),
+            CreateFailureClass::QuotaExceeded
+        );
+        assert_eq!(
+            Error::Throttled {
+                retry_after: Duration::from_secs(1)
+            }
+            .create_failure(),
+            CreateFailureClass::Transient
+        );
+        assert_eq!(
+            Error::Transport("reset".into()).create_failure(),
+            CreateFailureClass::Transient
+        );
+        let (code, message) = arm("AuthorizationFailed");
+        assert_eq!(
+            Error::Forbidden { code, message }.create_failure(),
+            CreateFailureClass::Refused
+        );
+        let (code, message) = arm("ImageNotFound");
+        assert_eq!(
+            Error::OperationFailed { code, message }.create_failure(),
+            CreateFailureClass::Refused
+        );
+    }
 }

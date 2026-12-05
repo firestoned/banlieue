@@ -10,6 +10,8 @@
 //!   as one ready row per `Provider`; publishing is roadmap 24 phase D.
 //! - [`instances`]: the tagged instances banlieue owns, and the orphan sweep
 //!   (ADR-0158 Decisions 4 to 6).
+//! - [`zone_skip`]: a zone that refused an instance type, recorded on
+//!   `Provider.status.zoneSkips` for every placement (ADR-0178).
 
 pub mod ami;
 pub mod ec2machine;
@@ -17,3 +19,4 @@ pub mod image;
 pub mod instances;
 pub mod provider;
 pub mod publish_job;
+pub mod zone_skip;

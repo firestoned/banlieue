@@ -68,30 +68,13 @@ mod tests {
         assert!(validate_tag_value(&"v".repeat(MAX_TAG_VALUE_LEN + 1)).is_err());
     }
 
+    /// ADR-0158 Decision 7: an empty `banlieue-owner-uid` is never ours, not
+    /// even for an owner whose own UID is empty.
     #[test]
-    fn owns_requires_the_exact_uid() {
-        let mine = ownership().to_map();
-        assert!(ownership().owns(&mine));
-
-        let mut other = mine.clone();
-        other.insert(TAG_OWNER_UID.to_string(), "another-uid".to_string());
-        assert!(!ownership().owns(&other));
-
-        let untagged = BTreeMap::new();
-        assert!(!ownership().owns(&untagged));
-    }
-
-    #[test]
-    fn from_tags_reads_back_what_to_map_wrote() {
-        let parsed = OwnershipTags::from_tags(&ownership().to_map()).expect("parses");
-        assert_eq!(parsed, ownership());
-    }
-
-    #[test]
-    fn from_tags_is_none_without_all_three() {
-        let mut map = ownership().to_map();
-        map.remove(TAG_PROVIDER);
-        assert!(OwnershipTags::from_tags(&map).is_none());
+    fn an_empty_owner_uid_is_never_ours() {
+        let nobody = OwnershipTags::new("", "AzureVirtualMachine", "banlieue-system", "az");
+        assert!(!nobody.owns(&nobody.to_map()));
+        assert!(!nobody.owns(&BTreeMap::new()));
     }
 
     #[test]
@@ -194,20 +177,5 @@ mod tests {
             validate_extra_tags(&fine).is_ok(),
             "an empty value is allowed"
         );
-    }
-
-    #[test]
-    fn owner_namespace_is_tagged_only_when_set_and_reads_back() {
-        let plain = OwnershipTags::new("uid-1", "AzureVirtualMachine", "banlieue-system", "az");
-        assert!(!plain.to_map().contains_key(TAG_OWNER_NAMESPACE));
-
-        let scoped = plain.with_owner_namespace("team-a");
-        let map = scoped.to_map();
-        assert_eq!(
-            map.get(TAG_OWNER_NAMESPACE).map(String::as_str),
-            Some("team-a")
-        );
-        assert_eq!(OwnershipTags::from_tags(&map), Some(scoped));
-        assert!(validate_tags(&map).is_ok());
     }
 }
