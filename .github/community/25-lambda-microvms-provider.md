@@ -21,8 +21,15 @@
 > **Stop condition (if phase 0 says no).** ADR-0168 records why, and this
 > roadmap closes as decided rather than done.
 >
-> **Status (2026-11-19): not started.** Nothing in the tree yet. Depends on
-> roadmap 22 phases 0 to C.
+> **Status (2026-12-05): phase 0 done, go.** [ADR-0168](../../docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md)
+> accepts the class as a sandbox pool backend, scoped; [ADR-0169](../../docs/adr/0169-the-lambda-microvm-inframachine.md)
+> designs the InfraMachine, the image and the pool changes. Measured in a real
+> account (2026-11-25, rechecked 2026-12-05): build 169 s, `RUNNING` 1.2 to
+> 2.0 s after the launch, suspend and resume about 1.1 s each, snapshot state
+> shared (boot ID, build-time keys) with the kernel random source reseeded.
+> Roadmap 22 phase C (the shared crate) is in. Phases A to G next.
+>
+> *Was (2026-11-19): not started. Depends on roadmap 22 phases 0 to C.*
 
 Baseline when written: `dca5f45` (2026-11-19). This roadmap takes **ADR-0168
 and ADR-0169** from the block roadmaps 22 to 25 reserve (0158 to 0169).
@@ -33,6 +40,18 @@ Lambda MicroVMs launched on 2026-06-22. Everything below comes from
 third-party write-ups (one of them hands-on); the AWS announcement and API
 reference could not be read when this roadmap was written. **Phase 0's
 first task is to read the API reference and correct this section.**
+
+> **Corrected 2026-12-05** from the API reference, the developer guide and
+> live runs (ADR-0168's Context has the full table): the payload limit is
+> **4096 characters** (5000 refused live; the guide's 16 KB is wrong); disk
+> is 10 to 128 GB by size class, not 32; **size is set on the image**
+> (`minimumMemoryInMiB`), not at launch; outbound traffic can go through the
+> account's subnets by a VPC egress connector, and PrivateLink covers both
+> planes, though inbound stays the HTTPS proxy only; **MicroVMs cannot be
+> tagged** and IAM has no MicroVM resource (actions authorize against the
+> image ARN); base images expire about 90 days after a successor;
+> `RunMicrovm` 5 per second; the Lambda endpoint negotiates X25519, not the
+> post-quantum hybrid. The service is in `ca-central-1`.
 
 - **Image.** Built by the service from a zip in S3 holding a Dockerfile
   (on a Lambda-managed base image, Amazon Linux 2023 minimal) and the
@@ -103,26 +122,33 @@ Publishing is roadmap 22's ADR-0162; this roadmap adds the MicroVM kind:
 
 ## Phase 0 (gates everything)
 
-- [ ] Read the AWS API reference and developer guide; correct "What the
+- [x] Read the AWS API reference and developer guide; correct "What the
       service is" above; record exact operation names, limits, regions,
-      architectures and whether the service is GA.
-- [ ] Rust access: is there an SDK crate for the service, or does it go
-      through roadmap 22's first-party SigV4 client?
-- [ ] Networking: is there any VPC attachment, egress control or private
-      endpoint? What can a MicroVM reach by default?
-- [ ] Measure: image build time, launch to run-hook 200, suspend and
-      resume, at the sizes a sandbox pool would use.
-- [ ] Prove the snapshot problem concretely: two MicroVMs from one image
+      architectures and whether the service is GA. *2026-12-05: 24
+      operations, REST-JSON signed as `lambda`; launched 2026-06-22 with a
+      99.5% SLA (no page says GA or preview); in `ca-central-1`.*
+- [x] Rust access: is there an SDK crate for the service, or does it go
+      through roadmap 22's first-party SigV4 client? *`aws-sdk-lambdamicrovms`
+      exists; banlieue uses its own client (ADR-0168 Decision 12).*
+- [x] Networking: is there any VPC attachment, egress control or private
+      endpoint? What can a MicroVM reach by default? *Public internet by
+      default; a VPC egress connector into a subnet without a route out
+      leaves none (measured 2026-11-25); PrivateLink for both planes.*
+- [x] Measure: image build time, launch to run-hook 200, suspend and
+      resume, at the sizes a sandbox pool would use. *169 s; 1.2 to 2.0 s;
+      about 1.1 s each (512 MiB, arm64).*
+- [x] Prove the snapshot problem concretely: two MicroVMs from one image
       version, compare boot ID, machine ID, a key generated at build time
-      and one generated in the run hook.
-- [ ] Write ADR-0168 (go or no-go, with the fit table above answered). If
-      no-go, close this roadmap.
+      and one generated in the run hook. *Same boot ID and build-time key,
+      no machine ID; different run-hook key and `/dev/urandom` output.*
+- [x] Write ADR-0168 (go or no-go, with the fit table above answered). If
+      no-go, close this roadmap. *Go, scoped to sandbox pools (2026-12-05).*
 
 ## Phases (only if ADR-0168 says go)
 
 | Phase | What | Status |
 | --- | --- | --- |
-| 0 | Above; ADR-0168 | ⛔ |
+| 0 | Above; ADR-0168 | ✅ 2026-12-05: go; ADR-0169 designs phases A to F |
 | A | ADR-0169: the InfraMachine (kind name, `providerID` from the MicroVM ARN, endpoint as `ExternalDNS`, `GuestReady` from the service's running state after the run hook succeeds, `Suspended` mapped both ways, expiry as a terminal reason), with what the class refuses at admission (`tpmEnabled`, `trustedBoot`, `firstBootSealing`, disk images, network classes, a payload over the limit) | ⛔ |
 | B | Client behind a trait, with a fake that **rejects** what the service rejects (resume of a terminated MicroVM, launch from an expired base), per `rules/testing.md` rule 1; live protocol tier (`#[ignore]`, fails loudly without an account) | ⛔ |
 | C | API, CRDs, `lambda-microvms` provider class, `spec.userData` carried as the run-hook payload, `regen-crds`, examples | ⛔ |
@@ -144,7 +170,7 @@ Roadmaps 20 and 22, ADR-0052, 0097, 0108, 0109, 0135 and 0137, and roadmap
 
 ## Definition of done
 
-- [ ] ADR-0168 accepted, either way.
+- [x] ADR-0168 accepted, either way. *Go, 2026-12-05.*
 - [ ] If go: stop condition above verified live (no account ID, ARN or
       endpoint committed); ADR-0169 accepted with its threat-model pass;
       `cargo deny` clean; provider comparison and `ROADMAPS.md` updated.
