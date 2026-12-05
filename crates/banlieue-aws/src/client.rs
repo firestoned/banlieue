@@ -40,7 +40,7 @@ use crate::quotas::{
     service_quotas_endpoint,
 };
 use crate::retry::{Draw, RetryPolicy, Throttling, system_draw};
-use crate::sigv4::{Payload, SigningOptions, SigningRequest, sign};
+use crate::sigv4::{Payload, SigningOptions, SigningRequest, canonical_query, sign, wire_path};
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceStateChange, InstanceTypeInfo,
     InstanceTypeOffering, TpmEkPub, parse_availability_zones, parse_console_output,
@@ -184,6 +184,136 @@ pub(crate) fn build_http(timeouts: bool) -> Result<reqwest::Client> {
     builder
         .build()
         .map_err(|e| Error::Transport(e.without_url().to_string()))
+}
+
+/// One HTTP request to sign and send: the path and query unencoded (the
+/// signer encodes them), every header in `headers` signed and sent.
+pub(crate) struct Outgoing<'a> {
+    pub method: &'a str,
+    pub scheme: &'a str,
+    /// The `host` header, with `:port` when not the scheme's default.
+    pub host: &'a str,
+    pub path: &'a str,
+    pub query: &'a [(String, String)],
+    pub headers: &'a [(String, String)],
+    pub body: Vec<u8>,
+    pub region: &'a str,
+    pub service: &'a str,
+}
+
+/// What came back from one signed exchange.
+pub(crate) struct Answer {
+    pub status: u16,
+    pub headers: reqwest::header::HeaderMap,
+    pub body: String,
+}
+
+impl Answer {
+    pub fn is_success(&self) -> bool {
+        reqwest::StatusCode::from_u16(self.status).is_ok_and(|s| s.is_success())
+    }
+
+    /// A response header's value, when present and text.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+}
+
+/// Signs `out` with SigV4 (standard canonicalization: every service but S3)
+/// and sends it, reading at most `cap` bytes of the answer. Shared by the
+/// EC2 and Lambda MicroVMs clients so there is one signing and sending
+/// path.
+///
+/// # Errors
+/// The credential source's error, a signing refusal ([`Error::Invalid`]),
+/// [`Error::Transport`] (carrying neither the credentials nor the body),
+/// or [`Error::Decode`] past the cap. A non-2xx answer is not an error
+/// here: the caller reads it in its protocol's shape.
+pub(crate) async fn send_signed(
+    http: &reqwest::Client,
+    credentials: &dyn CredentialSource,
+    out: &Outgoing<'_>,
+    cap: usize,
+) -> Result<Answer> {
+    let credentials = credentials.credentials().await?;
+    let options = SigningOptions::standard();
+    let signed = sign(
+        &SigningRequest {
+            method: out.method,
+            host: out.host,
+            path: out.path,
+            query: out.query,
+            headers: out.headers,
+            payload: Payload::Bytes(&out.body),
+            region: out.region,
+            service: out.service,
+            timestamp: Timestamp::now(),
+        },
+        &credentials,
+        &options,
+    )?;
+    let mut url = format!(
+        "{}://{}{}",
+        out.scheme,
+        out.host,
+        wire_path(out.path, &options)
+    );
+    if !out.query.is_empty() {
+        url.push('?');
+        url.push_str(&canonical_query(out.query));
+    }
+    let method = reqwest::Method::from_bytes(out.method.as_bytes())
+        .map_err(|_| Error::Invalid(format!("HTTP method {:?}", out.method)))?;
+    let mut builder = http.request(method, url);
+    for (name, value) in out.headers.iter().chain(signed.headers.iter()) {
+        builder = builder.header(name.as_str(), value.as_str());
+    }
+    let response = builder
+        .body(out.body.clone())
+        .send()
+        .await
+        .map_err(|e| Error::Transport(e.without_url().to_string()))?;
+    let status = response.status().as_u16();
+    let headers = response.headers().clone();
+    let bytes = read_capped(response, cap).await?;
+    Ok(Answer {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+
+/// Runs `attempt` until it succeeds, fails with an error that is not
+/// retried, or the [`RetryPolicy`] runs out, sleeping
+/// [`RetryPolicy::delay_for`] between attempts. Every failure is shown to
+/// `throttling`, so sustained throttling is counted the same way for every
+/// client.
+pub(crate) async fn with_retries<T, F, Fut>(
+    retry: &RetryPolicy,
+    draw: Draw,
+    throttling: &Mutex<Throttling>,
+    mut attempt: F,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let mut tried: u32 = 0;
+    loop {
+        let error = match attempt().await {
+            Ok(value) => return Ok(value),
+            Err(e) => e,
+        };
+        throttling
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .observe(&error, Instant::now());
+        let Some(delay) = retry.delay_for(&error, tried, draw) else {
+            return Err(error);
+        };
+        tokio::time::sleep(delay).await;
+        tried = tried.saturating_add(1);
+    }
 }
 
 /// One signed call: an EC2 Query form, or an AWS JSON 1.1 operation.
@@ -338,25 +468,10 @@ impl Ec2Client {
     }
 
     async fn send_call(&self, call: Call<'_>) -> Result<String> {
-        let mut attempt: u32 = 0;
-        loop {
-            let error = match self.send_once(call).await {
-                Ok(body) => return Ok(body),
-                Err(e) => e,
-            };
-            self.throttling
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .observe(&error, Instant::now());
-            if !self.retry.should_retry(&error, attempt) {
-                return Err(error);
-            }
-            let Some(delay) = self.retry.delay_with(attempt, self.draw) else {
-                return Err(error);
-            };
-            tokio::time::sleep(delay).await;
-            attempt = attempt.saturating_add(1);
-        }
+        with_retries(&self.retry, self.draw, &self.throttling, || {
+            self.send_once(call)
+        })
+        .await
     }
 
     async fn send_once(&self, call: Call<'_>) -> Result<String> {
@@ -389,41 +504,30 @@ impl Ec2Client {
                 ],
             ),
         };
-        let credentials = self.credentials.credentials().await?;
-        let signed = sign(
-            &SigningRequest {
+        let answer = send_signed(
+            &self.http,
+            self.credentials.as_ref(),
+            &Outgoing {
                 method: POST,
+                scheme: url.scheme(),
                 host,
                 path: ROOT_PATH,
                 query: &[],
                 headers: &headers,
-                payload: Payload::Bytes(body.as_bytes()),
+                body: body.into_bytes(),
                 region: &self.region,
                 service,
-                timestamp: Timestamp::now(),
             },
-            &credentials,
-            &SigningOptions::standard(),
-        )?;
-        let mut builder = self.http.post(url.clone());
-        for (name, value) in headers.iter().chain(signed.headers.iter()) {
-            builder = builder.header(name.as_str(), value.as_str());
-        }
-        let response = builder
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| Error::Transport(e.without_url().to_string()))?;
-        let status = response.status();
-        let bytes = read_capped(response, MAX_RESPONSE_BYTES).await?;
-        let text = String::from_utf8_lossy(&bytes).into_owned();
-        if !status.is_success() {
+            MAX_RESPONSE_BYTES,
+        )
+        .await?;
+        if !answer.is_success() {
             return Err(match call {
-                Call::Query(_) => parse_error(status.as_u16(), &text),
-                Call::Json(_) => parse_json_error(status.as_u16(), &text),
+                Call::Query(_) => parse_error(answer.status, &answer.body),
+                Call::Json(_) => parse_json_error(answer.status, &answer.body),
             });
         }
-        Ok(text)
+        Ok(answer.body)
     }
 
     /// Sends `request`, following `nextToken` (as `NextToken`) until a page

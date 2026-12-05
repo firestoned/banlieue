@@ -2,7 +2,7 @@
 name = "banlieue-aws"
 # Internal to the workspace: only banlieue-api is published (ADR-0100).
 publish = false
-description = "First-party AWS client for the EC2 provider: SigV4, STS web identity, typed EC2 Query requests, S3 multipart and VM Import, typed AWS errors, and an in-memory fake that refuses what EC2 refuses (ADR-0174)."
+description = "First-party AWS client for the EC2 provider: SigV4, STS web identity, typed EC2 Query requests, S3 multipart and VM Import, Lambda MicroVMs over REST-JSON (roadmap 25), typed AWS errors, and in-memory fakes that refuse what each service refuses (ADR-0174, ADR-0169)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

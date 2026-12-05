@@ -3,14 +3,18 @@
 //! Typed AWS errors (ADR-0174 Decision 2).
 //!
 //! EC2 reports failures as `<Response><Errors><Error><Code>` XML, STS as
-//! `<ErrorResponse><Error>`, S3 as a bare `<Error>`, and the JSON 1.1
-//! services as `{"__type": ..., "message": ...}`. Whatever the shape, the
+//! `<ErrorResponse><Error>`, S3 as a bare `<Error>`, the JSON 1.1
+//! services as `{"__type": ..., "message": ...}`, and Lambda MicroVMs
+//! (REST-JSON) as an `x-amzn-errortype` header over the same JSON body. Whatever the shape, the
 //! provider has to tell apart: throttled (wait), no capacity or the type not
 //! offered in this zone (re-place, ADR-0173), quota exhausted
 //! (unschedulable), a reused client token with different parameters (a bug),
-//! not found (already gone, or not visible yet), refused by policy, a
-//! credential AWS rejects, and invalid (a bug or a bad spec).
+//! not found (already gone, or not visible yet), a conflict with the
+//! resource's current state, refused by policy, a credential AWS rejects,
+//! and invalid (a bug or a bad spec).
 //! [`classify`] makes that decision once, from the code and the HTTP status.
+
+use std::time::Duration;
 
 /// Error messages are cut to this many characters so a large body (an
 /// encoded authorization message, an HTML error page) cannot flood logs or a
@@ -32,14 +36,23 @@ const THROTTLED_CODES: [&str; 7] = [
     "TooManyRequestsException",
     "SlowDown",
 ];
-/// Codes meaning the zone has no capacity for the type right now.
-const INSUFFICIENT_CAPACITY_CODES: [&str; 2] =
-    ["InsufficientInstanceCapacity", "InsufficientCapacity"];
+/// Codes meaning the zone (or, for Lambda MicroVMs, the region) has no
+/// capacity right now.
+const INSUFFICIENT_CAPACITY_CODES: [&str; 3] = [
+    "InsufficientInstanceCapacity",
+    "InsufficientCapacity",
+    "InsufficientCapacityException",
+];
 /// EC2's code for an instance type (or another feature) not offered in the
 /// requested zone.
 const UNSUPPORTED_CODE: &str = "Unsupported";
-/// Codes meaning an account limit would be exceeded.
-const QUOTA_EXCEEDED_CODES: [&str; 2] = ["VcpuLimitExceeded", "InstanceLimitExceeded"];
+/// Codes meaning an account limit would be exceeded. Lambda MicroVMs
+/// answers `ServiceQuotaExceededException` with HTTP 402.
+const QUOTA_EXCEEDED_CODES: [&str; 3] = [
+    "VcpuLimitExceeded",
+    "InstanceLimitExceeded",
+    "ServiceQuotaExceededException",
+];
 /// A reused `ClientToken` with different parameters (seen live).
 const IDEMPOTENT_MISMATCH_CODE: &str = "IdempotentParameterMismatch";
 /// EC2's not-found codes all end with this (`InvalidInstanceID.NotFound`,
@@ -55,6 +68,10 @@ const NOT_FOUND_CODES: [&str; 6] = [
     "ResourceNotFoundException",
     "NoSuchResourceException",
 ];
+/// The request conflicts with the resource's current state: Lambda
+/// MicroVMs' `ConflictException` (a suspend of a MicroVM that is not
+/// running, say) and the Lambda tag API's `ResourceConflictException`.
+const CONFLICT_CODES: [&str; 2] = ["ConflictException", "ResourceConflictException"];
 /// The identity is known, but policy does not allow the action.
 const FORBIDDEN_CODES: [&str; 3] = [
     "UnauthorizedOperation",
@@ -62,8 +79,9 @@ const FORBIDDEN_CODES: [&str; 3] = [
     "AccessDeniedException",
 ];
 /// The credential itself is refused: expired, unknown, or badly signed.
-const UNAUTHENTICATED_CODES: [&str; 7] = [
+const UNAUTHENTICATED_CODES: [&str; 8] = [
     "AuthFailure",
+    "UnrecognizedClientException",
     "ExpiredToken",
     "ExpiredTokenException",
     "InvalidClientTokenId",
@@ -75,6 +93,10 @@ const UNAUTHENTICATED_CODES: [&str; 7] = [
 /// What AWS said about a failed request.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AwsFault {
+    /// How long the service asked the caller to wait before retrying (the
+    /// `Retry-After` header Lambda MicroVMs binds to `retryAfterSeconds`);
+    /// `None` when it did not say.
+    pub retry_after: Option<Duration>,
     /// HTTP status.
     pub status: u16,
     /// AWS error code; empty when the body had none.
@@ -94,7 +116,15 @@ impl AwsFault {
             code: code.to_string(),
             message: truncate(message),
             request_id: request_id.to_string(),
+            retry_after: None,
         }
+    }
+
+    /// The same fault with the wait the service asked for.
+    #[must_use]
+    pub fn with_retry_after(mut self, retry_after: Option<Duration>) -> Self {
+        self.retry_after = retry_after;
+        self
     }
 }
 
@@ -130,6 +160,11 @@ pub enum Error {
     /// yet: EC2 is eventually consistent (ADR-0174 Decision 2).
     #[error("not found: {0}")]
     NotFound(AwsFault),
+    /// The request conflicts with the resource's current state (a suspend
+    /// of a MicroVM that is not running, an update of an image whose build
+    /// is still in progress).
+    #[error("conflict: {0}")]
+    Conflict(AwsFault),
     /// The identity is valid but policy refuses the action.
     #[error("forbidden: {0}")]
     Forbidden(AwsFault),
@@ -179,6 +214,18 @@ impl Error {
         matches!(self, Self::NotFound(_))
     }
 
+    /// True when the request conflicts with the resource's current state.
+    #[must_use]
+    pub fn is_conflict(&self) -> bool {
+        matches!(self, Self::Conflict(_))
+    }
+
+    /// How long AWS asked the caller to wait before retrying, when it said.
+    #[must_use]
+    pub fn retry_after(&self) -> Option<Duration> {
+        self.fault().and_then(|f| f.retry_after)
+    }
+
     /// The AWS fault, when AWS answered.
     #[must_use]
     pub fn fault(&self) -> Option<&AwsFault> {
@@ -189,6 +236,7 @@ impl Error {
             | Self::QuotaExceeded(f)
             | Self::IdempotentParameterMismatch(f)
             | Self::NotFound(f)
+            | Self::Conflict(f)
             | Self::Forbidden(f)
             | Self::Unauthenticated(f)
             | Self::InvalidRequest(f)
@@ -223,6 +271,9 @@ pub fn classify(fault: AwsFault) -> Error {
     }
     if code.ends_with(NOT_FOUND_SUFFIX) || NOT_FOUND_CODES.contains(&code) {
         return Error::NotFound(fault);
+    }
+    if CONFLICT_CODES.contains(&code) {
+        return Error::Conflict(fault);
     }
     if FORBIDDEN_CODES.contains(&code) {
         return Error::Forbidden(fault);

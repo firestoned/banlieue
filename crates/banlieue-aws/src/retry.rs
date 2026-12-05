@@ -16,6 +16,10 @@
 //! deterministic under test; [`system_draw`] is the production draw, from
 //! aws-lc-rs's system random generator.
 //!
+//! A service that says how long to wait (Lambda MicroVMs'
+//! `retryAfterSeconds`) is believed instead of the jitter, up to
+//! [`MAX_RETRY_AFTER`] ([`RetryPolicy::delay_for`]).
+//!
 //! [`Throttling`] tells the provider when throttling is sustained (many
 //! throttled answers within a window), so it can say so on the `Provider`'s
 //! conditions instead of only in logs.
@@ -33,6 +37,11 @@ pub const BASE_DELAY: Duration = Duration::from_secs(1);
 pub const MAX_DELAY: Duration = Duration::from_secs(20);
 /// Attempts in all, the first included: four retries at most.
 pub const MAX_ATTEMPTS: u32 = 5;
+
+/// The longest wait a service's own `retryAfterSeconds` is honoured for
+/// inside the client; a longer ask is handed back to the caller, whose
+/// reconcile requeues instead of holding a task.
+pub const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// Throttled answers within [`SUSTAINED_THROTTLE_WINDOW`] that make
 /// throttling "sustained".
@@ -125,6 +134,25 @@ impl RetryPolicy {
             return None;
         }
         self.delay(attempt, draw())
+    }
+
+    /// The wait before retrying `error`, from the failed attempt `attempt`
+    /// (0-based), or `None` when it must not be retried here. Only
+    /// throttling is retried, within the attempt budget. When the service
+    /// said how long to wait ([`Error::retry_after`], Lambda MicroVMs'
+    /// `retryAfterSeconds`), that is the wait, up to [`MAX_RETRY_AFTER`];
+    /// beyond it the error goes back to the caller. Otherwise the jittered
+    /// back-off of [`RetryPolicy::delay_with`].
+    #[must_use]
+    pub fn delay_for(&self, error: &Error, attempt: u32, draw: Draw) -> Option<Duration> {
+        if !self.should_retry(error, attempt) {
+            return None;
+        }
+        match error.retry_after() {
+            Some(wait) if wait > MAX_RETRY_AFTER => None,
+            Some(wait) => Some(wait),
+            None => self.delay_with(attempt, draw),
+        }
     }
 
     /// Whether `error`, from the failed attempt `attempt` (0-based), should

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
-//! A first-party AWS client for the EC2 provider (ADR-0174).
+//! A first-party AWS client for the EC2 provider (ADR-0174) and the Lambda
+//! MicroVMs provider (ADR-0169).
 //!
 //! Protocol only: no `kube`, no banlieue API types. The only credential is a
 //! Kubernetes ServiceAccount token exchanged at STS by
@@ -39,6 +40,15 @@
 //!   throttling retried with jittered back-off, `nextToken` followed; and
 //!   Service Quotas' JSON 1.1 calls through the same signer.
 //!
+//! Lambda MicroVMs (roadmap 25, ADR-0169), REST-JSON beside the Query
+//! surface, through the same signer, credentials, TLS and retry loop:
+//!
+//! - [`lambda_microvms`]: each operation's request and response.
+//! - [`lambda_api`]: [`LambdaMicrovmsApi`], the interface the provider and
+//!   the publisher depend on; [`lambda_client`]: [`LambdaMicrovmsClient`]
+//!   over HTTPS; [`fake_lambda_microvms`]: [`FakeLambdaMicrovms`], an
+//!   in-memory service that refuses what the service refuses.
+//!
 //! TLS is the process's rustls provider, which the binary installs:
 //! `banlieue-tls`'s aws-lc-rs build, offering X25519MLKEM768 first
 //! (ADR-0170). STS, EC2 and S3 accept it.
@@ -50,8 +60,12 @@ pub mod console;
 pub mod error;
 pub mod fake;
 pub mod fake_images;
+pub mod fake_lambda_microvms;
 pub mod fake_s3;
 pub mod instance;
+pub mod lambda_api;
+pub mod lambda_client;
+pub mod lambda_microvms;
 pub mod publish;
 pub mod query;
 pub mod quotas;
@@ -70,3 +84,7 @@ pub use auth::{CredentialSource, StaticSource, WebIdentityConfig, WebIdentitySou
 pub use client::Ec2Client;
 pub use error::{AwsFault, Error, Result, classify};
 pub use fake::FakeEc2;
+pub use fake_lambda_microvms::FakeLambdaMicrovms;
+
+pub use lambda_api::LambdaMicrovmsApi;
+pub use lambda_client::LambdaMicrovmsClient;
