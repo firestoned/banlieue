@@ -1,12 +1,11 @@
 // Copyright (c) 2026 Erick Bourgeois, banlieue
 // SPDX-License-Identifier: Apache-2.0
 //! Unit tests for [`super::Context`]: which machines the provider serves
-//! (ADR-0133) and the orphan sweep's cadence.
+//! (ADR-0133).
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use banlieue_api::common::ProviderReference;
     use banlieue_aws::FakeEc2;
@@ -23,7 +22,6 @@ mod tests {
     const OTHER: &str = "team-b";
     const SELECTOR: &str = "banlieue.io/tenant=true";
     const PROVIDER: &str = "ec2-cc";
-    const INTERVAL: Duration = Duration::from_secs(600);
 
     /// A client that is never used to make a request.
     fn offline_client() -> Client {
@@ -86,28 +84,5 @@ mod tests {
         assert!(c.skip_unserved(TENANT, false).is_none());
         assert!(c.skip_unserved(OTHER, false).is_some());
         assert!(c.skip_unserved(OTHER, true).is_none());
-    }
-
-    #[test]
-    fn the_first_sweep_is_due() {
-        let clock = SweepClock::default();
-        assert!(clock.due(PROVIDER, Instant::now(), INTERVAL));
-    }
-
-    #[test]
-    fn a_sweep_is_not_due_again_within_the_interval() {
-        let clock = SweepClock::default();
-        let start = Instant::now();
-        assert!(clock.due(PROVIDER, start, INTERVAL));
-        assert!(!clock.due(PROVIDER, start + INTERVAL / 2, INTERVAL));
-        assert!(clock.due(PROVIDER, start + INTERVAL, INTERVAL));
-    }
-
-    #[test]
-    fn each_provider_has_its_own_cadence() {
-        let clock = SweepClock::default();
-        let now = Instant::now();
-        assert!(clock.due(PROVIDER, now, INTERVAL));
-        assert!(clock.due("ec2-other", now, INTERVAL));
     }
 }

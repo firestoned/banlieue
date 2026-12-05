@@ -15,7 +15,8 @@
 //! - it is tagged for **this** `Provider` (`banlieue-provider`);
 //! - its `banlieue-owner-kind` is `EC2Machine` (images and snapshots a
 //!   `VMImage` owns are another reconciler's);
-//! - its `banlieue-owner-uid` names no `EC2Machine` in the listing;
+//! - its `banlieue-owner-uid` is not empty and names no `EC2Machine` in
+//!   the listing;
 //! - when the listing covers one namespace only (a home-only provider),
 //!   its `banlieue-owner-namespace` is that namespace (ADR-0158 Decision 4,
 //!   amended 2026-11-25);
@@ -25,28 +26,28 @@
 //!
 //! At most [`MAX_SWEEP_DELETES_PER_PASS`] terminates per pass, and a
 //! throttled pass stops. The root volume goes with its instance
-//! (`DeleteOnTermination`, ADR-0174 Decision 3).
+//! (`DeleteOnTermination`, ADR-0174 Decision 3). The rules are
+//! `banlieue_cloud::sweep`'s, the same on every cloud (ADR-0158 Decision 7):
+//! an empty owner tag is never judged.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use banlieue_aws::Ec2Api;
-use banlieue_aws::tags::{
-    TAG_OWNER_KIND, TAG_OWNER_NAMESPACE, TAG_OWNER_UID, TAG_PROVIDER, owned_by,
-};
+use banlieue_aws::tags::{TAG_OWNER_UID, TAG_PROVIDER, owned_by};
 use banlieue_aws::types::Instance;
+use banlieue_cloud::sweep::{DeleteOutcome, SweepScope, delete_paced};
+pub use banlieue_cloud::sweep::{
+    MAX_SWEEP_DELETES_PER_PASS, SWEEP_GRACE, SWEEP_INTERVAL, SweepReport,
+};
 use tracing::{info, warn};
 
 /// The kind every instance this provider creates is tagged with.
 pub const OWNER_KIND: &str = "EC2Machine";
-/// How often a `Provider`'s orphan sweep runs (ADR-0158 Decision 5).
-pub const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
-/// How long after its launch (or last start) an orphan waits before it is
-/// swept: longer than any create, so one in flight is never judged.
-pub const SWEEP_GRACE: Duration = Duration::from_secs(900);
-/// Terminates per sweep pass, so one pass cannot spend the account's
-/// mutating-call budget the machine reconciles share.
-pub const MAX_SWEEP_DELETES_PER_PASS: usize = 3;
+/// The retry hint a throttled sweep reports: EC2 sends none, and the client
+/// has already retried the call with jittered back-off, so the next pass
+/// ([`SWEEP_INTERVAL`] later) is soon enough.
+pub const THROTTLE_HINT: Duration = Duration::ZERO;
 
 /// The instances in `instances` tagged as owned by the object with `uid`,
 /// in instance ID order.
@@ -60,23 +61,15 @@ pub fn owned_instances<'a>(instances: &'a [Instance], uid: &str) -> Vec<&'a Inst
     owned
 }
 
-/// Whether `instance` was launched (or last started) at least `grace` before
-/// `now`. An instance with no launch time is never old enough.
-fn past_grace(instance: &Instance, now: jiff::Timestamp, grace: Duration) -> bool {
-    let Some(launched) = instance.launch_time else {
-        return false;
-    };
-    Duration::try_from(now.duration_since(launched)).is_ok_and(|age| age >= grace)
-}
-
-/// What the sweep may terminate from `instances` (see the module docs), in
-/// instance ID order.
+/// What the sweep may terminate from `instances` (see the module docs and
+/// `banlieue_cloud::sweep`), in instance ID order.
 ///
 /// `only_namespace` is `Some(home)` when `live_uids` was listed from one
 /// namespace only (a home-only provider): then an instance is a candidate
-/// only if its [`TAG_OWNER_NAMESPACE`] is that namespace, because a machine
-/// in any other namespace is invisible to the listing and its UID would read
-/// as an orphan. An instance without the tag is never a candidate then.
+/// only if its `banlieue-owner-namespace` is that namespace, because a
+/// machine in any other namespace is invisible to the listing and its UID
+/// would read as an orphan. An instance without the tag is never a
+/// candidate then.
 #[must_use]
 pub fn sweep_candidates<'a>(
     instances: &'a [Instance],
@@ -86,36 +79,17 @@ pub fn sweep_candidates<'a>(
     now: jiff::Timestamp,
     grace: Duration,
 ) -> Vec<&'a Instance> {
-    let tag = |i: &'a Instance, key: &str| i.tags.get(key).map(String::as_str);
-    let mut candidates: Vec<&Instance> = instances
-        .iter()
-        .filter(|i| tag(i, TAG_PROVIDER) == Some(provider))
-        .filter(|i| tag(i, TAG_OWNER_KIND) == Some(OWNER_KIND))
-        .filter(|i| {
-            tag(i, TAG_OWNER_UID).is_some_and(|uid| !uid.is_empty() && !live_uids.contains(uid))
-        })
-        .filter(|i| only_namespace.is_none_or(|ns| tag(i, TAG_OWNER_NAMESPACE) == Some(ns)))
-        .filter(|i| !i.state.is_gone())
-        .filter(|i| past_grace(i, now, grace))
-        .collect();
+    let scope = SweepScope {
+        provider,
+        owner_kind: OWNER_KIND,
+        live_uids,
+        only_namespace,
+        now,
+        grace,
+    };
+    let mut candidates = banlieue_cloud::sweep::sweep_candidates(instances, &scope);
     candidates.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
     candidates
-}
-
-/// What one sweep pass did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SweepReport {
-    /// Orphans past their grace period, deferred ones included.
-    pub found: usize,
-    /// Instance IDs whose terminate EC2 accepted (or which were already
-    /// gone).
-    pub deleted: Vec<String>,
-    /// Instance IDs whose terminate failed, with why; retried next pass.
-    pub failed: Vec<(String, String)>,
-    /// EC2 throttled the pass, which then stopped.
-    pub throttled: bool,
-    /// Candidates left for a later pass by the per-pass limit.
-    pub deferred: usize,
 }
 
 /// One orphan sweep for `provider` (`<namespace>.<name>`).
@@ -143,19 +117,14 @@ pub async fn sweep(
         now,
         SWEEP_GRACE,
     );
-    let mut report = SweepReport {
-        found: candidates.len(),
-        deferred: candidates.len().saturating_sub(MAX_SWEEP_DELETES_PER_PASS),
-        ..SweepReport::default()
-    };
-    for instance in candidates.into_iter().take(MAX_SWEEP_DELETES_PER_PASS) {
-        let id = &instance.instance_id;
+    let report = delete_paced(candidates, |instance| async move {
+        let id = instance.instance_id.clone();
         let owner = instance
             .tags
             .get(TAG_OWNER_UID)
             .cloned()
             .unwrap_or_default();
-        match api.terminate_instance(id).await {
+        let outcome = match api.terminate_instance(&id).await {
             Ok(_) => {
                 info!(
                     instance_id = %id,
@@ -164,19 +133,17 @@ pub async fn sweep(
                     provider,
                     "orphan sweep: terminated an instance whose owner is gone"
                 );
-                report.deleted.push(id.clone());
+                DeleteOutcome::Deleted
             }
-            Err(e) if e.is_throttled() => {
-                warn!("orphan sweep throttled; resuming next pass");
-                report.throttled = true;
-                break;
-            }
+            Err(e) if e.is_throttled() => DeleteOutcome::Throttled(THROTTLE_HINT),
             Err(e) => {
                 warn!(instance_id = %id, error = %e, "orphan sweep: terminate failed");
-                report.failed.push((id.clone(), e.to_string()));
+                DeleteOutcome::Failed(e.to_string())
             }
-        }
-    }
+        };
+        (id, outcome)
+    })
+    .await;
     Ok(report)
 }
 

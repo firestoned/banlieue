@@ -6,12 +6,14 @@ members = [
     "crates/banlieue-attestation-ca",
     "crates/banlieue-aws",
     "crates/banlieue-azure",
+    "crates/banlieue-cloud",
     "crates/banlieue-cloud-hypervisor",
     "crates/banlieue-oci",
     "crates/banlieue-proxmox",
     "crates/banlieue-controller",
     "crates/banlieue-diskformat",
     "crates/banlieue-guest-azure",
+    "crates/banlieue-guest-disk",
     "crates/banlieue-guest-ec2",
     "crates/banlieue-host",
     "crates/banlieue-imagebuilder",
@@ -179,6 +181,14 @@ banlieue-diskformat = { path = "crates/banlieue-diskformat" }
 # The EC2 guest helper (ADR-0175): a dev-dependency of banlieue-aws only, whose
 # console matcher is tested against the helper's own ready record.
 banlieue-guest-ec2 = { path = "crates/banlieue-guest-ec2" }
+# The rules every cloud provider applies, written once (ADR-0158 Decision 7).
+# Default features off here so the cloud clients get only its pure halves;
+# the providers add `features = ["provider"]`.
+banlieue-cloud = { path = "crates/banlieue-cloud", default-features = false }
+# The persistent-partition grow both cloud guest helpers link (ADR-0184
+# Decision 2): GPT, ext4 superblock, CRC-32. No dependency beyond libc and
+# thiserror, so the helpers stay small static binaries.
+banlieue-guest-disk = { path = "crates/banlieue-guest-disk" }
 
 [profile.release]
 lto = "thin"

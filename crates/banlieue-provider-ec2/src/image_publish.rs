@@ -26,7 +26,7 @@ use banlieue_aws::auth::{CredentialSource, WebIdentityConfig, WebIdentitySource}
 use banlieue_aws::publish::{ImageArchitecture, check_ami_name};
 use banlieue_aws::s3::S3Client;
 use banlieue_aws::sts::role_session_name;
-use banlieue_aws::tags::OwnershipTags;
+use banlieue_aws::tags::{OwnershipTags, ResourceTags};
 use banlieue_aws::{Ec2Client, StaticSource};
 use banlieue_provider_sdk::bootstrap::init_tracing;
 use clap::{Args, Subcommand, ValueEnum};

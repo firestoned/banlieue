@@ -17,6 +17,10 @@ authors.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+# The ownership tags, the sweep's `Tagged` view and the create failure
+# classifier every cloud shares (ADR-0158 Decision 7): its pure half only,
+# default features off, so this crate still pulls in no `kube`.
+banlieue-cloud.workspace = true
 # SigV4's HMAC-SHA-256 and SHA-256 from the process's one crypto library
 # (ADR-0170, ADR-0174 Decision 2), as banlieue-provider-azure uses it.
 aws-lc-rs = "1"

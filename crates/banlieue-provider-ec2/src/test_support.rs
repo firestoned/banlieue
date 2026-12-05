@@ -157,7 +157,7 @@ pub fn provider(capabilities: ProviderCapabilities) -> Provider {
 pub async fn launch_owned(fake: &banlieue_aws::FakeEc2, uid: &str, namespace: &str) -> String {
     use banlieue_aws::Ec2Api;
     use banlieue_aws::instance::{RunInstancesRequest, VolumeType, client_token_for};
-    use banlieue_aws::tags::OwnershipTags;
+    use banlieue_aws::tags::{OwnershipTags, ResourceTags};
 
     let tags = OwnershipTags::new(
         uid,

@@ -168,7 +168,10 @@ apply's ownership clean.
   status, drops `zoneSkips` from what it applies, so the `Provider`
   reconciler never takes ownership of the field.
 - `ec2` can adopt Decision 2 unchanged by recording the same condition and
-  writing the same field; it is not wired here.
+  writing the same field; it is not wired here. *Wired 2026-12-05* (ADR-0158
+  Decision 7): both providers record and publish the skip through
+  `banlieue-cloud`'s `create_retry`, the EC2 provider under its own field
+  manager `banlieue.io/provider-ec2-zone-skips`.
 
 ## Alternatives considered
 

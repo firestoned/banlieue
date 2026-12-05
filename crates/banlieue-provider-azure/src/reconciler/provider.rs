@@ -181,12 +181,12 @@ fn candidate_zones(provider: &Provider, skus: &[ResourceSku]) -> BTreeSet<String
 /// The quota headroom in `zone`: the smallest headroom across the families
 /// of `sizes`, each already bounded by the regional headroom.
 fn zone_headroom(skus: &[ResourceSku], usages: &[Usage], sizes: &[&str]) -> Option<u32> {
-    sizes
-        .iter()
-        .filter_map(|size| find_sku(skus, size))
-        .filter_map(|sku| vcpu_headroom(usages, &sku.family))
-        .min()
-        .map(|h| u32::try_from(h).unwrap_or(u32::MAX))
+    banlieue_cloud::capacity::zone_capacity(
+        sizes
+            .iter()
+            .filter_map(|size| find_sku(skus, size))
+            .filter_map(|sku| vcpu_headroom(usages, &sku.family)),
+    )
 }
 
 fn target_has(target: Option<&BTreeMap<String, String>>, key: &str) -> bool {

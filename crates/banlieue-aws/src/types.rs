@@ -161,6 +161,23 @@ impl Instance {
     }
 }
 
+/// The orphan sweep's view of an instance (ADR-0158 Decision 5): its launch
+/// (or last start) is its creation, and one shutting down or terminated is
+/// already going away.
+impl banlieue_cloud::sweep::Tagged for Instance {
+    fn tags(&self) -> &BTreeMap<String, String> {
+        &self.tags
+    }
+
+    fn created(&self) -> Option<Timestamp> {
+        self.launch_time
+    }
+
+    fn is_gone(&self) -> bool {
+        self.state.is_gone()
+    }
+}
+
 /// An instance's state change from `TerminateInstances`, `StopInstances`
 /// or `StartInstances`.
 #[derive(Clone, Debug, PartialEq, Eq)]

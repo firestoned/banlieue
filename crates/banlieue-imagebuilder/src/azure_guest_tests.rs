@@ -130,6 +130,18 @@ mod tests {
         );
     }
 
+    // ---- the persistent partition grows to the OS disk (ADR-0184) ----
+
+    #[test]
+    fn grow_runs_in_boot_after_custom_data() {
+        let names: Vec<Value> = steps("boot").iter().map(|s| s["name"].clone()).collect();
+        assert_eq!(names, [STEP_CUSTOM_DATA, STEP_GROW]);
+        let s = step("boot", STEP_GROW);
+        assert_eq!(s["commands"][0], "/usr/bin/banlieue-azure-guest grow");
+        assert_eq!(s["if"], AZURE_GUARD);
+        assert_eq!(STEP_GROW, "banlieue-azure-grow");
+    }
+
     #[test]
     fn ready_is_a_unit_after_kairos_network_stage_never_a_stage_step() {
         let s = step("initramfs", STEP_READY_UNIT);

@@ -71,6 +71,10 @@ const INSTANCE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// Polled fast so the stop lands inside the create, not after the boot.
 const FAST_POLL: Duration = Duration::from_secs(1);
 const POLL: Duration = Duration::from_secs(5);
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_orphan";
+/// This suite's run label: every object is named `e2e-ec2-orphan-...`.
+const RUN_LABEL: &str = "orphan";
 /// A restarted provider, a booting guest and the console's 30 s refresh.
 const READY_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -102,7 +106,8 @@ async fn a_provider_killed_mid_create_duplicates_nothing_and_leaves_nothing() {
     let stop = required(ENV_STOP);
     let start = required(ENV_START);
     let fx = Fixture::load(ENV_CLASS, 0).await;
-    let name = run_prefix("orphan");
+    fx.refuse_leftovers(SUITE, RUN_LABEL).await;
+    let name = run_prefix(RUN_LABEL);
     let mut progress = Progress::default();
 
     let outcome = std::panic::AssertUnwindSafe(run(&fx, &name, &stop, &start, &mut progress))

@@ -64,7 +64,7 @@ pub use gallery::{
     image_definition_name,
 };
 pub use operation::{OperationHandle, OperationKind, OperationStatus};
-pub use tags::{OwnershipTags, TAG_SOURCE_SHA256};
+pub use tags::{MergedTags, OwnershipTags, TAG_SOURCE_SHA256};
 pub use token::AccessToken;
 pub use upload::{PageWriter, PageWriterFactory, SasUrl};
 pub use vm::{NicRequest, VmRequest};

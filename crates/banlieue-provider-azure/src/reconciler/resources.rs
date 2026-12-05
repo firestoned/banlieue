@@ -15,21 +15,28 @@
 //! - it is tagged for **this** `Provider` (`banlieue-provider`);
 //! - its `banlieue-owner-kind` is `AzureVirtualMachine` (gallery resources
 //!   a `VMImage` owns are another reconciler's);
-//! - its `banlieue-owner-uid` names no `AzureVirtualMachine` in the listing;
+//! - its `banlieue-owner-uid` is not empty and names no
+//!   `AzureVirtualMachine` in the listing;
 //! - it was created at least [`SWEEP_GRACE`] ago, so a create in flight is
 //!   never swept;
 //! - it is a VM, NIC or managed disk.
 //!
 //! At most [`MAX_SWEEP_DELETES_PER_PASS`] deletes per pass, and a throttled
-//! pass stops: ARM throttled the fourth delete of a burst in the trial.
+//! pass stops: ARM throttled the fourth delete of a burst in the trial. The
+//! rules are `banlieue_cloud::sweep`'s, the same on every cloud (ADR-0158
+//! Decision 7).
 
 use std::collections::BTreeSet;
 use std::time::Duration;
 
 use banlieue_api::infrastructure::AzureOperationAction;
-use banlieue_azure::tags::{TAG_OWNER_KIND, TAG_OWNER_NAMESPACE, TAG_OWNER_UID, TAG_PROVIDER};
-use banlieue_azure::types::{TaggedResource, orphans};
+use banlieue_azure::tags::{TAG_OWNER_UID, TAG_PROVIDER};
+use banlieue_azure::types::TaggedResource;
 use banlieue_azure::{ArmApi, OperationHandle};
+use banlieue_cloud::sweep::{DeleteOutcome, SweepScope, delete_paced};
+pub use banlieue_cloud::sweep::{
+    MAX_SWEEP_DELETES_PER_PASS, SWEEP_GRACE, SWEEP_INTERVAL, SweepReport,
+};
 use tracing::{info, warn};
 
 /// The kind every VM, NIC and disk this provider creates is tagged with.
@@ -40,12 +47,6 @@ pub const RESOURCE_TYPE_VM: &str = "Microsoft.Compute/virtualMachines";
 pub const RESOURCE_TYPE_NIC: &str = "Microsoft.Network/networkInterfaces";
 /// ARM type of a managed disk.
 pub const RESOURCE_TYPE_DISK: &str = "Microsoft.Compute/disks";
-/// How often a `Provider`'s orphan sweep runs (ADR-0158 Decision 5).
-pub const SWEEP_INTERVAL: Duration = Duration::from_secs(600);
-/// How old an orphan must be before it is swept: longer than any create.
-pub const SWEEP_GRACE: Duration = Duration::from_secs(900);
-/// Deletes per sweep pass; ARM throttled the fourth of a burst in the trial.
-pub const MAX_SWEEP_DELETES_PER_PASS: usize = 3;
 
 /// The resource types banlieue creates for a machine, in delete order: the
 /// VM first, since deleting it takes its NIC and OS disk.
@@ -111,6 +112,7 @@ pub async fn delete_owned(
 }
 
 /// The resources a machine with `owner_uid` owns, by tag, in delete order.
+/// An empty `owner_uid` owns nothing (ADR-0158 Decision 7).
 #[must_use]
 pub fn owned_by<'a>(
     resources: &'a [TaggedResource],
@@ -118,22 +120,23 @@ pub fn owned_by<'a>(
 ) -> Vec<(OwnedKind, &'a TaggedResource)> {
     let mut owned: Vec<(OwnedKind, &TaggedResource)> = resources
         .iter()
-        .filter(|r| r.tags.get(TAG_OWNER_UID).map(String::as_str) == Some(owner_uid))
+        .filter(|r| banlieue_azure::tags::owned_by(&r.tags, owner_uid))
         .filter_map(|r| OwnedKind::of(r).map(|k| (k, r)))
         .collect();
     owned.sort_by_key(|(k, r)| (*k, r.name.clone()));
     owned
 }
 
-/// What the sweep may delete from `resources`: [`orphans`] for `provider`
-/// (`<namespace>.<name>`), narrowed to `AzureVirtualMachine`-owned VMs, NICs
-/// and disks, in delete order.
+/// What the sweep may delete from `resources` for `provider`
+/// (`<namespace>.<name>`): `banlieue_cloud::sweep`'s candidates owned by an
+/// `AzureVirtualMachine`, narrowed to VMs, NICs and disks, in delete order.
 ///
 /// `only_namespace` is `Some(home)` when `live_uids` was listed from one
 /// namespace only (a home-only provider): then a resource is a candidate
-/// only if its [`TAG_OWNER_NAMESPACE`] is that namespace, because a machine
-/// in any other namespace is invisible to the listing and its UID would
-/// read as an orphan. A resource without the tag is never a candidate then.
+/// only if its `banlieue-owner-namespace` is that namespace, because a
+/// machine in any other namespace is invisible to the listing and its UID
+/// would read as an orphan. A resource without the tag is never a
+/// candidate then.
 #[must_use]
 pub fn sweep_candidates<'a>(
     resources: &'a [TaggedResource],
@@ -143,34 +146,21 @@ pub fn sweep_candidates<'a>(
     now: jiff::Timestamp,
     grace: Duration,
 ) -> Vec<(OwnedKind, &'a TaggedResource)> {
+    let scope = SweepScope {
+        provider,
+        owner_kind: OWNER_KIND,
+        live_uids,
+        only_namespace,
+        now,
+        grace,
+    };
     let mut candidates: Vec<(OwnedKind, &TaggedResource)> =
-        orphans(resources, provider, live_uids, now, grace)
+        banlieue_cloud::sweep::sweep_candidates(resources, &scope)
             .into_iter()
-            .filter(|r| r.tags.get(TAG_OWNER_KIND).map(String::as_str) == Some(OWNER_KIND))
-            .filter(|r| {
-                only_namespace.is_none_or(|ns| {
-                    r.tags.get(TAG_OWNER_NAMESPACE).map(String::as_str) == Some(ns)
-                })
-            })
             .filter_map(|r| OwnedKind::of(r).map(|k| (k, r)))
             .collect();
     candidates.sort_by_key(|(k, r)| (*k, r.name.clone()));
     candidates
-}
-
-/// What one sweep pass did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SweepReport {
-    /// Orphans past their grace period, deferred ones included.
-    pub found: usize,
-    /// Names whose delete ARM accepted.
-    pub deleted: Vec<String>,
-    /// Names whose delete failed, with why; retried next pass.
-    pub failed: Vec<(String, String)>,
-    /// Set when ARM throttled the pass, which then stopped.
-    pub throttled: Option<Duration>,
-    /// Candidates left for a later pass by the per-pass limit.
-    pub deferred: usize,
 }
 
 /// One orphan sweep over `resource_group` for `provider`.
@@ -199,19 +189,14 @@ pub async fn sweep(
         now,
         SWEEP_GRACE,
     );
-    let mut report = SweepReport {
-        found: candidates.len(),
-        deferred: candidates.len().saturating_sub(MAX_SWEEP_DELETES_PER_PASS),
-        ..SweepReport::default()
-    };
-    for (kind, resource) in candidates.into_iter().take(MAX_SWEEP_DELETES_PER_PASS) {
+    let report = delete_paced(candidates, |(kind, resource)| async move {
         let owner = resource
             .tags
             .get(TAG_OWNER_UID)
             .cloned()
             .unwrap_or_default();
         let tagged_provider = resource.tags.get(TAG_PROVIDER).cloned().unwrap_or_default();
-        match delete_owned(api, resource_group, kind, &resource.name).await {
+        let outcome = match delete_owned(api, resource_group, kind, &resource.name).await {
             Ok(_) => {
                 info!(
                     resource = %resource.id,
@@ -220,19 +205,19 @@ pub async fn sweep(
                     provider = %tagged_provider,
                     "orphan sweep: deleted a resource whose owner is gone"
                 );
-                report.deleted.push(resource.name.clone());
+                DeleteOutcome::Deleted
             }
             Err(banlieue_azure::Error::Throttled { retry_after }) => {
-                warn!(?retry_after, "orphan sweep throttled; resuming next pass");
-                report.throttled = Some(retry_after);
-                break;
+                DeleteOutcome::Throttled(retry_after)
             }
             Err(e) => {
                 warn!(resource = %resource.id, error = %e, "orphan sweep: delete failed");
-                report.failed.push((resource.name.clone(), e.to_string()));
+                DeleteOutcome::Failed(e.to_string())
             }
-        }
-    }
+        };
+        (resource.name.clone(), outcome)
+    })
+    .await;
     Ok(report)
 }
 

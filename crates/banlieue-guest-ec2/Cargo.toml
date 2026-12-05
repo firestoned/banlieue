@@ -21,7 +21,8 @@ authors.workspace = true
 #
 # Deliberately tiny, as banlieue-guest-azure: std's TcpStream for IMDS
 # (plain HTTP on a link-local address, so no TLS stack and no reqwest),
-# `libc` for the partition-resize ioctl, GPT and CRC-32 in the crate. No
+# `libc`, and the grow (GPT, CRC-32, ext4 superblock, the partition-resize
+# ioctl) from the workspace's own `banlieue-guest-disk` (ADR-0184). No
 # async runtime, no logging framework, no CLI parser.
 
 [[bin]]
@@ -29,8 +30,10 @@ name = "banlieue-ec2-guest"
 path = "src/main.rs"
 
 [dependencies]
+banlieue-guest-disk.workspace = true
 libc.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+banlieue-guest-disk = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

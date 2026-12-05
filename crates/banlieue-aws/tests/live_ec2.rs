@@ -51,6 +51,12 @@
 //! to be deleting or gone, deleting any left `available` (the finalizer's
 //! leftover-volume check). Nothing printed names an account, an ARN or a
 //! whole instance ID.
+//!
+//! **Cost guard** (ADR-0158 Decision 8): before it launches anything,
+//! `run_observe_terminate` lists the instances and volumes an earlier run
+//! left, by the tags this test sets (the `banlieue-provider` value above
+//! and a `Name` tag starting `banlieue-live-`), and fails naming each one.
+//! It never deletes them: they were not this run's.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -62,12 +68,13 @@ use banlieue_aws::console::{ReadyState, ready_state};
 use banlieue_aws::instance::{EkKeyType, RunInstancesRequest, VolumeType, client_token_for};
 use banlieue_aws::quotas::{QUOTA_STANDARD, vcpu_quota_code};
 use banlieue_aws::sigv4::sha256_hex;
-use banlieue_aws::tags::{OwnershipTags, TAG_OWNER_UID};
+use banlieue_aws::tags::{OwnershipTags, ResourceTags, TAG_NAME, TAG_OWNER_UID};
 use banlieue_aws::types::InstanceState;
 use banlieue_aws::volume::VolumeState;
 use banlieue_aws::{
     CredentialSource, Ec2Client, StaticSource, WebIdentityConfig, WebIdentitySource,
 };
+use banlieue_cloud::leftovers::{Leftover, ensure_none_left, still_held};
 
 const ENV_REGION: &str = "AWS_REGION";
 const ENV_ROLE_ARN: &str = "AWS_ROLE_ARN";
@@ -87,6 +94,13 @@ const LIVE_KIND: &str = "EC2Machine";
 const LIVE_NAMESPACE: &str = "banlieue-system";
 const LIVE_PROVIDER: &str = "aws-ca-central-1";
 const USER_DATA: &[u8] = b"#!/bin/sh\necho banlieue-live-ec2\n";
+/// What every instance this test launches is named (its `Name` tag), before
+/// the owner UID's first group.
+const LIVE_NAME_PREFIX: &str = "banlieue-live-";
+/// EC2's filter wildcard for any run of characters.
+const FILTER_WILDCARD: &str = "*";
+/// This test's name, in the cost guard's failure.
+const LIVE_SUITE: &str = "live_ec2::run_observe_terminate";
 
 /// RunInstances to `running`: the trial's launches took well under this.
 const RUNNING_TIMEOUT: Duration = Duration::from_secs(600);
@@ -289,7 +303,7 @@ async fn web_identity_exchange() {
 fn run_request(uid: &str) -> RunInstancesRequest {
     let zone = env("AWS_ZONE");
     let owner = OwnershipTags::new(uid, LIVE_KIND, LIVE_NAMESPACE, LIVE_PROVIDER);
-    let name = format!("banlieue-live-{}", &uid[..UID_GROUPS[0]]);
+    let name = format!("{LIVE_NAME_PREFIX}{}", &uid[..UID_GROUPS[0]]);
     let tags = owner
         .resource_tags(Some(&name), &BTreeMap::new())
         .expect("tags");
@@ -477,10 +491,40 @@ async fn terminate(client: &Ec2Client, instance_id: &str) -> Result<(), String> 
     }
 }
 
+/// The cost guard (ADR-0158 Decision 8): fails, naming each one, when an
+/// earlier run left an instance or a volume tagged as this test's. Never
+/// deletes what it finds.
+async fn refuse_leftovers(client: &Ec2Client) {
+    let provider = format!("{LIVE_NAMESPACE}.{LIVE_PROVIDER}");
+    let pattern = format!("{LIVE_NAME_PREFIX}{FILTER_WILDCARD}");
+    let instances = client
+        .find_instances_by_tag(TAG_NAME, &pattern)
+        .await
+        .unwrap_or_else(|e| panic!("{LIVE_SUITE}: listing earlier runs' instances: {e}"));
+    let volumes = client
+        .find_volumes_by_tag(TAG_NAME, &pattern)
+        .await
+        .unwrap_or_else(|e| panic!("{LIVE_SUITE}: listing earlier runs' volumes: {e}"));
+    let mut found: Vec<Leftover> = still_held(&instances, &provider)
+        .into_iter()
+        .map(|i| Leftover::new("instance", &short(&i.instance_id), i.state.as_str()))
+        .collect();
+    found.extend(
+        still_held(&volumes, &provider)
+            .into_iter()
+            .map(|v| Leftover::new("volume", &short(&v.volume_id), v.state.as_str())),
+    );
+    let marker = format!("banlieue-provider={provider} and {TAG_NAME}={pattern}");
+    if let Err(message) = ensure_none_left(LIVE_SUITE, &marker, &found) {
+        panic!("{message}");
+    }
+}
+
 #[tokio::test]
 #[ignore = "launches and terminates one EC2 instance; see module docs"]
 async fn run_observe_terminate() {
     let client = client();
+    refuse_leftovers(&client).await;
     let uid = random_uid();
     let request = run_request(&uid);
 

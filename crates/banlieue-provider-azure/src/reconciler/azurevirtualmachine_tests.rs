@@ -313,18 +313,18 @@ mod tests {
     #[test]
     fn vm_ownership_is_the_uid_tag_only() {
         let owner = target().ownership(UID, MACHINE_NAMESPACE);
-        assert_eq!(VmOwnership::of(None, &owner), VmOwnership::Absent);
+        assert_eq!(VmOwnership::of(None, UID), VmOwnership::Absent);
         assert_eq!(
-            VmOwnership::of(Some(&owner.to_map()), &owner),
+            VmOwnership::of(Some(&owner.to_map()), UID),
             VmOwnership::Ours
         );
         let other = target().ownership(OTHER_UID, MACHINE_NAMESPACE).to_map();
         assert_eq!(
-            VmOwnership::of(Some(&other), &owner),
+            VmOwnership::of(Some(&other), UID),
             VmOwnership::Foreign(Some(OTHER_UID.to_string()))
         );
         assert_eq!(
-            VmOwnership::of(Some(&BTreeMap::new()), &owner),
+            VmOwnership::of(Some(&BTreeMap::new()), UID),
             VmOwnership::Foreign(None)
         );
     }
@@ -404,20 +404,6 @@ mod tests {
             None,
             "a new spec retries at once"
         );
-    }
-
-    #[test]
-    fn the_create_backoff_doubles_from_five_minutes_to_an_hour() {
-        // ADR-0173 Decision 5.
-        let minutes = |m: u64| Duration::from_secs(m * 60);
-        assert_eq!(create_backoff(0), minutes(5));
-        assert_eq!(create_backoff(1), minutes(5));
-        assert_eq!(create_backoff(2), minutes(10));
-        assert_eq!(create_backoff(3), minutes(20));
-        assert_eq!(create_backoff(4), minutes(40));
-        assert_eq!(create_backoff(5), minutes(60));
-        assert_eq!(create_backoff(6), minutes(60));
-        assert_eq!(create_backoff(u32::MAX), CREATE_RETRY_BACKOFF_MAX);
     }
 
     #[test]

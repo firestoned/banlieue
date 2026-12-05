@@ -120,6 +120,54 @@ mod tests {
     }
 
     #[test]
+    fn a_create_failure_is_the_zones_the_quotas_transient_or_a_refusal() {
+        use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
+        let cases = [
+            (
+                Error::InsufficientCapacity(fault(500, "x")),
+                CreateFailureClass::ZoneUnavailable,
+            ),
+            (
+                Error::NotOffered(fault(400, "x")),
+                CreateFailureClass::ZoneUnavailable,
+            ),
+            (
+                Error::QuotaExceeded(fault(400, "x")),
+                CreateFailureClass::QuotaExceeded,
+            ),
+            (
+                Error::Throttled(fault(503, "x")),
+                CreateFailureClass::Transient,
+            ),
+            (
+                Error::Server(fault(500, "x")),
+                CreateFailureClass::Transient,
+            ),
+            (
+                Error::Unauthenticated(fault(401, "x")),
+                CreateFailureClass::Transient,
+            ),
+            (
+                Error::Transport("reset".into()),
+                CreateFailureClass::Transient,
+            ),
+            (Error::Decode("x".into()), CreateFailureClass::Transient),
+            (
+                Error::Forbidden(fault(403, "x")),
+                CreateFailureClass::Refused,
+            ),
+            (
+                Error::IdempotentParameterMismatch(fault(400, "x")),
+                CreateFailureClass::Refused,
+            ),
+            (Error::Invalid("x".into()), CreateFailureClass::Refused),
+        ];
+        for (error, class) in cases {
+            assert_eq!(error.create_failure(), class, "{error}");
+        }
+    }
+
+    #[test]
     fn local_errors_carry_no_fault() {
         assert!(Error::Invalid("x".into()).fault().is_none());
         assert!(Error::Decode("x".into()).fault().is_none());

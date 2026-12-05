@@ -535,14 +535,19 @@ two things to the shared build, after the sealing layer:
   (`banlieue bootstrap imagebuilder --azure-guest-image`);
 - a cloud-config layer that leaves the accelerated-networking VF unmanaged,
   masks the QEMU guest agent, copies `customData` from the provisioning disk
-  into `/oem` and reports ready to Azure. Every step is gated on Azure's DMI
-  asset tag, so the same image is unchanged on any other backend.
+  into `/oem`, runs `banlieue-azure-guest grow` in the boot stage (on a
+  pre-laid disk, the persistent partition, its LUKS mapping and its
+  filesystem grown to fill the OS disk; on a disk it already fills, nothing)
+  and reports ready to Azure. Every step is gated on Azure's DMI asset tag,
+  so the same image is unchanged on any other backend.
 
 The [Azure guide](../providers/azure.md#what-the-image-must-do-and-what-banlieue-adds-for-you)
 has the details. An image without an `azure` source is built exactly as
 before. With the flag unset, the build is refused (`phase: Failed`, reason
-`AzureGuestImageUnset`). Adding or removing an `azure` source, or a new helper
-digest, rebuilds the artifact.
+`AzureGuestImageUnset`). The Azure helper is published for `amd64` only, so
+an `arm64` image with an `azure` source is refused the same way, the message
+naming the architecture. Adding or removing an `azure` source, or a new
+helper digest, rebuilds the artifact.
 
 ## EC2 guest layer
 
@@ -597,6 +602,23 @@ A site's base image must not, on EC2: run another IMDS consumer that applies
 user data or reports (cloud-init's EC2 datasource), ship its own
 `/usr/bin/banlieue-ec2-guest` or mask `banlieue-ec2-ready.service`, mount
 `COS_OEM` read-only, or drop `console=ttyS0` from the kernel command line.
+
+## One image for every cloud
+
+A `VMImage` may list a source for each cloud it is published to: an `ec2`
+`Url` source and an `azure` `Url` source on the same image are built and
+pre-laid **once**, and each cloud's publish Job reads the same disk. The disk
+carries both helpers and both layers; each layer acts only on its own cloud.
+Because an `ec2` source requires `spec.prelay`, the Azure copy is pre-laid
+too, and `banlieue-azure-guest grow` fills the Azure OS disk on first boot.
+See `examples/37-vmimage-kairos-ec2-and-azure.yaml`. One `VMImage` per cloud
+still works; it builds the same disk twice.
+
+A cloud source cannot share a `VMImage` with a source that builds an ISO
+(`vsphere`, or `libvirt` and `cloud-hypervisor` with `installMode:
+Deferred`): such an image is refused (`phase: Failed`, reason
+`MixedBuildKinds`, naming the sources). Put the ISO image in a `VMImage` of
+its own.
 
 ## Rebuilding after a worker is replaced
 
@@ -829,6 +851,9 @@ Two guarantees hold over everything above:
 
 `buildArtifact.phase: Failed`:
 
+- `buildArtifact.reason: MixedBuildKinds`: a cloud source (`ec2`, `azure`)
+  sits beside a source that builds an ISO. The message names both; move the
+  ISO source to its own `VMImage` (see [One image for every cloud](#one-image-for-every-cloud)).
 - `buildArtifact.message` mirrors kairos-operator's own
   `OSArtifact.status.message` — usually a pull failure (bad `importFrom`,
   missing registry auth) or a build failure inside kairos-operator's builder

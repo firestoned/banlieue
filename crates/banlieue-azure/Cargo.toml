@@ -17,6 +17,11 @@ authors.workspace = true
 
 [dependencies]
 async-trait.workspace = true
+# The ownership tags, the sweep's `Tagged` view, quota headroom and the
+# create failure classifier every cloud shares (ADR-0158 Decision 7): its
+# pure half only, default features off, so this crate still pulls in no
+# `kube`.
+banlieue-cloud.workspace = true
 base64.workspace = true
 # Already locked through banlieue-proxmox: builds the token-exchange form.
 form_urlencoded = "1"

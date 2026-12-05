@@ -335,6 +335,30 @@ mod tests {
         assert!(throttled_status(None, 1).failure_domains.is_empty());
     }
 
+    /// The `Provider` reconciler never applies `zoneSkips` (ADR-0178
+    /// Decision 2, wired for EC2 by ADR-0158 Decision 7): neither a fresh
+    /// status nor a republished one may take ownership of the machine
+    /// reconciler's field.
+    #[tokio::test]
+    async fn the_provider_reconciler_never_applies_zone_skips() {
+        use banlieue_api::banlieue::ZoneSkip;
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
+        let fake = FakeEc2::ca_central_1();
+        let mut prior = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        assert!(prior.zone_skips.is_empty(), "compute_status writes none");
+        prior.zone_skips = vec![ZoneSkip {
+            zone: ZONE_A.into(),
+            size: TYPE_SMALL.into(),
+            reason: "ZoneUnavailable".into(),
+            failures: 1,
+            last_failure_time: Time(jiff::Timestamp::UNIX_EPOCH),
+        }];
+        let status = throttled_status(Some(&prior), 1);
+        assert!(status.zone_skips.is_empty());
+        let applied = serde_json::to_value(&status).expect("serializes");
+        assert!(applied.get("zoneSkips").is_none(), "{applied}");
+    }
+
     /// The sweep may judge every namespace only when machines were listed
     /// cluster-wide (selector mode); otherwise it is pinned to home.
     #[test]

@@ -187,11 +187,7 @@ pub enum VersionState {
 /// Whether `version` carries `owner_uid` as its owner tag.
 #[must_use]
 pub fn owned_by(version: &GalleryImageVersion, owner_uid: &str) -> bool {
-    !owner_uid.is_empty()
-        && version
-            .tags
-            .get(TAG_OWNER_UID)
-            .is_some_and(|v| v == owner_uid)
+    banlieue_azure::tags::owned_by(&version.tags, owner_uid)
 }
 
 /// Classify a read of the current digest's version. Pure.

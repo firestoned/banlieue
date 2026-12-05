@@ -1260,6 +1260,12 @@
       "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0174; roadmap 24 phases C, D and E): an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; 2 of about 20 first boots of banlieue-published Kairos AMIs failed in the guest that day (root cause open), and pools replaced them. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates by workload identity federation only: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names; it holds no static key, no Secret, and its Role reads none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D)."
     },
     {
+      "unique-id": "service-cloud-provider-layer",
+      "node-type": "service",
+      "name": "banlieue-cloud (shared cloud provider rules, library)",
+      "description": "IMPLEMENTED (ADR-0158 Decision 7, amended 2026-12-05). A workspace library, not a process, holding the rules every cloud provider applies the same way: the ownership tag keys and the ownership verdict (an empty owner UID is never ours), the orphan sweep's cadence, grace, per-pass cap and candidate filter over any tagged resource, quota headroom as zone capacity, and the create back-off with the zone refusal published in Provider.status.zoneSkips (ADR-0178). It depends on banlieue-api and on neither cloud client; each cloud keeps its calls, error codes, tag syntax and listing. Used by banlieue-provider-ec2 and banlieue-provider-azure."
+    },
+    {
       "unique-id": "service-ec2-image-publisher",
       "node-type": "service",
       "name": "EC2 image publish Job",
@@ -1363,7 +1369,7 @@
       "unique-id": "system-ec2-guest",
       "node-type": "system",
       "name": "EC2 NitroTPM guest",
-      "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
+      "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, crates/banlieue-guest-disk/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
     },
     {
       "unique-id": "service-openbao-oidc-signer",
@@ -4323,7 +4329,7 @@
           ]
         },
         "azure-guest-helper-local-only": {
-          "description": "IMPLEMENTED, NOT VERIFIED LIVE (ADR-0171): the helper is baked into the image at build time from a digest-pinned bundle (crates/banlieue-imagebuilder/src/azure_guest.rs validate_helper_image; a tag refuses to start), fetches nothing at boot, reads customData only from the local provisioning disk, and its WireServer address is a compile-time constant with no flag or environment override (crates/banlieue-guest-azure/src/cli.rs). Amendment 2026-11-26: CI publishes the bundle image, ghcr.io/firestoned/banlieue-azure-guest (the docker-azure-guest job in .github/workflows/build.yaml, built with make azure-guest-binary and REMAP_RUSTFLAGS), Cosign-signed by digest with provenance and an SBOM on main and releases; each release states the pushed digest in its notes and the azure-guest-image.txt asset (make azure-guest-release-ref). No Grype gate: a FROM-scratch image of one stripped static binary has nothing to catalogue; its crates are gated by cargo audit and cargo deny.",
+          "description": "IMPLEMENTED, NOT VERIFIED LIVE (ADR-0171): the helper is baked into the image at build time from a digest-pinned bundle (crates/banlieue-imagebuilder/src/azure_guest.rs validate_helper_image; a tag refuses to start), fetches nothing at boot, reads customData only from the local provisioning disk, and its WireServer address is a compile-time constant with no flag or environment override (crates/banlieue-guest-azure/src/cli.rs). Amendment 2026-11-26: CI publishes the bundle image, ghcr.io/firestoned/banlieue-azure-guest (the docker-azure-guest job in .github/workflows/build.yaml, built with make azure-guest-binary and REMAP_RUSTFLAGS), Cosign-signed by digest with provenance and an SBOM on main and releases; each release states the pushed digest in its notes and the azure-guest-image.txt asset (make azure-guest-release-ref). No Grype gate: a FROM-scratch image of one stripped static binary has nothing to catalogue; its crates are gated by cargo audit and cargo deny. Amendment 2026-12-05 (ADR-0184 Decision 2): the helper also grows COS_PERSISTENT to fill a pre-laid disk (`banlieue-azure-guest grow`, a boot stage guarded by the Azure chassis tag), with the GPT and ext4 code shared with the EC2 helper in crates/banlieue-guest-disk; it writes only the guest's own disk.",
           "requirements": [
             {
               "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
@@ -5040,6 +5046,48 @@
       },
       "protocol": "HTTPS",
       "controls": {}
+    },
+    {
+      "unique-id": "rel-provider-ec2-uses-cloud-layer",
+      "description": "IMPLEMENTED (ADR-0158 Decision 7): the EC2 provider applies ownership, the orphan sweep, quota as capacity and the zone retry through banlieue-cloud, supplying only its own resource views, list and delete calls and error classification. Code shared, no runtime shared.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "service-provider-ec2",
+          "nodes": [
+            "service-cloud-provider-layer"
+          ]
+        }
+      },
+      "controls": {
+        "single-copy-of-cloud-ownership-rules": {
+          "description": "IMPLEMENTED (ADR-0158 Decisions 4, 5 and 7): one copy of the rules that decide what a cloud provider may delete (owned_by refuses an empty UID; the sweep judges only resources tagged for this Provider, older than the grace period, whose owner is not live, at most a few per pass) serves every cloud, so a fix applies to all of them at once. crates/banlieue-cloud/src/{tags,sweep}.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SA-8",
+                  "CM-2"
+                ],
+                "evidence": "docs/adr/0158-shape-of-a-cloud-provider-class.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-azure-uses-cloud-layer",
+      "description": "IMPLEMENTED (ADR-0158 Decision 7): the Azure provider applies ownership, the orphan sweep, quota as capacity and the zone retry through banlieue-cloud, supplying only its own resource views, list and delete calls and error classification. Code shared, no runtime shared.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "service-provider-azure",
+          "nodes": [
+            "service-cloud-provider-layer"
+          ]
+        }
+      }
     }
   ],
   "flows": [
@@ -6630,6 +6678,23 @@
           }
         }
       ]
+    },
+    "one-build-serves-every-cloud": {
+      "description": "IMPLEMENTED (ADR-0184): one VMImage naming several clouds is built and pre-laid once; each cloud's publish Job reads the same digest-checked disk and records its own row. Every per-cloud guest step stays guarded by the firmware's identity, including the persistent-partition grow both helpers now run from one library (crates/banlieue-guest-disk). The imagebuilder refuses a VMImage that mixes cloud sources with an ISO-built source (MixedBuildKinds) and an arm64 image with an azure source until an aarch64 Azure helper exists (AzureGuestImageUnset), so no build carries a helper for another architecture or an output kind chosen by list order. crates/banlieue-imagebuilder/src/reconciler/vmimage.rs.",
+      "requirements": [
+        {
+          "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+          "config": {
+            "framework": "NIST SP 800-53 Rev. 5",
+            "controls": [
+              "CM-2",
+              "SI-7",
+              "SA-8"
+            ],
+            "evidence": "docs/adr/0184-one-build-serves-every-cloud.md"
+          }
+        }
+      ]
     }
   },
   "metadata": {
@@ -6803,6 +6868,7 @@
     "docs/adr/0177-the-release-ships-a-glibc-2-28-binary-for-rhel-8-hosts.md",
     "docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md",
     "docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md",
-    "docs/adr/0181-all-cryptography-is-post-quantum.md"
+    "docs/adr/0181-all-cryptography-is-post-quantum.md",
+    "docs/adr/0184-one-build-serves-every-cloud.md"
   ]
 }

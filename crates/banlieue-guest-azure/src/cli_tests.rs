@@ -11,8 +11,9 @@ mod tests {
     }
 
     #[test]
-    fn the_two_subcommands_parse() {
+    fn the_three_subcommands_parse() {
         assert_eq!(parse(&args(&["customdata"])), Ok(Command::CustomData));
+        assert_eq!(parse(&args(&["grow"])), Ok(Command::Grow));
         assert_eq!(parse(&args(&["ready"])), Ok(Command::Ready));
         assert_eq!(parse(&args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(&args(&["-V"])), Ok(Command::Version));
@@ -27,6 +28,17 @@ mod tests {
             Err(USAGE)
         );
         assert_eq!(parse(&args(&["customdata", "/dev/sr0"])), Err(USAGE));
+        assert_eq!(parse(&args(&["grow", "/dev/sda"])), Err(USAGE));
+    }
+
+    #[test]
+    fn the_usage_names_every_subcommand() {
+        for word in ["customdata", "grow", "ready"] {
+            assert!(
+                USAGE.lines().any(|l| l.starts_with(&format!("{word} "))),
+                "{word}"
+            );
+        }
     }
 
     #[test]

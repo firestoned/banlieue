@@ -1294,8 +1294,9 @@ pub struct ProviderStatus {
     /// skipped zone when nothing else fits.
     ///
     /// Written **only** by the provider's machine reconciler, by a merge
-    /// patch under its own field manager (`banlieue.io/provider-azure-zone-skips`)
-    /// at the moment a create is refused; the `Provider` reconciler's
+    /// patch under its own field manager (`banlieue.io/provider-azure-zone-skips`
+    /// on `azure`, `banlieue.io/provider-ec2-zone-skips` on `ec2`) at the
+    /// moment a create is refused; the `Provider` reconciler's
     /// server-side apply never names it, so neither writer removes the
     /// other's fields.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

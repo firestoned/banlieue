@@ -8,6 +8,10 @@ stages:
     - /usr/bin/banlieue-azure-guest customdata
     if: grep -qF 7783-7084-3265-9085-8269-3286-77 /sys/class/dmi/id/chassis_asset_tag 2>/dev/null
     name: banlieue-azure-customdata
+  - commands:
+    - /usr/bin/banlieue-azure-guest grow
+    if: grep -qF 7783-7084-3265-9085-8269-3286-77 /sys/class/dmi/id/chassis_asset_tag 2>/dev/null
+    name: banlieue-azure-grow
   initramfs:
   - commands:
     - networkctl reload 2>/dev/null || true

@@ -97,12 +97,17 @@ const POWER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Terminate, the finalizer, and the root volume's deletion.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const POLL: Duration = Duration::from_secs(5);
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_machine";
+/// This suite's run label: every object is named `e2e-ec2-vm-...`.
+const RUN_LABEL: &str = "vm";
 
 #[tokio::test]
 #[ignore = "needs a cluster running banlieue and an AWS account: see the module docs"]
 async fn a_virtual_machine_becomes_one_hardened_instance_and_leaves_nothing() {
     let fx = Fixture::load(ENV_CLASS, 0).await;
-    let name = run_prefix("vm");
+    fx.refuse_leftovers(SUITE, RUN_LABEL).await;
+    let name = run_prefix(RUN_LABEL);
     let mut owner: Option<String> = None;
 
     let outcome = std::panic::AssertUnwindSafe(run(&fx, &name, &mut owner))

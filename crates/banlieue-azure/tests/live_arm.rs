@@ -62,7 +62,7 @@ use banlieue_azure::token::{AccessToken, parse_token_response};
 use banlieue_azure::types::{Provisioning, vcpu_headroom};
 use banlieue_azure::vm::{DEFAULT_ADMIN_USERNAME, nic_name, vm_name};
 use banlieue_azure::{
-    ArmClient, ArmConfig, FederatedConfig, FederatedToken, NicRequest, OwnershipTags,
+    ArmClient, ArmConfig, FederatedConfig, FederatedToken, MergedTags, NicRequest, OwnershipTags,
     TokenProvider, VmRequest,
 };
 use banlieue_azure::{OpenBaoAssertion, OpenBaoConfig};

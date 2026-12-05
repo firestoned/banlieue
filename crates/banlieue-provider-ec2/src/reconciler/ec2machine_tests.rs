@@ -271,6 +271,11 @@ mod tests {
         assert_eq!(p.requeue, CREATE_RETRY_BACKOFF);
         assert_eq!(p.status.failure_domain, spec().failure_domain);
         assert!(p.status.instance_id.is_none());
+        // ADR-0178 Decision 2: the same status is the Provider-wide evidence.
+        let refused = spec();
+        let refusal = crate::reconciler::zone_skip::zone_refusal(&refused, &p.status)
+            .expect("a zone refusal");
+        assert_eq!((refusal.zone, refusal.size), (ZONE_A, TYPE_SMALL));
 
         // Inside the back-off: nothing is sent.
         fake.set_offered(ZONE_A, TYPE_SMALL, true);
@@ -319,16 +324,6 @@ mod tests {
         let p = pass(&fake, &spec(), None).await;
         assert!(create_backoff_remaining(&p.status, 1, now()).is_some());
         assert!(create_backoff_remaining(&p.status, 2, now()).is_none());
-    }
-
-    #[test]
-    fn the_back_off_doubles_to_an_hour() {
-        assert_eq!(create_backoff(0), CREATE_RETRY_BACKOFF);
-        assert_eq!(create_backoff(1), CREATE_RETRY_BACKOFF);
-        assert_eq!(create_backoff(2), CREATE_RETRY_BACKOFF * 2);
-        assert_eq!(create_backoff(3), CREATE_RETRY_BACKOFF * 4);
-        assert_eq!(create_backoff(5), CREATE_RETRY_BACKOFF_MAX);
-        assert_eq!(create_backoff(u32::MAX), CREATE_RETRY_BACKOFF_MAX);
     }
 
     #[tokio::test]

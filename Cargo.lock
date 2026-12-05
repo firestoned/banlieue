@@ -307,6 +307,7 @@ version = "0.7.1"
 dependencies = [
  "async-trait",
  "aws-lc-rs",
+ "banlieue-cloud",
  "banlieue-guest-ec2",
  "banlieue-tls",
  "base64 0.23.1",
@@ -325,6 +326,7 @@ name = "banlieue-azure"
 version = "0.7.1"
 dependencies = [
  "async-trait",
+ "banlieue-cloud",
  "banlieue-tls",
  "base64 0.23.1",
  "form_urlencoded",
@@ -336,6 +338,21 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
+]
+
+[[package]]
+name = "banlieue-cloud"
+version = "0.7.1"
+dependencies = [
+ "banlieue-api",
+ "banlieue-provider-sdk",
+ "jiff 0.2.46",
+ "k8s-openapi",
+ "kube",
+ "prometheus-client",
+ "serde_json",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -391,7 +408,17 @@ dependencies = [
 name = "banlieue-guest-azure"
 version = "0.7.1"
 dependencies = [
+ "banlieue-guest-disk",
  "base64 0.23.1",
+ "libc",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "banlieue-guest-disk"
+version = "0.7.1"
+dependencies = [
  "libc",
  "tempfile",
  "thiserror",
@@ -401,6 +428,7 @@ dependencies = [
 name = "banlieue-guest-ec2"
 version = "0.7.1"
 dependencies = [
+ "banlieue-guest-disk",
  "libc",
  "tempfile",
  "thiserror",
@@ -513,6 +541,7 @@ dependencies = [
  "aws-lc-rs",
  "banlieue-api",
  "banlieue-azure",
+ "banlieue-cloud",
  "banlieue-diskformat",
  "banlieue-provider-sdk",
  "banlieue-tls",
@@ -575,6 +604,7 @@ dependencies = [
  "async-trait",
  "banlieue-api",
  "banlieue-aws",
+ "banlieue-cloud",
  "banlieue-diskformat",
  "banlieue-provider-sdk",
  "banlieue-tls",

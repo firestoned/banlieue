@@ -77,7 +77,15 @@
 //!
 //! Every run names its objects and Azure resources with a unique prefix,
 //! removes exactly those including after a failure, and reports anything
-//! left in the resource group. Unset variables, a missing `az` or `azcopy`,
+//! left in the resource group.
+//!
+//! **Cost guard** (ADR-0158 Decision 8): before it creates anything, a run
+//! lists the resource group and fails, naming each one, on what an earlier
+//! run left: a resource carrying this suite's own `e2e-run` tag with an
+//! `e2e-az-iso-` value (the copies it makes with `az`), or a VM, NIC or
+//! disk the `Provider` made for an `AzureVirtualMachine` in the suite's
+//! namespace that no longer exists (ARM names those from the owner's UID,
+//! so the `Provider`'s own tags are the marker). It never deletes them. Unset variables, a missing `az` or `azcopy`,
 //! or an `az` that cannot read the resource group fail the run: this suite
 //! never skips. Not yet run live (written 2026-12-02, waiting on a signed
 //! sealed image).
@@ -87,11 +95,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banlieue_api::banlieue::{Provider, VMImage, VirtualMachine};
 use banlieue_api::infrastructure::AzureVirtualMachine;
+use std::collections::{BTreeMap, BTreeSet};
+
 use banlieue_azure::vm::{os_disk_name, vm_name};
+use banlieue_cloud::leftovers::{Leftover, ensure_none_left, orphaned, tagged_with_prefix};
+use banlieue_cloud::sweep::Tagged;
 use banlieue_provider_azure::reconciler::provider::LABEL_NAME;
+use banlieue_provider_azure::reconciler::resources::OWNER_KIND;
 use futures::FutureExt as _;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
-use kube::api::{Api, DeleteParams, Patch, PatchParams, PostParams};
+use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, PostParams};
 use kube::{Client, ResourceExt};
 use serde_json::{Value, json};
 
@@ -131,6 +144,10 @@ const CONSOLE_HINT_LINES: usize = 20;
 const DEFAULT_NAMESPACE: &str = "banlieue-system";
 /// Tag on every Azure resource this suite creates by hand.
 const RUN_TAG: &str = "e2e-run";
+/// What every run's prefix, and so every `RUN_TAG` value, starts with.
+const RUN_PREFIX: &str = "e2e-az-iso-";
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_sealing_isolation";
 const DEALLOCATED: &str = "PowerState/deallocated";
 
 // ---------------------------------------------------------------------------
@@ -541,6 +558,43 @@ impl Az {
         ]);
     }
 
+    /// Every resource in the group, with its tags, as `az resource list`
+    /// returns it.
+    fn resources(&self) -> Vec<Listed> {
+        let listed = self.json(&["resource", "list", "--resource-group", &self.resource_group]);
+        listed
+            .as_array()
+            .map(|all| all.iter().map(Listed::from_json).collect())
+            .unwrap_or_default()
+    }
+
+    /// The cost guard (ADR-0158 Decision 8, see the module docs): fails,
+    /// naming each one, on what an earlier run left. Never deletes it.
+    fn refuse_leftovers(&self, provider_tag: &str, namespace: &str, live: &BTreeSet<String>) {
+        let listed = self.resources();
+        let mut found: Vec<Leftover> = tagged_with_prefix(&listed, RUN_TAG, RUN_PREFIX)
+            .into_iter()
+            .map(|r| {
+                Leftover::new(
+                    &r.kind,
+                    &r.name,
+                    &format!("{RUN_TAG}={}", r.tag(RUN_TAG).unwrap_or("")),
+                )
+            })
+            .collect();
+        found.extend(
+            orphaned(&listed, provider_tag, OWNER_KIND, namespace, live)
+                .into_iter()
+                .map(|r| Leftover::new(&r.kind, &r.name, "owner gone")),
+        );
+        let marker = format!(
+            "{RUN_TAG}={RUN_PREFIX}*, or banlieue-provider={provider_tag} for an {OWNER_KIND} in {namespace} that is gone"
+        );
+        if let Err(message) = ensure_none_left(SUITE, &marker, &found) {
+            panic!("{message}");
+        }
+    }
+
     /// Resources in the group whose name starts with `prefix`.
     fn leftovers(&self, prefix: &str) -> Vec<String> {
         let query = format!("[?starts_with(name, '{prefix}')].[type, name]");
@@ -557,6 +611,43 @@ impl Az {
             Ok(out) => out.lines().map(|l| l.replace('\t', " ")).collect(),
             Err(e) => vec![format!("resource listing failed: {e}")],
         }
+    }
+}
+
+/// One resource of `az resource list`: its name, type and tags.
+struct Listed {
+    name: String,
+    kind: String,
+    tags: BTreeMap<String, String>,
+}
+
+impl Listed {
+    /// Reads one element of `az resource list --output json`.
+    fn from_json(v: &Value) -> Self {
+        let text = |key: &str| v[key].as_str().unwrap_or_default().to_string();
+        let tags = v["tags"]
+            .as_object()
+            .map(|t| {
+                t.iter()
+                    .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            name: text("name"),
+            kind: text("type"),
+            tags,
+        }
+    }
+}
+
+impl Tagged for Listed {
+    fn tags(&self) -> &BTreeMap<String, String> {
+        &self.tags
+    }
+
+    fn created(&self) -> Option<jiff::Timestamp> {
+        None
     }
 }
 
@@ -619,7 +710,7 @@ impl Scratch {
             .duration_since(UNIX_EPOCH)
             .expect("clock after the epoch")
             .subsec_nanos();
-        let prefix = format!("e2e-az-iso-{:x}{nanos:x}", std::process::id());
+        let prefix = format!("{RUN_PREFIX}{:x}{nanos:x}", std::process::id());
         eprintln!("  namespace: {}, prefix: {prefix}", s.namespace);
         let az = Az {
             subscription: azure.subscription_id,
@@ -627,6 +718,20 @@ impl Scratch {
             location: azure.location,
         };
         az.require_access();
+        let live: BTreeSet<String> =
+            Api::<AzureVirtualMachine>::namespaced(client.clone(), &s.namespace)
+                .list(&ListParams::default())
+                .await
+                .unwrap_or_else(|e| panic!("{SUITE}: listing AzureVirtualMachines: {e}"))
+                .items
+                .iter()
+                .filter_map(ResourceExt::uid)
+                .collect();
+        az.refuse_leftovers(
+            &format!("{}.{}", s.namespace, s.provider),
+            &s.namespace,
+            &live,
+        );
         Self {
             client,
             s,

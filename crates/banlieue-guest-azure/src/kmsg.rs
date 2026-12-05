@@ -105,6 +105,14 @@ impl Logger {
     }
 }
 
+/// The shared disk grow (ADR-0184) logs through the helper's own writer,
+/// so its lines carry this helper's name.
+impl banlieue_guest_disk::log::Log for Logger {
+    fn info(&mut self, message: &str) {
+        Logger::info(self, message);
+    }
+}
+
 #[cfg(test)]
 #[path = "kmsg_tests.rs"]
 mod kmsg_tests;

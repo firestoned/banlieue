@@ -87,6 +87,8 @@ const CLAIM_TTL_SECS: u64 = 3600;
 const MEMBER_PROVISIONING_TIMEOUT_SECS: u64 = 900;
 /// NitroTPM publishes two EK public keys: RSA-2048 and ECC P-384.
 const EK_KEYS_PER_MEMBER: usize = 2;
+/// This suite's name, in the cost guard's failure.
+const SUITE: &str = "e2e_pool";
 
 #[tokio::test]
 #[ignore = "needs a cluster running banlieue and an AWS account: see the module docs"]
@@ -113,6 +115,7 @@ struct Member {
 
 async fn pool_test(class_var: &str, label: &str, sealed: bool) {
     let fx = Fixture::load(class_var, WARM as usize).await;
+    fx.refuse_leftovers(SUITE, label).await;
     let prefix = run_prefix(label);
     let pool = format!("{prefix}-pool");
     let mut owners = BTreeSet::new();

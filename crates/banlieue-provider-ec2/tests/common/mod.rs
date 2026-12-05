@@ -11,6 +11,14 @@
 //! provider's role does not hold (`ec2:DescribeVolumes`, for one). Its
 //! calls: `DescribeInstances`, `DescribeVolumes`, `GetConsoleOutput` and
 //! `GetInstanceTpmEkPub`. It never creates, changes or deletes anything.
+//!
+//! **Cost guard** (ADR-0158 Decision 8). Every suite calls
+//! [`Fixture::refuse_leftovers`] right after [`Fixture::load`], before it
+//! creates anything: the instances and volumes an earlier run of the same
+//! suite could have left are listed by the tags the suite itself sets (the
+//! `Provider`'s `banlieue-provider` tag, and a `Name` tag starting with the
+//! suite's run prefix, [`run_pattern`]), and the run fails naming each one.
+//! Nothing found is deleted: it was not this run's.
 
 // Each test binary compiles this module in full but uses only part of it.
 #![allow(dead_code)]
@@ -23,11 +31,13 @@ use banlieue_api::banlieue::{Provider, VMClass, VMImage, VirtualMachine};
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::api::Ec2Api;
 use banlieue_aws::instance::{Ec2Request, EkKeyType};
-use banlieue_aws::tags::{TAG_OWNER_UID, tag_filter_name};
+use banlieue_aws::publish::Ec2ImageApi;
+use banlieue_aws::tags::{TAG_NAME, TAG_OWNER_UID, tag_filter_name};
 use banlieue_aws::types::{Instance, InstanceState, to_pem_spki};
 use banlieue_aws::{
     CredentialSource, Ec2Client, StaticSource, WebIdentityConfig, WebIdentitySource,
 };
+use banlieue_cloud::leftovers::{Leftover, ensure_none_left, still_held};
 use banlieue_provider_ec2::reconciler::provider::{
     KEY_ZONE, RAW_KEY_TPM_VM_CLASSES, RAW_KEY_VM_CLASSES,
 };
@@ -143,6 +153,12 @@ pub fn require_observer_credentials() {
     );
 }
 
+/// What every EC2 suite's object names start with. A machine's instance
+/// and volumes carry its name as their `Name` tag.
+const RUN_NAME_PREFIX: &str = "e2e-ec2";
+/// EC2's filter wildcard for any run of characters.
+const FILTER_WILDCARD: &str = "*";
+
 /// A name prefix unique to this run, so a run removes exactly its own
 /// objects.
 pub fn run_prefix(label: &str) -> String {
@@ -150,7 +166,16 @@ pub fn run_prefix(label: &str) -> String {
         .duration_since(UNIX_EPOCH)
         .expect("clock after the epoch")
         .subsec_nanos();
-    format!("e2e-ec2-{label}-{:x}{nanos:x}", std::process::id())
+    format!(
+        "{RUN_NAME_PREFIX}-{label}-{:x}{nanos:x}",
+        std::process::id()
+    )
+}
+
+/// The EC2 tag filter value that matches every run of the suite `label`:
+/// any [`run_prefix`] of that label (`e2e-ec2-<label>-*`).
+pub fn run_pattern(label: &str) -> String {
+    format!("{RUN_NAME_PREFIX}-{label}-{FILTER_WILDCARD}")
 }
 
 // ---------------------------------------------------------------------------
@@ -352,6 +377,25 @@ impl Fixture {
             failure_domains,
             observer,
         }
+    }
+
+    /// The `banlieue-provider` tag value of everything the `Provider` under
+    /// test creates: `<namespace>.<name>`.
+    pub fn provider_tag(&self) -> String {
+        format!("{}.{}", self.provider_namespace, self.provider_name)
+    }
+
+    /// The cost guard (ADR-0158 Decision 8): fails, naming each one, when
+    /// an earlier run of the suite `label` left an instance or a volume
+    /// (tagged for this `Provider`, `Name` matching [`run_pattern`]). Call
+    /// it before the run creates anything. Never deletes what it finds.
+    pub async fn refuse_leftovers(&self, suite: &str, label: &str) {
+        let found = self
+            .observer
+            .leftovers(&self.provider_tag(), label)
+            .await
+            .unwrap_or_else(|e| panic!("{suite}: listing what an earlier run left: {e}"));
+        refuse(suite, &leftover_marker(&self.provider_tag(), label), &found);
     }
 
     /// An API for this run's namespace.
@@ -644,6 +688,47 @@ impl Observer {
         Ok(pems)
     }
 
+    /// What an earlier run of the suite `label` still holds for the
+    /// `Provider` tagged `provider_tag`: instances not shutting down or
+    /// terminated, and volumes not deleting, whose `Name` tag matches
+    /// [`run_pattern`]. IDs are shortened ([`short`]); the `Name` tag says
+    /// which run left it.
+    pub async fn leftovers(
+        &self,
+        provider_tag: &str,
+        label: &str,
+    ) -> Result<Vec<Leftover>, String> {
+        let pattern = run_pattern(label);
+        let instances = self
+            .ec2
+            .find_instances_by_tag(TAG_NAME, &pattern)
+            .await
+            .map_err(|e| format!("DescribeInstances by {TAG_NAME}={pattern}: {e}"))?;
+        let volumes = self
+            .ec2
+            .find_volumes_by_tag(TAG_NAME, &pattern)
+            .await
+            .map_err(|e| format!("DescribeVolumes by {TAG_NAME}={pattern}: {e}"))?;
+        let mut found: Vec<Leftover> = still_held(&instances, provider_tag)
+            .into_iter()
+            .map(|i| {
+                Leftover::new(
+                    "instance",
+                    &short(&i.instance_id),
+                    &format!("{}, {}", i.state.as_str(), name_of(&i.tags)),
+                )
+            })
+            .collect();
+        found.extend(still_held(&volumes, provider_tag).into_iter().map(|v| {
+            Leftover::new(
+                "volume",
+                &short(&v.volume_id),
+                &format!("{}, {}", v.state.as_str(), name_of(&v.tags)),
+            )
+        }));
+        Ok(found)
+    }
+
     /// What `uid` still holds in the account: instances not yet
     /// `terminated`, and volumes. Empty means nothing is left.
     pub async fn leaks(&self, uid: &str) -> Result<Vec<String>, String> {
@@ -680,6 +765,29 @@ const ACTOR_SESSION_NAME: &str = "banlieue-e2e-actor";
 /// actor's policy lets it delete only what carries it.
 pub const TAG_E2E_RUN: &str = "banlieue-e2e-run";
 
+/// `Name=<value>` of a resource, for a leftover's description.
+fn name_of(tags: &std::collections::BTreeMap<String, String>) -> String {
+    format!(
+        "{TAG_NAME}={}",
+        tags.get(TAG_NAME).map_or("", String::as_str)
+    )
+}
+
+/// How a suite's leftovers are found, for the failure message.
+pub fn leftover_marker(provider_tag: &str, label: &str) -> String {
+    format!(
+        "banlieue-provider={provider_tag} and {TAG_NAME}={}",
+        run_pattern(label)
+    )
+}
+
+/// Panics with [`ensure_none_left`]'s message when `found` is not empty.
+pub fn refuse(suite: &str, marker: &str, found: &[Leftover]) {
+    if let Err(message) = ensure_none_left(suite, marker, found) {
+        panic!("{message}");
+    }
+}
+
 /// Copies a sealed member's root volume into an AMI, and removes the copy.
 /// The only write identity in the EC2 suites, separate from the observer
 /// (which stays read-only) and from the provider (which never snapshots).
@@ -713,6 +821,45 @@ impl Actor {
         Self {
             ec2: Ec2Client::new(region, source).expect("actor EC2 client"),
         }
+    }
+
+    /// The AMIs and snapshots an earlier run of the suite `label` left: those
+    /// whose [`TAG_E2E_RUN`] matches [`run_pattern`] (the actor's own tag,
+    /// which its policy lets it describe). Never deletes them.
+    pub async fn leftovers(&self, label: &str) -> Result<Vec<Leftover>, String> {
+        let pattern = run_pattern(label);
+        let images = self
+            .ec2
+            .find_images_by_tag(TAG_E2E_RUN, &pattern)
+            .await
+            .map_err(|e| format!("DescribeImages by {TAG_E2E_RUN}={pattern}: {e}"))?;
+        let snapshots = self
+            .ec2
+            .find_snapshots_by_tag(TAG_E2E_RUN, &pattern)
+            .await
+            .map_err(|e| format!("DescribeSnapshots by {TAG_E2E_RUN}={pattern}: {e}"))?;
+        let run_of = |tags: &std::collections::BTreeMap<String, String>| {
+            format!(
+                "{TAG_E2E_RUN}={}",
+                tags.get(TAG_E2E_RUN).map_or("", String::as_str)
+            )
+        };
+        let mut found: Vec<Leftover> = images
+            .iter()
+            .map(|i| {
+                Leftover::new(
+                    "ami",
+                    &short(&i.image_id),
+                    &format!("{}, {}", i.state, run_of(&i.tags)),
+                )
+            })
+            .collect();
+        found.extend(
+            snapshots
+                .iter()
+                .map(|s| Leftover::new("snapshot", &short(&s.snapshot_id), &run_of(&s.tags))),
+        );
+        Ok(found)
     }
 }
 

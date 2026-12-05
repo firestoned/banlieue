@@ -452,4 +452,26 @@ mod tests {
             Err(Error::Decode(_))
         ));
     }
+
+    #[test]
+    fn the_sweep_sees_an_instances_tags_launch_and_whether_it_is_going() {
+        use banlieue_cloud::sweep::Tagged;
+        let launched: Timestamp = "2026-12-05T12:00:00Z".parse().expect("time");
+        let mut instance = Instance {
+            instance_id: "i-0000000000000000a".into(),
+            state: InstanceState::Running,
+            private_ip: None,
+            private_dns_name: None,
+            zone_name: String::new(),
+            launch_time: Some(launched),
+            tags: BTreeMap::from([("k".to_string(), "v".to_string())]),
+            instance_type: String::new(),
+            lifecycle: None,
+        };
+        assert_eq!(instance.tag("k"), Some("v"));
+        assert_eq!(instance.created(), Some(launched));
+        assert!(!Tagged::is_gone(&instance));
+        instance.state = InstanceState::ShuttingDown;
+        assert!(Tagged::is_gone(&instance));
+    }
 }

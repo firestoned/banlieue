@@ -325,7 +325,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     // The orphan sweep's counters (ADR-0158 Decision 5), served beside the
     // shared reconcile series.
     let sweep_metrics = SweepMetrics::default();
-    sweep_metrics.register(&metrics);
+    sweep_metrics.register(&metrics, &crate::metrics::SWEEP_METRIC_NAMES);
     let ctx = Arc::new(
         Context::new(
             client.clone(),
