@@ -1372,6 +1372,46 @@
       "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, crates/banlieue-guest-disk/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
     },
     {
+      "unique-id": "service-provider-lambda-microvms",
+      "node-type": "service",
+      "name": "banlieue-provider-lambda-microvms",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). In-cluster provider for the lambda-microvms class, Deployment Managed (ADR-0158 Decision 2): one workload per Provider, one Provider per account, region and architecture. Watches its Provider, LambdaMicrovmMachines (its own and served tenant namespaces) and VMImages with a lambda-microvms source. Launches each machine with RunMicrovm (clientToken derived from the machine UID, maximumDurationInSeconds always set), observes it by bounded polling of GetMicrovm (the service has no event stream), maps desiredPowerState to Suspend/ResumeMicrovm, terminates on delete. GuestReady is the RUNNING state, which follows the image's /run hook; it never probes the endpoint and its role holds no CreateMicrovmAuthToken. Publishes one failure domain (the region) with the baseline-memory quota headroom as capacity; sweeps MicroVMs of its own tagged images that no live machine records (MicroVMs cannot be tagged). Talks to AWS through the first-party banlieue-aws client (REST-JSON signed as lambda), by workload identity federation only."
+    },
+    {
+      "unique-id": "service-lambda-microvms-image-publisher",
+      "node-type": "service",
+      "name": "Lambda MicroVM image publish Job",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). As banlieue-lambda-microvms-publisher under its own role: fetches a VMImage's BuildContext source (a zip with a Dockerfile, pinned by digest), verifies the digest, uploads it to the site's staging bucket, and creates or updates one MicroVM image per mapped size, tagged with the ownership tags and the source digest; waits for the version to succeed and records ARN, version and digest per size on the VMImage row. Deletes superseded versions no machine runs, and the images when the VMImage goes."
+    },
+    {
+      "unique-id": "network-aws-lambda-microvms",
+      "node-type": "network",
+      "name": "AWS Lambda MicroVMs API (external)",
+      "description": "The service's control plane on lambda.<region>.amazonaws.com: REST-JSON under /2025-09-09/, SigV4 signing name lambda. Builds images from a build context on an AWS-managed base and snapshots them; runs, suspends, resumes and terminates MicroVMs restored from that snapshot. No MicroVM resource in IAM: MicroVM actions authorize against the image ARN, which carries tags. Negotiates X25519 only, not X25519MLKEM768 (measured 2026-12-05): a classical peer banlieue does not control (ADR-0181). External, not banlieue's.",
+      "interfaces": [
+        {
+          "unique-id": "aws-lambda-microvms-https",
+          "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/http-endpoint.json",
+          "config": {
+            "port": 443,
+            "protocol": "HTTPS"
+          }
+        }
+      ]
+    },
+    {
+      "unique-id": "system-lambda-microvm",
+      "node-type": "system",
+      "name": "Lambda MicroVM (AWS-run Firecracker guest)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). A Firecracker microVM AWS runs, restored from its image's memory and disk snapshot: every member of one image version starts with the same memory (boot ID, uptime and anything made before the snapshot), the kernel random source reseeded (measured). Per-instance identity, keys and entropy must be made in the image's /run hook (ADR-0168 Decision 1): banlieue cannot verify it. No vTPM. Reachable only through AWS's HTTPS proxy with a token of at most 60 minutes, which a broker mints, never banlieue. Egress is the public internet unless a VPC egress connector is mapped. Lives at most 8 hours, suspended time included."
+    },
+    {
+      "unique-id": "data-asset-lambda-microvm-machine-cr",
+      "node-type": "data-asset",
+      "name": "LambdaMicrovmMachine Custom Resource",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). infrastructure.banlieue.io/v1alpha1 InfraMachine for the lambda-microvms class (short name lmvm), with LambdaMicrovmMachineTemplate. providerID lambda-microvms:///<region>/<microvmId>; addresses one ExternalDNS (the endpoint host); spec carries the image ARN and version for the class's size, the run payload (VirtualMachine.spec.userData, at most 4096 characters), the maximum duration and the egress connectors; status carries the MicroVM ID, state, expiresAt and a terminationReason (Expired, Deleted, RunHookFailed, Failed)."
+    },
+    {
       "unique-id": "service-openbao-oidc-signer",
       "node-type": "service",
       "name": "OpenBao identity engine as federation assertion signer (internal, operator-run)",
@@ -1419,7 +1459,8 @@
             "service-provider-libvirt",
             "service-banlieue-imagebuilder",
             "service-provider-azure",
-            "service-provider-ec2"
+            "service-provider-ec2",
+            "service-provider-lambda-microvms"
           ]
         }
       }
@@ -1441,7 +1482,8 @@
             "service-banlieue-imagebuilder",
             "service-kairos-operator",
             "service-provider-azure",
-            "service-provider-ec2"
+            "service-provider-ec2",
+            "service-provider-lambda-microvms"
           ]
         }
       }
@@ -1463,7 +1505,8 @@
             "data-asset-infra-cluster-cr",
             "data-asset-capi-cluster-cr",
             "data-asset-capi-bootstrap-secret",
-            "data-asset-firecracker-machine-cr"
+            "data-asset-firecracker-machine-cr",
+            "data-asset-lambda-microvm-machine-cr"
           ]
         }
       }
@@ -5088,6 +5131,136 @@
           ]
         }
       }
+    },
+    {
+      "unique-id": "rel-provider-lambda-microvms-sts",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). The provider exchanges its projected ServiceAccount token (audience sts.amazonaws.com) for its role's session.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-provider-lambda-microvms"
+          },
+          "destination": {
+            "node": "network-aws-sts",
+            "interfaces": [
+              "aws-sts-https"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-lambda-microvms-api",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). Run, observe, suspend, resume and terminate MicroVMs; list MicroVMs and images; read the base image's versions and the memory quota.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-provider-lambda-microvms"
+          },
+          "destination": {
+            "node": "network-aws-lambda-microvms",
+            "interfaces": [
+              "aws-lambda-microvms-https"
+            ]
+          }
+        }
+      },
+      "controls": {
+        "lambda-microvms-image-scoped-iam": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). MicroVMs cannot be tagged, so ownership rides on the image: the provider's role may run, get, suspend, resume and terminate only MicroVMs of images tagged banlieue-provider=<its Provider> (aws:ResourceTag), each launch is idempotent by a clientToken from the machine UID and bounded by maximumDurationInSeconds, and the sweep terminates only MicroVMs of its own images no live machine records. deploy/provider-lambda-microvms/iam/.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "AC-6",
+                  "AC-3",
+                  "CM-8"
+                ],
+                "evidence": "docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md"
+              }
+            }
+          ]
+        },
+        "lambda-microvms-no-token-grant": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). Neither the provider's nor the publisher's role holds CreateMicrovmAuthToken or CreateMicrovmShellAuthToken: banlieue can launch a sandbox but never reach into it; access is the broker's (ADR-0097). GuestReady comes from the service's RUNNING state, not a probe.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "AC-6",
+                  "SC-7"
+                ],
+                "evidence": "docs/adr/0169-the-lambda-microvm-inframachine.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-lambda-microvms-publisher-api",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). Create and update MicroVM images and versions from an uploaded build context; delete superseded versions and images.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-lambda-microvms-image-publisher"
+          },
+          "destination": {
+            "node": "network-aws-lambda-microvms",
+            "interfaces": [
+              "aws-lambda-microvms-https"
+            ]
+          }
+        }
+      },
+      "controls": {
+        "lambda-microvms-published-digest": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). The Job verifies the build context's digest before upload and tags each image with it; a rebuilt context is a new version, never an overwrite; the provider launches only the version recorded for the VMImage's current digest.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SI-7",
+                  "CM-14"
+                ],
+                "evidence": "docs/adr/0169-the-lambda-microvm-inframachine.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-lambda-microvms-runs-guest",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). The service restores each MicroVM from its image's snapshot and runs the image's /run hook with the machine's payload before reporting RUNNING.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "network-aws-lambda-microvms"
+          },
+          "destination": {
+            "node": "system-lambda-microvm"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-lambda-microvms-uses-cloud-layer",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0168, ADR-0169). Uses banlieue-cloud for the image ownership tags, the sweep's cadence, grace and cap, and the create back-off.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "service-provider-lambda-microvms",
+          "nodes": [
+            "service-cloud-provider-layer"
+          ]
+        }
+      }
     }
   ],
   "flows": [
@@ -6869,6 +7042,8 @@
     "docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md",
     "docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md",
     "docs/adr/0181-all-cryptography-is-post-quantum.md",
-    "docs/adr/0184-one-build-serves-every-cloud.md"
+    "docs/adr/0184-one-build-serves-every-cloud.md",
+    "docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md",
+    "docs/adr/0169-the-lambda-microvm-inframachine.md"
   ]
 }
