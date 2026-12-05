@@ -307,8 +307,14 @@ would undo a move.
       hosts: a guest moved with its boot id, MAC and address unchanged, paused
       about 16 s; the runs found three bugs, fixed with tests (the taps'
       host-side MACs, connect before expect, a second move of one machine), and
-      an abort after `Sent` cold-booted the source as designed. Open: aborts at
-      each phase on purpose, and the move on non-nested hosts.
+      an abort after `Sent` cold-booted the source as designed. Deleting a move
+      during Copying aborted it with the guest untouched (same boot id, its
+      heartbeat unbroken) and the clone removed; it also found an abort that
+      could never finish on a source still marked by an earlier move (fixed).
+      Open: a failure during HandingOver on purpose (needs these controller
+      fixes on the cluster), the move on non-nested hosts, and the source's
+      report after an abort during Copying (`Failed: Connection reset by peer`
+      when the destination goes first; the guest is fine either way).
 - [ ] Docs: a guide (zone networking promise, `[move] listen`, firewall),
       CHANGELOG, threat-model pass (TB-10 host to host, the zone as a trust
       unit).

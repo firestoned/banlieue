@@ -369,7 +369,10 @@ must keep the VM there, not send it back.
       - *A machine moves more than once.* A move that ended left its `spec.moveOut` on the
         source, and `moveOut.moveId` is immutable, so the next move of that VM waited for ever.
         The controller now removes a `moveOut` whose move is over (its report `Resumed` or
-        `Failed`, or none) before setting its own, and never one whose move may still run.
+        `Failed`, or none) before setting its own, and never one whose move may still run. Its
+        abort, likewise, marks the source only when the source's `moveOut` is its own: a move
+        deleted while the source still carried an earlier move's `moveOut` wrote its own id
+        there, was refused, and could never finish deleting.
       - Measured: a 1 GiB, 2-vCPU guest moved with its boot id, MAC and DHCP address unchanged;
         it was paused about 16 s, the memory sent paused-to-paused over a nested network.
     - **Closed by [ADR-0180](0180-a-moves-endpoint-comes-from-the-destination-hosts-own-provider-status.md):
