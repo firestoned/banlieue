@@ -8,6 +8,27 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
+## [0.7.3](https://github.com/firestoned/banlieue/releases/tag/v0.7.3) (2026-12-06)
+
+### Features
+
+- **cloud:** shared cloud crate, one build for every cloud; Lambda MicroVMs go (roadmaps 22, 25) ([#321](https://github.com/firestoned/banlieue/pull/321))
+
+### Bug fixes
+
+- **cloud-hypervisor:** hear a guest ARP on a bridge port (ADR-0179 amended) ([#319](https://github.com/firestoned/banlieue/pull/319))
+
+### Documentation
+
+- **calm:** model the Lambda MicroVMs provider (ADR-0168, ADR-0169, roadmap 25) ([#322](https://github.com/firestoned/banlieue/pull/322))
+
+### Other
+
+- CH moves: guest VMM admission check; abort report; finalizer 404 ([#320](https://github.com/firestoned/banlieue/pull/320))
+- Lambda MicroVMs: API types, admission and AWS client (roadmap 25 A to C) ([#323](https://github.com/firestoned/banlieue/pull/323))
+- Lambda MicroVMs: the provider and the controller (roadmap 25 phase D) ([#324](https://github.com/firestoned/banlieue/pull/324))
+- v0.7.2 release update; clear a stale guest vsock before boot ([#325](https://github.com/firestoned/banlieue/pull/325))
+
 ## [0.7.2](https://github.com/firestoned/banlieue/releases/tag/v0.7.2) (2026-12-05)
 
 ### Bug fixes
