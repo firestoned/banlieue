@@ -56,6 +56,9 @@ pub const FIELD_MANAGER_PROVIDER_AZURE: &str = "banlieue.io/provider-azure";
 /// Field manager for the EC2 provider (ADR-0174).
 pub const FIELD_MANAGER_PROVIDER_EC2: &str = "banlieue.io/provider-ec2";
 
+/// Field manager for the Lambda MicroVMs provider (ADR-0169).
+pub const FIELD_MANAGER_PROVIDER_LAMBDA_MICROVMS: &str = "banlieue.io/provider-lambda-microvms";
+
 /// Field manager for the libvirt provider.
 pub const FIELD_MANAGER_PROVIDER_LIBVIRT: &str = "banlieue.io/provider-libvirt";
 

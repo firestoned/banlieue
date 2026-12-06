@@ -45,5 +45,8 @@ banlieue-azure = { path = "../banlieue-azure" }
 # Only for the test that holds the token file the operator mounts to the one
 # `banlieue provider ec2` reads by default (ADR-0174 Decision 6).
 banlieue-provider-ec2 = { path = "../banlieue-provider-ec2" }
+# The same for `banlieue provider lambda-microvms` (ADR-0169), which reads the
+# same projected STS token.
+banlieue-provider-lambda-microvms = { path = "../banlieue-provider-lambda-microvms" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

@@ -1,0 +1,29 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ReadTheStagedContexts",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": "arn:aws:s3:::STAGING_BUCKET/*",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "ACCOUNT_ID"
+        }
+      }
+    },
+    {
+      "Sid": "WriteItsOwnBuildLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*",
+        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*:log-stream:*"
+      ]
+    }
+  ]
+}

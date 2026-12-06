@@ -9,13 +9,14 @@ mod tests {
     /// Every backend with a shipped `deploy/provider-<backend>/rbac/` manifest.
     /// Add a backend here when its ClusterRole lands, so the RBAC-coverage
     /// guards below start policing it too.
-    const BACKENDS_WITH_ROLES: [&str; 6] = [
+    const BACKENDS_WITH_ROLES: [&str; 7] = [
         "vsphere",
         "libvirt",
         "proxmox",
         "cloud-hypervisor",
         "azure",
         "ec2",
+        "lambda-microvms",
     ];
 
     fn opts() -> InstallOptions {
@@ -608,7 +609,8 @@ mod tests {
                 "proxmox".to_string(),
                 "cloud-hypervisor".to_string(),
                 "azure".to_string(),
-                "ec2".to_string()
+                "ec2".to_string(),
+                "lambda-microvms".to_string()
             ]
         );
 
@@ -1049,6 +1051,7 @@ mod tests {
             "proxmox",
             "azure",
             "ec2",
+            "lambda-microvms",
             "cloud-hypervisor",
         ] {
             let t = triples(&backend_additional_rules(backend));
@@ -1077,6 +1080,7 @@ mod tests {
             "proxmox",
             "azure",
             "ec2",
+            "lambda-microvms",
             "cloud-hypervisor",
         ] {
             let granted = granted_triples(&InstallRole::Provider(backend.to_string()));
@@ -2877,5 +2881,33 @@ mod tests {
                 role.name()
             );
         }
+    }
+
+    /// A lambda-microvms provider installs under its own name, with its own
+    /// ClusterRole, the projected STS token EC2's uses, and no Job Role: it
+    /// publishes no image until roadmap 25 phase E.
+    #[test]
+    fn a_lambda_microvms_provider_is_a_cloud_provider_without_jobs() {
+        let role = InstallRole::Provider("lambda-microvms".to_string());
+        assert_eq!(role.name(), "banlieue-provider-lambda-microvms");
+        let cluster_role = role.cluster_role().expect("embedded ClusterRole");
+        assert_eq!(
+            cluster_role.metadata.name.as_deref(),
+            Some("banlieue-provider-lambda-microvms")
+        );
+        let granted = granted_triples(&role);
+        for resource in [
+            "lambdamicrovmmachines",
+            "lambdamicrovmmachines/status",
+            "lambdamicrovmmachines/finalizers",
+        ] {
+            assert!(
+                granted.iter().any(|(_, r, _)| r == resource),
+                "{resource}: {granted:?}"
+            );
+        }
+        assert!(!granted.iter().any(|(_, r, _)| r == "secrets"));
+        assert!(crate::workload::job_rules("lambda-microvms").is_none());
+        assert!(crate::workload::cloud_token("lambda-microvms").is_some());
     }
 }

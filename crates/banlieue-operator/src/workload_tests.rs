@@ -1209,6 +1209,11 @@ mod tests {
             ec2_web_identity_token_file(),
             banlieue_provider_ec2::client::DEFAULT_WEB_IDENTITY_TOKEN_FILE
         );
+        // lambda-microvms mounts the same token and reads the same path.
+        assert_eq!(
+            ec2_web_identity_token_file(),
+            banlieue_provider_lambda_microvms::client::DEFAULT_WEB_IDENTITY_TOKEN_FILE
+        );
         assert_eq!(
             AWS_WEB_IDENTITY_TOKEN_FILE_ENV,
             "AWS_WEB_IDENTITY_TOKEN_FILE"
@@ -1314,6 +1319,7 @@ mod tests {
             cloud_token("ec2").map(|t| t.env),
             Some("AWS_WEB_IDENTITY_TOKEN_FILE")
         );
+        assert_eq!(cloud_token(LAMBDA_MICROVMS_BACKEND), cloud_token("ec2"));
         assert_eq!(
             cloud_token("azure").map(|t| t.env),
             Some("AZURE_FEDERATED_TOKEN_FILE")

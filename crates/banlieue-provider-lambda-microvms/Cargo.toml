@@ -1,0 +1,53 @@
+[package]
+name = "banlieue-provider-lambda-microvms"
+# Internal to the workspace: only banlieue-api is published (ADR-0100).
+publish = false
+description = "banlieue provider for AWS Lambda MicroVMs. Watches Provider and LambdaMicrovmMachine CRs and reconciles them against Lambda MicroVMs through the first-party banlieue-aws client (ADR-0168, ADR-0169)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+# Library only: the unified `banlieue` binary drives this via
+# `banlieue_provider_lambda_microvms::run` for the `provider lambda-microvms`
+# subcommand (ADR-0004). Every dependency below is already in the workspace
+# lockfile.
+
+[dependencies]
+banlieue-api = { path = "../banlieue-api" }
+banlieue-aws = { path = "../banlieue-aws" }
+banlieue-provider-sdk = { path = "../banlieue-provider-sdk" }
+# The rules every cloud provider shares (ADR-0158 Decision 7): tags, the
+# orphan sweep, quota headroom and the create retry.
+banlieue-cloud = { workspace = true, features = ["provider"] }
+
+kube.workspace = true
+k8s-openapi.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+# Timestamps: the MicroVM's start and expiry, the sweep's grace period and
+# the create back-off, the same crate banlieue-aws and k8s-openapi use.
+jiff.workspace = true
+
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time", "sync"] }
+tracing.workspace = true
+clap.workspace = true
+async-trait.workspace = true
+# Installs the process crypto provider reqwest's `rustls-no-provider` needs
+# (aws-lc-rs, X25519MLKEM768 first, ADR-0170), before the first TLS handshake.
+banlieue-tls.workspace = true
+# The orphan sweep's counters, registered in the SDK's per-process registry
+# (ADR-0091); already in the graph through banlieue-provider-sdk.
+prometheus-client.workspace = true
+# The launch's client token: a SHA-256 of the machine's UID (ADR-0169
+# Decision 3). Hash only: it neither agrees keys nor signs.
+sha2.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# The live e2e (tests/e2e_machine.rs): teardown runs after a failed case
+# (`catch_unwind` on the case's future). Already in the workspace graph.
+futures.workspace = true
+serde_json.workspace = true

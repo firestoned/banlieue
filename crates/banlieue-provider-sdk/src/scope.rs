@@ -208,6 +208,7 @@ pub const SHARED_PROVIDER_BACKENDS: &[&str] = &[
     "cloud-hypervisor",
     "azure",
     "ec2",
+    "lambda-microvms",
 ];
 
 /// Whether `backend` can serve tenant namespaces from a shared provider.

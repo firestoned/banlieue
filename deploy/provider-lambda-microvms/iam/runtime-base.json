@@ -1,0 +1,94 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MicrovmsOfBanlieueImages",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:RunMicrovm",
+        "lambda:GetMicrovm",
+        "lambda:SuspendMicrovm",
+        "lambda:ResumeMicrovm",
+        "lambda:TerminateMicrovm"
+      ],
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/banlieue-provider": "false"
+        }
+      }
+    },
+    {
+      "Sid": "CreateBanlieueTaggedImages",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateMicrovmImage",
+        "lambda:TagResource"
+      ],
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/banlieue-provider": "false"
+        }
+      }
+    },
+    {
+      "Sid": "OperateBanlieueImages",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:UpdateMicrovmImage",
+        "lambda:DeleteMicrovmImage",
+        "lambda:DeleteMicrovmImageVersion",
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageBuild",
+        "lambda:ListMicrovmImageVersions",
+        "lambda:ListMicrovmImageBuilds"
+      ],
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/banlieue-provider": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ReadImageTagsAndVersions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListTags",
+        "lambda:GetMicrovmImageVersion",
+        "lambda:GetMicrovmImage"
+      ],
+      "Resource": [
+        "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+        "arn:aws:lambda:REGION:aws:microvm-image:*"
+      ]
+    },
+    {
+      "Sid": "ListWithoutAResource",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListMicrovms",
+        "lambda:ListMicrovmImages",
+        "lambda:ListManagedMicrovmImages",
+        "lambda:ListManagedMicrovmImageVersions"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ReadLambdaQuotas",
+      "Effect": "Allow",
+      "Action": "servicequotas:GetServiceQuota",
+      "Resource": "arn:aws:servicequotas:REGION:ACCOUNT_ID:lambda/*"
+    },
+    {
+      "Sid": "NeverMintAMicrovmToken",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateMicrovmAuthToken",
+        "lambda:CreateMicrovmShellAuthToken"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

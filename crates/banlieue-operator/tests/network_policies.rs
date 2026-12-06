@@ -61,7 +61,14 @@ const LIBVIRT_TLS: u16 = 16514;
 /// has no pod for a NetworkPolicy to select. `ec2`'s policy is checked here
 /// too: the operator stamps the same labels for every backend
 /// (`workload_labels_for`), and roadmap 24 phase E renders its workload.
-const OPERATOR_SPAWNED_BACKENDS: [&str; 5] = ["vsphere", "libvirt", "proxmox", "azure", "ec2"];
+const OPERATOR_SPAWNED_BACKENDS: [&str; 6] = [
+    "vsphere",
+    "libvirt",
+    "proxmox",
+    "azure",
+    "ec2",
+    "lambda-microvms",
+];
 
 /// Component labels on the Jobs banlieue launches, and where each is stamped:
 /// - `registry-push`: `crates/banlieue-imagebuilder/src/reconciler/push.rs`
@@ -263,6 +270,8 @@ fn expected_egress() -> BTreeMap<String, BTreeSet<(String, u16)>> {
         (component("azure"), with(&[(TCP, HTTPS)])),
         // STS and EC2, both HTTPS (ADR-0174).
         (component("ec2"), with(&[(TCP, HTTPS)])),
+        // STS, Lambda and Service Quotas, all HTTPS (ADR-0169).
+        (component("lambda-microvms"), with(&[(TCP, HTTPS)])),
         (component("libvirt"), with(&[(TCP, LIBVIRT_TLS)])),
         ("vsphere-import".to_string(), with(&[(TCP, HTTPS)])),
         ("libvirt-import".to_string(), with(&[(TCP, LIBVIRT_TLS)])),

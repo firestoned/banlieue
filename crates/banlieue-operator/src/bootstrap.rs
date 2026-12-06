@@ -122,6 +122,11 @@ const PROVIDER_AZURE_CLUSTER_ROLE: &str =
 /// (ADR-0174 Decision 6).
 const PROVIDER_EC2_CLUSTER_ROLE: &str =
     include_str!("../../../deploy/provider-ec2/rbac/clusterrole.yaml");
+/// The Lambda MicroVMs provider (ADR-0169). Grants no Secret access: its
+/// only cloud credential is a projected ServiceAccount token exchanged at
+/// STS, as for EC2.
+const PROVIDER_LAMBDA_MICROVMS_CLUSTER_ROLE: &str =
+    include_str!("../../../deploy/provider-lambda-microvms/rbac/clusterrole.yaml");
 const PROVIDER_CLOUD_HYPERVISOR_CLUSTER_ROLE: &str =
     include_str!("../../../deploy/provider-cloud-hypervisor/rbac/clusterrole.yaml");
 /// The opt-in shared-serving ClusterRole of the Cloud Hypervisor provider
@@ -421,6 +426,7 @@ impl InstallRole {
                 "proxmox" => "banlieue-provider-proxmox",
                 "azure" => "banlieue-provider-azure",
                 "ec2" => "banlieue-provider-ec2",
+                "lambda-microvms" => "banlieue-provider-lambda-microvms",
                 "cloud-hypervisor" => "banlieue-provider-cloud-hypervisor",
                 _ => "banlieue-provider",
             },
@@ -524,6 +530,7 @@ impl InstallRole {
                 "proxmox" => PROVIDER_PROXMOX_CLUSTER_ROLE,
                 "azure" => PROVIDER_AZURE_CLUSTER_ROLE,
                 "ec2" => PROVIDER_EC2_CLUSTER_ROLE,
+                "lambda-microvms" => PROVIDER_LAMBDA_MICROVMS_CLUSTER_ROLE,
                 "cloud-hypervisor" => PROVIDER_CLOUD_HYPERVISOR_CLUSTER_ROLE,
                 other => anyhow::bail!("no embedded ClusterRole for backend {other:?}"),
             },

@@ -16,6 +16,7 @@
 //! banlieue provider proxmox [flags]      -> banlieue_provider_proxmox::run
 //! banlieue provider azure [flags]        -> banlieue_provider_azure::run
 //! banlieue provider ec2 [flags]          -> banlieue_provider_ec2::run
+//! banlieue provider lambda-microvms [flags] -> banlieue_provider_lambda_microvms::run
 //! banlieue provider cloud-hypervisor     -> banlieue_provider_cloud_hypervisor::run
 //! banlieue imagebuilder [flags]          -> banlieue_imagebuilder::run
 //! banlieue bootstrap <target> [flags]    -> banlieue_operator::bootstrap::run
@@ -128,6 +129,9 @@ pub const COMPILED_BACKENDS: &[&str] = &[
     // STS token, no Secret (ADR-0174 Decision 6).
     #[cfg(feature = "ec2")]
     "ec2",
+    // Cloud, like EC2: the same projected STS token, no Secret (ADR-0169).
+    #[cfg(feature = "lambda-microvms")]
+    "lambda-microvms",
 ];
 
 /// `banlieue provider <backend>` — selects which backend provider to run.
@@ -168,6 +172,10 @@ pub enum ProviderBackend {
     /// Amazon EC2 provider (ADR-0174).
     #[cfg(feature = "ec2")]
     Ec2(banlieue_provider_ec2::Cli),
+
+    /// AWS Lambda MicroVMs provider (ADR-0169).
+    #[cfg(feature = "lambda-microvms")]
+    LambdaMicrovms(banlieue_provider_lambda_microvms::Cli),
 }
 
 /// Dispatch a parsed [`Cli`] to the selected role's `run` entry point.
@@ -220,6 +228,8 @@ async fn dispatch_provider(backend: ProviderBackend) -> anyhow::Result<()> {
         ProviderBackend::Azure(args) => banlieue_provider_azure::run(args).await,
         #[cfg(feature = "ec2")]
         ProviderBackend::Ec2(args) => banlieue_provider_ec2::run(args).await,
+        #[cfg(feature = "lambda-microvms")]
+        ProviderBackend::LambdaMicrovms(args) => banlieue_provider_lambda_microvms::run(args).await,
     }
 }
 

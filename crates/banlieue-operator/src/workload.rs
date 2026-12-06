@@ -110,6 +110,11 @@ pub const AZURE_FEDERATED_TOKEN_FILE_ENV: &str = "AZURE_FEDERATED_TOKEN_FILE";
 /// AWS STS (ADR-0174 Decision 6) and so gets a projected token.
 pub const EC2_BACKEND: &str = "ec2";
 
+/// Backend whose provider runs AWS Lambda MicroVMs (ADR-0169): it
+/// authenticates at STS exactly as [`EC2_BACKEND`] does, with the same
+/// projected token.
+pub const LAMBDA_MICROVMS_BACKEND: &str = "lambda-microvms";
+
 /// Audience AWS STS requires on a web identity token (ADR-0174 Decision 6).
 /// The account's IAM OIDC provider must list it as a client ID.
 pub const EC2_TOKEN_AUDIENCE: &str = "sts.amazonaws.com";
@@ -181,7 +186,7 @@ const EC2_TOKEN: CloudToken = CloudToken {
 pub fn cloud_token(backend: &str) -> Option<&'static CloudToken> {
     match backend {
         AZURE_BACKEND => Some(&AZURE_TOKEN),
-        EC2_BACKEND => Some(&EC2_TOKEN),
+        EC2_BACKEND | LAMBDA_MICROVMS_BACKEND => Some(&EC2_TOKEN),
         _ => None,
     }
 }

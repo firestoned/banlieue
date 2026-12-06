@@ -1,0 +1,30 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TagHandPublishedImagesForThisProviderOnly",
+      "Effect": "Allow",
+      "Action": "lambda:TagResource",
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "banlieue-provider"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "FindImages",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListMicrovmImages",
+        "lambda:ListTags"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

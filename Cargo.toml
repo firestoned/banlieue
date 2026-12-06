@@ -23,6 +23,7 @@ members = [
     "crates/banlieue-provider-cloud-hypervisor",
     "crates/banlieue-provider-ec2",
     "crates/banlieue-provider-firecracker",
+    "crates/banlieue-provider-lambda-microvms",
     "crates/banlieue-provider-libvirt",
     "crates/banlieue-provider-proxmox",
     "crates/banlieue-provider-sdk",
