@@ -394,7 +394,7 @@ spec:
       tenantId: 00000000-0000-0000-0000-000000000000
       clientId: 00000000-0000-0000-0000-000000000000   # the identity's client ID
       subscriptionId: 00000000-0000-0000-0000-000000000000
-      location: eastus2
+      location: canadacentral
       resourceGroup: banlieue-vms               # must exist
       # authorityHost: https://login.microsoftonline.com/   (default: the endpoint's cloud's)
     # No credentialsRef: admission refuses one on an azure Provider.

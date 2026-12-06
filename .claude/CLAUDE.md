@@ -50,6 +50,7 @@ instead. Full rule + placeholder table: `rules/no-real-infrastructure.md`.
 - **ADD**: ADR → CALM → TDD, in that order — `rules/architecture-driven-development.md`
 - **Threat model**: full pass after implementing ANY ADR — `rules/threat-modeling.md`
 - **Post-quantum crypto**: aws-lc-rs only, `X25519MLKEM768` on every link, ML-DSA where banlieue verifies, P-384 floor otherwise: `rules/post-quantum-crypto.md` (roadmap 26)
+- **Canada only**: every VM our work creates (tests, scripts, Providers) is in a Canadian region, never the US; if Canada cannot do it, stop and ask: `rules/canada-only-regions.md`
 - **Release prep**: "prep a release" re-reviews every `.vex/` statement and `deny.toml` exception, and removes the ones that no longer apply: `rules/release-prep.md`
 - **TDD**: Write tests FIRST — `rules/testing.md` + `tdd-workflow` skill
 - **After ANY Rust change**: run `cargo-quality` skill (NON-NEGOTIABLE)

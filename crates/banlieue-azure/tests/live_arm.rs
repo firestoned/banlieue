@@ -20,7 +20,7 @@
 //! AZURE_TENANT_ID=00000000-0000-0000-0000-000000000000 \
 //! AZURE_CLIENT_ID=00000000-0000-0000-0000-000000000000 \
 //! AZURE_FEDERATED_TOKEN_FILE="$TOKEN_FILE" \
-//! AZURE_RESOURCE_GROUP=rg-banlieue-example AZURE_LOCATION=eastus2 \
+//! AZURE_RESOURCE_GROUP=rg-banlieue-example AZURE_LOCATION=canadacentral \
 //!   cargo test -p banlieue-azure --test live_arm -- --ignored --test-threads=1
 //! ```
 //!
