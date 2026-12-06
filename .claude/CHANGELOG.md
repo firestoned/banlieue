@@ -1,5 +1,27 @@
 # Changelog
 
+## [2026-12-05 22:00] - chore(release): v0.7.3
+
+**Author:** Erick Bourgeois
+
+### Changed
+- Workspace version 0.7.3; `Cargo.lock` and the libvirt fuzz lock refreshed; `deploy/` images,
+  the ProviderClass examples (canary to v0.7.4) and the rust-api-crate page pinned to v0.7.3;
+  `CHANGELOG.md` regenerated with git-cliff (v2.7.0, its upstream container), `--tag v0.7.3`.
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.2 to 0.7.3 section. The Lambda MicroVM CRDs,
+  RBAC and admission policies (not usable end to end yet); cloud images rebuilt once for the new
+  guest helpers; `MixedBuildKinds` refusing a cloud source beside an ISO source; Cloud
+  Hypervisor hosts need only the provider stage, with no guest restart.
+
+### Why
+Prepares the v0.7.3 tag: #319 to #325 since v0.7.2.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-05 21:05] - chore(release): v0.7.2 pins, upgrade notes; clear a stale guest vsock
 
 **Author:** Erick Bourgeois

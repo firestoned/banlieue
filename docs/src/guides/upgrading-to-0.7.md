@@ -11,7 +11,8 @@ image bump, plus one Cloud Hypervisor host change
 ([`CAP_NET_RAW`](#cloud-hypervisor-hosts-hear-a-guests-own-arp)). Azure users
 should read [the Azure changes](#azure) before upgrading. Coming from 0.6.0,
 follow [Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md) first. For 0.7.1, see
-[0.7.0 to 0.7.1](#070-to-071); for 0.7.2, [0.7.1 to 0.7.2](#071-to-072).
+[0.7.0 to 0.7.1](#070-to-071); for 0.7.2, [0.7.1 to 0.7.2](#071-to-072); for 0.7.3,
+[0.7.2 to 0.7.3](#072-to-073).
 
 ## At a glance
 
@@ -313,6 +314,53 @@ changes for a cluster that uses no Cloud Hypervisor host.
   the guests again.
 - **For developers:** `banlieue-api` 0.7.2 adds the device fields; nothing
   was removed or retyped. Pin `banlieue-api = "=0.7.2"`.
+
+## 0.7.2 to 0.7.3
+
+A patch release. No guest restarts and no new Cloud Hypervisor release: the
+VMM pin stays at v55.0.
+
+- **CRDs:** new `LambdaMicrovmMachine` and `LambdaMicrovmMachineTemplate`;
+  `Provider` gains `spec.connection.lambdaMicrovms`, `VMImage` the
+  `BuildContext` source, `VirtualMachine` `status.expiresAt`,
+  `VirtualMachinePool` `spec.minRemainingLifetimeSeconds`, and
+  `CloudHypervisorMachine` `status.vmmVersion`. All optional. Apply
+  `crds.yaml` first, as always.
+- **RBAC:** the controller's and operator's `ClusterRole`s gain the two
+  Lambda MicroVM kinds; the operator also gains `get` on `vmclasses`.
+  `install.yaml` carries both.
+- **Admission:** re-apply the policies. `provider-connection.yaml` and
+  `machine-provider-ref.yaml` changed; `lambdamicrovmmachine-spec.yaml`,
+  `provider-lambda-microvms-governance.yaml` and
+  `vmimage-lambda-microvms.yaml` are new.
+- **Controller, operator, image builder and in-cluster providers:** the usual
+  image bump to `v0.7.3`.
+- **Images for EC2 and Azure:**
+    - A `VMImage` with an `ec2` or `azure` source is rebuilt whenever the
+      guest helper image it carries changes. Each release publishes new
+      helpers, so pointing the image builder at the 0.7.3 helpers rebuilds
+      every such image once.
+    - The Azure helper now grows the persistent partition on first boot.
+    - A cloud source and a source that builds an ISO (`vsphere`, or
+      `libvirt` or `cloud-hypervisor` with `installMode: Deferred`) can no
+      longer share a `VMImage`. Such an image fails with `MixedBuildKinds`;
+      move the ISO source to its own `VMImage` before upgrading.
+    - One `VMImage` can now carry both an `ec2` and an `azure` source and is
+      built once for both. See
+      [One image for every cloud](using-banlieue-imagebuilder.md#one-image-for-every-cloud).
+- **Cloud Hypervisor hosts:** only the provider stage changed. Upgrade each
+  host's provider as for 0.6.0 (`install --only provider`, repeating the
+  slice flags). The `vmm`, `polkit` and `host` stages are unchanged from
+  0.7.2. Running guests are adopted, not restarted. A guest's restart no
+  longer fails its first boot on a leftover vsock socket. Learning a DHCP
+  guest's address from its own ARP, which heard nothing on a bridged tap in
+  0.7.0 to 0.7.2, now works.
+- **Lambda MicroVMs:** the CRDs, admission policies, IAM policies
+  (`deploy/provider-lambda-microvms/`) and a first provider are in, but
+  publishing images and pools are not yet, so it is not usable end to end.
+  Nothing runs unless you create a `lambda-microvms` `Provider`.
+- **For developers:** `banlieue-api` 0.7.3 adds the types and fields above;
+  nothing was removed or retyped. Pin `banlieue-api = "=0.7.3"`.
 
 ## For developers
 
