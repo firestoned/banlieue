@@ -262,6 +262,7 @@ dependencies = [
  "banlieue-provider-azure",
  "banlieue-provider-cloud-hypervisor",
  "banlieue-provider-ec2",
+ "banlieue-provider-lambda-microvms",
  "banlieue-provider-libvirt",
  "banlieue-provider-proxmox",
  "banlieue-provider-vsphere",
@@ -519,6 +520,7 @@ dependencies = [
  "banlieue-azure",
  "banlieue-oci",
  "banlieue-provider-ec2",
+ "banlieue-provider-lambda-microvms",
  "banlieue-provider-sdk",
  "clap",
  "k8s-openapi",
@@ -633,6 +635,30 @@ dependencies = [
  "time",
  "tokio",
  "x509-parser",
+]
+
+[[package]]
+name = "banlieue-provider-lambda-microvms"
+version = "0.7.1"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "banlieue-api",
+ "banlieue-aws",
+ "banlieue-cloud",
+ "banlieue-provider-sdk",
+ "banlieue-tls",
+ "clap",
+ "futures",
+ "jiff 0.2.46",
+ "k8s-openapi",
+ "kube",
+ "prometheus-client",
+ "serde_json",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

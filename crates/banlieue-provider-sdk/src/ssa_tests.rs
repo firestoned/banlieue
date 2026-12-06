@@ -168,6 +168,7 @@ mod tests {
             FIELD_MANAGER_PROVIDER_CLOUD_HYPERVISOR,
             FIELD_MANAGER_PROVIDER_AZURE,
             FIELD_MANAGER_PROVIDER_EC2,
+            FIELD_MANAGER_PROVIDER_LAMBDA_MICROVMS,
         ] {
             let scoped = provider_field_manager(class, "ns", "p");
             assert_ne!(
@@ -191,7 +192,7 @@ mod tests {
         }
     }
 
-    /// All eight base managers must be distinct, or two binaries would collide
+    /// All nine base managers must be distinct, or two binaries would collide
     /// before per-writer scoping even applies.
     #[test]
     fn the_base_managers_are_all_distinct() {
@@ -204,6 +205,7 @@ mod tests {
             FIELD_MANAGER_PROVIDER_CLOUD_HYPERVISOR,
             FIELD_MANAGER_PROVIDER_AZURE,
             FIELD_MANAGER_PROVIDER_EC2,
+            FIELD_MANAGER_PROVIDER_LAMBDA_MICROVMS,
         ];
         let unique: std::collections::BTreeSet<&str> = all.iter().copied().collect();
         assert_eq!(unique.len(), all.len());

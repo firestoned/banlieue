@@ -451,6 +451,7 @@ mod tests {
             "cloud-hypervisor",
             "azure",
             "ec2",
+            "lambda-microvms",
         ] {
             assert!(supports_shared_provider(backend), "{backend}");
         }
@@ -463,6 +464,7 @@ mod tests {
         assert!(!supports_shared_provider("VSphere"));
         assert!(!supports_shared_provider("Azure"));
         assert!(!supports_shared_provider("EC2"));
+        assert!(!supports_shared_provider("lambda_microvms"));
     }
 
     // ---- SharedServing (ADR-0133 Decisions 4 and 5), shared by every provider ----

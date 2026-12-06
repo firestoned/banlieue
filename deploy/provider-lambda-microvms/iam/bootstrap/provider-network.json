@@ -1,0 +1,13 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "PassOnlyTheMappedEgressConnectors",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": [
+        "arn:aws:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID"
+      ]
+    }
+  ]
+}

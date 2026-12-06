@@ -169,6 +169,34 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "lambda-microvms")]
+    fn provider_lambda_microvms_subcommand_parses() {
+        let cli = Cli::parse_from([
+            "banlieue",
+            "provider",
+            "lambda-microvms",
+            "--provider-name",
+            "lmvm-cc",
+            "--no-leader-elect",
+        ]);
+        match cli.command {
+            Command::Provider(p) => {
+                assert!(matches!(p.backend, ProviderBackend::LambdaMicrovms(_)));
+            }
+            _ => panic!("expected provider subcommand"),
+        }
+    }
+
+    /// A bootstrap backend (ADR-0169): `banlieue bootstrap` installs its
+    /// ClusterRole and seeds its ProviderClass, and the operator renders its
+    /// workload with the projected STS token.
+    #[test]
+    #[cfg(feature = "lambda-microvms")]
+    fn lambda_microvms_is_a_bootstrap_backend() {
+        assert!(COMPILED_BACKENDS.contains(&"lambda-microvms"));
+    }
+
+    #[test]
     #[cfg(feature = "azure")]
     fn azure_is_a_bootstrap_backend() {
         assert!(COMPILED_BACKENDS.contains(&"azure"));

@@ -1138,4 +1138,200 @@ mod tests {
         let next = mirror_status_from_infra(&current, &infra, 1);
         assert_eq!(next.attestation_subject, None);
     }
+
+    // ======================================================================
+    // LambdaMicrovmMachine (ADR-0169): expiry and terminal reasons
+    // ======================================================================
+
+    const LMVM_HOST: &str = "mv-0a1b2c.lambda-microvms.ca-central-1.on.aws";
+    const LMVM_STARTED: &str = "2026-12-05T10:00:00Z";
+    const LMVM_EXPIRES: &str = "2026-12-05T18:00:00Z";
+
+    fn time(at: &str) -> Time {
+        Time(at.parse().expect("a timestamp"))
+    }
+
+    fn lambda_machine() -> banlieue_api::infrastructure::LambdaMicrovmMachine {
+        use banlieue_api::common::ProviderReference;
+        use banlieue_api::infrastructure::{
+            LambdaMicrovmMachine, LambdaMicrovmMachineSpec, LambdaMicrovmMachineStatus,
+        };
+        LambdaMicrovmMachine {
+            metadata: kube::core::ObjectMeta {
+                name: Some("sb-01".into()),
+                namespace: Some("banlieue-system".into()),
+                ..Default::default()
+            },
+            spec: LambdaMicrovmMachineSpec {
+                provider_id: Some("lambda-microvms:///ca-central-1/mv-0a1b2c".into()),
+                failure_domain: Some("ca-central-1".into()),
+                provider_ref: ProviderReference {
+                    name: "lmvm1".into(),
+                    namespace: None,
+                },
+                image_arn: "arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-2048"
+                    .into(),
+                image_version: "3".into(),
+                size: 2048,
+                run_hook_payload: None,
+                maximum_duration_seconds: 28_800,
+                egress_network_connectors: Vec::new(),
+                desired_power_state: PowerState::Suspended,
+            },
+            status: Some(LambdaMicrovmMachineStatus {
+                initialization: InitializationStatus {
+                    provisioned: Some(true),
+                },
+                addresses: vec![MachineAddress {
+                    address_type: MachineAddressType::ExternalDNS,
+                    address: LMVM_HOST.to_string(),
+                }],
+                microvm_id: Some("mv-0a1b2c".into()),
+                state: Some("SUSPENDED".into()),
+                started_at: Some(time(LMVM_STARTED)),
+                expires_at: Some(time(LMVM_EXPIRES)),
+                observed_power_state: Some(PowerState::Suspended),
+                conditions: vec![
+                    cond(
+                        condition_types::READY,
+                        condition_status::TRUE,
+                        "MicrovmRunning",
+                    ),
+                    cond(
+                        condition_types::GUEST_READY,
+                        condition_status::TRUE,
+                        "RunHookAnswered",
+                    ),
+                ],
+                ..Default::default()
+            }),
+        }
+    }
+
+    fn terminated(
+        reason: banlieue_api::infrastructure::LambdaMicrovmTerminationReason,
+    ) -> banlieue_api::infrastructure::LambdaMicrovmMachine {
+        let mut m = lambda_machine();
+        if let Some(s) = m.status.as_mut() {
+            s.state = Some("TERMINATED".into());
+            s.state_reason = Some("the service said why".into());
+            s.termination_reason = Some(reason);
+        }
+        m
+    }
+
+    #[test]
+    fn lambda_impl_reads_the_spec_and_status() {
+        let m = lambda_machine();
+        assert_eq!(
+            m.provider_id(),
+            Some("lambda-microvms:///ca-central-1/mv-0a1b2c")
+        );
+        assert_eq!(m.provider_name(), Some("lmvm1"));
+        assert_eq!(m.spec_failure_domain(), Some("ca-central-1"));
+        assert_eq!(
+            m.failure_domain(),
+            None,
+            "no zone to report or re-place from: the region is the only domain"
+        );
+        assert_eq!(m.desired_power_state(), &PowerState::Suspended);
+        assert_eq!(m.observed_power_state(), Some(&PowerState::Suspended));
+        assert!(m.tpm_endorsement_certificates().is_empty());
+        assert_eq!(m.attestation_subject(), None);
+        assert_eq!(m.expires_at(), Some(&time(LMVM_EXPIRES)));
+        assert_eq!(m.termination(), None);
+    }
+
+    #[test]
+    fn lambda_impl_tolerates_an_absent_status() {
+        let mut m = lambda_machine();
+        m.status = None;
+        assert_eq!(m.initialization().provisioned, None);
+        assert!(m.addresses().is_empty());
+        assert!(m.conditions().is_empty());
+        assert_eq!(m.observed_power_state(), None);
+        assert_eq!(m.expires_at(), None);
+        assert_eq!(m.termination(), None);
+    }
+
+    #[test]
+    fn a_live_microvm_mirrors_provisioned_address_power_guest_ready_and_expiry() {
+        let status = mirror_status_from_infra(&baseline_status_scheduled(), &lambda_machine(), 1);
+        assert_eq!(status.initialization.provisioned, Some(true));
+        assert_eq!(status.addresses.len(), 1);
+        assert_eq!(
+            status.addresses[0].address_type,
+            MachineAddressType::ExternalDNS
+        );
+        assert_eq!(status.addresses[0].address, LMVM_HOST);
+        assert_eq!(status.observed_power_state, Some(PowerState::Suspended));
+        assert_eq!(status.expires_at, Some(time(LMVM_EXPIRES)));
+        let guest = find_condition(&status.conditions, condition_types::GUEST_READY)
+            .expect("GuestReady is mirrored");
+        assert_eq!(
+            guest.status,
+            condition_status::TRUE,
+            "a suspended member is ready, not broken"
+        );
+        let ready = find_condition(&status.conditions, condition_types::READY).expect("Ready");
+        assert_eq!(ready.status, condition_status::TRUE);
+    }
+
+    #[test]
+    fn a_kind_without_a_lifetime_clears_expires_at() {
+        let current = VirtualMachineStatus {
+            expires_at: Some(time(LMVM_EXPIRES)),
+            ..baseline_status_scheduled()
+        };
+        let status = mirror_status_from_infra(&current, &FakeInfra::default(), 1);
+        assert_eq!(status.expires_at, None);
+    }
+
+    #[test]
+    fn a_terminated_microvm_reports_its_reason_on_every_readiness_condition() {
+        use banlieue_api::infrastructure::LambdaMicrovmTerminationReason as Reason;
+        for reason in [
+            Reason::Expired,
+            Reason::Deleted,
+            Reason::RunHookFailed,
+            Reason::Failed,
+        ] {
+            let status =
+                mirror_status_from_infra(&baseline_status_scheduled(), &terminated(reason), 1);
+            for type_ in [
+                condition_types::INFRASTRUCTURE_READY,
+                condition_types::GUEST_READY,
+                condition_types::READY,
+            ] {
+                let c = find_condition(&status.conditions, type_).expect("condition");
+                assert_eq!(c.status, condition_status::FALSE, "{type_} for {reason:?}");
+                assert_eq!(c.reason, reason.as_str(), "{type_} for {reason:?}");
+                assert!(
+                    c.message.contains("never relaunched in place"),
+                    "{:?}",
+                    c.message
+                );
+                assert!(
+                    c.message.contains("the service said why"),
+                    "{:?}",
+                    c.message
+                );
+            }
+            assert_eq!(
+                status.expires_at,
+                Some(time(LMVM_EXPIRES)),
+                "the expiry stays visible"
+            );
+        }
+    }
+
+    #[test]
+    fn termination_reads_the_reason_and_the_services_detail() {
+        use banlieue_api::infrastructure::LambdaMicrovmTerminationReason as Reason;
+        let m = terminated(Reason::Expired);
+        assert_eq!(
+            m.termination(),
+            Some(("Expired", Some("the service said why")))
+        );
+    }
 }

@@ -446,6 +446,24 @@ mod tests {
         assert_eq!(w.rejected(), move_reasons::MOVE_UNSUPPORTED);
     }
 
+    /// ADR-0169 Decision 4: a Lambda MicroVM is never moved, and the
+    /// rejection names the class and the object.
+    #[test]
+    fn a_lambda_microvm_is_refused_naming_the_class() {
+        let mut w = world();
+        w.vm.status
+            .as_mut()
+            .unwrap()
+            .scheduled
+            .as_mut()
+            .unwrap()
+            .provider_class = "lambda-microvms".into();
+        let r = w.admit().expect_err("refused");
+        assert_eq!(r.reason, move_reasons::MOVE_UNSUPPORTED);
+        assert!(r.message.contains("lambda-microvms"), "{}", r.message);
+        assert!(r.message.contains("VirtualMachineMove"), "{}", r.message);
+    }
+
     #[test]
     fn a_vtpm_vm_does_not_move_until_stage_2() {
         let mut w = world();

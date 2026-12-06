@@ -172,6 +172,13 @@ rules:
     resources:
       - vmimages/status
     verbs: ["get", "update", "patch"]
+  # VMClass, read by name: the lambda-microvms provider checks each class it
+  # maps fits its MicroVM size (ADR-0169 Decision 1), and the operator must
+  # hold what it binds.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmclasses
+    verbs: ["get"]
   # Infrastructure CRs each provider reconciles.
   - apiGroups: ["infrastructure.banlieue.io"]
     resources:
@@ -187,6 +194,8 @@ rules:
       - azurevirtualmachinetemplates
       - ec2machines
       - ec2machinetemplates
+      - lambdamicrovmmachines
+      - lambdamicrovmmachinetemplates
     verbs: ["get", "list", "watch", "update", "patch"]
   - apiGroups: ["infrastructure.banlieue.io"]
     resources:
@@ -197,6 +206,7 @@ rules:
       - proxmoxmachines/status
       - azurevirtualmachines/status
       - ec2machines/status
+      - lambdamicrovmmachines/status
     verbs: ["get", "update", "patch"]
   - apiGroups: ["infrastructure.banlieue.io"]
     resources:
@@ -206,6 +216,7 @@ rules:
       - proxmoxmachines/finalizers
       - azurevirtualmachines/finalizers
       - ec2machines/finalizers
+      - lambdamicrovmmachines/finalizers
     verbs: ["update"]
   # CAPI IPAM contract, used by Pool-based IpamSpec.
   - apiGroups: ["ipam.cluster.x-k8s.io"]

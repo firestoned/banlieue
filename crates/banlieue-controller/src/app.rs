@@ -26,8 +26,8 @@ use banlieue_api::banlieue::{
     VirtualMachinePool,
 };
 use banlieue_api::infrastructure::{
-    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, LibvirtMachine, ProxmoxMachine,
-    VSphereCluster, VSphereMachine,
+    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, LambdaMicrovmMachine, LibvirtMachine,
+    ProxmoxMachine, VSphereCluster, VSphereMachine,
 };
 use banlieue_provider_sdk::audit::{self, AuditConfig};
 use banlieue_provider_sdk::bootstrap::{
@@ -271,6 +271,11 @@ pub async fn run(cli: Cli) -> Result<()> {
 
     // And the EC2 counterpart (ADR-0174), for the same reason.
     let ec2_api: Api<EC2Machine> = scope.api(&client);
+
+    // And the Lambda MicroVM counterpart (ADR-0169), for the same reason. It
+    // also brings a MicroVM that expired or failed to its VirtualMachine, and
+    // so to its pool, at once.
+    let lambda_microvm_api: Api<LambdaMicrovmMachine> = scope.api(&client);
     // A move holds its VM and switches it at commit (ADR-0127 Decision 11), so a move's
     // changes wake the VM it names.
     let vm_move_api: Api<VirtualMachineMove> = scope.api(&client);
@@ -329,6 +334,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         .owns(proxmox_api, Config::default())
         .owns(azure_api, Config::default())
         .owns(ec2_api, Config::default())
+        .owns(lambda_microvm_api, Config::default())
         .watches(vm_move_api, Config::default(), |m: VirtualMachineMove| {
             m.namespace()
                 .map(|ns| ObjectRef::<VirtualMachine>::new(&m.spec.vm_ref.name).within(&ns))

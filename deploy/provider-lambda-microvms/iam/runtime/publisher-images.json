@@ -1,0 +1,81 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateImagesTaggedForThisProvider",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateMicrovmImage",
+        "lambda:TagResource"
+      ],
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "Null": {
+          "aws:RequestTag/banlieue-owner-uid": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider",
+            "banlieue-source-sha256"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "OperateThisProvidersImagesAndVersions",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:UpdateMicrovmImage",
+        "lambda:DeleteMicrovmImage",
+        "lambda:DeleteMicrovmImageVersion",
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageVersion",
+        "lambda:ListMicrovmImageVersions",
+        "lambda:GetMicrovmImageBuild",
+        "lambda:ListMicrovmImageBuilds",
+        "lambda:ListTags"
+      ],
+      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        }
+      }
+    },
+    {
+      "Sid": "ReadTheManagedBaseImage",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetMicrovmImage",
+        "lambda:GetMicrovmImageVersion"
+      ],
+      "Resource": "arn:aws:lambda:REGION:aws:microvm-image:*"
+    },
+    {
+      "Sid": "ListWithoutAResource",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:ListMicrovmImages",
+        "lambda:ListManagedMicrovmImages",
+        "lambda:ListManagedMicrovmImageVersions",
+        "lambda:ListMicrovms"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "NeverMintAMicrovmToken",
+      "Effect": "Deny",
+      "Action": [
+        "lambda:CreateMicrovmAuthToken",
+        "lambda:CreateMicrovmShellAuthToken"
+      ],
+      "Resource": "*"
+    }
+  ]
+}

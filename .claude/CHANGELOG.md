@@ -1,5 +1,41 @@
 # Changelog
 
+## [2026-12-05 21:00] - Lambda MicroVMs: the provider and the controller (ADR-0169, roadmap 25 phase D)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-lambda-microvms`: one process per `lambda-microvms` `Provider`.
+  - `LambdaMicrovmMachine` reconciler: launches with `clientToken` = `banlieue-` plus the SHA-256 of the machine UID (a retry is the same MicroVM), records the ID and providerID in the same pass, paces launches (5 per second per process), polls (3 s while changing, 60 s steady), drives suspend and resume from `desiredPowerState` (a MicroVM its idle policy suspended with `autoResume` on is left suspended), keeps `GuestReady` true while suspended, sets `startedAt` and `expiresAt`, decides `Expired` from the times and `RunHookFailed` when it never ran, never relaunches an ended machine, and terminates on delete (finalizer `banlieue.io/lambdamicrovmmachine`). Quota and capacity refusals use the shared back-off with reasons `QuotaExceeded` and `InsufficientCapacity`, never a zone skip.
+  - `Provider` reconciler: checks the connection and each mapped class against its size's peak, assumes the role by web identity, publishes one failure domain named after the region with `capacity.memoryAvailableMiB` (the baseline-memory quota less what runs; the quota code is configuration per architecture), and sweeps MicroVMs of its own tagged images that no machine records, past the grace period.
+  - `tests/e2e_machine.rs` (`#[ignore]`, fails on leftovers). 81 unit tests against the strict fake.
+- `deploy/provider-lambda-microvms/`: README, RBAC, and IAM split into setup, bootstrap and runtime with one permissions boundary; the provider's image-scoped actions require its own `banlieue-provider` tag, and `CreateMicrovmAuthToken` and `CreateMicrovmShellAuthToken` are explicitly denied in the runtime documents and the boundary.
+- `deploy/network-policies/provider-lambda-microvms.yaml`.
+- `banlieue-controller`: `InfraKind::LambdaMicrovm`; the machine's spec is built from the `VirtualMachine`, its class and the image's per-size entry for the chosen `Provider` (`userData` as the run-hook payload, 28800 s, egress connectors from the network classes); a missing image entry waits with `InfraBuildFailed`. Refusals, each naming the field and the class: `tpmEnabled`, PCI devices, more than one disk, static or pool addresses, `trustedBoot`, `firstBootSealing`, a source of another kind, `hardwareOverride`, `PoweredOff`, a class over its size's peak, an architecture mismatch, `userData` over 4096 characters, and a `VirtualMachineMove`. The scheduler skips a Lambda `Provider` for a VM it would refuse, skips the storage check for this class and checks baseline-memory headroom. `VirtualMachine.status.expiresAt` is mirrored; a terminated machine is reported with its reason and never re-applied.
+
+### Changed
+- `banlieue` binary: feature `lambda-microvms` (default) and the `lambda-microvms` provider subcommand.
+- `banlieue-provider-sdk`: the class joins `SHARED_PROVIDER_BACKENDS`; field manager `FIELD_MANAGER_PROVIDER_LAMBDA_MICROVMS`.
+- `banlieue-operator`: renders the provider's workload, ServiceAccount and Role, gives it the STS web-identity token, seeds the `lambda-microvms` `ProviderClass`.
+- RBAC: `deploy/controller/rbac/clusterrole.yaml` and `deploy/operator/rbac/clusterrole.yaml` gain `lambdamicrovmmachines` (with `/status`, `/finalizers`) and `lambdamicrovmmachinetemplates`; the operator also `vmclasses get` for the provider's size check.
+- ADR-0169 amended: the provider also gets `ListTags` and `GetMicrovmImageVersion` on its images; idle auto-resume; a lost launch response is the sweep's; the quota code is configuration.
+- Roadmap 25: phase C done, D in progress; `ROADMAPS.md` row 25.
+- `Cargo.lock`: the new workspace member.
+
+### Why
+Roadmap 25 phase D: banlieue can run a `VirtualMachine` as a Lambda MicroVM once an image is published (phase E).
+
+### Tests
+`cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets --all-features -D warnings` clean; `cargo test --workspace` 6322 passed, 0 failed, 139 ignored (provider 81 new, controller 43 new). `cargo tree -i ring` empty for the new crate; `make check-infra-identifiers` clean. The e2e and the live client tier wait on a published image (phase E).
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (controller and operator RBAC, a new provider workload)
+- [ ] Config change only
+- [ ] Documentation only
+
+No threat-model pass yet: the full pass for ADR-0168 and ADR-0169 (the provider identity, the denied token calls, the classical key exchange to Lambda, the untaggable MicroVMs swept by recorded ID) is phase G, before anything is released.
+
 ## [2026-12-05 18:00] - Lambda MicroVMs: API types, admission and the AWS client (ADR-0169, roadmap 25 phases A to C)
 
 **Author:** Erick Bourgeois

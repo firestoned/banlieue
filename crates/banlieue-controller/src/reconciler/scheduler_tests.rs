@@ -3810,4 +3810,187 @@ mod tests {
         let e = schedule(&v, &cls, &img, &[p], &[other], std::slice::from_ref(&cls)).unwrap_err();
         assert!(format!("{e}").contains("1 in flight"), "{e}");
     }
+
+    // --- Filter: lambda-microvms (ADR-0169) -----------------------------------
+
+    const LAMBDA_REGION: &str = "ca-central-1";
+    const LAMBDA_CONNECTOR: &str =
+        "arn:aws:lambda:ca-central-1:111122223333:network-connector:isolated-egress";
+
+    /// A `lambda-microvms` Provider: one failure domain named for its
+    /// region, the `prod` network and no storage class (a MicroVM has no
+    /// disk of its own), class `c` mapped to the 2048 MiB size, arm64.
+    fn lambda_provider(name: &str) -> Provider {
+        use banlieue_api::banlieue::{
+            LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY, LambdaMicrovmsConnection,
+        };
+        let caps = ProviderCapabilities {
+            instance_sizes: vec![size_of("c", "2048")],
+            network_classes: vec![NetworkClassMapping {
+                name: "prod".into(),
+                target: Some(BTreeMap::from([(
+                    LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY.to_string(),
+                    LAMBDA_CONNECTOR.to_string(),
+                )])),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let fds = vec![fd(LAMBDA_REGION, BTreeMap::new(), &[], &["prod"], &[])];
+        let mut p = provider(name, BTreeMap::new(), fds, caps);
+        p.spec.provider_class_ref.name = "lambda-microvms".into();
+        p.spec.connection.endpoint = "https://lambda.ca-central-1.amazonaws.com".into();
+        p.spec.connection.credentials_ref = None;
+        p.spec.connection.lambda_microvms = Some(LambdaMicrovmsConnection {
+            region: LAMBDA_REGION.into(),
+            role_arn: "arn:aws:iam::111122223333:role/banlieue-lmvm".into(),
+            architecture: Architecture::Arm64,
+            sts_endpoint: None,
+            service_quotas_endpoint: None,
+            execution_role_arn: None,
+            kms_key_arn: None,
+            idle_policy: None,
+            extra_tags: BTreeMap::new(),
+            publisher: None,
+        });
+        p
+    }
+
+    /// An arm64 build-context image, ready on `providers`.
+    fn lambda_image(providers: &[&str]) -> VMImage {
+        let mut img = image_ready_on(providers);
+        img.spec.architecture = Architecture::Arm64;
+        img.spec.sources.push(ImageSource {
+            provider_class: "lambda-microvms".into(),
+            kind: ImageSourceKind::BuildContext,
+            reference: "registry.internal:5000/ctx@sha256:0123".into(),
+            import_from: None,
+            checksum: None,
+            microvm: None,
+        });
+        img
+    }
+
+    #[test]
+    fn lambda_takes_a_vm_in_its_region_without_storage_classes() {
+        let v = vm("sb-01", "ns", BTreeMap::new());
+        let d = schedule(
+            &v,
+            &gold_prod_class(),
+            &lambda_image(&["lm1"]),
+            &[lambda_provider("lm1")],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_class, "lambda-microvms");
+        assert_eq!(d.failure_domain_name, LAMBDA_REGION);
+    }
+
+    #[test]
+    fn lambda_is_a_cloud_class_so_no_instance_sizes_means_nothing_runs() {
+        let v = vm("sb-01", "ns", BTreeMap::new());
+        let mut p = lambda_provider("lm1");
+        p.spec.capabilities.instance_sizes.clear();
+        let err = schedule(
+            &v,
+            &gold_prod_class(),
+            &lambda_image(&["lm1"]),
+            &[p],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::InstanceSizeUnmapped("c".into()));
+    }
+
+    /// The sole cause, named with the field and the class.
+    fn lambda_refusal(cls: &VMClass, img: &VMImage) -> String {
+        let v = vm("sb-01", "ns", BTreeMap::new());
+        let err = schedule(&v, cls, img, &[lambda_provider("lm1")], &[], &[]).unwrap_err();
+        assert_eq!(err.reason(), reasons::LAMBDA_MICROVMS_REFUSED, "{err}");
+        let message = err.to_string();
+        assert!(message.contains("lambda-microvms"), "{message}");
+        message
+    }
+
+    #[test]
+    fn lambda_refuses_a_tpm_class_by_name() {
+        let message = lambda_refusal(&tpm_class(), &lambda_image(&["lm1"]));
+        assert!(message.contains("tpmEnabled"), "{message}");
+    }
+
+    #[test]
+    fn lambda_refuses_an_image_of_another_architecture() {
+        let mut img = lambda_image(&["lm1"]);
+        img.spec.architecture = Architecture::Amd64;
+        let message = lambda_refusal(&gold_prod_class(), &img);
+        assert!(message.contains("architecture"), "{message}");
+    }
+
+    #[test]
+    fn lambda_refuses_a_class_over_its_sizes_peak() {
+        let mut cls = gold_prod_class();
+        cls.spec.hardware.cpus = 5;
+        let message = lambda_refusal(&cls, &lambda_image(&["lm1"]));
+        assert!(message.contains("cpus"), "{message}");
+    }
+
+    #[test]
+    fn a_tpm_class_skips_lambda_for_a_provider_that_has_a_vtpm() {
+        let v = vm("sb-01", "ns", BTreeMap::new());
+        let mut vsphere = gold_prod_provider("vc1");
+        vsphere.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .features
+            .push("vtpm".into());
+        let d = schedule(
+            &v,
+            &tpm_class(),
+            &lambda_image(&["lm1", "vc1"]),
+            &[lambda_provider("lm1"), vsphere],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_name, "vc1");
+    }
+
+    /// The region's baseline-memory headroom, net of every MicroVM running:
+    /// only placed and unprovisioned VMs on the Provider are subtracted, each
+    /// at its mapped size, never at its class's memory.
+    #[test]
+    fn lambda_judges_baseline_memory_headroom_at_the_mapped_size() {
+        let cls = gold_prod_class();
+        let v = vm("sb-03", "ns", BTreeMap::new());
+        let mut p = lambda_provider("lm1");
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .capacity = Some(FailureDomainCapacity {
+            memory_available_mi_b: Some(4096),
+            ..Default::default()
+        });
+        let in_flight = scheduled_vm("sb-01", "ns", BTreeMap::new(), "lm1", LAMBDA_REGION);
+        schedule(
+            &v,
+            &cls,
+            &lambda_image(&["lm1"]),
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&in_flight),
+            std::slice::from_ref(&cls),
+        )
+        .expect("2048 in flight and 2048 new fit 4096");
+
+        let second = scheduled_vm("sb-02", "ns", BTreeMap::new(), "lm1", LAMBDA_REGION);
+        let err = schedule(
+            &v,
+            &cls,
+            &lambda_image(&["lm1"]),
+            &[p],
+            &[in_flight, second],
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("baseline memory"), "{err}");
+    }
 }

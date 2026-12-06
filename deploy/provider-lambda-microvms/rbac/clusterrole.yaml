@@ -1,0 +1,83 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Cluster-wide role for the Lambda MicroVMs provider binary (ADR-0168,
+# ADR-0169).
+#
+# Mirrors deploy/provider-ec2/rbac/clusterrole.yaml with LambdaMicrovmMachine
+# in place of EC2Machine, and narrower still: no VMImage grant (publishing a
+# MicroVM image is roadmap 25 phase E, which adds it with its Job Role), and
+# no Job or pod grant at all. It reads VMClasses by name, to refuse a size
+# mapping whose class does not fit the MicroVM size (ADR-0169 Decision 1).
+#
+# No Secrets anywhere (ADR-0159 Decision 1): the provider's only cloud
+# credential is the projected ServiceAccount token (audience
+# sts.amazonaws.com) the operator mounts into its pod, exchanged at STS by
+# AssumeRoleWithWebIdentity. A lambda-microvms Provider carries no
+# credentialsRef (refused by admission and again by the provider).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: banlieue-provider-lambda-microvms
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: provider-lambda-microvms
+rules:
+  # ---------------------------------------------------------------------------
+  # banlieue.io group: read Providers and the classes they map, patch status
+  # ---------------------------------------------------------------------------
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - providers
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - providers/status
+    verbs: ["get", "update", "patch"]
+  # By name only: one get per mapped class. No list, no write.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmclasses
+    verbs: ["get"]
+
+  # ---------------------------------------------------------------------------
+  # infrastructure.banlieue.io group: LambdaMicrovmMachine lifecycle
+  # ---------------------------------------------------------------------------
+  # No `create` and no `delete`: banlieue-controller owns these machines. This
+  # provider reads them, patches spec.providerID, owns status and clears its
+  # finalizer. `list` also feeds the orphan sweep, which must see every live
+  # machine's recorded MicroVM ID before it judges one unrecorded (ADR-0169
+  # Decision 6).
+  - apiGroups: ["infrastructure.banlieue.io"]
+    resources:
+      - lambdamicrovmmachines
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: ["infrastructure.banlieue.io"]
+    resources:
+      - lambdamicrovmmachines/status
+    verbs: ["get", "update", "patch"]
+  - apiGroups: ["infrastructure.banlieue.io"]
+    resources:
+      - lambdamicrovmmachines/finalizers
+    verbs: ["update"]
+
+  # ---------------------------------------------------------------------------
+  # Core resources
+  # ---------------------------------------------------------------------------
+  # NO secrets / configmaps, deliberately (CHAIN-002, ADR-0159 Decision 1).
+
+  # Namespaces, read-only (ADR-0133): the shared provider's selector gate.
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["list", "watch"]
+
+  # Events for state transitions visible via `kubectl describe`.
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch"]
+
+  # Leader-election Leases are NOT granted here: the operator builds a
+  # namespaced Role narrowed to this provider's own Lease (ADR-0102).

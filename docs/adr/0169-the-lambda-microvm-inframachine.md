@@ -6,7 +6,7 @@ SPDX-License-Identifier: Apache-2.0
 
 - **Status:** Accepted
 - **Date:** 2026-12-05
-- **Amended:** 2026-12-05 (Decision 1: the Lambda endpoint is `connection.endpoint`; Decision 2: no class lifetime field yet; Decision 7: image ARNs use `:`)
+- **Amended:** 2026-12-05 (Decision 1: the Lambda endpoint is `connection.endpoint`; Decision 2: no class lifetime field yet; Decision 7: image ARNs use `:` and the provider also gets `ListTags` and `GetMicrovmImageVersion`; Decision 3: idle auto-resume and a lost launch response; Decision 6: the quota code is configuration)
 - **Deciders:** Erick Bourgeois
 - **Related:** Implements [ADR-0168](0168-lambda-microvms-as-a-sandbox-pool-backend.md)
   (roadmap 25 phases A to F). Follows the cloud shape of
@@ -98,9 +98,15 @@ owner (a pool, or a person) decides.
   ready, not broken. `observedPowerState` is `PoweredOn` or `Suspended`.
 - **Power:** a `desiredPowerState` of `Suspended` on a `RUNNING` MicroVM calls
   `SuspendMicrovm`; `PoweredOn` on a `SUSPENDED` one calls `ResumeMicrovm`.
-  A MicroVM resumed by its idle policy (traffic) is simply observed.
+  A MicroVM resumed by its idle policy (traffic) is simply observed. With
+  `autoResume` on, a MicroVM the idle policy suspended counts as
+  `PoweredOn` and banlieue does not resume it, or every idle suspend would
+  be undone; without `autoResume`, banlieue resumes it.
 - **Delete:** `TerminateMicrovm` (idempotent), then the finalizer comes off
-  when the state is `TERMINATED` or the ID is gone.
+  when the state is `TERMINATED` or the ID is gone. A launch whose response
+  was lost before the ID was recorded is left to the sweep: the MicroVM has
+  no tags to find it by, and launching again to learn the ID could start
+  one.
 - **Errors:** `ServiceQuotaExceeded` and `InsufficientCapacity` are recorded
   as create failures with the shared back-off (ADR-0158 Decision 7); there is
   no zone to skip, so the `VirtualMachine` reports the capacity condition and
@@ -150,14 +156,18 @@ recorded ID; the sweep, from `banlieue-cloud`, lists MicroVMs by each of the
 the grace period. Capacity is published on the region's failure domain: the
 baseline-memory quota for the architecture (Service Quotas) less the baseline
 memory of every MicroVM not terminated in the account, read by `ListMicrovms`.
+The quota's code is not documented, so it is provider configuration, one
+per architecture; with none set, no capacity is published and the
+`Provider` says why.
 
 ### 7. IAM, least privilege
 
 - **Provider:** `RunMicrovm`, `GetMicrovm`, `SuspendMicrovm`,
   `ResumeMicrovm`, `TerminateMicrovm` on `microvm-image:*` with
   `aws:ResourceTag/banlieue-provider` equal to its own `Provider`;
-  `ListMicrovms`, `ListMicrovmImages`, `ListManagedMicrovmImageVersions`
-  (no resource); `PassNetworkConnector` on the mapped connectors only;
+  `ListTags` and `GetMicrovmImageVersion` on the same images (to find its
+  own images by tag and size what runs); `ListMicrovms`,
+  `ListMicrovmImages`, `ListManagedMicrovmImageVersions` (no resource); `PassNetworkConnector` on the mapped connectors only;
   `iam:PassRole` for the execution role only when one is set; the quota read.
   **Never** `CreateMicrovmAuthToken` or `CreateMicrovmShellAuthToken`.
 - **Publisher:** create, update and delete images and versions with
