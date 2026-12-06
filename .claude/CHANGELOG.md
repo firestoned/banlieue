@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-12-06 10:00] - docs(rules): release prep re-reviews VEX statements and deny.toml exceptions
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.claude/rules/release-prep.md` (new): when a release is prepped, every `.vex/*.json`,
+  `.vex/prelay/*.json` and `.vex/.affected-functions.json` entry is re-reviewed against a scan of the
+  latest published image without `--vex`. A statement is removed when its finding is no longer reported,
+  when its own exit condition has come true, or when it can be derived by `auto-vex-reachability`; one
+  whose justification has become false is escalated, not re-worded. `deny.toml`'s `[advisories] ignore`
+  and `[bans] skip` / `skip-tree` entries get the same review through `cargo deny check` (unmatched
+  entries removed, fixed advisories taken, comments kept true). The outcome goes in the release-prep
+  CHANGELOG entry.
+- `.claude/CLAUDE.md`: points at the new rule from the critical-patterns list.
+
+### Why
+VEX statements are attested to every image as banlieue's position, and some carry an exit condition
+(`CVE-2026-27171.json`: drop once the base image ships zlib 1.3.2+) that nothing checks. Release prep is
+the recurring moment that reviews the supply-chain surface. `deny.toml` exceptions go stale the same way:
+its last two advisory ignores went only when someone noticed vim_rs had moved past the fix.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-05 22:00] - chore(release): v0.7.3
 
 **Author:** Erick Bourgeois
