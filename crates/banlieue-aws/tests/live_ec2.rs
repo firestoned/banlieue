@@ -17,7 +17,7 @@
 //! # Production path: a projected token exchanged at STS.
 //! kubectl create token <provider-sa> -n <ns> \
 //!   --audience sts.amazonaws.com --duration 10m > "$TOKEN_FILE"
-//! AWS_REGION=us-east-1 \
+//! AWS_REGION=ca-central-1 \
 //! AWS_ROLE_ARN=arn:aws:iam::111122223333:role/banlieue-ec2 \
 //! AWS_WEB_IDENTITY_TOKEN_FILE="$TOKEN_FILE" \
 //!   cargo test -p banlieue-aws --test live_ec2 -- --ignored --test-threads=1

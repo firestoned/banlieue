@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-06 10:30] - docs(rules): cloud resources are created in Canada only
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.claude/rules/canada-only.md` (new): no VM or other cloud resource is ever created in a United
+  States region. AWS uses `ca-central-1` (default) or `ca-west-1`, Azure `canadacentral` (default)
+  or `canadaeast`. Covers live and e2e runs, trials and probes, and anything a reader copies
+  (module docs, `docs/src/`, `examples/`, scripts). A service missing from Canada is recorded as
+  blocked, not run elsewhere. Offline fixtures (the SigV4 vectors, recorded responses) are exempt.
+- `.claude/CLAUDE.md`: points at the rule from the critical-patterns list.
+- `crates/banlieue-aws/tests/live_ec2.rs`, `crates/banlieue-azure/tests/live_arm.rs`: the run
+  commands in the module docs use `ca-central-1` and `canadacentral`.
+- `docs/src/providers/azure.md`: the Provider example's `location` is `canadacentral`.
+
+### Why
+The maintainer requires every cloud resource banlieue's work creates to be in Canada.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-05 22:00] - chore(release): v0.7.3
 
 **Author:** Erick Bourgeois
