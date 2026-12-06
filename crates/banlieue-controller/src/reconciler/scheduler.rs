@@ -43,6 +43,15 @@
 //!    (`tpmVmClasses`). A list the provider did not publish is unknown and
 //!    filters nothing, except `tpmVmClasses`: a TPM is never assumed. On ec2
 //!    this replaces step 8's `vtpm` feature.
+//!    3f. lambda-microvms (ADR-0169 Decision 4): on a `lambda-microvms`
+//!    Provider, a new placement is refused for anything the class refuses
+//!    ([`super::lambda_microvm::lambda_microvm_fit`]): a `tpmEnabled` class,
+//!    a `trustedBoot` or `firstBootSealing` image, an image source that is
+//!    not a `BuildContext` or `Template`, more than one disk, PCI devices,
+//!    static addresses, a vCPU or memory override, `PoweredOff`, a class
+//!    over its size's peak, or an image of another architecture. Step 4 does
+//!    not apply there: a MicroVM has no disk of its own, so the class's OS
+//!    disk names no storage class the Provider publishes.
 //!    3e. azure usable sizes (ADR-0178 Decision 3): on an `azure` Provider a
 //!    new placement is refused in a failure domain whose published
 //!    `vmClasses` (the classes whose mapped size the subscription may use in
@@ -122,9 +131,11 @@ use kube::ResourceExt;
 use tracing::warn;
 
 use super::infra::{
-    CLOUD_PROVIDER_CLASSES, FD_ZONE_KEY, PROVIDER_CLASS_AZURE, PROVIDER_CLASS_EC2, effective_cpus,
-    effective_memory_mi_b, merge_disk_size_override,
+    CLOUD_PROVIDER_CLASSES, FD_ZONE_KEY, PROVIDER_CLASS_AZURE, PROVIDER_CLASS_EC2,
+    PROVIDER_CLASS_LAMBDA_MICROVMS, effective_cpus, effective_memory_mi_b,
+    merge_disk_size_override,
 };
+use super::lambda_microvm::lambda_microvm_fit;
 
 /// Feature flag a failure domain must advertise to support EFI secure boot.
 pub const FEATURE_EFI_SECURE_BOOT: &str = "efiSecureBoot";
@@ -296,6 +307,12 @@ pub enum ScheduleError {
         /// The image's architecture (`amd64`, `arm64`).
         architecture: String,
     },
+
+    /// Every candidate was a `lambda-microvms` Provider and the class
+    /// refuses the VM (ADR-0169 Decision 4). Carries the first refusal, which
+    /// names the object, the field and the class.
+    #[error("{0}")]
+    LambdaMicrovmsRefused(String),
 }
 
 /// Stable condition reasons. Mapped onto the `Scheduled` condition.
@@ -335,6 +352,8 @@ pub mod reasons {
     pub const TRUSTED_BOOT_UNSUPPORTED: &str = "TrustedBootUnsupported";
     /// The class's ec2 instance type does not run the image's architecture.
     pub const ARCHITECTURE_MISMATCH: &str = "ArchitectureMismatch";
+    /// The `lambda-microvms` class refuses the VM (ADR-0169 Decision 4).
+    pub const LAMBDA_MICROVMS_REFUSED: &str = "LambdaMicrovmsRefused";
 }
 
 impl ScheduleError {
@@ -357,6 +376,7 @@ impl ScheduleError {
             ScheduleError::AmiTpmUnsupported(_) => reasons::AMI_TPM_UNSUPPORTED,
             ScheduleError::TrustedBootUnsupported => reasons::TRUSTED_BOOT_UNSUPPORTED,
             ScheduleError::ArchitectureMismatch { .. } => reasons::ARCHITECTURE_MISMATCH,
+            ScheduleError::LambdaMicrovmsRefused(_) => reasons::LAMBDA_MICROVMS_REFUSED,
         }
     }
 }
@@ -556,6 +576,8 @@ fn place(
     let mut size_rejects: usize = 0;
     let mut unusable_rejects: usize = 0;
     let mut ec2_rejects = Ec2RejectCounts::default();
+    let mut lambda_rejects: usize = 0;
+    let mut first_lambda_refusal: Option<String> = None;
     let class_name = class.name_any();
     let mut survivors: Vec<(&Provider, &FailureDomain)> = Vec::new();
 
@@ -654,11 +676,27 @@ fn place(
                 continue;
             }
 
-            // Step 4: storage classes
-            if let Some(missing) = first_missing(
-                class.spec.hardware.disks.iter().map(|d| &d.storage_class),
-                &fd.attributes.available_storage_classes,
-            ) {
+            // Step 3f: lambda-microvms (ADR-0169 Decision 4). New placements
+            // only, as 3c: the builder refuses again for a placed VM.
+            if !here
+                && is_lambda_microvms(provider)
+                && let Err(refusal) = lambda_microvm_fit(vm, class, image, provider)
+            {
+                lambda_rejects += 1;
+                let refusal = refusal.to_string();
+                reject_reasons.push(format!("{}/{}: {refusal}", provider.name_any(), fd.name));
+                first_lambda_refusal.get_or_insert(refusal);
+                continue;
+            }
+
+            // Step 4: storage classes. Not on lambda-microvms, where a
+            // MicroVM has no disk of its own.
+            if !is_lambda_microvms(provider)
+                && let Some(missing) = first_missing(
+                    class.spec.hardware.disks.iter().map(|d| &d.storage_class),
+                    &fd.attributes.available_storage_classes,
+                )
+            {
                 reject_reasons.push(format!(
                     "{}/{}: storage class '{}' not available",
                     provider.name_any(),
@@ -764,11 +802,19 @@ fn place(
                     None,
                     0,
                 );
-                if let Some(short) = quota_shortfall(
+                let short = quota_shortfall(
                     effective_cpus(class, vm.spec.hardware_override.as_ref()),
                     &in_provider,
                     capacity,
-                ) {
+                )
+                .or_else(|| {
+                    is_lambda_microvms(provider)
+                        .then(|| {
+                            lambda_memory_shortfall(vm, class, provider, existing_vms, capacity)
+                        })
+                        .flatten()
+                });
+                if let Some(short) = short {
                     reject_reasons.push(format!(
                         "{}/{}: insufficient quota: {short}",
                         provider.name_any(),
@@ -882,6 +928,12 @@ fn place(
         }
         if let Some(err) = ec2_rejects.sole_cause(reject_reasons.len(), &class_name, image) {
             return Err(err);
+        }
+        if lambda_rejects > 0
+            && lambda_rejects == reject_reasons.len()
+            && let Some(refusal) = first_lambda_refusal
+        {
+            return Err(ScheduleError::LambdaMicrovmsRefused(refusal));
         }
         return Err(ScheduleError::NoFailureDomainMatched(
             reject_reasons.render(),
@@ -1549,6 +1601,56 @@ fn image_ready_in_zone(image: &VMImage, provider: &Provider, zone: &str) -> bool
         return true;
     }
     row.zones.iter().any(|z| z.name == zone && z.ready)
+}
+
+/// Whether `provider` is of the `lambda-microvms` class (ADR-0169).
+fn is_lambda_microvms(provider: &Provider) -> bool {
+    provider.spec.provider_class_ref.name == PROVIDER_CLASS_LAMBDA_MICROVMS
+}
+
+/// Why a new VM of `class` does not fit a `lambda-microvms` Provider's
+/// baseline-memory headroom, or `None` when it fits or none is published
+/// (ADR-0169 Decision 6).
+///
+/// The Provider publishes the region's baseline-memory quota for its
+/// architecture less the baseline memory of every MicroVM not terminated, as
+/// `capacity.memoryAvailableMiB`: running MicroVMs are already inside it. So
+/// only the VMs placed on this Provider and not yet provisioned are
+/// subtracted, each at the size its class maps to (a MicroVM is billed and
+/// counted at its size, never at its class's `memoryMiB`); a class the
+/// Provider no longer maps counts nothing. Never overcommitted.
+fn lambda_memory_shortfall(
+    vm: &VirtualMachine,
+    class: &VMClass,
+    provider: &Provider,
+    existing_vms: &[VirtualMachine],
+    capacity: &FailureDomainCapacity,
+) -> Option<String> {
+    let headroom = capacity.memory_available_mi_b?;
+    let caps = &provider.spec.capabilities;
+    let size = u64::from(caps.lambda_microvm_size_for(&class.name_any())?);
+    let provider_name = provider.name_any();
+    let me = vm.name_any();
+    let in_flight: u64 = existing_vms
+        .iter()
+        .filter(|other| other.name_any() != me && !is_provisioned(other))
+        .filter(|other| {
+            other
+                .status
+                .as_ref()
+                .and_then(|s| s.scheduled.as_ref())
+                .is_some_and(|s| s.provider_name == provider_name)
+        })
+        .filter_map(|other| caps.lambda_microvm_size_for(&other.spec.class_ref.name))
+        .map(u64::from)
+        .sum();
+    let needed = in_flight + size;
+    if needed <= headroom {
+        return None;
+    }
+    Some(format!(
+        "baseline memory {needed} MiB (in flight {in_flight}) > headroom {headroom} MiB"
+    ))
 }
 
 /// Whether `provider` is of the `ec2` class (ADR-0174).

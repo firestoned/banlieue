@@ -39,8 +39,8 @@ use banlieue_api::common::{
     condition_types,
 };
 use banlieue_api::infrastructure::{
-    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, LibvirtMachine, ProxmoxMachine,
-    VSphereMachine,
+    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, LambdaMicrovmMachine, LibvirtMachine,
+    ProxmoxMachine, VSphereMachine,
 };
 use banlieue_provider_sdk::{
     finalizer::{ensure_finalizer, remove_finalizer},
@@ -71,6 +71,7 @@ use super::infra::{
     build_ec2_machine, build_libvirt_machine, build_proxmox_machine, build_vsphere_machine,
     class_for_build, install_mode, keep_devices, machine_name,
 };
+use super::lambda_microvm::build_lambda_microvm_machine;
 use super::migration::{
     MESSAGE_PLACEMENT_INVALID, MigrationAction, PlacementDriftReason, REASON_PLACEMENT_INVALID,
     evaluate, recreate_status,
@@ -521,17 +522,34 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
         return Ok(requeue_default());
     }
 
+    let infra_exists = current_infra == InfraState::Present;
+
+    // ---- A machine that has ended for good is only mirrored (ADR-0169) --
+    // A Lambda MicroVM that expired or failed is never relaunched in place:
+    // nothing is rebuilt or applied, and the mirror reports its reason. Its
+    // owner (a pool, or a person) decides what next.
+    let terminal =
+        terminal_machine(&infra_apis, infra_kind, &machine_name(&vm), infra_exists).await?;
+    if terminal.is_some() {
+        debug!("the machine has ended for good; mirroring it without rebuilding");
+    }
+
     // ---- Resolve + render userData (ADR-0025) ---------------------------
     // Read here, not in the provider: banlieue-controller has a namespaced
     // Secret Role for this in each namespace that needs one
     // (deploy/controller/rbac/role.yaml for banlieue-system; a tenant
     // namespace gets a copy, ADR-0130); the provider deliberately has none.
-    let rendered_user_data = match resolve_rendered_user_data(&ctx, &namespace, &name, &vm).await {
-        Ok(u) => u,
-        Err(e) => {
-            warn!(error = %e, "userData resolution failed");
-            patch_infra_build_failure(&vm_api, &vm, &name, generation, &e.to_string()).await?;
-            return Ok(requeue_on_error());
+    // Not for a machine that has ended: nothing will be built from it.
+    let rendered_user_data = if terminal.is_some() {
+        None
+    } else {
+        match resolve_rendered_user_data(&ctx, &namespace, &name, &vm).await {
+            Ok(u) => u,
+            Err(e) => {
+                warn!(error = %e, "userData resolution failed");
+                patch_infra_build_failure(&vm_api, &vm, &name, generation, &e.to_string()).await?;
+                return Ok(requeue_on_error());
+            }
         }
     };
 
@@ -540,7 +558,6 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     // Cloud Hypervisor machine keeps the devices it was created with: a
     // later edit to the class or the Provider's mappings must not fail the
     // apply of the immutable field, or refuse a running VM elsewhere.
-    let infra_exists = current_infra == InfraState::Present;
     let build_class = class_for_build(&class, infra_exists);
     let existing_devices = if infra_kind == InfraKind::CloudHypervisor && infra_exists {
         infra_apis
@@ -577,8 +594,9 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
             }
         };
     }
-    let applied = match infra_kind {
-        InfraKind::VSphere => {
+    let applied = match (terminal, infra_kind) {
+        (Some(machine), _) => Ok(machine),
+        (None, InfraKind::VSphere) => {
             build_and_apply!(
                 build_vsphere_machine,
                 vsphere,
@@ -586,7 +604,7 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "VSphereMachine"
             )
         }
-        InfraKind::Libvirt => {
+        (None, InfraKind::Libvirt) => {
             build_and_apply!(
                 build_libvirt_machine,
                 libvirt,
@@ -594,7 +612,7 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "LibvirtMachine"
             )
         }
-        InfraKind::CloudHypervisor => {
+        (None, InfraKind::CloudHypervisor) => {
             match build_cloud_hypervisor_machine(
                 &vm,
                 &build_class,
@@ -617,7 +635,7 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 }
             }
         }
-        InfraKind::Proxmox => {
+        (None, InfraKind::Proxmox) => {
             build_and_apply!(
                 build_proxmox_machine,
                 proxmox,
@@ -625,7 +643,7 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "ProxmoxMachine"
             )
         }
-        InfraKind::Azure => {
+        (None, InfraKind::Azure) => {
             build_and_apply!(
                 build_azure_virtual_machine,
                 azure,
@@ -633,8 +651,16 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
                 "AzureVirtualMachine"
             )
         }
-        InfraKind::Ec2 => {
+        (None, InfraKind::Ec2) => {
             build_and_apply!(build_ec2_machine, ec2, ec2_machine, "EC2Machine")
+        }
+        (None, InfraKind::LambdaMicrovm) => {
+            build_and_apply!(
+                build_lambda_microvm_machine,
+                lambda_microvm,
+                lambda_microvm_machine,
+                "LambdaMicrovmMachine"
+            )
         }
     };
     let applied = match applied {
@@ -847,6 +873,7 @@ async fn existing_machine_placement(
         InfraKind::Proxmox,
         InfraKind::Azure,
         InfraKind::Ec2,
+        InfraKind::LambdaMicrovm,
     ] {
         if let Some(m) = get_infra(apis, kind, name).await?
             && let Some(p) = m.provider_name()
@@ -945,11 +972,12 @@ const INFRA_KINDS: [InfraKind; INFRA_KIND_COUNT] = [
     InfraKind::Proxmox,
     InfraKind::Azure,
     InfraKind::Ec2,
+    InfraKind::LambdaMicrovm,
 ];
 
 /// How many infra kinds there are: the length of [`INFRA_KINDS`] and of the
 /// state array [`plan_finalize`] decides from.
-const INFRA_KIND_COUNT: usize = 6;
+const INFRA_KIND_COUNT: usize = 7;
 
 /// Evaluate `$body` with `$api` bound to the typed [`Api`] in `$apis` for the
 /// [`InfraKind`] `$kind`. A macro because each kind's `Api<K>` is a different
@@ -981,6 +1009,10 @@ macro_rules! with_infra_api {
                 let $api = &$apis.ec2;
                 $body
             }
+            InfraKind::LambdaMicrovm => {
+                let $api = &$apis.lambda_microvm;
+                $body
+            }
         }
     };
 }
@@ -1006,7 +1038,8 @@ fn waits_for_infra(state: InfraState) -> bool {
 /// Whether a failed infra build should leave the VM's existing infra CR as
 /// it is and carry on mirroring it, instead of reporting `InfraBuildFailed`.
 ///
-/// Only for [`InfraBuildError::MissingResolvedImageRef`] on an infra CR that
+/// Only for [`InfraBuildError::MissingResolvedImageRef`] (or its Lambda
+/// MicroVM counterpart, [`InfraBuildError::MissingMicrovmImage`]) on an infra CR that
 /// reports `provisioned`: a `VMImage` that is republishing (a new build, a
 /// new gallery version) has no ready row for a while, and the image is used
 /// only to create a machine, so a running one does not need it. Everything
@@ -1022,8 +1055,31 @@ fn keeps_provisioned_infra(
     error: &InfraBuildError,
     existing: Option<&InitializationStatus>,
 ) -> bool {
-    matches!(error, InfraBuildError::MissingResolvedImageRef { .. })
-        && existing.is_some_and(|init| init.provisioned == Some(true))
+    matches!(
+        error,
+        InfraBuildError::MissingResolvedImageRef { .. }
+            | InfraBuildError::MissingMicrovmImage { .. }
+    ) && existing.is_some_and(|init| init.provisioned == Some(true))
+}
+
+/// The VM's existing machine of `kind`, when it has ended for good (a Lambda
+/// MicroVM with a `terminationReason`, ADR-0169 Decision 2): such a machine
+/// is mirrored, never rebuilt or re-applied. `None` for every other kind,
+/// when the machine does not exist, or while it lives. One GET, made only
+/// for a kind whose machines can end.
+async fn terminal_machine(
+    apis: &InfraApis,
+    kind: InfraKind,
+    name: &str,
+    exists: bool,
+) -> Result<Option<Box<dyn InfraMachineRead + Send>>> {
+    if kind != InfraKind::LambdaMicrovm || !exists {
+        return Ok(None);
+    }
+    Ok(get_infra(apis, kind, name)
+        .await?
+        .filter(|m| m.termination().is_some())
+        .map(|m| m as Box<dyn InfraMachineRead + Send>))
 }
 
 /// Delete the owned infra CR of `infra_kind` by name. 404 is treated as
@@ -1061,6 +1117,7 @@ struct InfraApis {
     proxmox: Api<ProxmoxMachine>,
     azure: Api<AzureVirtualMachine>,
     ec2: Api<EC2Machine>,
+    lambda_microvm: Api<LambdaMicrovmMachine>,
 }
 
 impl InfraApis {
@@ -1072,6 +1129,7 @@ impl InfraApis {
             proxmox: Api::namespaced(client.clone(), namespace),
             azure: Api::namespaced(client.clone(), namespace),
             ec2: Api::namespaced(client.clone(), namespace),
+            lambda_microvm: Api::namespaced(client.clone(), namespace),
         }
     }
 }
@@ -1222,6 +1280,9 @@ async fn finalize_vm(
             }
             InfraKind::Ec2 => {
                 info!(ec2_machine = %owned_name, "requesting EC2Machine deletion; waiting for cascade");
+            }
+            InfraKind::LambdaMicrovm => {
+                info!(lambda_microvm_machine = %owned_name, "requesting LambdaMicrovmMachine deletion; waiting for cascade");
             }
         }
         let result = delete_existing_infra(apis, *kind, &owned_name).await;

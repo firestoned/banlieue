@@ -8,7 +8,8 @@
 //! 1. the move-fields admission policy is bound in `Deny` (Decision 4), else
 //!    `MoveFieldsUnguarded`: the policies are opt-in, and the mover fails closed without it;
 //! 2. no earlier move of the same VM is unfinished (Decision 2), else `MoveInProgress`;
-//! 3. the VM: `migrationPolicy` is not `Never`; it is placed on a `cloud-hypervisor` Provider;
+//! 3. the VM: `migrationPolicy` is not `Never`; it is placed on a `cloud-hypervisor` Provider
+//!    (one on `lambda-microvms` is refused by name, ADR-0169 Decision 4);
 //!    it has no vTPM (until Stage 2) and no PCI device (ADR-0136 Decision 10); it is running,
 //!    and a `Deferred` install has its guest ready;
 //! 4. the source: it is in a zone (`banlieue.io/zone`, non-empty), its failure domain advertises
@@ -39,7 +40,8 @@ use banlieue_provider_sdk::status::is_condition_true;
 use kube::ResourceExt;
 
 use super::infra::{
-    PROVIDER_CLASS_CLOUD_HYPERVISOR, effective_cpus, effective_memory_mi_b, install_mode,
+    PROVIDER_CLASS_CLOUD_HYPERVISOR, PROVIDER_CLASS_LAMBDA_MICROVMS, effective_cpus,
+    effective_memory_mi_b, install_mode,
 };
 use super::scheduler::{Decision, label_selector_matches, schedule, usage_on};
 
@@ -118,6 +120,22 @@ pub fn admit(i: &MoveInputs<'_>) -> Result<Admitted, Rejection> {
         return reject(
             move_reasons::MIGRATION_POLICY_NEVER,
             format!("VM {vm_name} has migrationPolicy Never"),
+        );
+    }
+    // ADR-0169 Decision 4: said by name, so the rejection names the class
+    // rather than only what the VM is not placed on.
+    if i.vm
+        .status
+        .as_ref()
+        .and_then(|s| s.scheduled.as_ref())
+        .is_some_and(|s| s.provider_class == PROVIDER_CLASS_LAMBDA_MICROVMS)
+    {
+        return reject(
+            move_reasons::MOVE_UNSUPPORTED,
+            format!(
+                "VM {vm_name} runs on provider class {PROVIDER_CLASS_LAMBDA_MICROVMS}, which \
+                 refuses a VirtualMachineMove: a MicroVM is never moved, its owner replaces it"
+            ),
         );
     }
     let Some(placed) =

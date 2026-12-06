@@ -10,6 +10,7 @@ pub mod bootstrap_data;
 pub mod claim;
 pub mod claim_plan;
 pub mod infra;
+pub mod lambda_microvm;
 pub mod migration;
 pub mod move_admission;
 pub mod move_plan;

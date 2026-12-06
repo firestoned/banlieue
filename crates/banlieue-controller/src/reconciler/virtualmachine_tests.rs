@@ -332,7 +332,15 @@ mod tests {
             (InfraKind::Proxmox, InfraState::Absent),
             (InfraKind::Azure, InfraState::Absent),
             (InfraKind::Ec2, ec2),
+            (InfraKind::LambdaMicrovm, InfraState::Absent),
         ]
+    }
+
+    /// Every kind absent but `LambdaMicrovmMachine`, which is `lambda`.
+    fn only_lambda(lambda: InfraState) -> [(InfraKind, InfraState); INFRA_KIND_COUNT] {
+        let mut states = only_ec2(InfraState::Absent);
+        states[INFRA_KIND_COUNT - 1].1 = lambda;
+        states
     }
 
     #[test]
@@ -341,6 +349,19 @@ mod tests {
         assert!(INFRA_KINDS.contains(&InfraKind::Azure));
         assert!(INFRA_KINDS.contains(&InfraKind::Proxmox));
         assert!(INFRA_KINDS.contains(&InfraKind::Ec2));
+        assert!(INFRA_KINDS.contains(&InfraKind::LambdaMicrovm));
+    }
+
+    #[test]
+    fn a_present_lambda_microvm_machine_is_deleted_and_blocks_the_finalizer() {
+        let plan = plan_finalize(&only_lambda(InfraState::Present));
+        assert_eq!(plan.delete, vec![InfraKind::LambdaMicrovm]);
+        assert!(!plan.remove_finalizer);
+        for state in [InfraState::Unknown, InfraState::Terminating] {
+            let plan = plan_finalize(&only_lambda(state));
+            assert!(plan.delete.is_empty(), "{state:?}");
+            assert!(!plan.remove_finalizer, "{state:?}");
+        }
     }
 
     #[test]
@@ -707,6 +728,40 @@ mod tests {
     fn another_build_failure_is_reported_on_a_provisioned_machine() {
         assert!(!keeps_provisioned_infra(
             &InfraBuildError::UnresolvedClass("small".into()),
+            Some(&initialization(Some(true)))
+        ));
+    }
+
+    /// The Lambda MicroVM counterpart (ADR-0169): a row with no entry for the
+    /// size leaves a running machine alone, and makes a new one wait.
+    #[test]
+    fn a_missing_microvm_image_keeps_a_provisioned_infra_cr_and_waits_otherwise() {
+        let missing = InfraBuildError::MissingMicrovmImage {
+            image: "sandbox".into(),
+            provider: "lmvm1".into(),
+            size: 2048,
+        };
+        assert!(keeps_provisioned_infra(
+            &missing,
+            Some(&initialization(Some(true)))
+        ));
+        assert!(!keeps_provisioned_infra(&missing, None));
+        assert!(!keeps_provisioned_infra(
+            &missing,
+            Some(&initialization(Some(false)))
+        ));
+    }
+
+    /// A refusal by the class is reported even on a running machine.
+    #[test]
+    fn a_class_refusal_is_reported_on_a_provisioned_machine() {
+        let refused = InfraBuildError::Refused {
+            provider_class: "lambda-microvms",
+            field: "VMClass small sets tpmEnabled".into(),
+            why: "a Lambda MicroVM has no vTPM".into(),
+        };
+        assert!(!keeps_provisioned_infra(
+            &refused,
             Some(&initialization(Some(true)))
         ));
     }

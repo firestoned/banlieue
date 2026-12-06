@@ -133,6 +133,9 @@ rules:
       - ec2machines
       - ec2machines/status
       - ec2machinetemplates
+      - lambdamicrovmmachines
+      - lambdamicrovmmachines/status
+      - lambdamicrovmmachinetemplates
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
   # VSphereCluster (CAPI InfraCluster) — the operator/CAPI owns its lifecycle;
   # the controller only watches it and writes its status (least privilege:
@@ -153,6 +156,7 @@ rules:
       - proxmoxmachines/finalizers
       - azurevirtualmachines/finalizers
       - ec2machines/finalizers
+      - lambdamicrovmmachines/finalizers
     verbs: ["update"]
 
   # ---------------------------------------------------------------------------

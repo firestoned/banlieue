@@ -4,11 +4,16 @@
 //!
 //! Pulls status fields from the provider's infrastructure CR ([`VSphereMachine`],
 //! [`LibvirtMachine`], [`CloudHypervisorMachine`], [`ProxmoxMachine`],
-//! [`AzureVirtualMachine`] or [`EC2Machine`]) and
+//! [`AzureVirtualMachine`], [`EC2Machine`] or [`LambdaMicrovmMachine`]) and
 //! projects them onto the parent [`VirtualMachine`]:
 //!
 //! - `status.initialization` ← infra.status.initialization
 //! - `status.addresses` ← infra.status.addresses
+//! - `status.expiresAt` ← infra.status.expiresAt, on a kind whose machines
+//!   have a lifetime (ADR-0169 Decision 8); cleared on every other kind
+//! - a machine that has ended for good (a `LambdaMicrovmMachine` with a
+//!   `terminationReason`) reports that reason on `InfrastructureReady`,
+//!   `GuestReady` and `Ready`, all `False` (ADR-0169 Decision 2)
 //! - `status.tpmEndorsementCertificates` / `tpmEndorsementPublicKeys` ← the
 //!   infra CR's (ADR-0045; ADR-0167 Decision 1 for EC2's public keys)
 //! - `Ready` condition on the infra CR → `InfrastructureReady` on the VM
@@ -23,13 +28,13 @@ use banlieue_api::banlieue::{VirtualMachine, VirtualMachineStatus};
 use banlieue_api::common::condition_types;
 use banlieue_api::common::{InitializationStatus, MachineAddress, PowerState};
 use banlieue_api::infrastructure::{
-    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, FirecrackerMachine, LibvirtMachine,
-    ProxmoxMachine, VSphereMachine,
+    AzureVirtualMachine, CloudHypervisorMachine, EC2Machine, FirecrackerMachine,
+    LambdaMicrovmMachine, LibvirtMachine, ProxmoxMachine, VSphereMachine,
 };
 use banlieue_provider_sdk::status::{
     condition_status, find_condition, is_condition_true, set_condition,
 };
-use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 
 /// Provider-agnostic accessor over an InfraMachine.
 ///
@@ -81,6 +86,17 @@ pub trait InfraMachineRead {
     /// its provider reports. `None` only for a test double, or a CR that
     /// records none.
     fn spec_failure_domain(&self) -> Option<&str> {
+        None
+    }
+    /// When the backend will end this machine on its own (ADR-0169
+    /// Decision 8). `None` for every kind whose machines have no lifetime.
+    fn expires_at(&self) -> Option<&Time> {
+        None
+    }
+    /// Why this machine has ended for good, as a stable reason, with the
+    /// backend's own detail when it gave one (ADR-0169 Decision 2). `None`
+    /// while it lives, and on every kind that does not end on its own.
+    fn termination(&self) -> Option<(&'static str, Option<&str>)> {
         None
     }
 }
@@ -229,6 +245,74 @@ impl_infra_machine_read!(
         .unwrap_or(&[])
 );
 
+/// A `LambdaMicrovmMachine`'s status carries no `failureDomain`: the region
+/// is its only one, so there is no zone a refusal could name and nothing for
+/// the re-placement path (ADR-0173) to act on. It has no vTPM and no
+/// attestation subject. It is the one kind with a lifetime and a terminal
+/// reason (ADR-0169 Decisions 2 and 8).
+impl InfraMachineRead for LambdaMicrovmMachine {
+    fn initialization(&self) -> &InitializationStatus {
+        self.status
+            .as_ref()
+            .map(|s| &s.initialization)
+            .unwrap_or(&NO_INIT)
+    }
+
+    fn addresses(&self) -> &[MachineAddress] {
+        self.status
+            .as_ref()
+            .map(|s| s.addresses.as_slice())
+            .unwrap_or(&[])
+    }
+
+    fn failure_domain(&self) -> Option<&str> {
+        None
+    }
+
+    fn provider_id(&self) -> Option<&str> {
+        self.spec.provider_id.as_deref()
+    }
+
+    fn conditions(&self) -> &[Condition] {
+        self.status
+            .as_ref()
+            .map(|s| s.conditions.as_slice())
+            .unwrap_or(&[])
+    }
+
+    fn observed_power_state(&self) -> Option<&PowerState> {
+        self.status
+            .as_ref()
+            .and_then(|s| s.observed_power_state.as_ref())
+    }
+
+    fn tpm_endorsement_certificates(&self) -> &[String] {
+        &[]
+    }
+
+    fn desired_power_state(&self) -> &PowerState {
+        &self.spec.desired_power_state
+    }
+
+    fn provider_name(&self) -> Option<&str> {
+        Some(self.spec.provider_ref.name.as_str())
+    }
+
+    fn spec_failure_domain(&self) -> Option<&str> {
+        self.spec.failure_domain.as_deref()
+    }
+
+    fn expires_at(&self) -> Option<&Time> {
+        self.status.as_ref().and_then(|s| s.expires_at.as_ref())
+    }
+
+    fn termination(&self) -> Option<(&'static str, Option<&str>)> {
+        let status = self.status.as_ref()?;
+        let reason = status.termination_reason?;
+        Some((reason.as_str(), status.state_reason.as_deref()))
+    }
+}
+
 // Stable empty status fallbacks so accessors can return references even when
 // the infra CR has not produced a `status` yet (initial reconciles).
 static NO_INIT: InitializationStatus = InitializationStatus { provisioned: None };
@@ -263,6 +347,9 @@ pub fn mirror_status_from_infra(
     // ADR-0143 Decision 3: the counterpart for a guest with no vTPM. Replaced,
     // not merged, so a subject the machine withdrew does not linger.
     next.attestation_subject = infra.attestation_subject().map(str::to_string);
+    // ADR-0169 Decision 8: replaced, not merged, so a kind with no lifetime
+    // never carries one.
+    next.expires_at = infra.expires_at().cloned();
 
     // Mirror Ready → InfrastructureReady.
     let infra_ready = is_condition_true(infra.conditions(), condition_types::READY);
@@ -351,8 +438,49 @@ pub fn mirror_status_from_infra(
         generation,
     );
 
+    if let Some((reason, detail)) = infra.termination() {
+        report_termination(&mut next.conditions, reason, detail, generation);
+    }
+
     next.observed_generation = Some(generation);
     next
+}
+
+/// Report a machine that has ended for good (ADR-0169 Decision 2):
+/// `InfrastructureReady`, `GuestReady` and `Ready` all `False` with the
+/// termination `reason`, whatever the machine's own conditions still say,
+/// so a pool reading the member sees one answer. The VM is never relaunched
+/// in place; its owner decides what next.
+fn report_termination(
+    conditions: &mut Vec<Condition>,
+    reason: &str,
+    detail: Option<&str>,
+    generation: i64,
+) {
+    let message = match detail {
+        Some(detail) => format!(
+            "the machine has ended ({reason}: {detail}); it is never relaunched in place, \
+             its owner decides what next"
+        ),
+        None => format!(
+            "the machine has ended ({reason}); it is never relaunched in place, its owner \
+             decides what next"
+        ),
+    };
+    for type_ in [
+        condition_types::INFRASTRUCTURE_READY,
+        condition_types::GUEST_READY,
+        condition_types::READY,
+    ] {
+        set_condition(
+            conditions,
+            type_,
+            condition_status::FALSE,
+            reason,
+            message.clone(),
+            generation,
+        );
+    }
 }
 
 /// Convenience wrapper: mirror directly onto a [`VirtualMachine`] copy.

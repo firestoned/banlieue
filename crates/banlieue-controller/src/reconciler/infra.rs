@@ -7,7 +7,9 @@
 //! ([`build_cloud_hypervisor_machine`], ADR-0062), `proxmox`
 //! ([`build_proxmox_machine`], ADR-0075), `azure`
 //! ([`build_azure_virtual_machine`], ADR-0164) and `ec2`
-//! ([`build_ec2_machine`], ADR-0174). Dispatch by
+//! ([`build_ec2_machine`], ADR-0174), plus `lambda-microvms`
+//! ([`super::lambda_microvm::build_lambda_microvm_machine`], ADR-0169) in
+//! its own module. Dispatch by
 //! `Provider.spec.providerClassRef.name` lives in [`super::virtualmachine`],
 //! not here — these builders are pure and know only their own backend.
 
@@ -52,12 +54,23 @@ pub const PROVIDER_CLASS_AZURE: &str = "azure";
 /// `Provider.spec.providerClassRef.name` for the Amazon EC2 backend
 /// (ADR-0174).
 pub const PROVIDER_CLASS_EC2: &str = "ec2";
+/// `Provider.spec.providerClassRef.name` for the AWS Lambda MicroVMs backend
+/// (ADR-0168, ADR-0169).
+pub const PROVIDER_CLASS_LAMBDA_MICROVMS: &str =
+    banlieue_api::infrastructure::LAMBDA_MICROVMS_PROVIDER_CLASS;
 
-/// Provider classes that are clouds: their failure domains are availability
-/// zones and every `VMClass` reaches them through an explicit instance-size
-/// mapping (ADR-0158 Decision 3, ADR-0160 Decision 1). The scheduler treats
-/// an empty `instanceSizes` on one of these as "nothing is schedulable".
-pub const CLOUD_PROVIDER_CLASSES: &[&str] = &[PROVIDER_CLASS_AZURE, PROVIDER_CLASS_EC2];
+/// Provider classes that are clouds: every `VMClass` reaches them through an
+/// explicit instance-size mapping (ADR-0158 Decision 3, ADR-0160 Decision 1)
+/// and their published capacity is quota headroom, never a host's resources
+/// (ADR-0161). The scheduler treats an empty `instanceSizes` on one of these
+/// as "nothing is schedulable". Their failure domains are availability zones,
+/// except `lambda-microvms`, whose one failure domain is its region
+/// (ADR-0169 Decision 1).
+pub const CLOUD_PROVIDER_CLASSES: &[&str] = &[
+    PROVIDER_CLASS_AZURE,
+    PROVIDER_CLASS_EC2,
+    PROVIDER_CLASS_LAMBDA_MICROVMS,
+];
 
 /// Failure-domain key (in `attributes.raw`, else `labels`) carrying the
 /// cloud availability zone a domain stands for (ADR-0158 Decision 3).
@@ -83,6 +96,8 @@ pub enum InfraKind {
     Azure,
     /// `infrastructure.banlieue.io/EC2Machine` (ADR-0174).
     Ec2,
+    /// `infrastructure.banlieue.io/LambdaMicrovmMachine` (ADR-0169).
+    LambdaMicrovm,
 }
 
 impl InfraKind {
@@ -90,7 +105,7 @@ impl InfraKind {
     ///
     /// `None` for a provider class this controller has no builder for. That
     /// is a real state, not an impossible one: a `ProviderClass` can name any
-    /// class, while the set of builders is closed to these six (see
+    /// class, while the set of builders is closed to these seven (see
     /// `docs/src/concepts/providers.md`, "Adding a provider"). It must
     /// surface as a condition rather than a panic or a silent no-op.
     #[must_use]
@@ -102,6 +117,7 @@ impl InfraKind {
             PROVIDER_CLASS_PROXMOX => Some(Self::Proxmox),
             PROVIDER_CLASS_AZURE => Some(Self::Azure),
             PROVIDER_CLASS_EC2 => Some(Self::Ec2),
+            PROVIDER_CLASS_LAMBDA_MICROVMS => Some(Self::LambdaMicrovm),
             _ => None,
         }
     }
@@ -116,6 +132,7 @@ impl InfraKind {
             Self::Proxmox => "ProxmoxMachine",
             Self::Azure => "AzureVirtualMachine",
             Self::Ec2 => "EC2Machine",
+            Self::LambdaMicrovm => "LambdaMicrovmMachine",
         }
     }
 }
@@ -296,6 +313,37 @@ pub enum InfraBuildError {
         key: &'static str,
         zone: String,
     },
+
+    /// The VM, its class or its image asks for something the provider class
+    /// refuses outright (ADR-0169 Decision 4): not a gap to fill later, but a
+    /// property the backend does not have. `field` names the object and the
+    /// field; `why` says what the backend lacks.
+    #[error("{field}, which provider class {provider_class} refuses: {why}")]
+    Refused {
+        provider_class: &'static str,
+        field: String,
+        why: String,
+    },
+
+    /// The `Provider` has no connection block for its own class.
+    #[error("Provider {provider} has no spec.connection.{connection}")]
+    MissingConnection {
+        provider: String,
+        connection: &'static str,
+    },
+
+    /// The `VMImage`'s row for the chosen `lambda-microvms` `Provider` is not
+    /// ready, or records no MicroVM image of the class's size yet
+    /// (ADR-0169 Decision 5). The VM waits, as for a missing published
+    /// image on any cloud.
+    #[error(
+        "VMImage {image} has no ready lambdaMicrovms image of size {size} MiB on Provider {provider} yet; the VirtualMachine waits until the publisher records one"
+    )]
+    MissingMicrovmImage {
+        image: String,
+        provider: String,
+        size: u32,
+    },
 }
 
 /// The name of the infrastructure machine `vm` owns (ADR-0127 Decision 4): the one its
@@ -323,7 +371,7 @@ pub fn machine_name(vm: &VirtualMachine) -> String {
 /// namespace) is named with its namespace, so the machine can stay beside its
 /// VM, pool and claim while the provider reads its own `Provider` and
 /// credentials from its own namespace.
-fn provider_reference(
+pub(crate) fn provider_reference(
     vm: &VirtualMachine,
     provider: &Provider,
     name: &str,
@@ -341,7 +389,7 @@ fn provider_reference(
 /// the parent VM's namespace, a controller owner reference back to the VM, and
 /// the VM's labels. Same namespace as the parent VM is the convention for 1:1
 /// owned infra CRs: it keeps the relationship discoverable without indexing.
-fn infra_meta(vm: &VirtualMachine) -> ObjectMeta {
+pub(crate) fn infra_meta(vm: &VirtualMachine) -> ObjectMeta {
     ObjectMeta {
         name: Some(machine_name(vm)),
         namespace: vm.namespace(),
