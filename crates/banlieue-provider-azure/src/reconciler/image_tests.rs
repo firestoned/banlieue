@@ -23,6 +23,7 @@ mod tests {
             reference: reference.into(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 

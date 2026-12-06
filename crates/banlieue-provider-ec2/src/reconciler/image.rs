@@ -448,6 +448,7 @@ fn template_source_for(ami_id: &str) -> ImageSource {
         reference: ami_id.to_string(),
         import_from: None,
         checksum: None,
+        microvm: None,
     }
 }
 

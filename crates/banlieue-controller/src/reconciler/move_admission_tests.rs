@@ -77,6 +77,7 @@ mod tests {
                     ca_bundle: None,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: ProviderCapabilities {
                     instance_sizes: Vec::new(),
@@ -188,6 +189,7 @@ mod tests {
                     reference: "https://images.example.com/debian-13.raw".into(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 }],
                 cloud_configs: vec![],
                 template: None,
@@ -209,6 +211,7 @@ mod tests {
                     min_os_disk_size_gib: None,
                     superseded_refs: Vec::new(),
                     ec2: None,
+                    lambda_microvms: None,
                 }],
                 build_artifact: None,
                 conditions: vec![],

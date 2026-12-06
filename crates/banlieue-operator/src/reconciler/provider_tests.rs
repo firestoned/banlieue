@@ -83,6 +83,7 @@ mod tests {
             ca_bundle: None,
             azure: None,
             ec2: None,
+            lambda_microvms: None,
         }
     }
 

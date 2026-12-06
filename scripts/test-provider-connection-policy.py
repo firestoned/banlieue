@@ -5,8 +5,8 @@
 
 Runs the policy's variables and validations as CEL (cel-python) over
 hand-written Provider fixtures, for the classes whose rules are about where a
-token may go: ec2 (ADR-0159, ADR-0174 Decisions 5 and 6) and, as a
-regression, azure. It proves the expressions, not the API server wiring; the
+token may go: ec2 (ADR-0159, ADR-0174 Decisions 5 and 6), lambda-microvms
+(ADR-0169 Decision 1) and, as a regression, azure. It proves the expressions, not the API server wiring; the
 binding is checked structurally, and crates/banlieue-operator/tests/
 admission_policies.rs checks the rules' structure.
 
@@ -47,6 +47,23 @@ def ec2(endpoint=EC2, region="ca-central-1", sts=None, block=True, creds=False, 
             conn["ec2"]["stsEndpoint"] = sts
         if quotas is not None:
             conn["ec2"]["serviceQuotasEndpoint"] = quotas
+    if creds:
+        conn["credentialsRef"] = {"name": "aws-keys"}
+    return {"metadata": {}, "spec": {"providerClassRef": {"name": cls}, "connection": conn}}
+
+
+LAMBDA = "https://lambda.ca-central-1.amazonaws.com"
+
+
+def lmvm(endpoint=LAMBDA, region="ca-central-1", block=True, creds=False, cls="lambda-microvms",
+         sts=None, quotas=None):
+    conn = {"endpoint": endpoint}
+    if block:
+        conn["lambdaMicrovms"] = {"region": region, "roleArn": ROLE, "architecture": "arm64"}
+        for key, value in (("stsEndpoint", sts),
+                           ("serviceQuotasEndpoint", quotas)):
+            if value is not None:
+                conn["lambdaMicrovms"][key] = value
     if creds:
         conn["credentialsRef"] = {"name": "aws-keys"}
     return {"metadata": {}, "spec": {"providerClassRef": {"name": cls}, "connection": conn}}
@@ -114,6 +131,27 @@ CASES = [
     ("ec2, STS as Service Quotas", ec2(quotas="https://sts.ca-central-1.amazonaws.com"), False),
     ("ec2, an STS VPC endpoint as Service Quotas", ec2(quotas=f"https://{VPCE}.sts.ca-central-1.vpce.amazonaws.com"), False),
     ("ec2, plain http Service Quotas", ec2(quotas="http://servicequotas.ca-central-1.amazonaws.com"), False),
+    # ---- lambda-microvms: class requirements
+    ("lambda-microvms, regional endpoint", lmvm(), True),
+    ("lambda-microvms, regional endpoint with a trailing slash", lmvm(endpoint=LAMBDA + "/"), True),
+    ("lambda-microvms without its block", lmvm(block=False), False),
+    ("lambda-microvms with a credentialsRef", lmvm(creds=True), False),
+    ("a lambdaMicrovms block on ec2", lmvm(endpoint=EC2, cls="ec2"), False),
+    ("lambda-microvms with an ec2 block", ec2(endpoint=LAMBDA, cls="lambda-microvms"), False),
+    # ---- lambda-microvms: the session token's destinations
+    ("lambda-microvms, VPC endpoint", lmvm(endpoint=f"https://{VPCE}.lambda.ca-central-1.vpce.amazonaws.com"), True),
+    ("lambda-microvms, plain http", lmvm(endpoint="http://lambda.ca-central-1.amazonaws.com"), False),
+    ("lambda-microvms, the EC2 endpoint", lmvm(endpoint=EC2), False),
+    ("lambda-microvms, another region's endpoint", lmvm(endpoint="https://lambda.us-east-1.amazonaws.com"), False),
+    ("lambda-microvms, an attacker host", lmvm(endpoint="https://lambda.bar.foo.io"), False),
+    ("lambda-microvms in China", lmvm(endpoint="https://lambda.cn-north-1.amazonaws.com.cn", region="cn-north-1"), True),
+    ("lambda-microvms, regional Service Quotas", lmvm(quotas="https://servicequotas.ca-central-1.amazonaws.com"), True),
+    ("lambda-microvms, an attacker Service Quotas", lmvm(quotas="https://servicequotas.bar.foo.io"), False),
+    # ---- lambda-microvms: the ServiceAccount token's destination
+    ("lambda-microvms, regional STS", lmvm(sts="https://sts.ca-central-1.amazonaws.com"), True),
+    ("lambda-microvms, STS VPC endpoint", lmvm(sts=f"https://{VPCE}.sts.ca-central-1.vpce.amazonaws.com"), True),
+    ("lambda-microvms, global STS", lmvm(sts="https://sts.amazonaws.com"), False),
+    ("lambda-microvms, the Lambda endpoint as STS", lmvm(sts=LAMBDA), False),
     # ---- azure: unchanged
     ("azure, public cloud", azure(), True),
     ("azure, its own authority", azure(authority="https://login.microsoftonline.com/"), True),

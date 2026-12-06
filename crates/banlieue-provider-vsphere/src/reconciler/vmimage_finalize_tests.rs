@@ -77,6 +77,7 @@ mod tests {
                     reference: "hadron-kairos-v0.1.0".to_string(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 }],
                 cloud_configs: vec![],
                 template: Some(VMImageTemplate {
@@ -101,6 +102,7 @@ mod tests {
                     min_os_disk_size_gib: None,
                     superseded_refs: Vec::new(),
                     ec2: None,
+                    lambda_microvms: None,
                 }],
                 ..Default::default()
             }),
@@ -341,6 +343,7 @@ mod tests {
             min_os_disk_size_gib: None,
             superseded_refs: Vec::new(),
             ec2: None,
+            lambda_microvms: None,
         }
     }
 

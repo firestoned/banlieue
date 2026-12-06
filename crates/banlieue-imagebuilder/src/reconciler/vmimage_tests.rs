@@ -67,6 +67,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: Some(import_from.to_string()),
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -78,6 +79,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: Some(import_from.to_string()),
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -88,6 +90,7 @@ mod tests {
             reference: "ubuntu-22.04-cloudinit".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -119,6 +122,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         assert!(find_url_source(&sources).is_none());
     }
@@ -1694,6 +1698,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         };
         assert_eq!(CloudGuests::of(&[src("libvirt")]), CloudGuests::NONE);
         assert_eq!(CloudGuests::of(&[src("ec2")]), CloudGuests::EC2);
@@ -1867,6 +1872,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: Some("quay.io/kairos/ubuntu:24.04-core-amd64-generic-v3.6.0".to_string()),
             checksum: None,
+            microvm: None,
         }
     }
 

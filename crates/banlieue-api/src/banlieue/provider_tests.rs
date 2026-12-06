@@ -102,6 +102,7 @@ mod tests {
             ca_bundle: None,
             azure: None,
             ec2: None,
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&c).unwrap();
         assert_eq!(
@@ -129,6 +130,7 @@ mod tests {
                 inline: Some("-----BEGIN CERT-----\n...".to_string()),
                 ..Default::default()
             }),
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&c).unwrap();
         assert_eq!(json["insecureSkipTLSVerify"], true);
@@ -195,6 +197,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities::default(),
             paused: false,
@@ -233,6 +236,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities::default(),
             paused: true,
@@ -263,6 +267,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities {
                 storage_classes: vec![sample_storage_class("gold")],
@@ -1057,6 +1062,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities::default(),
             paused: false,
@@ -1091,6 +1097,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities::default(),
             paused: false,
@@ -1129,6 +1136,7 @@ mod tests {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: ProviderCapabilities::default(),
             paused: false,
@@ -1818,6 +1826,7 @@ attestation:
             ca_bundle: None,
             azure: None,
             ec2: Some(ec2_connection()),
+            lambda_microvms: None,
         };
         let json = serde_json::to_value(&c).unwrap();
         assert_eq!(json["ec2"]["region"], "ca-central-1");
@@ -2167,5 +2176,351 @@ attestation:
         let rules = dc["x-kubernetes-validations"].to_string();
         assert!(rules.contains("exists_one"), "{rules}");
         assert!(rules.contains("hostClass"), "{rules}");
+    }
+
+    // ---- lambda-microvms (ADR-0169 Decision 1) -------------------------
+
+    const LMVM_ENDPOINT: &str = "https://lambda.ca-central-1.amazonaws.com";
+
+    fn lmvm_connection() -> LambdaMicrovmsConnection {
+        LambdaMicrovmsConnection {
+            region: "ca-central-1".to_string(),
+            role_arn: ec2_role("banlieue-provider-lambda"),
+            architecture: Architecture::Arm64,
+            sts_endpoint: None,
+            service_quotas_endpoint: None,
+            execution_role_arn: None,
+            kms_key_arn: None,
+            idle_policy: None,
+            extra_tags: BTreeMap::new(),
+            publisher: None,
+        }
+    }
+
+    fn lmvm_publisher() -> LambdaMicrovmsPublisher {
+        LambdaMicrovmsPublisher {
+            role_arn: ec2_role("banlieue-lambda-publisher"),
+            staging_bucket: "banlieue-microvm-staging".to_string(),
+            build_role_arn: ec2_role("banlieue-microvm-build"),
+        }
+    }
+
+    fn lmvm_refused(conn: &LambdaMicrovmsConnection, why: &str) {
+        let err = conn.validate(LMVM_ENDPOINT).expect_err("refused");
+        assert!(err.contains(why), "expected {why:?} in {err:?}");
+    }
+
+    #[test]
+    fn lambda_microvms_connection_round_trips_in_camel_case_and_omits_unset_fields() {
+        let conn = lmvm_connection();
+        let json = serde_json::to_value(&conn).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "region": "ca-central-1",
+                "roleArn": ec2_role("banlieue-provider-lambda"),
+                "architecture": "arm64",
+            })
+        );
+        let back: LambdaMicrovmsConnection = serde_json::from_value(json).unwrap();
+        assert_eq!(back, conn);
+    }
+
+    #[test]
+    fn lambda_microvms_connection_carries_every_optional_setting() {
+        let json = serde_json::json!({
+            "region": "ca-central-1",
+            "roleArn": ec2_role("banlieue-provider-lambda"),
+            "architecture": "amd64",
+            "stsEndpoint": "https://sts.ca-central-1.amazonaws.com",
+            "serviceQuotasEndpoint": "https://servicequotas.ca-central-1.amazonaws.com",
+            "executionRoleArn": ec2_role("banlieue-microvm-guest"),
+            "kmsKeyArn": format!(
+                "arn:aws:kms:ca-central-1:{EC2_ACCOUNT}:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+            ),
+            "idlePolicy": {
+                "maxIdleSeconds": 300,
+                "autoResume": true,
+                "suspendedSeconds": 3600,
+            },
+            "extraTags": { "cost-centre": "1234" },
+            "publisher": {
+                "roleArn": ec2_role("banlieue-lambda-publisher"),
+                "stagingBucket": "banlieue-microvm-staging",
+                "buildRoleArn": ec2_role("banlieue-microvm-build"),
+            },
+        });
+        let conn: LambdaMicrovmsConnection = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(conn.architecture, Architecture::Amd64);
+        let idle = conn.idle_policy.as_ref().unwrap();
+        assert!(idle.auto_resume);
+        assert_eq!(idle.max_idle_seconds, 300);
+        assert_eq!(serde_json::to_value(&conn).unwrap(), json);
+        assert_eq!(conn.validate(LMVM_ENDPOINT), Ok(()));
+    }
+
+    #[test]
+    fn provider_connection_carries_the_lambda_microvms_block() {
+        let c = ProviderConnection {
+            endpoint: LMVM_ENDPOINT.to_string(),
+            credentials_ref: None,
+            insecure_skip_tls_verify: false,
+            ca_bundle: None,
+            azure: None,
+            ec2: None,
+            lambda_microvms: Some(lmvm_connection()),
+        };
+        let json = serde_json::to_value(&c).unwrap();
+        assert_eq!(json["lambdaMicrovms"]["region"], "ca-central-1");
+        let back: ProviderConnection = serde_json::from_value(json).unwrap();
+        assert_eq!(back, c);
+    }
+
+    #[test]
+    fn a_minimal_lambda_microvms_connection_is_valid() {
+        assert_eq!(lmvm_connection().validate(LMVM_ENDPOINT), Ok(()));
+        assert_eq!(
+            lmvm_connection().sts_endpoint_or_default(),
+            "https://sts.ca-central-1.amazonaws.com"
+        );
+        assert_eq!(
+            lmvm_connection().service_quotas_endpoint_or_default(),
+            "https://servicequotas.ca-central-1.amazonaws.com"
+        );
+    }
+
+    #[test]
+    fn lambda_microvms_region_and_role_are_checked() {
+        let mut conn = lmvm_connection();
+        conn.region = "Canada Central".to_string();
+        lmvm_refused(&conn, "region");
+
+        let mut conn = lmvm_connection();
+        conn.role_arn = format!("arn:aws-cn:iam::{EC2_ACCOUNT}:role/r");
+        lmvm_refused(&conn, "partition");
+    }
+
+    /// Every endpoint that receives a token is the region's own name for its
+    /// service, or a VPC endpoint of it.
+    #[test]
+    fn lambda_microvms_endpoints_are_pinned_to_the_region() {
+        let conn = lmvm_connection();
+        for bad in [
+            "https://lambda.us-east-1.amazonaws.com",
+            "https://ec2.ca-central-1.amazonaws.com",
+            "https://lambda.bar.foo.io",
+            "",
+        ] {
+            let err = conn.validate(bad).expect_err("refused");
+            assert!(err.contains("endpoint"), "{bad}: {err}");
+        }
+        let mut conn = lmvm_connection();
+        conn.sts_endpoint = Some("https://sts.us-east-1.amazonaws.com".to_string());
+        lmvm_refused(&conn, "stsEndpoint");
+        let mut conn = lmvm_connection();
+        conn.service_quotas_endpoint = Some("https://servicequotas.bar.foo.io".to_string());
+        lmvm_refused(&conn, "serviceQuotasEndpoint");
+    }
+
+    #[test]
+    fn lambda_microvms_execution_role_and_key_are_checked() {
+        let mut conn = lmvm_connection();
+        conn.execution_role_arn = Some(ec2_role("banlieue-microvm-guest"));
+        assert_eq!(conn.validate(LMVM_ENDPOINT), Ok(()));
+        conn.execution_role_arn = Some("guest".to_string());
+        lmvm_refused(&conn, "executionRoleArn");
+        conn.execution_role_arn = Some("arn:aws:iam::444455556666:role/guest".to_string());
+        lmvm_refused(&conn, "executionRoleArn");
+
+        let mut conn = lmvm_connection();
+        conn.kms_key_arn = Some("alias/banlieue".to_string());
+        lmvm_refused(&conn, "kmsKeyArn");
+    }
+
+    /// The service refuses an idle timeout under a minute.
+    #[test]
+    fn lambda_microvms_idle_policy_needs_a_minute() {
+        let mut conn = lmvm_connection();
+        conn.idle_policy = Some(LambdaMicrovmsIdlePolicy {
+            max_idle_seconds: MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS,
+            auto_resume: true,
+            suspended_seconds: None,
+        });
+        assert_eq!(conn.validate(LMVM_ENDPOINT), Ok(()));
+        conn.idle_policy = Some(LambdaMicrovmsIdlePolicy {
+            max_idle_seconds: MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS - 1,
+            auto_resume: false,
+            suspended_seconds: None,
+        });
+        lmvm_refused(&conn, "idlePolicy.maxIdleSeconds");
+        conn.idle_policy = Some(LambdaMicrovmsIdlePolicy {
+            max_idle_seconds: MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS,
+            auto_resume: false,
+            suspended_seconds: Some(0),
+        });
+        lmvm_refused(&conn, "idlePolicy.suspendedSeconds");
+    }
+
+    #[test]
+    fn lambda_microvms_extra_tags_follow_the_extra_tag_rules() {
+        let mut conn = lmvm_connection();
+        conn.extra_tags
+            .insert("cost-centre".to_string(), "1234".to_string());
+        assert_eq!(conn.validate(LMVM_ENDPOINT), Ok(()));
+        conn.extra_tags
+            .insert("banlieue-provider".to_string(), "x".to_string());
+        lmvm_refused(&conn, "banlieue-");
+    }
+
+    #[test]
+    fn lambda_microvms_publisher_is_a_separate_role_in_the_same_account() {
+        let mut conn = lmvm_connection();
+        conn.publisher = Some(lmvm_publisher());
+        assert_eq!(conn.validate(LMVM_ENDPOINT), Ok(()));
+
+        let mut p = lmvm_publisher();
+        p.role_arn = conn.role_arn.clone();
+        conn.publisher = Some(p);
+        lmvm_refused(&conn, "separate role");
+
+        let mut p = lmvm_publisher();
+        p.role_arn = "arn:aws:iam::444455556666:role/banlieue-lambda-publisher".to_string();
+        conn.publisher = Some(p);
+        lmvm_refused(&conn, "same account");
+
+        let mut p = lmvm_publisher();
+        p.staging_bucket = "Banlieue.Staging".to_string();
+        conn.publisher = Some(p);
+        lmvm_refused(&conn, "publisher.stagingBucket");
+
+        let mut p = lmvm_publisher();
+        p.build_role_arn = "build".to_string();
+        conn.publisher = Some(p);
+        lmvm_refused(&conn, "publisher.buildRoleArn");
+
+        let mut p = lmvm_publisher();
+        p.build_role_arn = p.role_arn.clone();
+        conn.publisher = Some(p);
+        lmvm_refused(&conn, "publisher.buildRoleArn");
+    }
+
+    #[test]
+    fn the_lambda_microvms_schema_carries_the_shapes() {
+        let crd = Provider::crd();
+        let schema = serde_json::to_value(
+            crd.spec.versions[0]
+                .schema
+                .clone()
+                .unwrap()
+                .open_api_v3_schema
+                .unwrap(),
+        )
+        .unwrap();
+        let block = &schema["properties"]["spec"]["properties"]["connection"]["properties"]["lambdaMicrovms"];
+        let p = &block["properties"];
+        assert_eq!(p["region"]["pattern"], crate::aws::REGION_PATTERN);
+        assert_eq!(p["roleArn"]["pattern"], crate::aws::IAM_ROLE_ARN_PATTERN);
+        assert_eq!(
+            p["architecture"]["enum"],
+            serde_json::json!(["amd64", "arm64"])
+        );
+        assert_eq!(p["kmsKeyArn"]["pattern"], crate::aws::KMS_KEY_ARN_PATTERN);
+        assert_eq!(
+            p["idlePolicy"]["properties"]["maxIdleSeconds"]["minimum"].as_f64(),
+            Some(f64::from(MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS))
+        );
+        assert_eq!(p["extraTags"]["maxProperties"], crate::aws::MAX_EXTRA_TAGS);
+        let publisher = &p["publisher"]["properties"];
+        assert_eq!(
+            publisher["buildRoleArn"]["pattern"],
+            crate::aws::IAM_ROLE_ARN_PATTERN
+        );
+    }
+
+    // ---- lambda-microvms capabilities ----------------------------------
+
+    fn sized(vm_class: &str, size: &str) -> InstanceSizeMapping {
+        InstanceSizeMapping {
+            vm_class: vm_class.to_string(),
+            size: size.to_string(),
+            per_zone: Vec::new(),
+        }
+    }
+
+    fn connector_class(name: &str, arn: &str) -> NetworkClassMapping {
+        let mut target = BTreeMap::new();
+        target.insert(
+            LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY.to_string(),
+            arn.to_string(),
+        );
+        NetworkClassMapping {
+            name: name.to_string(),
+            target: Some(target),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lambda_microvm_sizes_are_the_five_baselines() {
+        let mut caps = ProviderCapabilities::default();
+        for size in ["512", "1024", "2048", "4096", "8192"] {
+            caps.instance_sizes = vec![sized("sandbox", size)];
+            assert_eq!(caps.validate_lambda_microvms(), Ok(()), "{size}");
+        }
+        for size in ["768", "16384", "1GiB", "m7i.large", ""] {
+            caps.instance_sizes = vec![sized("sandbox", size)];
+            let err = caps.validate_lambda_microvms().expect_err(size);
+            assert!(err.contains("instanceSizes"), "{size}: {err}");
+        }
+    }
+
+    /// One failure domain, the region: a per-zone size has no zone to apply to.
+    #[test]
+    fn lambda_microvm_sizes_have_no_per_zone_override() {
+        let mut mapping = sized("sandbox", "1024");
+        mapping.per_zone = vec![ZonedInstanceSize {
+            zone: "ca-central-1a".to_string(),
+            size: "2048".to_string(),
+        }];
+        let caps = ProviderCapabilities {
+            instance_sizes: vec![mapping],
+            ..Default::default()
+        };
+        let err = caps.validate_lambda_microvms().expect_err("refused");
+        assert!(err.contains("perZone"), "{err}");
+    }
+
+    #[test]
+    fn lambda_microvm_network_classes_name_a_connector() {
+        let ok =
+            format!("arn:aws:lambda:ca-central-1:{EC2_ACCOUNT}:network-connector:isolated-egress");
+        let mut caps = ProviderCapabilities {
+            network_classes: vec![connector_class("isolated", &ok)],
+            ..Default::default()
+        };
+        assert_eq!(caps.validate_lambda_microvms(), Ok(()));
+        caps.network_classes = vec![connector_class("isolated", "subnet-0123456789abcdef0")];
+        let err = caps.validate_lambda_microvms().expect_err("refused");
+        assert!(err.contains("networkClasses"), "{err}");
+        caps.network_classes = vec![NetworkClassMapping {
+            name: "isolated".to_string(),
+            ..Default::default()
+        }];
+        let err = caps.validate_lambda_microvms().expect_err("refused");
+        assert!(
+            err.contains(LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn lambda_microvm_size_of_reads_a_mapping() {
+        let caps = ProviderCapabilities {
+            instance_sizes: vec![sized("sandbox", "2048"), sized("odd", "768")],
+            ..Default::default()
+        };
+        assert_eq!(caps.lambda_microvm_size_for("sandbox"), Some(2048));
+        assert_eq!(caps.lambda_microvm_size_for("odd"), None);
+        assert_eq!(caps.lambda_microvm_size_for("absent"), None);
     }
 }

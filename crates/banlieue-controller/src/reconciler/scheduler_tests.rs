@@ -158,6 +158,7 @@ mod tests {
                     reference: "ubuntu-22.04-cloudinit".into(),
                     import_from: None,
                     checksum: None,
+                    microvm: None,
                 }],
                 cloud_configs: vec![],
                 template: None,
@@ -181,6 +182,7 @@ mod tests {
                         min_os_disk_size_gib: None,
                         superseded_refs: Vec::new(),
                         ec2: None,
+                        lambda_microvms: None,
                     })
                     .collect(),
                 build_artifact: None,
@@ -217,6 +219,7 @@ mod tests {
                     ca_bundle: None,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: caps,
                 paused: false,
@@ -3062,6 +3065,7 @@ mod tests {
             reference: "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/galleries/g/images/i/versions/1.0.0".into(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }];
         let p = azure_provider("az1", &["1", "2"], vec![size_of("c", "Standard_D2s_v5")]);
 

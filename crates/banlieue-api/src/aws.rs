@@ -38,6 +38,20 @@ pub const IAM_ROLE_NAME_PATTERN: &str = r"^[A-Za-z0-9+=,.@_-]{1,64}$";
 pub const S3_BUCKET_NAME_PATTERN: &str = r"^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$";
 /// A KMS key: key ID, key ARN, alias name or alias ARN.
 pub const KMS_KEY_PATTERN: &str = r"^((arn:aws(-cn|-us-gov)?:kms:[a-z0-9-]+:[0-9]{12}:key/)?([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})|(arn:aws(-cn|-us-gov)?:kms:[a-z0-9-]+:[0-9]{12}:)?alias/[A-Za-z0-9/_-]{1,250})$";
+/// A KMS key ARN: `arn:<partition>:kms:<region>:<account>:key/<key ID>`,
+/// what a customer-managed key setting that names an ARN takes (no alias).
+pub const KMS_KEY_ARN_PATTERN: &str = r"^arn:aws(-cn|-us-gov)?:kms:[a-z0-9-]+:[0-9]{12}:key/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|mrk-[0-9a-f]{32})$";
+/// A Lambda MicroVM image ARN,
+/// `arn:<partition>:lambda:<region>:<account>:microvm-image:<name>`.
+/// Unqualified: the image version is a separate field (ADR-0169
+/// Decision 2).
+pub const MICROVM_IMAGE_ARN_PATTERN: &str = r"^arn:aws(-cn|-us-gov)?:lambda:[a-z]{2}(-gov)?-[a-z]+-[0-9]{1,2}:[0-9]{12}:microvm-image:[A-Za-z0-9._-]+$";
+/// Any regional ARN in an accepted partition,
+/// `arn:<partition>:<service>:<region>:<account>:<resource>`, with a resource
+/// of printable ASCII and no space. For identifiers whose resource format
+/// banlieue does not interpret, such as a VPC egress network connector.
+pub const REGIONAL_ARN_PATTERN: &str =
+    r"^arn:aws(-cn|-us-gov)?:[a-z0-9-]+:[a-z0-9-]+:[0-9]{12}:[!-~]+$";
 /// The characters banlieue accepts in an extra tag's key or value: ASCII
 /// letters and digits, space, and `+ - = . _ : / @`. EC2 also accepts
 /// non-ASCII letters; banlieue does not, so the admission policy and the
@@ -298,6 +312,66 @@ pub fn is_kms_key(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         && is_digits(account, ACCOUNT_ID_DIGITS)
         && (resource.strip_prefix("key/").is_some_and(is_kms_key_id) || is_kms_alias(resource))
+}
+
+/// The prefix of a MicroVM image's resource, before its name.
+const MICROVM_IMAGE_RESOURCE: &str = "microvm-image";
+/// Lambda's ARN service name.
+const LAMBDA_SERVICE: &str = "lambda";
+
+/// The account of any ARN in an accepted partition, when it carries one.
+#[must_use]
+pub fn account_of_arn(arn: &str) -> Option<&str> {
+    arn_fields(arn)
+        .map(|f| f[3])
+        .filter(|account| is_digits(account, ACCOUNT_ID_DIGITS))
+}
+
+/// Whether `s` is a KMS key ARN ([`KMS_KEY_ARN_PATTERN`]).
+#[must_use]
+pub fn is_kms_key_arn(s: &str) -> bool {
+    arn_fields(s).is_some() && is_kms_key(s) && !s.contains(":alias/")
+}
+
+/// Whether `s` is a Lambda MicroVM image ARN ([`MICROVM_IMAGE_ARN_PATTERN`]).
+#[must_use]
+pub fn is_microvm_image_arn(s: &str) -> bool {
+    let Some([_, service, region, account, resource]) = arn_fields(s) else {
+        return false;
+    };
+    let Some(name) = resource
+        .strip_prefix(MICROVM_IMAGE_RESOURCE)
+        .and_then(|rest| rest.strip_prefix(':'))
+    else {
+        return false;
+    };
+    service == LAMBDA_SERVICE
+        && is_region(region)
+        && is_digits(account, ACCOUNT_ID_DIGITS)
+        && !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+/// Whether `s` is a regional ARN in an accepted partition
+/// ([`REGIONAL_ARN_PATTERN`]).
+#[must_use]
+pub fn is_regional_arn(s: &str) -> bool {
+    let Some([_, service, region, account, resource]) = arn_fields(s) else {
+        return false;
+    };
+    let label = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    label(service)
+        && label(region)
+        && is_digits(account, ACCOUNT_ID_DIGITS)
+        && !resource.is_empty()
+        && resource.bytes().all(|b| (b'!'..=b'~').contains(&b))
 }
 
 /// `https://<service>.<region>.<suffix>`, the regional endpoint of an AWS

@@ -531,6 +531,17 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              expiresAt:
+                description: |-
+                  When the infrastructure will end this VM on its own, mirrored from
+                  the infra CR's `status.expiresAt` (ADR-0169 Decision 8): a Lambda
+                  MicroVM lives at most its maximum duration. Empty on classes whose
+                  machines have no lifetime. A pool recycles an unclaimed member close
+                  to it, and binds a claim only to a member whose `expiresAt` is at
+                  least the claim's TTL away.
+                format: date-time
+                nullable: true
+                type: string
               heldAddresses:
                 description: |-
                   Static addresses this VM's infrastructure CR was last applied with

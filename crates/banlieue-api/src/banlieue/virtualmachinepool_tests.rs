@@ -298,4 +298,38 @@ mod tests {
             "readiness must be required in the CRD schema; got {required:?}"
         );
     }
+
+    // ------------------------------------------------------------------
+    // Members with a lifetime (ADR-0169 Decision 8)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn min_remaining_lifetime_is_absent_by_default_and_defaults_to_an_hour() {
+        let spec: VirtualMachinePoolSpec = serde_json::from_value(minimal_pool_json()).unwrap();
+        assert!(spec.min_remaining_lifetime_seconds.is_none());
+        let json = serde_json::to_value(&spec).unwrap();
+        assert!(json.get("minRemainingLifetimeSeconds").is_none(), "{json}");
+        assert_eq!(DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS, 3600);
+        assert_eq!(
+            spec.min_remaining_lifetime_seconds_or_default(),
+            DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS
+        );
+    }
+
+    #[test]
+    fn min_remaining_lifetime_round_trips() {
+        let mut json = minimal_pool_json();
+        json["minRemainingLifetimeSeconds"] = serde_json::json!(7200);
+        let spec: VirtualMachinePoolSpec = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(spec.min_remaining_lifetime_seconds, Some(7200));
+        assert_eq!(spec.min_remaining_lifetime_seconds_or_default(), 7200);
+        assert_eq!(serde_json::to_value(&spec).unwrap(), {
+            let mut expected = serde_json::to_value(
+                serde_json::from_value::<VirtualMachinePoolSpec>(minimal_pool_json()).unwrap(),
+            )
+            .unwrap();
+            expected["minRemainingLifetimeSeconds"] = serde_json::json!(7200);
+            expected
+        });
+    }
 }

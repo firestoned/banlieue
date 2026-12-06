@@ -1,0 +1,176 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A sandbox VirtualMachine on AWS Lambda MicroVMs (ADR-0168, ADR-0169).
+#
+# API TYPES ONLY (roadmap 25 phase A): the Provider, VMImage, VMClass and
+# VirtualMachine below are accepted by the CRDs and the admission policies,
+# but no lambda-microvms provider or controller support exists yet, so
+# nothing reconciles them.
+#
+# A Lambda MicroVM is a Firecracker microVM AWS operates: every one restores a
+# snapshot of a MicroVM image the service built from a Dockerfile, runs the
+# image's /run hook with this VM's userData as the payload, and serves HTTP
+# through an AWS proxy at its own HTTPS endpoint, reachable only with a
+# short-lived token banlieue does not mint (a broker does). It lives at most
+# eight hours, has no vTPM and no disk of its own beyond its size's.
+#
+# Every identifier below is a placeholder: 111122223333 stands for your
+# account, and the connector, image and registry names for your own.
+#
+# Prepare AWS first:
+#
+#   1. Publish the cluster's ServiceAccount issuer where STS can fetch it and
+#      add it to IAM as an OIDC identity provider (audience sts.amazonaws.com).
+#   2. Create the provider role named in roleArn, trusting that provider for
+#        sub: system:serviceaccount:banlieue-system:banlieue-provider-lambda-microvms-lambda-cc
+#      It may run, read, suspend, resume and terminate MicroVMs of images
+#      tagged for this Provider only, and never create a MicroVM token.
+#   3. For a BuildContext source, create the publisher role and the build role
+#      named under publisher, and the staging bucket.
+#
+# No Secret and no access key anywhere: admission refuses a credentialsRef on
+# a lambda-microvms Provider and pins every endpoint to the region's own AWS
+# names (deploy/admission/provider-connection.yaml and
+# provider-lambda-microvms-governance.yaml).
+---
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: lambda-cc
+  namespace: banlieue-system
+  labels:
+    env: aws-microvms
+spec:
+  providerClassRef:
+    name: lambda-microvms
+  connection:
+    # The region's Lambda endpoint, or the DNS name of an interface VPC
+    # endpoint for Lambda in the same region.
+    endpoint: https://lambda.ca-central-1.amazonaws.com
+    lambdaMicrovms:
+      # The region is the Provider's only failure domain.
+      region: ca-central-1
+      roleArn: arn:aws:iam::111122223333:role/banlieue-provider-lambda
+      # Every image this Provider publishes and every MicroVM it runs.
+      architecture: arm64
+      # Unset: the guest has no AWS credentials (the default).
+      # executionRoleArn: arn:aws:iam::111122223333:role/banlieue-microvm-guest
+      # Unset: the service's own key.
+      # kmsKeyArn: arn:aws:kms:ca-central-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
+      # A warm member suspends itself after five idle minutes, and the
+      # broker's first request resumes it. Unset: never suspends on its own.
+      idlePolicy:
+        maxIdleSeconds: 300
+        autoResume: true
+      extraTags:
+        cost-centre: "1234"
+      # Builds the VMImage's BuildContext source into one MicroVM image per
+      # size mapped below.
+      publisher:
+        roleArn: arn:aws:iam::111122223333:role/banlieue-lambda-publisher
+        stagingBucket: banlieue-microvm-staging
+        buildRoleArn: arn:aws:iam::111122223333:role/banlieue-microvm-build
+  capabilities:
+    # The MicroVM's only disk is its size's own; the class names a storage
+    # class because every VMClass has an OS disk.
+    storageClasses:
+      - name: microvm
+    # A network class maps to a VPC egress network connector. One into a
+    # subnet with no route out, plus a proxy, is the isolated sandbox network.
+    networkClasses:
+      - name: isolated-egress
+        target:
+          networkConnectorArn: arn:aws:lambda:ca-central-1:111122223333:network-connector:isolated-egress
+    # A VMClass maps to a size: baseline memory in MiB, one of 512, 1024,
+    # 2048, 4096 or 8192 (vCPU follows memory: half a vCPU per GiB, bursting
+    # to four times both). One MicroVM image is built per mapped size.
+    instanceSizes:
+      - vmClass: microvm-small
+        size: "1024"
+---
+# A BuildContext source: a zip with a Dockerfile at its root, pinned by
+# digest (or an https:// URL with checksum: sha256:<hex>; never a tag). The
+# guest serves its runtime hooks on `port`. Per-instance identity, keys and
+# entropy belong in the /run hook, never in the image: every MicroVM restores
+# the same snapshot.
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: sandbox-microvm
+spec:
+  osFamily: linux
+  osDistribution: al2023
+  osVersion: "2023"
+  architecture: arm64
+  guestAgent: none
+  sources:
+    - providerClass: lambda-microvms
+      kind: BuildContext
+      ref: registry.internal:5000/sandbox/context@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      # Or by URL, with its digest:
+      # ref: https://artifacts.example.com/sandbox/context.zip
+      # checksum: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      microvm:
+        baseImage: al2023-1
+        # Pinned. A base the service deprecates sets BaseImageDeprecated on
+        # this VMImage; one recalled or gone sets BaseImageUnavailable.
+        baseImageVersion: "2026.11.0"
+        port: 8080
+        hooks:
+          run: true
+          suspend: true
+          resume: true
+        readyTimeoutSeconds: 120
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: microvm-small
+spec:
+  hardware:
+    # Size 1024 peaks at 2 vCPUs and 4096 MiB; a class above that peak is
+    # refused for this size.
+    cpus: 2
+    memoryMiB: 2048
+    disks:
+      - name: os
+        sizeGiB: 1
+        storageClass: microvm
+  network:
+    interfaces:
+      # No static addresses: the MicroVM is reached at its endpoint.
+      - name: eth0
+        networkClass: isolated-egress
+        ipam: {}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: microvm-01-run-payload
+  namespace: banlieue-system
+data:
+  # Delivered to the guest's /run hook; at most 4096 characters once resolved.
+  user-data: |
+    {"task": "build", "repository": "https://git.example.com/app.git"}
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: microvm-01
+  namespace: banlieue-system
+spec:
+  classRef:
+    name: microvm-small
+  imageRef:
+    name: sandbox-microvm
+  placement:
+    providerSelector:
+      matchLabels:
+        env: aws-microvms
+  userData:
+    configMapRef:
+      name: microvm-01-run-payload
+  desiredPowerState: PoweredOn
+  # A MicroVM cannot be moved.
+  migrationPolicy: never

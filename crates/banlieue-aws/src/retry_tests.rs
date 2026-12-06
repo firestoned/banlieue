@@ -7,7 +7,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::super::*;
-    use crate::error::{AwsFault, Error};
+    use crate::error::{AwsFault, Error, classify};
 
     /// The largest `f64` below 1.
     const JUST_UNDER_ONE: f64 = 1.0 - f64::EPSILON;
@@ -295,5 +295,60 @@ mod tests {
         assert_eq!(tracker.count(start), 1);
         tracker.observe(&throttled(), start);
         assert!(tracker.is_sustained(start));
+    }
+
+    // ---- the service's own retry-after ----
+
+    fn throttled_after(secs: u64) -> Error {
+        classify(
+            AwsFault::new(429, "ThrottlingException", "slow down", "")
+                .with_retry_after(Some(Duration::from_secs(secs))),
+        )
+    }
+
+    #[test]
+    fn a_retry_after_the_service_gives_is_waited_for_instead_of_the_jitter() {
+        let policy = RetryPolicy::default();
+        assert_eq!(
+            policy.delay_for(&throttled_after(3), 0, || 0.0),
+            Some(Duration::from_secs(3))
+        );
+    }
+
+    #[test]
+    fn without_a_retry_after_the_delay_is_the_jittered_back_off() {
+        let policy = RetryPolicy::default();
+        assert_eq!(
+            policy.delay_for(&throttled(), 0, || 0.5),
+            policy.delay(0, 0.5)
+        );
+    }
+
+    #[test]
+    fn a_retry_after_beyond_the_longest_wait_is_handed_back_to_the_caller() {
+        let policy = RetryPolicy::default();
+        let too_long = MAX_RETRY_AFTER.as_secs() + 1;
+        assert_eq!(
+            policy.delay_for(&throttled_after(too_long), 0, || 0.0),
+            None
+        );
+        assert_eq!(
+            policy.delay_for(&throttled_after(MAX_RETRY_AFTER.as_secs()), 0, || 0.0),
+            Some(MAX_RETRY_AFTER)
+        );
+    }
+
+    #[test]
+    fn a_retry_after_does_not_extend_the_attempt_budget_or_retry_other_errors() {
+        let policy = RetryPolicy::default();
+        assert_eq!(
+            policy.delay_for(&throttled_after(1), MAX_ATTEMPTS - 1, || 0.0),
+            None
+        );
+        let server = classify(
+            AwsFault::new(500, "InternalServerException", "m", "")
+                .with_retry_after(Some(Duration::from_secs(1))),
+        );
+        assert_eq!(policy.delay_for(&server, 0, || 0.0), None);
     }
 }

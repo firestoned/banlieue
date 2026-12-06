@@ -814,3 +814,130 @@ fn virtualmachinemove_example_matches_the_type() {
     let spec_doc = doc.get("spec").expect("example has a spec");
     assert_no_dropped_keys(spec_doc, &mv.spec);
 }
+
+/// `38-virtualmachine-lambda-microvms.yaml` (ADR-0169): every document parses
+/// with no dropped key; the Provider carries no credential and passes the
+/// provider's own checks (`LambdaMicrovmsConnection::validate`,
+/// `ProviderCapabilities::validate_lambda_microvms`); the VMImage's source is
+/// a pinned build context; and the class fits the size it is mapped to.
+#[test]
+fn lambda_microvms_example_matches_the_types() {
+    use banlieue_api::banlieue::{ImageSourceKind, VMClass, VMImage, VirtualMachine};
+    use banlieue_api::infrastructure::{LAMBDA_MICROVMS_PROVIDER_CLASS, lambda_microvm_machine};
+
+    let path = format!("{EXAMPLES}/38-virtualmachine-lambda-microvms.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut seen = Vec::new();
+    let mut sizes = std::collections::BTreeMap::new();
+    let mut classes = Vec::new();
+
+    for text in yaml_documents(&text) {
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).expect("valid YAML");
+        let kind = doc["kind"].as_str().expect("kind").to_string();
+        let spec = doc.get("spec").cloned();
+        match kind.as_str() {
+            "Provider" => {
+                let p: Provider = serde_json::from_value(doc.clone()).expect("Provider");
+                assert_no_dropped_keys(&spec.unwrap(), &p.spec);
+                assert_eq!(
+                    p.spec.provider_class_ref.name,
+                    LAMBDA_MICROVMS_PROVIDER_CLASS
+                );
+                assert!(p.spec.connection.credentials_ref.is_none());
+                assert!(p.spec.connection.ec2.is_none());
+                let lmvm = p
+                    .spec
+                    .connection
+                    .lambda_microvms
+                    .as_ref()
+                    .expect("connection.lambdaMicrovms");
+                assert_eq!(lmvm.validate(&p.spec.connection.endpoint), Ok(()));
+                assert_eq!(p.spec.capabilities.validate_lambda_microvms(), Ok(()));
+                for m in &p.spec.capabilities.instance_sizes {
+                    let size = p
+                        .spec
+                        .capabilities
+                        .lambda_microvm_size_for(&m.vm_class)
+                        .expect("a MicroVM size");
+                    sizes.insert(m.vm_class.clone(), size);
+                }
+            }
+            "VMImage" => {
+                let i: VMImage = serde_json::from_value(doc.clone()).expect("VMImage");
+                assert_no_dropped_keys(&spec.unwrap(), &i.spec);
+                assert!(i.spec.trusted_boot.is_none() && i.spec.first_boot_sealing.is_none());
+                let source = i
+                    .spec
+                    .sources
+                    .iter()
+                    .find(|s| s.provider_class == LAMBDA_MICROVMS_PROVIDER_CLASS)
+                    .expect("a lambda-microvms source");
+                assert_eq!(source.kind, ImageSourceKind::BuildContext);
+                assert_eq!(source.validate(), Ok(()));
+            }
+            "VMClass" => {
+                let c: VMClass = serde_json::from_value(doc.clone()).expect("VMClass");
+                assert_no_dropped_keys(&spec.unwrap(), &c.spec);
+                assert!(!c.spec.tpm_enabled, "a MicroVM has no vTPM");
+                assert_eq!(c.spec.hardware.disks.len(), 1, "only the size's own disk");
+                classes.push(c);
+            }
+            "VirtualMachine" => {
+                let v: VirtualMachine =
+                    serde_json::from_value(doc.clone()).expect("VirtualMachine");
+                assert_no_dropped_keys(&spec.unwrap(), &v.spec);
+                assert!(v.spec.user_data.is_some(), "the run hook payload");
+            }
+            _ => {}
+        }
+        seen.push(kind);
+    }
+    for kind in ["Provider", "VMImage", "VMClass", "VirtualMachine"] {
+        assert!(seen.iter().any(|k| k == kind), "example lacks a {kind}");
+    }
+    for class in &classes {
+        let name = class.metadata.name.clone().unwrap_or_default();
+        let size = sizes
+            .get(&name)
+            .unwrap_or_else(|| panic!("VMClass {name} has no size"));
+        assert!(
+            lambda_microvm_machine::size_fits(
+                *size,
+                class.spec.hardware.cpus,
+                class.spec.hardware.memory_mi_b
+            ),
+            "VMClass {name} does not fit size {size}"
+        );
+    }
+}
+
+/// `39-virtualmachinepool-lambda-microvms.yaml`: a `GuestReady` pool of the
+/// class example 38 sizes, with a lifetime floor. Every key must be a field.
+#[test]
+fn lambda_microvms_pool_example_matches_the_types() {
+    use banlieue_api::banlieue::{PoolReadiness, VirtualMachinePool};
+
+    let path = format!("{EXAMPLES}/39-virtualmachinepool-lambda-microvms.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let docs = yaml_documents(&text);
+    assert_eq!(docs.len(), 1, "one pool");
+    let doc: serde_json::Value = serde_saphyr::from_str(&docs[0]).expect("valid YAML");
+    let p: VirtualMachinePool = serde_json::from_value(doc.clone()).expect("VirtualMachinePool");
+    assert_no_dropped_keys(doc.get("spec").expect("spec"), &p.spec);
+    assert_eq!(p.spec.readiness, PoolReadiness::GuestReady);
+    assert!(p.spec.min_remaining_lifetime_seconds.is_some());
+    assert_eq!(p.spec.template.spec.class_ref.name, "microvm-small");
+}
+
+/// `40-lambdamicrovmmachine.yaml`: the machine parses with no dropped key and
+/// passes the provider's check.
+#[test]
+fn lambda_microvm_machine_example_matches_the_type() {
+    use banlieue_api::infrastructure::LambdaMicrovmMachine;
+
+    let doc = read_example("40-lambdamicrovmmachine.yaml");
+    let m: LambdaMicrovmMachine =
+        serde_json::from_value(doc.clone()).expect("a LambdaMicrovmMachine");
+    assert_no_dropped_keys(doc.get("spec").expect("spec"), &m.spec);
+    assert_eq!(m.spec.validate(), Ok(()));
+}

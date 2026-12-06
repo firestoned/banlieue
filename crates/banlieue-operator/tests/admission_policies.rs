@@ -5,8 +5,9 @@
 //! `provider-connection.yaml`, `provider-ec2-governance.yaml`,
 //! `provider-attestation-ektrustbundle.yaml`,
 //! `ec2machine-attestation-keys.yaml`,
-//! `vmimage-cloud-install-mode.yaml` and
-//! `azurevirtualmachine-custom-data.yaml` (ADR-0164 Decision 5), offline. What the ec2 rules decide is
+//! `vmimage-cloud-install-mode.yaml`,
+//! `azurevirtualmachine-custom-data.yaml` (ADR-0164 Decision 5) and the
+//! lambda-microvms policies (ADR-0169), offline. What the ec2 rules decide is
 //! evaluated as CEL by `make provider-connection-policy-test` and
 //! `make ec2-governance-policy-test` and
 //! `make ec2-attestation-keys-policy-test`.
@@ -41,6 +42,11 @@ const EC2_ATTESTATION_KEYS: &str =
     include_str!("../../../deploy/admission/ec2machine-attestation-keys.yaml");
 const AZURE_CUSTOM_DATA: &str =
     include_str!("../../../deploy/admission/azurevirtualmachine-custom-data.yaml");
+const LAMBDA_GOVERNANCE: &str =
+    include_str!("../../../deploy/admission/provider-lambda-microvms-governance.yaml");
+const LAMBDA_MACHINE_SPEC: &str =
+    include_str!("../../../deploy/admission/lambdamicrovmmachine-spec.yaml");
+const LAMBDA_VMIMAGE: &str = include_str!("../../../deploy/admission/vmimage-lambda-microvms.yaml");
 const EC2MACHINE_CRD: &str =
     include_str!("../../../deploy/crds/infrastructure.banlieue.io_ec2machines.yaml");
 /// The provider binary's cloud table, which the admission allowlist must
@@ -98,6 +104,9 @@ fn every_binding_names_a_policy_in_the_same_file_and_denies() {
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
         AZURE_CUSTOM_DATA,
+        LAMBDA_GOVERNANCE,
+        LAMBDA_MACHINE_SPEC,
+        LAMBDA_VMIMAGE,
     ] {
         let all = docs(yaml);
         let policies: Vec<&str> = of_kind(&all, "ValidatingAdmissionPolicy")
@@ -135,6 +144,9 @@ fn the_policies_fail_closed() {
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
         AZURE_CUSTOM_DATA,
+        LAMBDA_GOVERNANCE,
+        LAMBDA_MACHINE_SPEC,
+        LAMBDA_VMIMAGE,
     ] {
         for p in of_kind(&docs(yaml), "ValidatingAdmissionPolicy") {
             assert_eq!(p["spec"]["failurePolicy"], "Fail", "{}", name(p));
@@ -180,6 +192,8 @@ fn the_provider_ref_policies_cover_every_machine_kind_and_its_template_on_create
             "cloudhypervisormachinetemplates",
             "ec2machines",
             "ec2machinetemplates",
+            "lambdamicrovmmachines",
+            "lambdamicrovmmachinetemplates",
             "libvirtmachines",
             "libvirtmachinetemplates",
             "proxmoxmachines",
@@ -425,7 +439,7 @@ fn azure_with_an_http_endpoint_is_refused() {
         "https://",
     );
     assert!(
-        expression.contains("['vsphere', 'proxmox', 'azure', 'ec2']"),
+        expression.contains("['vsphere', 'proxmox', 'azure', 'ec2', 'lambda-microvms']"),
         "{expression}"
     );
     rule_with(
@@ -551,11 +565,13 @@ fn a_valid_azure_provider_meets_every_azure_rule() {
             "object.spec.providerClassRef.name != 'azure' ||",
             "!variables.isAzure ||",
             "object.spec.providerClassRef.name == 'azure' ||",
-            "object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2'] ||",
-            "!(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2']) ||",
-            // The ec2 token-destination rules read variables too; they are
-            // scoped to ec2 and do not apply to an azure Provider.
+            "object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2', 'lambda-microvms'] ||",
+            "!(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2', 'lambda-microvms']) ||",
+            // The ec2 and lambda-microvms token-destination rules read
+            // variables too; they are scoped to their class and do not apply
+            // to an azure Provider.
             "!variables.isEc2 ||",
+            "!variables.isLambdaMicrovms ||",
         ];
         assert!(
             escapes.iter().any(|e| expression.starts_with(e)),
@@ -793,8 +809,8 @@ fn a_valid_ec2_provider_meets_every_ec2_rule() {
             "object.spec.providerClassRef.name != 'ec2' ||",
             "!variables.isEc2 ||",
             "object.spec.providerClassRef.name == 'ec2' ||",
-            "object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2'] ||",
-            "!(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2']) ||",
+            "object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2', 'lambda-microvms'] ||",
+            "!(object.spec.providerClassRef.name in ['vsphere', 'proxmox', 'azure', 'ec2', 'lambda-microvms']) ||",
         ];
         assert!(
             escapes.iter().any(|e| expression.starts_with(e)),
@@ -1074,5 +1090,197 @@ fn the_azure_custom_data_limit_matches_the_spec_validation() {
                 .any(|v| v["expression"].as_str().is_some_and(|e| e.contains(&sized))),
             "no rule `{sized}`"
         );
+    }
+}
+
+// ---- lambda-microvms (ADR-0169): provider-connection.yaml and its own ---
+
+/// lambda-microvms without `connection.lambdaMicrovms`, with a
+/// `credentialsRef`, or the block on another class: refused.
+#[test]
+fn lambda_microvms_class_requirements_are_in_the_connection_policy() {
+    let policy = only_policy(PROVIDER_CONNECTION);
+    rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name != 'lambda-microvms'",
+            "|| has(object.spec.connection.lambdaMicrovms)",
+        ],
+        "spec.connection.lambdaMicrovms",
+    );
+    rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name != 'lambda-microvms'",
+            "!has(object.spec.connection.credentialsRef)",
+        ],
+        "credentialsRef",
+    );
+    rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name == 'lambda-microvms'",
+            "|| !has(object.spec.connection.lambdaMicrovms)",
+        ],
+        "only valid for lambda-microvms",
+    );
+}
+
+/// Every endpoint of a lambda-microvms Provider is pinned to the region's
+/// own name for its service, anchored.
+#[test]
+fn lambda_microvms_token_destinations_are_pinned_to_the_regions_names() {
+    let policy = only_policy(PROVIDER_CONNECTION);
+    for (fragment, service, field) in [
+        (
+            "variables.endpoint.matches(",
+            "lambda",
+            "spec.connection.endpoint",
+        ),
+        (
+            "variables.lmvmSts.matches(",
+            "sts",
+            "spec.connection.lambdaMicrovms.stsEndpoint",
+        ),
+        (
+            "variables.lmvmQuotas.matches(",
+            "servicequotas",
+            "spec.connection.lambdaMicrovms.serviceQuotasEndpoint",
+        ),
+    ] {
+        let expression = rule_with(&policy, &["!variables.isLambdaMicrovms", fragment], field);
+        for part in [
+            format!("'^https://({service}[.]' + variables.lmvmRegion"),
+            format!(
+                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}[.]{service}[.]' + variables.lmvmRegion + '[.]vpce)[.]'"
+            ),
+            "+ variables.lmvmSuffix + '/?$')".to_string(),
+        ] {
+            assert!(expression.contains(&part), "{part} not in {expression}");
+        }
+    }
+}
+
+/// The governance policy applies to providers with a lambdaMicrovms block,
+/// with the limits the CRD schema and the Rust checks use.
+#[test]
+fn the_lambda_microvms_governance_policy_uses_the_rust_limits() {
+    let policy = only_policy(LAMBDA_GOVERNANCE);
+    let rule = &policy["spec"]["matchConstraints"]["resourceRules"][0];
+    assert_eq!(rule["resources"], serde_json::json!(["providers"]));
+    assert_eq!(rule["operations"], serde_json::json!(["CREATE", "UPDATE"]));
+    let conditions = policy["spec"]["matchConditions"]
+        .as_array()
+        .expect("matchConditions");
+    assert_eq!(
+        squash(conditions[0]["expression"].as_str().expect("expression")),
+        "has(object.spec.connection.lambdaMicrovms)"
+    );
+    rule_with(
+        &policy,
+        &[&format!(
+            "maxIdleSeconds >= {}",
+            banlieue_api::banlieue::MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS
+        )],
+        "maxIdleSeconds",
+    );
+    rule_with(
+        &policy,
+        &[&format!(
+            "size(variables.lmvm.extraTags) <= {}",
+            banlieue_api::aws::MAX_EXTRA_TAGS
+        )],
+        "at most",
+    );
+    let sizes = banlieue_api::infrastructure::LAMBDA_MICROVM_SIZES_MIB
+        .iter()
+        .map(|s| format!("'{s}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    rule_with(&policy, &[&format!("m.size in [{sizes}]")], "instanceSizes");
+    rule_with(&policy, &["m.perZone"], "perZone");
+    rule_with(
+        &policy,
+        &[
+            &format!(
+                "'{}' in c.target",
+                banlieue_api::banlieue::LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY
+            ),
+            banlieue_api::aws::REGIONAL_ARN_PATTERN,
+        ],
+        "networkConnectorArn",
+    );
+    rule_with(&policy, &["publisher.buildRoleArn"], "buildRoleArn");
+}
+
+/// The machine policy covers the machine and its template, with the limits
+/// the Rust check uses.
+#[test]
+fn the_lambda_microvm_machine_policy_uses_the_rust_limits() {
+    use banlieue_api::infrastructure::{
+        LAMBDA_MICROVM_MAX_RUN_HOOK_PAYLOAD_CHARS, LAMBDA_MICROVM_SIZES_MIB,
+        lambda_microvm_machine::{MAX_MAXIMUM_DURATION_SECONDS, MIN_MAXIMUM_DURATION_SECONDS},
+    };
+    let policy = only_policy(LAMBDA_MACHINE_SPEC);
+    let rule = &policy["spec"]["matchConstraints"]["resourceRules"][0];
+    assert_eq!(
+        rule["apiGroups"],
+        serde_json::json!(["infrastructure.banlieue.io"])
+    );
+    assert_eq!(
+        rule["resources"],
+        serde_json::json!(["lambdamicrovmmachines", "lambdamicrovmmachinetemplates"])
+    );
+    rule_with(
+        &policy,
+        &[&format!(
+            "size(variables.spec.runHookPayload) <= {LAMBDA_MICROVM_MAX_RUN_HOOK_PAYLOAD_CHARS}"
+        )],
+        "runHookPayload",
+    );
+    rule_with(
+        &policy,
+        &[
+            &format!("maximumDurationSeconds >= {MIN_MAXIMUM_DURATION_SECONDS}"),
+            &format!("maximumDurationSeconds <= {MAX_MAXIMUM_DURATION_SECONDS}"),
+        ],
+        "maximumDurationSeconds",
+    );
+    let sizes = LAMBDA_MICROVM_SIZES_MIB
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    rule_with(&policy, &[&format!("in [{sizes}]")], "spec.size");
+    rule_with(&policy, &["'PoweredOff'"], "PoweredOff");
+    rule_with(&policy, &["c.defaultRoute"], "default route");
+}
+
+/// The VMImage policy pins a build context the way the Rust check does, and
+/// refuses the vTPM features with a lambda-microvms source.
+#[test]
+fn the_lambda_microvms_vmimage_policy_pins_build_contexts() {
+    let policy = only_policy(LAMBDA_VMIMAGE);
+    rule_with(&policy, &["['BuildContext', 'Template']"], "BuildContext");
+    rule_with(
+        &policy,
+        &[banlieue_api::aws::MICROVM_IMAGE_ARN_PATTERN],
+        "ARN",
+    );
+    rule_with(
+        &policy,
+        &["@sha256:[0-9a-f]{64}$", "has(s.checksum)"],
+        "pinned",
+    );
+    rule_with(&policy, &["!has(s.importFrom)"], "importFrom");
+    rule_with(&policy, &["!has(object.spec.trustedBoot)"], "trustedBoot");
+    rule_with(
+        &policy,
+        &["!has(object.spec.firstBootSealing)"],
+        "firstBootSealing",
+    );
+    let crd = squash(VMIMAGE_CRD);
+    for field in ["microvm:", "baseImageVersion:", "BuildContext"] {
+        assert!(crd.contains(field), "the VMImage CRD has no {field}");
     }
 }

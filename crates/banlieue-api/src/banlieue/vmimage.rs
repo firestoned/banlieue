@@ -7,9 +7,11 @@
 //! readiness in status by polling each registered Provider and (where
 //! supported) importing the image on demand.
 
+use crate::aws;
 use crate::common::{
     CloudConfigSource, DiskProvisioning, Firmware, FirstBootSealing, LocalObjectReference, is_false,
 };
+use crate::infrastructure::lambda_microvm_machine::PROVIDER_CLASS as LAMBDA_MICROVMS_PROVIDER_CLASS;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -542,6 +544,16 @@ pub enum GuestAgent {
 /// and how to find (or import) the image there.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [
+    {
+        "rule": "self.kind != 'BuildContext' || has(self.microvm)",
+        "message": "a BuildContext source needs microvm (baseImage, baseImageVersion, port)",
+    },
+    {
+        "rule": "!has(self.microvm) || self.kind == 'BuildContext'",
+        "message": "microvm is only valid on a BuildContext source",
+    },
+]))]
 pub struct ImageSource {
     /// Name of the ProviderClass this source applies to. Conventional
     /// values: `vsphere`, `proxmox`, `libvirt`.
@@ -555,6 +567,9 @@ pub struct ImageSource {
     ///   proxmox + Template:     template VMID e.g. "9000"
     ///   libvirt + BackingFile:  path e.g. "/var/lib/libvirt/images/ubuntu.qcow2"
     ///   firecracker + OciArtifact: `<repository>@sha256:<manifest digest>`
+    ///   lambda-microvms + BuildContext: `<repository>@sha256:<digest>`, or an
+    ///                           `https://` URL with `checksum`
+    ///   lambda-microvms + Template: a MicroVM image ARN
     ///   * + Url:                ignored; uses `importFrom`
     #[serde(rename = "ref")]
     pub reference: String,
@@ -573,6 +588,239 @@ pub struct ImageSource {
     /// because the build measures the artifact itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum: Option<String>,
+
+    /// `BuildContext` sources only, and required there: the managed base
+    /// image the MicroVM image is built on, the port its runtime hooks
+    /// listen on, which hooks it enables, and how long the build waits for
+    /// it to be ready (ADR-0169 Decision 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub microvm: Option<MicrovmBuildSpec>,
+}
+
+/// Longest `baseImage` or `baseImageVersion` accepted.
+pub const MAX_MICROVM_BASE_IMAGE_LEN: usize = 64;
+
+/// A `baseImageVersion` that is not a version: the base must be pinned.
+const UNPINNED_BASE_IMAGE_VERSION: &str = "latest";
+
+/// `sha256:` digest prefix, the only algorithm a build context is pinned by.
+const SHA256_PREFIX: &str = "sha256:";
+
+/// Hex digits of a SHA-256 digest.
+const SHA256_HEX_LEN: usize = 64;
+
+/// `@sha256:`, between an OCI repository and its digest.
+const OCI_DIGEST_SEPARATOR: &str = "@sha256:";
+
+/// The scheme a build context URL must use.
+const HTTPS_PREFIX: &str = "https://";
+
+/// How a Lambda MicroVM image is built from a `BuildContext` source: a zip
+/// with a `Dockerfile` at its root, built by the service on a managed base
+/// image, started, and snapshotted once its `/ready` hook answers
+/// (ADR-0168 Decision 9).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrovmBuildSpec {
+    /// The managed base image name, such as `al2023-1`.
+    #[schemars(length(min = 1, max = MAX_MICROVM_BASE_IMAGE_LEN), pattern(r"^[a-z0-9][a-z0-9.-]*$"))]
+    pub base_image: String,
+
+    /// The base image's version, pinned: never `latest`. A version carries
+    /// at least one digit, which keeps `latest` out without a CEL rule (one
+    /// per source would exceed the API server's cost budget). A pinned base
+    /// that the service deprecates sets `BaseImageDeprecated` on the
+    /// `VMImage`, and one that is recalled or gone sets
+    /// `BaseImageUnavailable`.
+    #[schemars(
+        length(min = 1, max = MAX_MICROVM_BASE_IMAGE_LEN),
+        pattern(r"^[A-Za-z._-]*[0-9][A-Za-z0-9._-]*$")
+    )]
+    pub base_image_version: String,
+
+    /// The port the guest's runtime hooks (`/ready`, `/run` and those
+    /// enabled below) listen on.
+    #[schemars(range(min = 1))]
+    pub port: u16,
+
+    /// Which runtime hooks the guest serves.
+    #[serde(default)]
+    pub hooks: MicrovmHooks,
+
+    /// Seconds the build waits for the guest's `/ready` hook before failing.
+    /// Unset: the service's default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub ready_timeout_seconds: Option<u32>,
+}
+
+/// The runtime hooks a MicroVM guest enables, each called on its port.
+/// Per-instance identity, keys and entropy belong in `run`, never at build
+/// time: every MicroVM restores the same snapshot (ADR-0168 Decision 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrovmHooks {
+    /// `/run`: called once per MicroVM with its run hook payload; the
+    /// MicroVM is `RUNNING` only after it answers 200.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub run: bool,
+    /// `/suspend`: called before the MicroVM is suspended.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub suspend: bool,
+    /// `/resume`: called after the MicroVM is resumed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub resume: bool,
+    /// `/terminate`: called before the MicroVM is terminated.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub terminate: bool,
+}
+
+/// Whether `s` is `sha256:` and 64 lowercase hex digits.
+fn is_sha256_digest(s: &str) -> bool {
+    s.strip_prefix(SHA256_PREFIX).is_some_and(|hex| {
+        hex.len() == SHA256_HEX_LEN
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// Whether `reference` is an OCI repository pinned by digest:
+/// `<repository>@sha256:<64 hex>`, no scheme, no whitespace.
+fn is_oci_digest_reference(reference: &str) -> bool {
+    let Some(at) = reference.rfind(OCI_DIGEST_SEPARATOR) else {
+        return false;
+    };
+    let (repository, digest) = (&reference[..at], &reference[at + 1..]);
+    !repository.is_empty()
+        && !repository.contains("://")
+        && !repository.contains('@')
+        && !repository.chars().any(char::is_whitespace)
+        && is_sha256_digest(digest)
+}
+
+/// Whether `reference` is an `https://` URL with a host and no whitespace.
+fn is_https_url(reference: &str) -> bool {
+    reference.strip_prefix(HTTPS_PREFIX).is_some_and(|rest| {
+        !rest.is_empty() && !rest.starts_with('/') && !rest.chars().any(char::is_whitespace)
+    })
+}
+
+impl MicrovmBuildSpec {
+    /// Checks the build attributes: a base image name, a pinned base
+    /// version, a hook port and a ready timeout of at least 1.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate(&self) -> Result<(), String> {
+        let base_ok = self.base_image.len() <= MAX_MICROVM_BASE_IMAGE_LEN
+            && self
+                .base_image
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+            && self
+                .base_image
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b".-".contains(&b));
+        let version_ok = !self.base_image_version.is_empty()
+            && self.base_image_version.len() <= MAX_MICROVM_BASE_IMAGE_LEN
+            && self
+                .base_image_version
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && self.base_image_version.bytes().any(|b| b.is_ascii_digit());
+        if !base_ok {
+            return Err(format!(
+                "microvm.baseImage {:?} is not a managed base image name such as al2023-1",
+                self.base_image
+            ));
+        }
+        if !version_ok
+            || self
+                .base_image_version
+                .eq_ignore_ascii_case(UNPINNED_BASE_IMAGE_VERSION)
+        {
+            return Err(format!(
+                "microvm.baseImageVersion {:?} must be a pinned version, never latest",
+                self.base_image_version
+            ));
+        }
+        if self.port == 0 {
+            return Err("microvm.port must be between 1 and 65535".to_string());
+        }
+        if self.ready_timeout_seconds == Some(0) {
+            return Err("microvm.readyTimeoutSeconds must be at least 1".to_string());
+        }
+        Ok(())
+    }
+}
+
+impl ImageSource {
+    /// Checks the rules a source carries on its own: `microvm` only on a
+    /// `BuildContext` source; a `BuildContext` pinned by OCI digest
+    /// (`<repository>@sha256:<64 hex>`) or an `https://` URL with a
+    /// `sha256:` checksum, never a tag, with its `microvm` block and no
+    /// `importFrom`; and a `lambda-microvms` source that is a
+    /// `BuildContext` or a `Template` naming a MicroVM image by ARN
+    /// (ADR-0169 Decisions 4 and 5). Other kinds' rules are their
+    /// providers'.
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.provider_class == LAMBDA_MICROVMS_PROVIDER_CLASS {
+            self.validate_lambda_microvms_kind()?;
+        }
+        if self.kind != ImageSourceKind::BuildContext {
+            if self.microvm.is_some() {
+                return Err("microvm is only valid on a BuildContext source".to_string());
+            }
+            return Ok(());
+        }
+        let Some(microvm) = &self.microvm else {
+            return Err(
+                "a BuildContext source needs microvm (baseImage, baseImageVersion, port)"
+                    .to_string(),
+            );
+        };
+        if self.import_from.is_some() {
+            return Err(
+                "importFrom is not used by a BuildContext source: ref is the context".to_string(),
+            );
+        }
+        if is_https_url(&self.reference) {
+            if !self.checksum.as_deref().is_some_and(is_sha256_digest) {
+                return Err(
+                    "a BuildContext source fetched by URL needs checksum sha256:<64 lowercase hex>"
+                        .to_string(),
+                );
+            }
+        } else if !is_oci_digest_reference(&self.reference) {
+            return Err(format!(
+                "ref {:?} must pin the build context: <repository>@sha256:<64 lowercase hex>, or an https:// URL with checksum (never a tag)",
+                self.reference
+            ));
+        }
+        microvm.validate()
+    }
+
+    /// The `lambda-microvms` class runs a build context or a published image
+    /// named by ARN, and nothing else (ADR-0169 Decision 4).
+    fn validate_lambda_microvms_kind(&self) -> Result<(), String> {
+        match self.kind {
+            ImageSourceKind::BuildContext => Ok(()),
+            ImageSourceKind::Template if aws::is_microvm_image_arn(&self.reference) => Ok(()),
+            ImageSourceKind::Template => Err(format!(
+                "ref {:?} of a lambda-microvms Template source is not a MicroVM image ARN",
+                self.reference
+            )),
+            _ => Err(format!(
+                "a lambda-microvms source is a BuildContext or a Template, not {:?}",
+                self.kind
+            )),
+        }
+    }
 }
 
 /// What kind of backend artifact an [`ImageSource`]'s `ref` points at.
@@ -591,6 +839,14 @@ pub enum ImageSourceKind {
     /// pins its repository and pulls only a digest in it (ADR-0064); every
     /// other provider class treats this kind as unsupported.
     OciArtifact,
+    /// A container build context for a Lambda MicroVM image, for
+    /// `providerClass: lambda-microvms` (ADR-0169 Decision 5): a zip with a
+    /// `Dockerfile` at its root. `ref` is either `<repository>@sha256:<digest>`
+    /// (an OCI artifact by digest) or an `https://` URL with `checksum`;
+    /// both pinned, never a tag. `microvm` is required. The provider's
+    /// publish Job builds one MicroVM image per size the `Provider` maps;
+    /// every other provider class treats this kind as unsupported.
+    BuildContext,
 }
 
 /// Observed availability of a VMImage across the Providers that can serve it.
@@ -871,6 +1127,69 @@ pub struct ImagePerProviderStatus {
     /// on every other backend, and until the provider has read the AMI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ec2: Option<Ec2ImageAttributes>,
+    /// `lambda-microvms` `Provider`s only: the MicroVM image published (or,
+    /// for a `Template` source, named) for each size this `Provider` maps,
+    /// one entry per size (ADR-0169 Decision 5). Unset on every other
+    /// backend, and until the first image exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lambda_microvms: Option<LambdaMicrovmImages>,
+}
+
+/// Finalizer the `lambda-microvms` provider holds on a `VMImage` it published
+/// MicroVM images for, released once they are deleted (ADR-0169 Decision 5).
+pub const LAMBDA_MICROVMS_VM_IMAGE_FINALIZER: &str = "banlieue.io/vmimage-lambda-microvms";
+
+/// Condition types a provider sets on a `VMImage` about its base image
+/// (ADR-0169 Decision 5).
+pub mod vmimage_condition_types {
+    /// The pinned base image version is `DEPRECATED`: rebuild on a newer one
+    /// before it expires. Launches still work.
+    pub const BASE_IMAGE_DEPRECATED: &str = "BaseImageDeprecated";
+    /// The pinned base image version is `RECALLED` or gone: the row stops
+    /// being ready.
+    pub const BASE_IMAGE_UNAVAILABLE: &str = "BaseImageUnavailable";
+}
+
+/// The MicroVM images of one `VMImage` on one `lambda-microvms` `Provider`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LambdaMicrovmImages {
+    /// One entry per size, keyed by `size`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(extend(
+        "x-kubernetes-list-type" = "map",
+        "x-kubernetes-list-map-keys" = ["size"],
+    ))]
+    pub images: Vec<LambdaMicrovmImage>,
+}
+
+impl LambdaMicrovmImages {
+    /// The entry for `size`, if one was recorded.
+    #[must_use]
+    pub fn image_for(&self, size: u32) -> Option<&LambdaMicrovmImage> {
+        self.images.iter().find(|i| i.size == size)
+    }
+}
+
+/// One MicroVM image of one size.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct LambdaMicrovmImage {
+    /// The size, baseline memory in MiB, the image was built for.
+    pub size: u32,
+    /// The image's ARN, unqualified.
+    #[schemars(pattern(aws::MICROVM_IMAGE_ARN_PATTERN))]
+    pub image_arn: String,
+    /// The image version machines launch: a rebuilt context is a new
+    /// version of the same image.
+    pub version: String,
+    /// `sha256:<hex>` of the build context this version was built from.
+    /// Unset for a `Template` source, which banlieue did not build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest: Option<String>,
+    /// The base image version this version was built on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_version: Option<String>,
 }
 
 /// Longest root device name recorded (`/dev/` and a short device name).

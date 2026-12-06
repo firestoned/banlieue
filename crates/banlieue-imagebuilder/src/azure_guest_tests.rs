@@ -36,6 +36,7 @@ mod tests {
             reference: "ignored".to_string(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 

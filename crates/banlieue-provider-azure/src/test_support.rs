@@ -82,6 +82,7 @@ pub fn connection(azure_block: Option<AzureConnection>) -> ProviderConnection {
         ca_bundle: None,
         azure: azure_block,
         ec2: None,
+        lambda_microvms: None,
     }
 }
 

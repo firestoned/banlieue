@@ -58,6 +58,7 @@ mod tests {
                     ca_bundle: None,
                     azure: None,
                     ec2: None,
+                    lambda_microvms: None,
                 },
                 capabilities: ProviderCapabilities::default(),
                 paused: false,
@@ -113,6 +114,7 @@ mod tests {
             reference: "/var/lib/libvirt/images/base.qcow2".into(),
             import_from: Some("quay.io/kairos/ubuntu:x".into()),
             checksum: None,
+            microvm: None,
         }
     }
 
@@ -546,6 +548,7 @@ mod tests {
             reference: "/var/lib/libvirt/images/ubuntu-22.04.qcow2".into(),
             import_from: None,
             checksum: None,
+            microvm: None,
         }
     }
 

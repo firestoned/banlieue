@@ -423,6 +423,15 @@ pub struct VirtualMachineStatus {
     #[schemars(length(max = MAX_PLACEMENT_FAILURES))]
     pub placement_failures: Vec<PlacementFailure>,
 
+    /// When the infrastructure will end this VM on its own, mirrored from
+    /// the infra CR's `status.expiresAt` (ADR-0169 Decision 8): a Lambda
+    /// MicroVM lives at most its maximum duration. Empty on classes whose
+    /// machines have no lifetime. A pool recycles an unclaimed member close
+    /// to it, and binds a claim only to a member whose `expiresAt` is at
+    /// least the claim's TTL away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<Time>,
+
     /// Standard Kubernetes conditions. Required types:
     ///   `Ready`               — overall readiness
     ///   `Scheduled`           — placement decision exists and is current

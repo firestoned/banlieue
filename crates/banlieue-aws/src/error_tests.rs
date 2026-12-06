@@ -4,6 +4,8 @@
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::super::*;
 
     fn fault(status: u16, code: &str) -> AwsFault {
@@ -172,5 +174,62 @@ mod tests {
         assert!(Error::Invalid("x".into()).fault().is_none());
         assert!(Error::Decode("x".into()).fault().is_none());
         assert!(Error::Transport("x".into()).fault().is_none());
+    }
+
+    // ----- Lambda MicroVMs (REST-JSON) -----
+
+    #[test]
+    fn lambda_microvms_quota_capacity_and_conflict_codes_are_typed() {
+        assert!(matches!(
+            classify(fault(402, "ServiceQuotaExceededException")),
+            Error::QuotaExceeded(_)
+        ));
+        assert!(matches!(
+            classify(fault(500, "InsufficientCapacityException")),
+            Error::InsufficientCapacity(_)
+        ));
+        let conflict = classify(fault(409, "ConflictException"));
+        assert!(matches!(conflict, Error::Conflict(_)));
+        assert!(conflict.is_conflict());
+        assert!(matches!(
+            classify(fault(409, "ResourceConflictException")),
+            Error::Conflict(_)
+        ));
+        assert!(classify(fault(404, "ResourceNotFoundException")).is_not_found());
+        assert!(matches!(
+            classify(fault(400, "ValidationException")),
+            Error::InvalidRequest(_)
+        ));
+        assert!(matches!(
+            classify(fault(500, "InternalServerException")),
+            Error::Server(_)
+        ));
+        assert!(classify(fault(429, "ThrottlingException")).is_throttled());
+        assert!(matches!(
+            classify(fault(403, "UnrecognizedClientException")),
+            Error::Unauthenticated(_)
+        ));
+    }
+
+    #[test]
+    fn a_fault_carries_the_retry_after_it_was_given() {
+        let f = fault(429, "ThrottlingException").with_retry_after(Some(Duration::from_secs(3)));
+        let e = classify(f);
+        assert_eq!(e.retry_after(), Some(Duration::from_secs(3)));
+        assert_eq!(
+            classify(fault(429, "ThrottlingException")).retry_after(),
+            None
+        );
+        assert_eq!(Error::Invalid("x".into()).retry_after(), None);
+    }
+
+    #[test]
+    fn a_conflict_is_a_refusal_when_it_answers_a_create() {
+        use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
+        assert_eq!(
+            Error::Conflict(fault(409, "ConflictException")).create_failure(),
+            CreateFailureClass::Refused
+        );
+        assert!(Error::Conflict(fault(409, "x")).fault().is_some());
     }
 }

@@ -668,6 +668,7 @@ mod tests {
             attestation_subject: None,
             conditions: Vec::new(),
             observed_generation: Some(5),
+            expires_at: None,
         };
         let json = serde_json::to_value(&s).unwrap();
         let back: VirtualMachineStatus = serde_json::from_value(json).unwrap();
@@ -817,5 +818,21 @@ mod tests {
                 .iter()
                 .any(|v| v.name == "v1alpha1" && v.served && v.storage)
         );
+    }
+
+    /// A member with a lifetime (ADR-0169 Decision 8): the infrastructure's
+    /// `expiresAt` mirrored, absent on classes without one.
+    #[test]
+    fn status_expires_at_round_trips_and_is_omitted_when_unset() {
+        let status = VirtualMachineStatus {
+            expires_at: Some(Time("2026-12-05T18:00:00Z".parse().unwrap())),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["expiresAt"], "2026-12-05T18:00:00Z");
+        let back: VirtualMachineStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, status);
+        let bare = serde_json::to_value(VirtualMachineStatus::default()).unwrap();
+        assert!(bare.get("expiresAt").is_none(), "{bare}");
     }
 }

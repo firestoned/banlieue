@@ -388,4 +388,121 @@ mod tests {
         }
         assert!(!re.is_match("\u{e9}"));
     }
+
+    // ---- Lambda MicroVMs (ADR-0169) -------------------------------------
+
+    #[test]
+    fn microvm_image_arns() {
+        let ok = format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:microvm-image:sandbox-1024");
+        let slash = format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:microvm-image/sandbox-1024");
+        let gov = format!("arn:aws-us-gov:lambda:us-gov-west-1:{ACCOUNT}:microvm-image:a.b_c-1");
+        let cases: Vec<(String, bool)> = vec![
+            (ok, true),
+            (slash, false),
+            (gov, true),
+            // A qualified ARN names a version, which is a separate field.
+            (
+                format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:microvm-image:sandbox:3"),
+                false,
+            ),
+            (
+                format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:microvm-image:"),
+                false,
+            ),
+            (
+                format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:function:sandbox"),
+                false,
+            ),
+            (
+                format!("arn:aws:ec2:ca-central-1:{ACCOUNT}:microvm-image:sandbox"),
+                false,
+            ),
+            (
+                "arn:aws:lambda:ca-central-1:1111:microvm-image:sandbox".to_string(),
+                false,
+            ),
+            (
+                format!("arn:aws:lambda::{ACCOUNT}:microvm-image:sandbox"),
+                false,
+            ),
+            (
+                format!("arn:aws-iso:lambda:ca-central-1:{ACCOUNT}:microvm-image:sandbox"),
+                false,
+            ),
+            (String::new(), false),
+        ];
+        let re = regex::Regex::new(MICROVM_IMAGE_ARN_PATTERN).unwrap();
+        for (arn, ok) in &cases {
+            assert_eq!(is_microvm_image_arn(arn), *ok, "rust check of {arn}");
+            assert_eq!(re.is_match(arn), *ok, "schema check of {arn}");
+        }
+    }
+
+    #[test]
+    fn regional_arns() {
+        let cases: Vec<(String, bool)> = vec![
+            (
+                format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:network-connector:egress-1"),
+                true,
+            ),
+            (
+                format!("arn:aws-cn:ec2:cn-north-1:{ACCOUNT}:vpc-endpoint/vpce-1"),
+                true,
+            ),
+            (format!("arn:aws:iam::{ACCOUNT}:role/x"), false),
+            (format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:"), false),
+            (format!("arn:aws:lambda:ca-central-1:{ACCOUNT}:a b"), false),
+            ("arn:aws:lambda:ca-central-1:1111:x".to_string(), false),
+            ("not-an-arn".to_string(), false),
+        ];
+        let re = regex::Regex::new(REGIONAL_ARN_PATTERN).unwrap();
+        for (arn, ok) in &cases {
+            assert_eq!(is_regional_arn(arn), *ok, "rust check of {arn}");
+            assert_eq!(re.is_match(arn), *ok, "schema check of {arn}");
+        }
+    }
+
+    #[test]
+    fn kms_key_arns() {
+        let cases: Vec<(String, bool)> = vec![
+            (
+                format!("arn:aws:kms:ca-central-1:{ACCOUNT}:key/{UUID}"),
+                true,
+            ),
+            (
+                format!(
+                    "arn:aws:kms:ca-central-1:{ACCOUNT}:key/mrk-0123456789abcdef0123456789abcdef"
+                ),
+                true,
+            ),
+            // A customer-managed key is named by its key ARN, not an alias or
+            // a bare ID.
+            (UUID.to_string(), false),
+            (
+                format!("arn:aws:kms:ca-central-1:{ACCOUNT}:alias/banlieue"),
+                false,
+            ),
+            ("alias/banlieue".to_string(), false),
+            (format!("arn:aws:kms::{ACCOUNT}:key/{UUID}"), false),
+        ];
+        let re = regex::Regex::new(KMS_KEY_ARN_PATTERN).unwrap();
+        for (arn, ok) in &cases {
+            assert_eq!(is_kms_key_arn(arn), *ok, "rust check of {arn}");
+            assert_eq!(re.is_match(arn), *ok, "schema check of {arn}");
+        }
+    }
+
+    #[test]
+    fn account_of_any_arn() {
+        assert_eq!(
+            account_of_arn(&format!("arn:aws:iam::{ACCOUNT}:role/x")),
+            Some(ACCOUNT)
+        );
+        assert_eq!(
+            account_of_arn(&format!("arn:aws:kms:ca-central-1:{ACCOUNT}:key/{UUID}")),
+            Some(ACCOUNT)
+        );
+        assert_eq!(account_of_arn("arn:aws-iso:iam::111122223333:role/x"), None);
+        assert_eq!(account_of_arn("nope"), None);
+    }
 }

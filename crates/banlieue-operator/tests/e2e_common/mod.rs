@@ -334,6 +334,7 @@ pub fn provider(paused: bool) -> Provider {
                 ca_bundle: None,
                 azure: None,
                 ec2: None,
+                lambda_microvms: None,
             },
             capabilities: Default::default(),
             paused,
