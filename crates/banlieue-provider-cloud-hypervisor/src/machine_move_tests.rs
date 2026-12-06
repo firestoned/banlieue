@@ -45,4 +45,30 @@ mod tests {
         }
         assert!(host.state.lock().unwrap().tap_macs.is_empty());
     }
+
+    /// The destination's VMM receives over a vsock socket an earlier VMM on
+    /// this run directory left behind: it is cleared first, so the restore
+    /// can bind it.
+    #[tokio::test]
+    async fn a_receive_clears_a_stale_vsock_first() {
+        let (host, vmm) = bound().await;
+        host.start_unit(&crate::plan::vmm_unit(&vmm.plan))
+            .await
+            .unwrap();
+        let vsock = vmm.plan.guest.vsock_socket.clone().unwrap();
+        host.state.lock().unwrap().vsock_sockets.insert(vsock);
+
+        vmm.receive_migration("unix:/nowhere").await.unwrap();
+
+        let calls = host.state.lock().unwrap().calls.clone();
+        let cleared = calls
+            .iter()
+            .position(|c| c == "remove_stale_vsock_socket")
+            .expect("cleared");
+        let received = calls
+            .iter()
+            .position(|c| c == "vm_receive_migration")
+            .expect("received");
+        assert!(cleared < received, "{calls:?}");
+    }
 }
