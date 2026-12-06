@@ -120,6 +120,10 @@ pub trait HostOps: Send + Sync {
     async fn vmm_ping(&self, plan: &MachinePlan) -> Result<VmmPing>;
     /// `vm.info`; `None` when no VM is created.
     async fn vm_info(&self, plan: &MachinePlan) -> Result<Option<VmInfo>>;
+    /// Remove the vsock socket a stopped or killed VMM left in the run
+    /// directory ([`hostfs::remove_stale_vsock_socket`]), so the next VM
+    /// can bind it. Call only while no VM on this run directory is booted.
+    async fn remove_stale_vsock_socket(&self, plan: &MachinePlan) -> Result<()>;
     /// `vm.create` from the plan.
     async fn vm_create(&self, plan: &MachinePlan) -> Result<()>;
     /// `vm.boot`.
@@ -449,6 +453,11 @@ impl HostOps for RealHost {
 
     async fn vm_info(&self, plan: &MachinePlan) -> Result<Option<VmInfo>> {
         Ok(self.client(plan).info().await?)
+    }
+
+    async fn remove_stale_vsock_socket(&self, plan: &MachinePlan) -> Result<()> {
+        let plan = plan.clone();
+        blocking(move || hostfs::remove_stale_vsock_socket(&plan)).await
     }
 
     async fn vm_create(&self, plan: &MachinePlan) -> Result<()> {

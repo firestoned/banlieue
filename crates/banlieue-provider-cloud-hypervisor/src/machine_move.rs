@@ -57,6 +57,11 @@ impl MoveVmm for HostVmm {
             .map_err(|e| e.to_string())
     }
     async fn receive_migration(&self, url: &str) -> std::result::Result<(), String> {
+        // The received VM binds the guest's vsock like a booted one does.
+        self.host
+            .remove_stale_vsock_socket(&self.plan)
+            .await
+            .map_err(|e| e.to_string())?;
         self.host
             .vm_receive_migration(&self.plan, url)
             .await

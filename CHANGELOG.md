@@ -8,6 +8,17 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
+## [0.7.2](https://github.com/firestoned/banlieue/releases/tag/v0.7.2) (2026-12-05)
+
+### Bug fixes
+
+- **host:** --move-listen reaches an existing host config (ADR-0127, roadmap 14) ([#313](https://github.com/firestoned/banlieue/pull/313))
+- **controller:** an abort never writes another move moveOut (ADR-0127) ([#318](https://github.com/firestoned/banlieue/pull/318))
+
+### Other
+
+- ADR-0136 VIFO  ([#286](https://github.com/firestoned/banlieue/pull/286))
+
 ## [0.7.1](https://github.com/firestoned/banlieue/releases/tag/v0.7.1) (2026-12-04)
 
 ### Features
@@ -15,11 +26,21 @@ history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 - **controller:** admit and drive a CH VirtualMachineMove (ADR-0127 Stage 1, roadmap 14) ([#302](https://github.com/firestoned/banlieue/pull/302))
 - **cloud-hypervisor:** send and receive a guest in a move (ADR-0127 Stage 1, roadmap 14) ([#303](https://github.com/firestoned/banlieue/pull/303))
 - **controller:** take a move endpoint from the destination host Provider (ADR-0180, roadmap 14) ([#305](https://github.com/firestoned/banlieue/pull/305))
+- **ec2:** Graviton, an arm64 guest helper and arm64 pre-laying (ADR-0175 amended, roadmap 24) ([#307](https://github.com/firestoned/banlieue/pull/307))
+
+### Bug fixes
+
+- **build:** set-version moves Cargo.lock with Cargo.toml ([#311](https://github.com/firestoned/banlieue/pull/311))
 
 ### Documentation
 
 - **azure:** phase H and the Trusted Launch definition check verified live (roadmap 23) ([#304](https://github.com/firestoned/banlieue/pull/304))
 - **security:** all cryptography is post-quantum; roadmap 26 ([#306](https://github.com/firestoned/banlieue/pull/306))
+- **adr:** ADR-0181, all cryptography is post-quantum (roadmap 26) ([#308](https://github.com/firestoned/banlieue/pull/308))
+
+### Build and CI
+
+- a merge cancels the PR's unfinished workflow runs ([#312](https://github.com/firestoned/banlieue/pull/312))
 
 ### Other
 

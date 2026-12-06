@@ -65,6 +65,11 @@ pub struct State {
     pub unit_failures: BTreeMap<String, String>,
     /// VMs by unit name, with their state.
     pub vms: BTreeMap<String, VmState>,
+    /// Host ends of guest vsocks that exist as files. A booted or received
+    /// VM binds one; a clean shutdown unlinks it, but a stopped or killed
+    /// VMM leaves it, and the next bind then fails as Cloud Hypervisor's
+    /// does (`Address in use`).
+    pub vsock_sockets: BTreeSet<std::path::PathBuf>,
     /// Neighbour entries: (mac, bridge) → ip.
     pub neighbours: Vec<(String, String, Ipv4Addr)>,
     /// Environment files written, by path.
@@ -297,6 +302,23 @@ impl FakeHost {
         })
     }
 
+    /// Bind the guest's vsock host end, failing as Cloud Hypervisor does
+    /// when a file is already at its path.
+    fn bind_vsock(s: &mut State, plan: &MachinePlan, what: &str) -> Result<()> {
+        let Some(path) = &plan.guest.vsock_socket else {
+            return Ok(());
+        };
+        if !s.vsock_sockets.insert(path.clone()) {
+            return Err(Self::api_error(&[
+                "Error from API",
+                what,
+                "Error from device manager",
+                "Cannot create virtio-vsock backend: Error binding to the host-side Unix socket: Address in use (os error 98)",
+            ]));
+        }
+        Ok(())
+    }
+
     /// The VMM API is only reachable with the unit running.
     fn require_vmm(s: &State, plan: &MachinePlan) -> Result<()> {
         if s.units.get(&plan.unit).is_some_and(UnitState::is_running) {
@@ -405,6 +427,7 @@ impl HostOps for FakeHost {
     async fn remove_files(&self, plan: &MachinePlan) -> Result<()> {
         let mut s = self.lock();
         s.calls.push("remove_files".into());
+        s.vsock_sockets.retain(|p| !p.starts_with(&plan.run_dir));
         s.dirs.remove(&plan.machine_dir);
         s.dirs.remove(&plan.run_dir);
         s.disks.remove(&plan.os_disk);
@@ -766,7 +789,11 @@ impl HostOps for FakeHost {
         s.calls.push("vm_send_migration".into());
         Self::require_vmm(&s, plan)?;
         // The VM leaves; the VMM stays up with none (as Cloud Hypervisor v53 does).
+        // Its devices shut down, unlinking the vsock's host end.
         s.vms.remove(&plan.unit);
+        if let Some(path) = &plan.guest.vsock_socket {
+            s.vsock_sockets.remove(path);
+        }
         Ok(())
     }
 
@@ -780,6 +807,7 @@ impl HostOps for FakeHost {
                 "VM is already created",
             ]));
         }
+        Self::bind_vsock(&mut s, plan, "The VM could not be restored")?;
         // Restored paused (ADR-0127 Decision 5).
         s.vms.insert(plan.unit.clone(), VmState::Paused);
         Ok(())
@@ -836,6 +864,15 @@ impl HostOps for FakeHost {
             config: banlieue_cloud_hypervisor::types::VmConfig::default(),
             state: *state,
         }))
+    }
+
+    async fn remove_stale_vsock_socket(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        s.calls.push("remove_stale_vsock_socket".into());
+        if let Some(path) = &plan.guest.vsock_socket {
+            s.vsock_sockets.remove(path);
+        }
+        Ok(())
     }
 
     async fn vm_create(&self, plan: &MachinePlan) -> Result<()> {
@@ -901,6 +938,7 @@ impl HostOps for FakeHost {
                 Err(Self::api_error(&["Error from API", "VM is already booted"]))
             }
             Some(_) => {
+                Self::bind_vsock(&mut s, plan, "The VM could not boot")?;
                 s.vms.insert(plan.unit.clone(), VmState::Running);
                 Ok(())
             }
@@ -918,8 +956,12 @@ impl HostOps for FakeHost {
                 "VM is not running",
             ]));
         }
-        // A cooperative guest shuts down.
+        // A cooperative guest shuts down; its devices shut down with it,
+        // and the vsock's host end is unlinked.
         s.vms.insert(plan.unit.clone(), VmState::Shutdown);
+        if let Some(path) = &plan.guest.vsock_socket {
+            s.vsock_sockets.remove(path);
+        }
         Ok(())
     }
 

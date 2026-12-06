@@ -183,11 +183,13 @@ pub async fn converge(
     match host.vm_info(plan).await?.map(|i| i.state) {
         None => {
             info!(unit = %plan.unit, "creating VM");
+            host.remove_stale_vsock_socket(plan).await?;
             host.vm_create(plan).await?;
             host.vm_boot(plan).await?;
         }
         Some(VmState::Created | VmState::Shutdown) => {
             info!(unit = %plan.unit, "booting VM");
+            host.remove_stale_vsock_socket(plan).await?;
             host.vm_boot(plan).await?;
         }
         Some(_) => {}

@@ -181,6 +181,49 @@ mod tests {
         assert_eq!(calls_matching(&h, "vm_boot"), 1);
     }
 
+    /// A guest whose VMM was stopped (a VMM upgrade restarts every guest
+    /// this way) comes back on a fresh VMM. The stopped VMM left the vsock's
+    /// host end behind; the fake refuses to bind over it, as Cloud
+    /// Hypervisor does, so this fails unless converge clears it first.
+    #[tokio::test]
+    async fn a_guest_whose_vmm_was_stopped_boots_again_over_its_stale_vsock() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        let vsock = plan.guest.vsock_socket.clone().unwrap();
+        assert!(h.state.lock().unwrap().vsock_sockets.contains(&vsock));
+
+        h.stop_unit(&plan.unit).await.unwrap();
+        assert!(
+            h.state.lock().unwrap().vsock_sockets.contains(&vsock),
+            "a stopped VMM leaves its vsock socket"
+        );
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.phase, Phase::StartingVmm);
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+
+        assert_eq!(o.phase, Phase::Running);
+        assert_eq!(vm_state(&h, &plan), Some(VmState::Running));
+    }
+
+    /// A VM created on a fresh VMM but never booted (a boot that failed)
+    /// is booted on a later pass, also over a stale vsock.
+    #[tokio::test]
+    async fn a_created_vm_boots_over_a_stale_vsock() {
+        let plan = plan_for(&spec());
+        let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
+        h.vm_create(&plan).await.unwrap();
+        let vsock = plan.guest.vsock_socket.clone().unwrap();
+        h.state.lock().unwrap().vsock_sockets.insert(vsock);
+
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+
+        assert_eq!(o.phase, Phase::Running);
+        assert_eq!(vm_state(&h, &plan), Some(VmState::Running));
+    }
+
     /// Killed mid-delete, after the unit and taps went but before the files
     /// did: the next process's teardown finishes the job and verifies it.
     #[tokio::test]

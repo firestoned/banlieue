@@ -570,6 +570,26 @@ fn read_nofollow(path: &Path) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Remove the guest's vsock socket a VMM left behind, before a new VM on
+/// that run directory binds it.
+///
+/// Cloud Hypervisor unlinks the host end of its vsock only when the device
+/// shuts down cleanly. A VMM that was stopped or killed leaves the socket
+/// file, and the next VM's boot then fails to bind it with `Address in
+/// use`. Nothing listens on a socket whose VMM is gone, so removing it
+/// loses nothing. Only the VMM's own socket goes: the per-port listeners
+/// beside it (`<socket>_<port>`) are the provider's and are left alone.
+/// unlink removes a symlink a guest put there, never its target.
+///
+/// # Errors
+/// The I/O error, other than the socket not being there.
+pub fn remove_stale_vsock_socket(plan: &MachinePlan) -> io::Result<()> {
+    let Some(path) = plan.guest.vsock_socket.as_deref() else {
+        return Ok(());
+    };
+    remove_if_present(path)
+}
+
 fn tmp_path(p: &Path) -> std::path::PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(TMP_SUFFIX);

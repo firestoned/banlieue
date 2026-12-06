@@ -146,6 +146,43 @@ lan = "br0"
     }
 
     #[test]
+    fn a_stale_vsock_socket_is_removed_and_the_port_listeners_kept() {
+        let h = host();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        let vsock = h
+            .plan
+            .guest
+            .vsock_socket
+            .clone()
+            .expect("every guest has a vsock");
+        let listener = h.plan.report_socket.clone();
+        std::fs::write(&vsock, b"").unwrap();
+        std::fs::write(&listener, b"").unwrap();
+
+        remove_stale_vsock_socket(&h.plan).unwrap();
+
+        assert!(!vsock.exists(), "the VMM's leftover socket is gone");
+        assert!(listener.exists(), "the provider's port listener stays");
+        // Nothing there is success too.
+        remove_stale_vsock_socket(&h.plan).unwrap();
+    }
+
+    #[test]
+    fn a_symlink_at_the_vsock_path_is_removed_never_followed() {
+        let h = host();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        let vsock = h.plan.guest.vsock_socket.clone().unwrap();
+        let target = h.plan.machine_dir.join("not-the-guests");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &vsock).unwrap();
+
+        remove_stale_vsock_socket(&h.plan).unwrap();
+
+        assert!(std::fs::symlink_metadata(&vsock).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+    }
+
+    #[test]
     fn the_os_disk_is_cloned_grown_and_owned() {
         let h = host();
         prepare_dirs(&h.plan, sys::effective_gid()).unwrap();

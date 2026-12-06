@@ -1,5 +1,41 @@
 # Changelog
 
+## [2026-12-05 21:05] - chore(release): v0.7.2 pins, upgrade notes; clear a stale guest vsock
+
+**Author:** Erick Bourgeois
+
+### Changed
+- Workspace version 0.7.2; `Cargo.lock` and the libvirt fuzz lock refreshed; `deploy/` images,
+  the ProviderClass examples (canary to v0.7.3) and the rust-api-crate page pinned to v0.7.2;
+  `CHANGELOG.md` regenerated with git-cliff (v2.7.0, its upstream container) at the v0.7.2 tag.
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.1 to 0.7.2 section. Cloud Hypervisor v55.0 is
+  required, so each host runs the `vmm`, `polkit`, `provider` and `selftest` stages and every
+  guest restarts once on the new VMM; the one failed boot per guest that this release shows.
+- `crates/banlieue-provider-cloud-hypervisor/src/hostfs.rs`: `remove_stale_vsock_socket`
+  unlinks the guest's vsock host end (never the provider's `_<port>` listeners beside it).
+  `HostOps::remove_stale_vsock_socket` (`host.rs`) calls it; `machine.rs` calls it before
+  `vm.create` and before booting a created or shut-down VM, and `machine_move.rs` before
+  receiving a moved guest.
+- `fake.rs`: the fake binds the vsock on boot and on receive, unlinks it on a clean shutdown or
+  a send, keeps it when the unit is stopped, and refuses a bind over a leftover file with Cloud
+  Hypervisor's `Address in use` error.
+- Tests: two in `machine_tests.rs` (a guest whose VMM was stopped, and a created VM, boot over
+  a stale socket), one in `machine_move_tests.rs` (cleared before receive), two in
+  `hostfs_tests.rs` (listeners kept; a symlink is removed, not followed). The three converge
+  and move tests fail without the fix.
+
+### Why
+Cloud Hypervisor unlinks its vsock socket only when the device shuts down cleanly. Upgrading
+the hosts to v0.7.2 stopped every guest's VMM, and each guest's first boot on v55.0 failed
+with `Address in use` until a retry. The upgrade notes also record what that rollout learned:
+nothing said v0.7.2 needs Cloud Hypervisor v55.0 and a restart of every guest.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-05 21:00] - Lambda MicroVMs: the provider and the controller (ADR-0169, roadmap 25 phase D)
 
 **Author:** Erick Bourgeois

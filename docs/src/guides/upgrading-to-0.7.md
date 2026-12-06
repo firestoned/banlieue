@@ -11,7 +11,7 @@ image bump, plus one Cloud Hypervisor host change
 ([`CAP_NET_RAW`](#cloud-hypervisor-hosts-hear-a-guests-own-arp)). Azure users
 should read [the Azure changes](#azure) before upgrading. Coming from 0.6.0,
 follow [Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md) first. For 0.7.1, see
-[0.7.0 to 0.7.1](#070-to-071).
+[0.7.0 to 0.7.1](#070-to-071); for 0.7.2, [0.7.1 to 0.7.2](#071-to-072).
 
 ## At a glance
 
@@ -255,6 +255,64 @@ a move happens only when someone creates a `VirtualMachineMove`.
   storage that reflinks, and publishes its endpoint as `raw.moveEndpoint`. A host left at an
   earlier release keeps running guests and takes no part in moves.
   See [Moving guests between hosts](../providers/cloud-hypervisor.md#moving-guests-between-hosts).
+
+## 0.7.1 to 0.7.2
+
+A patch release that gives Cloud Hypervisor guests whole PCI devices
+([PCI passthrough](../providers/cloud-hypervisor.md#pci-passthrough-vfio-a-whole-gpu-for-a-guest)),
+and fixes `install --move-listen` on a host with a kept config and a move
+abort that could be written twice. **Every Cloud Hypervisor host needs
+Cloud Hypervisor v55.0, and every guest on it restarts once.** Nothing else
+changes for a cluster that uses no Cloud Hypervisor host.
+
+- **CRDs:** `Provider`, `VMClass`, `CloudHypervisorMachine` and its template
+  gain the optional device fields. Apply `crds.yaml` first, as always.
+- **Controller, operator, image builder and in-cluster providers:** the usual
+  image bump to `v0.7.2`.
+- **Cloud Hypervisor hosts:** the provider drives Cloud Hypervisor v55.0 or
+  later only. A host still on an earlier VMM keeps its guests running, but
+  each of its machines reports `VmmVersionUnsupported` and is not `Ready`
+  until its guest runs on v55.0. Upgrade one host at a time:
+
+    ```sh
+    # Repeat the slice flags the host was installed with, as in the 0.6.0 guide.
+    sudo banlieue host cloud-hypervisor install --only vmm
+    sudo banlieue host cloud-hypervisor install --only polkit
+    sudo banlieue host cloud-hypervisor install --only provider \
+      --provider-binary ./banlieue --guest-memory-max 20G
+    sudo banlieue host cloud-hypervisor install --only selftest
+    ```
+
+    `--only vmm` downloads and links v55.0; the release it replaces stays
+    under `/opt/banlieue/cloud-hypervisor/` for a rollback. `--only polkit`
+    lets the provider manage the new `banlieue-vfio@` units; without it,
+    plain guests work but a device guest cannot start.
+
+- **Restart each guest on the new VMM,** one at a time. Shut the guest down
+  from inside, or press its power button, then stop its VMM unit; the
+  provider starts a new one on v55.0 and boots the guest:
+
+    ```sh
+    sudo curl -s --unix-socket /run/banlieue/ch/<uid>/api.sock \
+      -X PUT http://localhost/api/v1/vm.power-button
+    sudo systemctl stop banlieue-ch@<uid>.service
+    ```
+
+    A guest whose OS ignores the power button (most minimal images do) is
+    powered off by the stop, as if its power was cut: shut it down from
+    inside first if that matters. Its machine is `Ready` again once it
+    reports `vmm.ping` version 55.
+
+- **One failed boot per guest:** the first boot on a new VMM can fail once
+  with `Cannot create virtio-vsock backend ... Address in use`, because the
+  stopped VMM left its vsock socket behind. The provider retries and the
+  guest boots on the next attempt; the error is harmless. Releases after
+  0.7.2 remove the leftover socket before booting.
+- **Rolling back a host:** run the 0.7.1 binary's `install --only vmm` (it
+  links the release 0.7.1 pins) and `install --only provider`, then restart
+  the guests again.
+- **For developers:** `banlieue-api` 0.7.2 adds the device fields; nothing
+  was removed or retyped. Pin `banlieue-api = "=0.7.2"`.
 
 ## For developers
 
