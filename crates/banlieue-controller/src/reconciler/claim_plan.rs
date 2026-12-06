@@ -230,6 +230,7 @@ pub fn pick_across_pools(pools: &[PoolMembers]) -> Option<Pick> {
             strategy: SelectionStrategy::LongestReady,
             placements: &placements,
             subject_held: &held,
+            min_member_lifetime_secs: 0,
         },
     )
     .map(|r| r.pick)
@@ -352,6 +353,18 @@ pub struct SelectionInputs<'a> {
     pub placements: &'a BTreeMap<String, MemberPlacement>,
     /// [`subject_held`] for the claim's subject. Read by `Spread` only.
     pub subject_held: &'a BTreeMap<FailureDomainKey, u32>,
+    /// The claim's `spec.ttlSeconds`: a member with a lifetime is a
+    /// candidate only with at least this much life left ([`outlives_claim`],
+    /// ADR-0169 Decision 8). `0` filters nothing.
+    pub min_member_lifetime_secs: u64,
+}
+
+/// Whether `member` will still be alive when a claim of `ttl_secs` bound to
+/// it now runs out: its remaining life is at least the TTL (ADR-0169
+/// Decision 8). A member with no lifetime outlives any claim.
+#[must_use]
+pub fn outlives_claim(member: &MemberView, ttl_secs: u64) -> bool {
+    member.expires_in_secs.is_none_or(|left| left >= ttl_secs)
 }
 
 /// Why the chosen member was chosen, for the `Bound` condition message
@@ -412,7 +425,9 @@ impl Ranked<'_> {
 /// Choose the member to bind, by the claim's strategy (ADR-0135).
 ///
 /// The order, lowest first:
-/// 1. Ready only (a `Claimed` member is never offered again);
+/// 1. Ready only (a `Claimed` member is never offered again), and only a
+///    member that outlives the claim's TTL ([`outlives_claim`]): with none,
+///    nothing is returned and the claim waits as it does for no member;
 /// 2. current image revision of the member's own pool before stale, so no
 ///    placement preference keeps an unpatched build in circulation;
 /// 3. a healthy host before a cordoned, `Stale` or unknown one, under every
@@ -423,7 +438,8 @@ impl Ranked<'_> {
 /// 5. the member Ready longest;
 /// 6. member name, so two controllers reading one snapshot agree.
 ///
-/// Only reorders: if any member is Ready, one is returned. Availability is
+/// Only reorders among eligible members: if any member is Ready and
+/// outlives the claim, one is returned. Availability is
 /// counted over every matched pool, from this snapshot rather than from a
 /// pool's lagging `status.available`.
 ///
@@ -435,7 +451,9 @@ pub fn rank_pick(pools: &[PoolMembers], inputs: &SelectionInputs) -> Option<Rank
     let ready: Vec<(&PoolMembers, &MemberView, MemberPlacement)> = pools
         .iter()
         .flat_map(|p| p.views.iter().map(move |m| (p, m)))
-        .filter(|(_, m)| m.phase == MemberPhase::Ready)
+        .filter(|(_, m)| {
+            m.phase == MemberPhase::Ready && outlives_claim(m, inputs.min_member_lifetime_secs)
+        })
         .map(|(p, m)| {
             let placement = inputs
                 .placements

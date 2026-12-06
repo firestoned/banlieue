@@ -25,6 +25,11 @@
 //!    `max_replicas` leaves no room to build the replacement first.
 //! 6. An address is never handed to a new member while any existing member,
 //!    including one still being finalized, holds it.
+//! 7. A member with a lifetime (ADR-0169 Decision 8) is reaped as soon as
+//!    its machine ends `Expired`, counting against neither surge nor
+//!    capacity, and an unclaimed one is recycled surge-style (invariant 5)
+//!    once its remaining life is under `min_remaining_lifetime_secs`.
+//!    Neither is a failure: only `ProvisioningTimeout` is.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -44,6 +49,10 @@ pub enum MemberPhase {
     /// Has a deletion timestamp. Still holds its name and address until the
     /// provider's finalizer completes.
     Deleting,
+    /// Unclaimed, and its machine has ended for good because it reached its
+    /// maximum lifetime (`Expired`, ADR-0169 Decision 8). Never coming
+    /// back: reaped and refilled at once, and not a failure.
+    Expired,
 }
 
 /// One existing member, as the planner needs to see it.
@@ -61,6 +70,10 @@ pub struct MemberView {
     /// Static address this member was stamped with, if the pool does
     /// static addressing.
     pub address: Option<Ipv4Addr>,
+    /// Seconds of life the member's machine has left (`status.expiresAt`
+    /// less now, `0` once passed). `None` for a machine with no lifetime,
+    /// which is every class but Lambda MicroVMs (ADR-0169 Decision 8).
+    pub expires_in_secs: Option<u64>,
 }
 
 /// Inclusive IPv4 range a pool allocates member addresses from.
@@ -85,6 +98,10 @@ pub struct PoolInputs {
     /// means the pool does not stamp addresses (DHCP, or the class's own
     /// IPAM).
     pub address_ranges: Vec<AddressRange>,
+    /// Recycle an unclaimed member whose remaining life is under this many
+    /// seconds (`spec.minRemainingLifetimeSeconds`, defaulted). Read only
+    /// for members with a lifetime.
+    pub min_remaining_lifetime_secs: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,6 +116,37 @@ pub enum DeleteReason {
     /// More claimable members than `warm_replicas` (the pool was scaled
     /// down).
     ScaleDown,
+    /// Its machine reached its maximum lifetime and ended (ADR-0169
+    /// Decision 8). Reaped like a poisoned member, but not a failure.
+    Expired,
+    /// Ready, unclaimed, and with less life left than
+    /// `min_remaining_lifetime_secs`: recycled before it is too old to hand
+    /// out (ADR-0169 Decision 8). Not a failure.
+    LifetimeExhausted,
+}
+
+impl DeleteReason {
+    /// The `reason` label value of the removal counter, and the form logs
+    /// print.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProvisioningTimeout => "ProvisioningTimeout",
+            Self::StaleImage => "StaleImage",
+            Self::IdleExpired => "IdleExpired",
+            Self::ScaleDown => "ScaleDown",
+            Self::Expired => "Expired",
+            Self::LifetimeExhausted => "LifetimeExhausted",
+        }
+    }
+
+    /// Whether the removal means the member failed. Only a member poisoned
+    /// in provisioning did; a pool of MicroVMs churns every few hours by
+    /// design, and that churn must read apart from failures (ADR-0169).
+    #[must_use]
+    pub fn is_failure(self) -> bool {
+        self == Self::ProvisioningTimeout
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +176,11 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
 
     // Pass 1: poisoned provisioners go first. They free surge slots and
     // capacity for their own replacements in this same pass.
+    // Expired members go too, at once: they are never coming back, so they
+    // hold neither a surge slot nor a place under `max_replicas`.
+    for m in members.iter().filter(|m| m.phase == MemberPhase::Expired) {
+        out.delete.push((m.name.clone(), DeleteReason::Expired));
+    }
     let mut provisioning: u32 = 0;
     for m in members
         .iter()
@@ -141,10 +194,15 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
         }
     }
 
-    // Pass 2: split Ready members into fresh and stale.
+    // Pass 2: split Ready members into fresh and stale. A member short of
+    // life is stale first: it is the one that will be gone soonest.
     let mut fresh_ready: Vec<&MemberView> = Vec::new();
     let mut stale_ready: Vec<(&MemberView, DeleteReason)> = Vec::new();
     for m in members.iter().filter(|m| m.phase == MemberPhase::Ready) {
+        if life_exhausted(inputs, m) {
+            stale_ready.push((m, DeleteReason::LifetimeExhausted));
+            continue;
+        }
         let stale_image =
             inputs.recycle_on_image_change && m.image_revision != inputs.current_image_revision;
         let idle_expired = inputs
@@ -264,6 +322,36 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
     }
 
     out
+}
+
+/// Whether a Ready member has too little life left to keep warm.
+///
+/// Only when its whole life (age plus what remains) is longer than the
+/// threshold: otherwise its replacement would be under the threshold too,
+/// and the pool would recycle every member the moment it is Ready, forever.
+fn life_exhausted(inputs: &PoolInputs, m: &MemberView) -> bool {
+    let Some(left) = m.expires_in_secs else {
+        return false;
+    };
+    let min = inputs.min_remaining_lifetime_secs;
+    left < min && m.age_secs.saturating_add(left) > min
+}
+
+/// Seconds until the first Ready member with a lifetime crosses
+/// `min_remaining_lifetime_secs`, so the reconciler can requeue for it: no
+/// watch event announces that a clock moved. `None` when no Ready member
+/// will cross (none has a lifetime, or every one is already under it, which
+/// is this pass's plan to act on).
+#[must_use]
+pub fn next_lifetime_check_secs(inputs: &PoolInputs, members: &[MemberView]) -> Option<u64> {
+    let min = inputs.min_remaining_lifetime_secs;
+    members
+        .iter()
+        .filter(|m| m.phase == MemberPhase::Ready && !life_exhausted(inputs, m))
+        .filter_map(|m| m.expires_in_secs)
+        .filter(|left| *left >= min)
+        .map(|left| left - min + 1)
+        .min()
 }
 
 fn count(members: &[MemberView], phase: MemberPhase) -> u32 {

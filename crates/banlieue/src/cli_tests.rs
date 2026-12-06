@@ -187,6 +187,43 @@ mod tests {
         }
     }
 
+    /// The publish Job's command (roadmap 25 phase E), parsed exactly as the
+    /// reconciler's Job passes it.
+    #[test]
+    #[cfg(feature = "lambda-microvms")]
+    fn provider_lambda_microvms_publish_image_parses() {
+        use banlieue_provider_lambda_microvms::image_publish::{LambdaMicrovmsCommand, Mode};
+        let cli = Cli::parse_from([
+            "banlieue",
+            "provider",
+            "lambda-microvms",
+            "publish-image",
+            "--mode",
+            "delete",
+            "--region",
+            "ca-central-1",
+            "--role-arn",
+            "arn:aws:iam::111122223333:role/banlieue-lmvm-publisher",
+            "--provider",
+            "lmvm-cc",
+            "--provider-namespace",
+            "banlieue-system",
+            "--image-arn",
+            "arn:aws:lambda:ca-central-1:111122223333:microvm-image:banlieue-sandbox-512-0123456789ab",
+        ]);
+        let Command::Provider(p) = cli.command else {
+            panic!("expected provider subcommand");
+        };
+        let ProviderBackend::LambdaMicrovms(lmvm) = p.backend else {
+            panic!("expected the lambda-microvms backend");
+        };
+        let Some(LambdaMicrovmsCommand::PublishImage(args)) = lmvm.command else {
+            panic!("expected publish-image");
+        };
+        assert_eq!(args.mode, Mode::Delete);
+        assert_eq!(args.image_arns.len(), 1);
+    }
+
     /// A bootstrap backend (ADR-0169): `banlieue bootstrap` installs its
     /// ClusterRole and seeds its ProviderClass, and the operator renders its
     /// workload with the projected STS token.

@@ -169,6 +169,12 @@ jobs:
       - name: Test the EC2 IAM check
         run: make ec2-iam-check-test
 
+      - name: Lambda MicroVMs IAM templates carry only known placeholders, no token grant
+        run: make lambda-microvms-iam-check
+
+      - name: Test the Lambda MicroVMs IAM check
+        run: make lambda-microvms-iam-check-test
+
       - name: Azure roles hold only runtime actions, base is their union
         run: make azure-roles-check
 

@@ -104,16 +104,71 @@ mod tests {
     }
 
     /// The operator passes every backend `--import-image` and
-    /// `--build-toleration`: accepted so the workload starts.
+    /// `--build-toleration`: the image the provider runs becomes the publish
+    /// Job's, in the build namespace, as the publisher ServiceAccount.
     #[test]
-    fn the_operators_common_flags_are_accepted() {
+    fn the_operators_common_flags_turn_publishing_on() {
         let cli = parse(&[
             "--import-image",
             "ghcr.io/firestoned/banlieue:v0.7.1",
             "--build-toleration",
             "dedicated=build:NoSchedule",
         ]);
-        assert!(cli.import_image.is_some());
-        assert_eq!(cli.build_toleration.len(), 1);
+        let config = publish_config(&cli).expect("valid").expect("publishing on");
+        assert_eq!(config.image, "ghcr.io/firestoned/banlieue:v0.7.1");
+        assert_eq!(config.build_namespace, DEFAULT_BUILD_NAMESPACE);
+        assert_eq!(config.service_account, DEFAULT_PUBLISHER_SERVICE_ACCOUNT);
+        assert_eq!(config.tolerations.len(), 1);
+    }
+
+    /// No publish image, no publishing: a `BuildContext` row says
+    /// `PublishNotEnabled`, a blank image too.
+    #[test]
+    fn publishing_is_off_without_a_publish_image() {
+        if std::env::var_os("BANLIEUE_PUBLISH_IMAGE").is_some() {
+            return;
+        }
+        assert_eq!(publish_config(&parse(&[])).expect("valid"), None);
+        let blank = parse(&["--publish-image", " "]);
+        assert_eq!(publish_config(&blank).expect("valid"), None);
+    }
+
+    /// A malformed toleration fails the process at startup.
+    #[test]
+    fn a_malformed_build_toleration_is_refused() {
+        let cli = parse(&["--publish-image", "img", "--build-toleration", "no-effect"]);
+        assert!(publish_config(&cli).is_err());
+    }
+
+    /// The build namespace and the publisher can be moved.
+    #[test]
+    fn the_build_namespace_and_publisher_are_flags() {
+        let cli = parse(&[
+            "--publish-image",
+            "img",
+            "--build-namespace",
+            "builds",
+            "--publisher-service-account",
+            "lmvm-publisher",
+        ]);
+        let config = publish_config(&cli).expect("valid").expect("on");
+        assert_eq!(config.build_namespace, "builds");
+        assert_eq!(config.service_account, "lmvm-publisher");
+    }
+
+    /// A Job's `banlieue.io/vmimage` label names the `VMImage` to wake; a Job
+    /// without it wakes nothing.
+    #[test]
+    fn a_job_maps_back_to_its_vmimage_by_label() {
+        use k8s_openapi::api::batch::v1::Job;
+
+        let mut job = Job::default();
+        assert!(vmimage_ref_from_job(job.clone()).is_none());
+        job.metadata.labels = Some(std::collections::BTreeMap::from([(
+            LABEL_VMIMAGE.to_string(),
+            "sandbox".to_string(),
+        )]));
+        let r = vmimage_ref_from_job(job).expect("a reference");
+        assert_eq!(r.name, "sandbox");
     }
 }

@@ -5,7 +5,7 @@
       "Sid": "TagHandPublishedImagesForThisProviderOnly",
       "Effect": "Allow",
       "Action": "lambda:TagResource",
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
@@ -20,11 +20,14 @@
     {
       "Sid": "FindImages",
       "Effect": "Allow",
-      "Action": [
-        "lambda:ListMicrovmImages",
-        "lambda:ListTags"
-      ],
+      "Action": "lambda:ListMicrovmImages",
       "Resource": "*"
+    },
+    {
+      "Sid": "ReadImageTags",
+      "Effect": "Allow",
+      "Action": "lambda:ListTags",
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
     }
   ]
 }

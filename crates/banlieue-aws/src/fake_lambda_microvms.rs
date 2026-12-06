@@ -64,6 +64,12 @@
 //!   `ValidationException`.
 //! - **A name in use** on create, and **an update while a build runs**:
 //!   `ConflictException`.
+//! - **A client token on an update** is honoured as on a create: the same
+//!   token and body return the version it started (even while it builds),
+//!   the same token with another body is `ValidationException`.
+//! - **Deleting an image that still has versions**: `ConflictException`.
+//!   The publisher deletes every version first, so the stricter answer is
+//!   the safe one to test against.
 //! - **Versions after the first** are `2.0`, `3.0`, ...
 //! - **The expiry's `stateReason`** is [`FAKE_EXPIRED_REASON`]; the
 //!   service documents no reason code, so banlieue decides `Expired` from
@@ -182,6 +188,9 @@ struct State {
     microvms: BTreeMap<String, Vm>,
     tokens: BTreeMap<String, (String, String)>,
     image_tokens: BTreeMap<String, (String, String)>,
+    /// An update's client token: its fingerprint, the image and the version
+    /// it started.
+    update_tokens: BTreeMap<String, (String, String, String)>,
     images: BTreeMap<String, Image>,
     managed: Vec<ManagedMicrovmImageVersion>,
     memory_quota_mib: BTreeMap<String, u64>,
@@ -467,6 +476,7 @@ impl FakeLambdaMicrovms {
             microvms: BTreeMap::new(),
             tokens: BTreeMap::new(),
             image_tokens: BTreeMap::new(),
+            update_tokens: BTreeMap::new(),
             images: BTreeMap::new(),
             managed: Vec::new(),
             memory_quota_mib: BTreeMap::new(),
@@ -955,8 +965,24 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
         &self,
         request: &UpdateMicrovmImageRequest,
     ) -> Result<MicrovmImage> {
-        lambda_microvms::update_microvm_image(request)?;
+        let body = lambda_microvms::update_microvm_image(request)?
+            .body
+            .unwrap_or_default();
+        let fingerprint = format!("{} {body}", request.image_arn);
         let mut s = self.gate()?;
+        if let Some(token) = &request.config.client_token
+            && let Some((seen, arn, version)) = s.update_tokens.get(token)
+        {
+            if *seen != fingerprint {
+                return Err(validation(TOKEN_REUSED));
+            }
+            let version = version.clone();
+            let arn = arn.clone();
+            return Ok(MicrovmImage {
+                image_version: Some(version),
+                ..s.image(&arn)?.view.clone()
+            });
+        }
         let image = s.image(&request.image_arn)?;
         if matches!(
             image.view.state,
@@ -977,10 +1003,17 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
         image.versions.insert(name.clone(), version);
         image.view.state = MicrovmImageState::Updating;
         image.view.updated_at = Some(now);
-        Ok(MicrovmImage {
-            image_version: Some(name),
+        let view = MicrovmImage {
+            image_version: Some(name.clone()),
             ..image.view.clone()
-        })
+        };
+        if let Some(token) = &request.config.client_token {
+            s.update_tokens.insert(
+                token.clone(),
+                (fingerprint, request.image_arn.clone(), name),
+            );
+        }
+        Ok(view)
     }
 
     async fn get_microvm_image(&self, image_arn: &str) -> Result<Option<MicrovmImage>> {
@@ -1035,6 +1068,14 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
     async fn delete_microvm_image(&self, image_arn: &str) -> Result<()> {
         lambda_microvms::delete_microvm_image(image_arn)?;
         let mut s = self.gate()?;
+        if s.images
+            .get(image_arn)
+            .is_some_and(|i| !i.versions.is_empty())
+        {
+            return Err(conflict(
+                "The image still has versions: delete them before the image",
+            ));
+        }
         s.images.remove(image_arn);
         Ok(())
     }

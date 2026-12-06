@@ -5,7 +5,7 @@
       "Sid": "PassTheExecutionRoleToLambdaOnly",
       "Effect": "Allow",
       "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::ACCOUNT_ID:role/EXECUTION_ROLE_NAME",
+      "Resource": "arn:PARTITION:iam::ACCOUNT_ID:role/EXECUTION_ROLE_NAME",
       "Condition": {
         "StringEquals": {
           "iam:PassedToService": "lambda.amazonaws.com"

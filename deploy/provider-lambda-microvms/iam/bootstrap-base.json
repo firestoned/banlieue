@@ -5,15 +5,15 @@
       "Sid": "PassSiteEgressConnectors",
       "Effect": "Allow",
       "Action": "lambda:PassNetworkConnector",
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:network-connector:*"
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:network-connector:*"
     },
     {
       "Sid": "PassSiteRolesToLambdaOnly",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": [
-        "arn:aws:iam::ACCOUNT_ID:role/EXECUTION_ROLE_NAME",
-        "arn:aws:iam::ACCOUNT_ID:role/BUILD_ROLE_NAME"
+        "arn:PARTITION:iam::ACCOUNT_ID:role/EXECUTION_ROLE_NAME",
+        "arn:PARTITION:iam::ACCOUNT_ID:role/BUILD_ROLE_NAME"
       ],
       "Condition": {
         "StringEquals": {
@@ -25,12 +25,12 @@
       "Sid": "StagingObjects",
       "Effect": "Allow",
       "Action": [
-        "s3:PutObject",
         "s3:GetObject",
+        "s3:PutObject",
         "s3:DeleteObject",
         "s3:AbortMultipartUpload"
       ],
-      "Resource": "arn:aws:s3:::STAGING_BUCKET/*",
+      "Resource": "arn:PARTITION:s3:::STAGING_BUCKET/*",
       "Condition": {
         "StringEquals": {
           "s3:ResourceAccount": "ACCOUNT_ID"
@@ -38,29 +38,47 @@
       }
     },
     {
-      "Sid": "StagingInFlightUploads",
-      "Effect": "Allow",
-      "Action": "s3:ListBucketMultipartUploads",
-      "Resource": "arn:aws:s3:::STAGING_BUCKET",
-      "Condition": {
-        "StringEquals": {
-          "s3:ResourceAccount": "ACCOUNT_ID"
-        }
-      }
-    },
-    {
-      "Sid": "SiteKeyThroughLambdaOnly",
+      "Sid": "StagingBucketListings",
       "Effect": "Allow",
       "Action": [
-        "kms:Encrypt",
-        "kms:Decrypt",
-        "kms:GenerateDataKey",
-        "kms:DescribeKey"
+        "s3:ListBucket",
+        "s3:ListBucketMultipartUploads"
       ],
-      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID",
+      "Resource": "arn:PARTITION:s3:::STAGING_BUCKET",
+      "Condition": {
+        "StringEquals": {
+          "s3:ResourceAccount": "ACCOUNT_ID"
+        }
+      }
+    },
+    {
+      "Sid": "DescribeSiteKeyThroughLambdaOnly",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": "arn:PARTITION:kms:REGION:ACCOUNT_ID:key/*",
       "Condition": {
         "StringEquals": {
           "kms:ViaService": "lambda.REGION.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "UseSiteKeyForThisAccountsImagesThroughLambdaOnly",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo",
+        "kms:Decrypt"
+      ],
+      "Resource": "arn:PARTITION:kms:REGION:ACCOUNT_ID:key/*",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "lambda.REGION.amazonaws.com"
+        },
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:MicrovmImageArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
         }
       }
     }

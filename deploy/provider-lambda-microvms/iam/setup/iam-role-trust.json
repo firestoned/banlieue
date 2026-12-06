@@ -5,7 +5,7 @@
       "Sid": "TrustOneServiceAccountOfOneCluster",
       "Effect": "Allow",
       "Principal": {
-        "Federated": "arn:aws:iam::ACCOUNT_ID:oidc-provider/ISSUER_HOST_PATH"
+        "Federated": "arn:PARTITION:iam::ACCOUNT_ID:oidc-provider/ISSUER_HOST_PATH"
       },
       "Action": "sts:AssumeRoleWithWebIdentity",
       "Condition": {

@@ -347,6 +347,16 @@ ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_I
 	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
 	@scripts/render-ec2-iam.sh "$(EC2_IAM_OUT)" $(EC2_IAM_FILES)
 
+lambda-microvms-iam-check: ## Check deploy/provider-lambda-microvms/iam/: templates parse with known placeholders; runtime/bootstrap split by owner, each covered by its base; no MicroVM token granted; resource shapes as IAM defines them
+	@scripts/render-lambda-microvms-iam.sh --check
+
+lambda-microvms-iam-check-test: ## Test scripts/render-lambda-microvms-iam.sh against broken copies of deploy/provider-lambda-microvms/iam/ (needs jq)
+	@scripts/render-lambda-microvms-iam-test.sh
+
+lambda-microvms-iam-render: ## Fill deploy/provider-lambda-microvms/iam/ with a site's values (ACCOUNT_ID, REGION, PROVIDER_NAME, ..., EXTRA_TAG_KEYS from the environment) into LAMBDA_MICROVMS_IAM_OUT outside the repo; LAMBDA_MICROVMS_IAM_FILES picks files
+	@test -n "$(LAMBDA_MICROVMS_IAM_OUT)" || { echo "set LAMBDA_MICROVMS_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
+	@scripts/render-lambda-microvms-iam.sh "$(LAMBDA_MICROVMS_IAM_OUT)" $(LAMBDA_MICROVMS_IAM_FILES)
+
 build-el8: ## Build the banlieue binary against glibc 2.28 for RHEL 8 hosts, in an el8 container -> target/el8/banlieue (the release job runs this; EL8_IMAGE / EL8_PROXY / EL8_CA_FILE / EL8_JOBS; container runtime needs >= 12 GiB)
 	@scripts/build-el8.sh
 

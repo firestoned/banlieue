@@ -1,0 +1,50 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DenyInsecureTransport",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:*",
+      "Resource": [
+        "arn:PARTITION:s3:::STAGING_BUCKET",
+        "arn:PARTITION:s3:::STAGING_BUCKET/*"
+      ],
+      "Condition": {
+        "Bool": {
+          "aws:SecureTransport": "false"
+        }
+      }
+    },
+    {
+      "Sid": "DenyObjectWritesExceptThePublisher",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": [
+        "s3:PutObject",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": "arn:PARTITION:s3:::STAGING_BUCKET/*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": "arn:PARTITION:iam::ACCOUNT_ID:role/PUBLISHER_ROLE_NAME"
+        }
+      }
+    },
+    {
+      "Sid": "DenyObjectReadsExceptThePublisherAndTheBuildRole",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Action": "s3:GetObject",
+      "Resource": "arn:PARTITION:s3:::STAGING_BUCKET/*",
+      "Condition": {
+        "ArnNotEquals": {
+          "aws:PrincipalArn": [
+            "arn:PARTITION:iam::ACCOUNT_ID:role/PUBLISHER_ROLE_NAME",
+            "arn:PARTITION:iam::ACCOUNT_ID:role/BUILD_ROLE_NAME"
+          ]
+        }
+      }
+    }
+  ]
+}

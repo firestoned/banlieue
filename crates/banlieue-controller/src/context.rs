@@ -12,6 +12,8 @@ use kube::runtime::{controller::Action, reflector::Store};
 
 use banlieue_provider_sdk::scope::NamespaceGate;
 
+use crate::metrics::PoolMetrics;
+
 /// Context passed into every reconcile call.
 #[derive(Clone)]
 pub struct Context {
@@ -41,6 +43,10 @@ pub struct Context {
     /// no `Provider` is scheduled onto the `Provider`s there that declare its
     /// namespace. `None` means no fallback: never "every namespace".
     provider_namespace: Option<String>,
+    /// The pool reconciler's removal counters (ADR-0169 Decision 8).
+    /// Registered in the process's metrics by `app.rs`; a fresh, unregistered
+    /// set outside the running controller.
+    pub pool_metrics: PoolMetrics,
 }
 
 impl Context {
@@ -53,6 +59,7 @@ impl Context {
             first_boot_sealing: true,
             namespace_gate: NamespaceGate::none(),
             provider_namespace: None,
+            pool_metrics: PoolMetrics::default(),
         }
     }
 
@@ -102,6 +109,14 @@ impl Context {
     #[must_use]
     pub fn skip_unserved(&self, namespace: &str, deleting: bool) -> Option<Action> {
         self.namespace_gate.skip_unserved(namespace, deleting)
+    }
+
+    /// Use `metrics` for the pool reconciler's counters: the set `app.rs`
+    /// registered.
+    #[must_use]
+    pub fn with_pool_metrics(mut self, metrics: PoolMetrics) -> Self {
+        self.pool_metrics = metrics;
+        self
     }
 
     /// Honour, or refuse, `VMImage.spec.firstBootSealing` (ADR-0088), from

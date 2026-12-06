@@ -8,6 +8,7 @@
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use banlieue_api::banlieue::NetworkInterfaceOverride;
 use banlieue_api::banlieue::{
@@ -16,8 +17,9 @@ use banlieue_api::banlieue::{
     pool_condition_types,
 };
 use banlieue_api::common::{StaticIpamConfig, condition_types};
+use banlieue_api::infrastructure::LambdaMicrovmTerminationReason;
 use banlieue_provider_sdk::{
-    reconciler::{requeue_default, requeue_long, requeue_on_error},
+    reconciler::{REQUEUE_DEFAULT_SECS, REQUEUE_LONG_SECS, requeue_long, requeue_on_error},
     ssa::{apply_status, delete_ignoring_404},
     status::{condition_status, set_condition},
 };
@@ -30,7 +32,9 @@ use kube::{
 };
 use tracing::{info, warn};
 
-use super::pool_plan::{AddressRange, MemberPhase, MemberView, NewMember, PoolInputs, plan};
+use super::pool_plan::{
+    AddressRange, MemberPhase, MemberView, NewMember, PoolInputs, next_lifetime_check_secs, plan,
+};
 use crate::context::Context;
 use crate::error::{Error, Result};
 
@@ -111,8 +115,9 @@ pub async fn reconcile(pool: Arc<VirtualMachinePool>, ctx: Arc<Context>) -> Resu
     let decided = plan(&inputs, &views);
 
     for (member, reason) in &decided.delete {
-        info!(pool = %name, %member, ?reason, "deleting pool member");
+        info!(pool = %name, %member, reason = reason.as_str(), failure = reason.is_failure(), "deleting pool member");
         delete_ignoring_404(&vm_api, member, &DeleteParams::background()).await?;
+        ctx.pool_metrics.record_removal(*reason);
     }
 
     for new in &decided.create {
@@ -167,13 +172,45 @@ pub async fn reconcile(pool: Arc<VirtualMachinePool>, ctx: Arc<Context>) -> Resu
     )
     .await?;
 
-    // Member Ready transitions arrive through `.owns(VirtualMachine)`; the
+    // Member Ready transitions arrive through the member watch; the
     // periodic requeue exists for the time-based rules (provisioning
-    // timeout, idle expiry) that no watch event announces.
-    Ok(if decided.create.is_empty() && decided.delete.is_empty() {
-        requeue_long()
+    // timeout, idle expiry, a member's remaining life crossing
+    // `minRemainingLifetimeSeconds`) that no watch event announces.
+    let changed = !(decided.create.is_empty() && decided.delete.is_empty());
+    Ok(Action::requeue(Duration::from_secs(requeue_secs(
+        changed,
+        next_lifetime_check_secs(&inputs, &views),
+    ))))
+}
+
+/// Seconds until the pool reconciles again: the default interval after a
+/// pass that changed something, the long one otherwise, and never later than
+/// the next time a member's remaining life crosses the pool's threshold
+/// (ADR-0169 Decision 8). Pure.
+#[must_use]
+pub fn requeue_secs(changed: bool, next_lifetime_check: Option<u64>) -> u64 {
+    let base = if changed {
+        REQUEUE_DEFAULT_SECS
     } else {
-        requeue_default()
+        REQUEUE_LONG_SECS
+    };
+    next_lifetime_check.map_or(base, |secs| base.min(secs))
+}
+
+/// Whether `vm`'s machine ended because it reached its maximum lifetime.
+///
+/// The status mirror reports a machine that ended for good with its
+/// termination reason on `Ready`, `False` (ADR-0169 Decision 2); the
+/// aggregate `Ready` carries no such reason otherwise, so the pair is
+/// unambiguous.
+#[must_use]
+pub fn machine_expired(vm: &VirtualMachine) -> bool {
+    vm.status.as_ref().is_some_and(|s| {
+        s.conditions.iter().any(|c| {
+            c.type_ == condition_types::READY
+                && c.status == condition_status::FALSE
+                && c.reason == LambdaMicrovmTerminationReason::Expired.as_str()
+        })
     })
 }
 
@@ -270,6 +307,8 @@ pub fn member_view(vm: &VirtualMachine, readiness: PoolReadiness, now: Timestamp
         MemberPhase::Deleting
     } else if vm.labels().contains_key(LABEL_CLAIM) {
         MemberPhase::Claimed
+    } else if machine_expired(vm) {
+        MemberPhase::Expired
     } else if ready_since.is_some() {
         MemberPhase::Ready
     } else {
@@ -278,6 +317,8 @@ pub fn member_view(vm: &VirtualMachine, readiness: PoolReadiness, now: Timestamp
 
     let secs_since =
         |t: Timestamp| -> u64 { u64::try_from(now.as_second() - t.as_second()).unwrap_or(0) };
+    let secs_until =
+        |t: Timestamp| -> u64 { u64::try_from(t.as_second() - now.as_second()).unwrap_or(0) };
 
     MemberView {
         name: vm.name_any(),
@@ -298,6 +339,11 @@ pub fn member_view(vm: &VirtualMachine, readiness: PoolReadiness, now: Timestamp
             .network_overrides
             .first()
             .and_then(|o| o.static_.address.parse::<Ipv4Addr>().ok()),
+        expires_in_secs: vm
+            .status
+            .as_ref()
+            .and_then(|s| s.expires_at.as_ref())
+            .map(|t| secs_until(t.0)),
     }
 }
 
@@ -376,6 +422,7 @@ fn pool_inputs(
         recycle_on_image_change: pool.spec.recycle_on_image_change,
         current_image_revision: revision.to_string(),
         address_ranges,
+        min_remaining_lifetime_secs: pool.spec.min_remaining_lifetime_seconds_or_default(),
     })
 }
 

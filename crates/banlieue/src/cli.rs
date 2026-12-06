@@ -173,9 +173,10 @@ pub enum ProviderBackend {
     #[cfg(feature = "ec2")]
     Ec2(banlieue_provider_ec2::Cli),
 
-    /// AWS Lambda MicroVMs provider (ADR-0169).
+    /// AWS Lambda MicroVMs provider (ADR-0169), or its `publish-image`
+    /// Job command.
     #[cfg(feature = "lambda-microvms")]
-    LambdaMicrovms(banlieue_provider_lambda_microvms::Cli),
+    LambdaMicrovms(banlieue_provider_lambda_microvms::ProviderCli),
 }
 
 /// Dispatch a parsed [`Cli`] to the selected role's `run` entry point.
@@ -229,7 +230,9 @@ async fn dispatch_provider(backend: ProviderBackend) -> anyhow::Result<()> {
         #[cfg(feature = "ec2")]
         ProviderBackend::Ec2(args) => banlieue_provider_ec2::run(args).await,
         #[cfg(feature = "lambda-microvms")]
-        ProviderBackend::LambdaMicrovms(args) => banlieue_provider_lambda_microvms::run(args).await,
+        ProviderBackend::LambdaMicrovms(args) => {
+            banlieue_provider_lambda_microvms::run_cli(args).await
+        }
     }
 }
 

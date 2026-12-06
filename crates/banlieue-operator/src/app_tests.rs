@@ -184,4 +184,28 @@ mod tests {
             120
         );
     }
+
+    /// The Lambda MicroVMs quota codes are operator flags, forwarded to
+    /// every lambda-microvms provider it renders (ADR-0169 Decision 6).
+    #[test]
+    fn lambda_microvms_quota_codes_are_parsed() {
+        if std::env::var_os("BANLIEUE_LAMBDA_MICROVMS_ARM64_MEMORY_QUOTA_CODE").is_some()
+            || std::env::var_os("BANLIEUE_LAMBDA_MICROVMS_AMD64_MEMORY_QUOTA_CODE").is_some()
+        {
+            return;
+        }
+        assert_eq!(
+            parse(&[]).lambda_microvms_quota(),
+            crate::workload::LambdaMicrovmsQuotaCodes::default()
+        );
+        let cli = parse(&[
+            "--lambda-microvms-arm64-memory-quota-code",
+            "L-0000AAAA",
+            "--lambda-microvms-amd64-memory-quota-code",
+            "L-0000BBBB",
+        ]);
+        let quota = cli.lambda_microvms_quota();
+        assert_eq!(quota.arm64.as_deref(), Some("L-0000AAAA"));
+        assert_eq!(quota.amd64.as_deref(), Some("L-0000BBBB"));
+    }
 }

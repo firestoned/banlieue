@@ -12,7 +12,14 @@
 //!   heartbeat the operator last recorded in `status.workload` (ADR-0102),
 //!   `0` for the other states; no series until it has recorded one.
 //!
-//! Both are [`Collector`]s, so a scrape always reflects the cache and a
+//! - `banlieue_pool_member_removals_total{reason,cause}`: pool members the
+//!   pool deleted, by [`DeleteReason`] and its cause (`Failure`, `Lifetime`,
+//!   `Hygiene`, `Scale`), so a pool of MicroVMs that churns every few hours
+//!   by design reads apart from one whose members fail (ADR-0169 Decision 8).
+//!   A counter the pool reconciler records into ([`PoolMetrics`]); no pool
+//!   or namespace label, for the reason below.
+//!
+//! The gauges are [`Collector`]s, so a scrape always reflects the cache and a
 //! deleted object's series disappears with it. Label values are a fixed
 //! phase list, Provider names and ProviderClass names: objects an
 //! administrator creates, never tenant `VirtualMachine` names or namespaces.
@@ -24,13 +31,18 @@ use std::collections::BTreeMap;
 
 use banlieue_api::banlieue::{Heartbeat, Provider, VirtualMachine};
 use banlieue_api::common::condition_types;
+use banlieue_provider_sdk::metrics::Metrics;
 use banlieue_provider_sdk::status::is_condition_true;
 use kube::ResourceExt;
 use kube::runtime::reflector::Store;
 use prometheus_client::collector::Collector;
 use prometheus_client::encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric};
 use prometheus_client::metrics::MetricType;
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::ConstGauge;
+
+use crate::reconciler::pool_plan::DeleteReason;
 
 /// Gauge name for VirtualMachines per phase.
 const VIRTUALMACHINES_NAME: &str = "banlieue_virtualmachines";
@@ -40,6 +52,9 @@ const FAILURE_DOMAINS_NAME: &str = "banlieue_provider_failure_domains";
 
 /// Gauge name for each Provider's heartbeat state (ADR-0102).
 const HEARTBEAT_NAME: &str = "banlieue_provider_heartbeat";
+
+/// Counter name for pool member removals (the encoder appends `_total`).
+const POOL_REMOVALS_NAME: &str = "banlieue_pool_member_removals";
 
 /// Every heartbeat state, so each evaluated Provider has all three series.
 const HEARTBEAT_STATES: [Heartbeat; 3] = [Heartbeat::Alive, Heartbeat::Stale, Heartbeat::Absent];
@@ -305,6 +320,57 @@ impl Collector for HeartbeatCollector {
             ConstGauge::new(value).encode(family.encode_family(&labels)?)?;
         }
         Ok(())
+    }
+}
+
+/// The `cause` label of a pool member removal: `Failure` for a member
+/// poisoned in provisioning, `Lifetime` for one that expired or was
+/// recycled before it would (ADR-0169 Decision 8), `Hygiene` for a stale
+/// image or idle expiry, `Scale` for a scale-down. Pure.
+#[must_use]
+pub fn removal_cause(reason: DeleteReason) -> &'static str {
+    match reason {
+        DeleteReason::ProvisioningTimeout => "Failure",
+        DeleteReason::Expired | DeleteReason::LifetimeExhausted => "Lifetime",
+        DeleteReason::StaleImage | DeleteReason::IdleExpired => "Hygiene",
+        DeleteReason::ScaleDown => "Scale",
+    }
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct RemovalLabels {
+    reason: &'static str,
+    cause: &'static str,
+}
+
+/// `banlieue_pool_member_removals_total{reason,cause}`. Cheap to clone;
+/// clones share their counters, so the copy in the reconcile context records
+/// into the one [`Self::register`]ed at start-up. Unregistered (in tests
+/// driving a reconciler directly) it counts into nothing anyone reads.
+#[derive(Debug, Clone, Default)]
+pub struct PoolMetrics {
+    removals: Family<RemovalLabels, Counter>,
+}
+
+impl PoolMetrics {
+    /// Register the counter family in `metrics`. Once per process.
+    pub fn register(&self, metrics: &Metrics) {
+        metrics.register(
+            POOL_REMOVALS_NAME,
+            "Pool members deleted by the pool, by reason and cause (Failure, Lifetime, \
+             Hygiene, Scale)",
+            self.removals.clone(),
+        );
+    }
+
+    /// Count one member the pool deleted for `reason`.
+    pub fn record_removal(&self, reason: DeleteReason) {
+        self.removals
+            .get_or_create(&RemovalLabels {
+                reason: reason.as_str(),
+                cause: removal_cause(reason),
+            })
+            .inc();
     }
 }
 

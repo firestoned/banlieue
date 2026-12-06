@@ -291,4 +291,66 @@ mod tests {
             "{text}"
         );
     }
+
+    // ---- pool member removals (ADR-0169 Decision 8) --------------------------
+
+    use crate::reconciler::pool_plan::DeleteReason;
+
+    #[test]
+    fn removal_causes_set_lifetime_churn_apart_from_failures() {
+        assert_eq!(removal_cause(DeleteReason::ProvisioningTimeout), "Failure");
+        assert_eq!(removal_cause(DeleteReason::Expired), "Lifetime");
+        assert_eq!(removal_cause(DeleteReason::LifetimeExhausted), "Lifetime");
+        assert_eq!(removal_cause(DeleteReason::StaleImage), "Hygiene");
+        assert_eq!(removal_cause(DeleteReason::IdleExpired), "Hygiene");
+        assert_eq!(removal_cause(DeleteReason::ScaleDown), "Scale");
+    }
+
+    #[test]
+    fn pool_removals_count_by_reason_and_cause() {
+        let metrics = Metrics::new("banlieue-controller");
+        let pool = PoolMetrics::default();
+        pool.register(&metrics);
+        pool.record_removal(DeleteReason::Expired);
+        pool.record_removal(DeleteReason::Expired);
+        pool.record_removal(DeleteReason::LifetimeExhausted);
+        pool.record_removal(DeleteReason::ProvisioningTimeout);
+
+        let text = metrics.encode().expect("encode");
+        assert!(
+            text.contains(
+                r#"banlieue_pool_member_removals_total{reason="Expired",cause="Lifetime"} 2"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"banlieue_pool_member_removals_total{reason="LifetimeExhausted",cause="Lifetime"} 1"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"banlieue_pool_member_removals_total{reason="ProvisioningTimeout",cause="Failure"} 1"#
+            ),
+            "{text}"
+        );
+    }
+
+    /// Clones share their counters: the one registered at start-up is the
+    /// one the pool reconciler records into through its context.
+    #[test]
+    fn pool_metrics_clones_share_counters() {
+        let metrics = Metrics::new("banlieue-controller");
+        let pool = PoolMetrics::default();
+        pool.register(&metrics);
+        pool.clone().record_removal(DeleteReason::ScaleDown);
+        let text = metrics.encode().expect("encode");
+        assert!(
+            text.contains(
+                r#"banlieue_pool_member_removals_total{reason="ScaleDown",cause="Scale"} 1"#
+            ),
+            "{text}"
+        );
+    }
 }

@@ -16,14 +16,17 @@
 //! (`AWS_WEB_IDENTITY_TOKEN_FILE`), at STS for a fifteen-minute session of
 //! the role each `Provider` names in `spec.connection.lambdaMicrovms`.
 //!
-//! No `VMImage` controller runs yet: publishing a MicroVM image is roadmap 25
-//! phase E (see [`crate::reconciler`]).
+//! A third controller serves `VMImage`s with a `lambda-microvms` source
+//! ([`crate::reconciler::image`]): a `Template` image is read and recorded;
+//! a `BuildContext` is published by a Job in the build namespace when
+//! `--publish-image` is given (ADR-0169 Decision 5), and the Jobs' changes
+//! wake the image they belong to.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use banlieue_api::banlieue::Provider;
+use banlieue_api::banlieue::{Provider, VMImage};
 use banlieue_api::infrastructure::LambdaMicrovmMachine;
 use banlieue_provider_sdk::bootstrap::{
     Observability, init_tracing, shutdown_signal, start_observability,
@@ -38,9 +41,10 @@ use banlieue_provider_sdk::reconciler::{provider_watch_config, requeue_error_pol
 use banlieue_provider_sdk::runner::run_controller;
 use banlieue_provider_sdk::scope::{ProviderScope, start_gate};
 use clap::Args;
+use k8s_openapi::api::batch::v1::Job;
 use kube::{
-    Api,
-    runtime::{Controller, watcher::Config},
+    Api, ResourceExt,
+    runtime::{Controller, reflector::ObjectRef, watcher::Config},
 };
 use tracing::info;
 
@@ -48,12 +52,20 @@ use crate::client::{
     DEFAULT_WEB_IDENTITY_TOKEN_FILE, HttpClientFactory, LambdaMicrovmsClientFactory,
     install_default_crypto_provider,
 };
-use crate::context::{Context, DEFAULT_QUOTA_SERVICE_CODE, DEFAULT_QUOTA_UNIT_MIB, QuotaConfig};
+use crate::context::{
+    Context, DEFAULT_QUOTA_SERVICE_CODE, DEFAULT_QUOTA_UNIT_MIB, PublishConfig, QuotaConfig,
+};
 use crate::metrics::SweepMetrics;
 use crate::pacer::{DEFAULT_LAUNCHES_PER_SECOND, LaunchPacer};
-use crate::reconciler::{machine, provider};
+use crate::reconciler::publish_job::{
+    DEFAULT_PUBLISHER_SERVICE_ACCOUNT, LABEL_VMIMAGE, job_watch_selector,
+};
+use crate::reconciler::{image, machine, provider};
 
 const DEFAULT_LEADER_ELECTION_ID: &str = "banlieue-provider-lambda-microvms";
+
+/// The namespace the image builder builds in and the image Jobs run in.
+pub const DEFAULT_BUILD_NAMESPACE: &str = "banlieue-imagebuild";
 
 /// This role's name: the OTLP `service.name` (ADR-0092) and the `role`
 /// label of `banlieue_leader` (ADR-0091).
@@ -176,17 +188,31 @@ pub struct Cli {
     )]
     pub quota_unit_mib: u64,
 
-    /// The image banlieue runs as. Accepted, and unused until MicroVM images
-    /// are published (roadmap 25 phase E): the operator passes every backend
-    /// the image it runs under this name.
-    #[arg(long, env = "BANLIEUE_IMPORT_IMAGE")]
-    pub import_image: Option<String>,
+    /// banlieue's own image, which the publish Job runs (`banlieue provider
+    /// lambda-microvms publish-image`). Unset, a `VMImage` with a
+    /// `BuildContext` source is not published (`PublishNotEnabled`); a
+    /// `Template` source still works. `--import-image` is accepted for it:
+    /// the operator passes every backend the image it runs under that name.
+    #[arg(long, alias = "import-image", env = "BANLIEUE_PUBLISH_IMAGE")]
+    pub publish_image: Option<String>,
 
-    /// Taints a publish Job may tolerate. Accepted, and unused until MicroVM
-    /// images are published (roadmap 25 phase E): the operator passes them
-    /// to every backend.
+    /// Taints the publish Jobs may tolerate (`key[=value]:Effect`,
+    /// repeatable).
     #[arg(long = "build-toleration", value_name = "KEY[=VALUE]:EFFECT")]
     pub build_toleration: Vec<String>,
+
+    /// The namespace the publish, prune and delete Jobs run in.
+    #[arg(long, env = "BANLIEUE_BUILD_NAMESPACE", default_value = DEFAULT_BUILD_NAMESPACE)]
+    pub build_namespace: String,
+
+    /// The ServiceAccount the publish Job runs as; the publisher role's
+    /// trust policy names it.
+    #[arg(
+        long,
+        env = "BANLIEUE_PUBLISHER_SERVICE_ACCOUNT",
+        default_value = DEFAULT_PUBLISHER_SERVICE_ACCOUNT,
+    )]
+    pub publisher_service_account: String,
 }
 
 impl Cli {
@@ -282,6 +308,10 @@ pub async fn run_with_factory(
     )
     .await?;
 
+    // Parsed once at startup: a malformed toleration must fail the process
+    // rather than surface later as an unschedulable Job.
+    let publish = publish_config(&cli)?;
+
     let sweep_metrics = SweepMetrics::default();
     sweep_metrics.register(&metrics, &crate::metrics::SWEEP_METRIC_NAMES);
     let ctx = Arc::new(
@@ -294,7 +324,8 @@ pub async fn run_with_factory(
         .with_scope(scope.clone(), gate)
         .with_sweep_metrics(sweep_metrics)
         .with_pacer(LaunchPacer::new(cli.launches_per_second))
-        .with_quota(cli.quota_config()),
+        .with_quota(cli.quota_config())
+        .with_publish(publish),
     );
 
     info!("starting Provider controller (class=lambda-microvms)");
@@ -319,6 +350,27 @@ pub async fn run_with_factory(
         metrics.clone(),
         machine::reconcile,
         requeue_error_policy,
+        ctx.clone(),
+    );
+
+    info!("starting VMImage controller (class=lambda-microvms)");
+    // VMImage is cluster-scoped; each reconcile writes only the rows of the
+    // Providers this workload serves. A publish, prune or delete Job's
+    // change wakes the VMImage it belongs to.
+    let image_api: Api<VMImage> = Api::all(client.clone());
+    let image_ctrl = run_controller(
+        match ctx.publish.as_ref() {
+            Some(publish) => Controller::new(image_api, Config::default()).watches(
+                Api::<Job>::namespaced(client.clone(), &publish.build_namespace),
+                Config::default().labels(&job_watch_selector()),
+                vmimage_ref_from_job,
+            ),
+            None => Controller::new(image_api, Config::default()),
+        },
+        "VMImage",
+        metrics.clone(),
+        image::reconcile,
+        requeue_error_policy,
         ctx,
     );
 
@@ -327,10 +379,45 @@ pub async fn run_with_factory(
     tokio::select! {
         () = provider_ctrl => info!("Provider controller stream ended"),
         () = machine_ctrl => info!("LambdaMicrovmMachine controller stream ended"),
+        () = image_ctrl => info!("VMImage controller stream ended"),
         _ = shutdown_signal() => info!("shutdown signal received; releasing controllers"),
     }
     telemetry.shutdown();
     Ok(())
+}
+
+/// The publish settings the flags describe, or `None` when no publish image
+/// is given: publishing stays off.
+///
+/// # Errors
+/// Returns an error if a `--build-toleration` is malformed: it fails the
+/// process at startup rather than surfacing as an unschedulable Job.
+pub fn publish_config(cli: &Cli) -> Result<Option<PublishConfig>> {
+    let tolerations = banlieue_provider_sdk::scheduling::parse_tolerations(&cli.build_toleration)
+        .map_err(|e| anyhow::anyhow!("--build-toleration: {e}"))?;
+    let Some(image) = cli
+        .publish_image
+        .as_deref()
+        .filter(|i| !i.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(PublishConfig {
+        image: image.to_string(),
+        build_namespace: cli.build_namespace.clone(),
+        service_account: cli.publisher_service_account.clone(),
+        tolerations,
+    }))
+}
+
+/// The `VMImage` a publish, prune or delete Job belongs to, from its
+/// [`LABEL_VMIMAGE`] label. `VMImage` is cluster-scoped, so the name is a
+/// complete reference. A Job without the label maps to nothing.
+#[must_use]
+pub fn vmimage_ref_from_job(job: Job) -> Option<ObjectRef<VMImage>> {
+    job.labels()
+        .get(LABEL_VMIMAGE)
+        .map(|name| ObjectRef::new(name))
 }
 
 /// Build a [`LeaderConfig`] from parsed CLI flags.

@@ -123,4 +123,24 @@ mod tests {
         let ctx = Context::new(offline_client(), None).with_provider_namespace(Some("  ".into()));
         assert_eq!(ctx.provider_namespace(), None);
     }
+
+    /// The context records into the counters `app.rs` registered, not a
+    /// copy of its own.
+    #[tokio::test]
+    async fn with_pool_metrics_records_into_the_registered_counters() {
+        use crate::metrics::PoolMetrics;
+        use crate::reconciler::pool_plan::DeleteReason;
+        use banlieue_provider_sdk::metrics::Metrics;
+
+        let metrics = Metrics::new("banlieue-controller");
+        let pool = PoolMetrics::default();
+        pool.register(&metrics);
+        let ctx = Context::new(offline_client(), None).with_pool_metrics(pool);
+        ctx.pool_metrics.record_removal(DeleteReason::Expired);
+        let text = metrics.encode().expect("encode");
+        assert!(
+            text.contains(r#"reason="Expired",cause="Lifetime"} 1"#),
+            "{text}"
+        );
+    }
 }

@@ -26,6 +26,7 @@ error, so you apply them on purpose, after reading this.
 | `libvirt-import.yaml` | `libvirt-import` (Job) | DNS, API server, TCP 16514 | none |
 | `azure-publish.yaml` | `azure-publish` (Job) | DNS, TCP 443 (Entra ID, ARM, blob upload) | none |
 | `ec2-publish.yaml` | `ec2-publish` (Job) | DNS, TCP 443 (STS, S3, EC2) | none |
+| `lambda-microvms-publish.yaml` | `lambda-microvms-publish` (Jobs) | DNS, TCP 443 (STS, S3, Lambda, the build context's host) | none |
 | `registry-push.yaml` | `registry-push` (Job) | DNS, TCP 443 | none |
 
 - **DNS** is UDP and TCP 53 to pods labelled `k8s-app=kube-dns` in

@@ -15,6 +15,7 @@ fn inputs() -> PoolInputs {
         recycle_on_image_change: true,
         current_image_revision: REV.to_string(),
         address_ranges: Vec::new(),
+        min_remaining_lifetime_secs: 3600,
     }
 }
 
@@ -26,6 +27,15 @@ fn member(name: &str, phase: MemberPhase, age: u64, rev: &str) -> MemberView {
         ready_for_secs: if phase == MemberPhase::Ready { age } else { 0 },
         image_revision: rev.to_string(),
         address: None,
+        expires_in_secs: None,
+    }
+}
+
+/// A member whose machine has a lifetime: `life_left` seconds remain.
+fn mortal(name: &str, phase: MemberPhase, age: u64, life_left: u64) -> MemberView {
+    MemberView {
+        expires_in_secs: Some(life_left),
+        ..member(name, phase, age, REV)
     }
 }
 
@@ -318,4 +328,195 @@ fn invariants_hold_across_a_sweep() {
             }
         }
     }
+}
+
+// ----------------------------------------------------------------------
+// Members with a lifetime (ADR-0169 Decision 8)
+// ----------------------------------------------------------------------
+
+/// Eight hours: a Lambda MicroVM's maximum duration.
+const EIGHT_HOURS: u64 = 28_800;
+
+/// An expired member is reaped like a poisoned one, without waiting for
+/// the provisioning timeout, and refilled in the same pass.
+#[test]
+fn an_expired_member_is_deleted_and_refilled_at_once() {
+    let m = vec![
+        member("gone", MemberPhase::Expired, 30, REV),
+        member("a", MemberPhase::Ready, 900, REV),
+        member("b", MemberPhase::Ready, 900, REV),
+    ];
+    let p = plan(&inputs(), &m);
+    assert_eq!(p.delete, vec![("gone".to_string(), DeleteReason::Expired)]);
+    assert_eq!(p.create.len(), 1, "refilled in the same pass");
+}
+
+/// An expired member takes no surge slot and no capacity: it is not
+/// coming back, and counting it would delay its own replacement.
+#[test]
+fn an_expired_member_counts_against_neither_surge_nor_capacity() {
+    let mut i = inputs();
+    i.max_replicas = 3;
+    i.max_surge = 1;
+    let m = vec![
+        member("x1", MemberPhase::Expired, 30, REV),
+        member("x2", MemberPhase::Expired, 30, REV),
+        member("a", MemberPhase::Ready, 900, REV),
+    ];
+    let p = plan(&i, &m);
+    assert_eq!(deleted(&p), vec!["x1", "x2"]);
+    assert_eq!(p.create.len(), 1, "bounded by max_surge, not by the dead");
+    assert_eq!(p.blocked_on_capacity, 0);
+}
+
+/// Expiry is not a failure: it is a reason of its own, never
+/// `ProvisioningTimeout`, the one reason that means a member was poisoned.
+#[test]
+fn expiry_is_not_counted_as_a_failure() {
+    assert!(!DeleteReason::Expired.is_failure());
+    assert!(!DeleteReason::LifetimeExhausted.is_failure());
+    assert!(DeleteReason::ProvisioningTimeout.is_failure());
+    assert!(!DeleteReason::IdleExpired.is_failure());
+    assert!(!DeleteReason::StaleImage.is_failure());
+    assert!(!DeleteReason::ScaleDown.is_failure());
+}
+
+#[test]
+fn delete_reasons_have_distinct_labels() {
+    let all = [
+        DeleteReason::ProvisioningTimeout,
+        DeleteReason::StaleImage,
+        DeleteReason::IdleExpired,
+        DeleteReason::ScaleDown,
+        DeleteReason::Expired,
+        DeleteReason::LifetimeExhausted,
+    ];
+    let labels: BTreeSet<&str> = all.iter().map(|r| r.as_str()).collect();
+    assert_eq!(labels.len(), all.len());
+    assert_eq!(DeleteReason::Expired.as_str(), "Expired");
+}
+
+/// A claimed member that expires stays the claim's: the pool never deletes
+/// a claimed member (invariant 1), whatever its machine says.
+#[test]
+fn a_claimed_member_is_not_reaped_by_the_pool_even_near_expiry() {
+    let m = vec![mortal("c", MemberPhase::Claimed, EIGHT_HOURS, 0)];
+    assert!(plan(&inputs(), &m).delete.is_empty());
+}
+
+/// Recycled surge-style: the short-lived member stays as cover until a
+/// replacement is Ready, so claimable capacity does not dip.
+#[test]
+fn a_member_near_expiry_is_replaced_before_it_is_deleted() {
+    let m = vec![
+        mortal("old", MemberPhase::Ready, EIGHT_HOURS - 600, 600),
+        mortal("a", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+        mortal("b", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+    ];
+    let p = plan(&inputs(), &m);
+    assert!(p.delete.is_empty(), "kept as cover: {:?}", p.delete);
+    assert_eq!(p.create.len(), 1, "its replacement is built first");
+}
+
+#[test]
+fn a_member_near_expiry_goes_once_its_replacement_is_ready() {
+    let m = vec![
+        mortal("old", MemberPhase::Ready, EIGHT_HOURS - 600, 600),
+        mortal("a", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+        mortal("b", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+        mortal("new", MemberPhase::Ready, 60, EIGHT_HOURS - 60),
+    ];
+    let p = plan(&inputs(), &m);
+    assert_eq!(
+        p.delete,
+        vec![("old".to_string(), DeleteReason::LifetimeExhausted)]
+    );
+    assert!(p.create.is_empty());
+}
+
+/// With no room above `max_replicas`, the existing stale trade applies: the
+/// member is deleted in the same pass as its replacement is created.
+#[test]
+fn a_member_near_expiry_is_traded_when_there_is_no_headroom() {
+    let mut i = inputs();
+    i.max_replicas = 3;
+    let m = vec![
+        mortal("old", MemberPhase::Ready, EIGHT_HOURS - 600, 600),
+        mortal("a", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+        mortal("b", MemberPhase::Ready, 900, EIGHT_HOURS - 900),
+    ];
+    let p = plan(&i, &m);
+    assert_eq!(
+        p.delete,
+        vec![("old".to_string(), DeleteReason::LifetimeExhausted)]
+    );
+    assert_eq!(p.create.len(), 1, "created with the deletion");
+}
+
+#[test]
+fn the_threshold_is_the_pools_minimum_remaining_lifetime() {
+    let mut i = inputs();
+    i.warm_replicas = 1;
+    i.min_remaining_lifetime_secs = 120;
+    let m = vec![mortal("a", MemberPhase::Ready, 900, 600)];
+    assert_eq!(plan(&i, &m), PoolPlan::default(), "600 s left is enough");
+    i.min_remaining_lifetime_secs = 601;
+    assert_eq!(plan(&i, &m).create.len(), 1, "600 s left is not");
+}
+
+/// Members without a lifetime are untouched however small the threshold:
+/// the default applies only to members that have an `expiresAt`.
+#[test]
+fn members_without_a_lifetime_are_never_recycled_for_it() {
+    let mut i = inputs();
+    i.min_remaining_lifetime_secs = u64::MAX;
+    let m = vec![
+        member("a", MemberPhase::Ready, 900, REV),
+        member("b", MemberPhase::Ready, 900, REV),
+        member("c", MemberPhase::Ready, 900, REV),
+    ];
+    assert_eq!(plan(&i, &m), PoolPlan::default());
+}
+
+/// A threshold at or above a member's whole life would recycle every
+/// member as soon as it is Ready, and its replacement after it, forever.
+/// A replacement would be no better, so the member is kept.
+#[test]
+fn a_threshold_longer_than_a_members_whole_life_does_not_churn() {
+    let mut i = inputs();
+    i.warm_replicas = 1;
+    i.min_remaining_lifetime_secs = 3600;
+    // Started 60 s ago with a one-hour maximum: 3540 s left of 3600.
+    let m = vec![mortal("a", MemberPhase::Ready, 60, 3540)];
+    assert_eq!(plan(&i, &m), PoolPlan::default());
+}
+
+#[test]
+fn the_next_lifetime_check_is_when_the_first_ready_member_crosses() {
+    let mut i = inputs();
+    i.min_remaining_lifetime_secs = 3600;
+    let m = vec![
+        mortal("a", MemberPhase::Ready, 900, 3600 + 500),
+        mortal("b", MemberPhase::Ready, 900, 3600 + 200),
+        mortal("c", MemberPhase::Claimed, 900, 10),
+        member("d", MemberPhase::Ready, 900, REV),
+    ];
+    assert_eq!(next_lifetime_check_secs(&i, &m), Some(201));
+}
+
+#[test]
+fn no_lifetime_check_without_mortal_ready_members() {
+    let m = vec![
+        member("a", MemberPhase::Ready, 900, REV),
+        mortal("c", MemberPhase::Claimed, 900, 10),
+    ];
+    assert_eq!(next_lifetime_check_secs(&inputs(), &m), None);
+}
+
+/// A member already under the threshold is the plan's business now, not a
+/// future check's.
+#[test]
+fn a_member_already_under_the_threshold_needs_no_future_check() {
+    let m = vec![mortal("a", MemberPhase::Ready, EIGHT_HOURS - 60, 60)];
+    assert_eq!(next_lifetime_check_secs(&inputs(), &m), None);
 }

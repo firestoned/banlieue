@@ -514,6 +514,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_image_with_versions_left_is_not_deleted() {
+        let (fake, arn) = fake_with_image();
+        let err = fake.delete_microvm_image(&arn).await.unwrap_err();
+        assert!(err.is_conflict(), "versions are left: {err}");
+        assert!(fake.get_microvm_image(&arn).await.unwrap().is_some());
+        fake.delete_microvm_image_version(&arn, FIRST_IMAGE_VERSION)
+            .await
+            .unwrap();
+        fake.delete_microvm_image(&arn).await.unwrap();
+        assert!(fake.get_microvm_image(&arn).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_update_retried_with_its_token_returns_the_same_version() {
+        let (fake, arn) = fake_with_image();
+        let update = UpdateMicrovmImageRequest {
+            image_arn: arn.clone(),
+            config: MicrovmImageConfig {
+                client_token: Some("update-1".to_string()),
+                ..config(&fake)
+            },
+        };
+        let first = fake.update_microvm_image(&update).await.unwrap();
+        let version = first.image_version.clone().unwrap();
+        // The build is in progress: the same token and body is the same
+        // version, not a conflict and not a third version.
+        let again = fake.update_microvm_image(&update).await.unwrap();
+        assert_eq!(again.image_version.as_deref(), Some(version.as_str()));
+        assert_eq!(
+            fake.list_microvm_image_versions(&arn).await.unwrap().len(),
+            2
+        );
+
+        let other = UpdateMicrovmImageRequest {
+            config: MicrovmImageConfig {
+                code_artifact_uri: "s3://banlieue-staging-example/other.zip".to_string(),
+                ..update.config.clone()
+            },
+            ..update.clone()
+        };
+        let err = fake.update_microvm_image(&other).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidRequest(_)), "{err}");
+    }
+
+    #[tokio::test]
     async fn images_are_listed_by_name_substring() {
         let (fake, _) = fake_with_image();
         fake.add_image("other", SIZE_MIB, Architecture::Arm64);

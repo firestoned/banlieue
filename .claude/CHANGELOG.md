@@ -1,5 +1,72 @@
 # Changelog
 
+## [2026-12-06 14:00] - Lambda MicroVMs: image publish, pool lifetimes, docs and threat model (roadmap 25 E to G)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-lambda-microvms/src/{publish,image_publish}.rs`: the
+  `banlieue provider lambda-microvms publish-image` Job (`publish`, `prune`, `delete`). It fetches a
+  pinned HTTPS build context, verifies its sha256, stages it once under `<bucket>/<provider>/` and
+  deletes it after the build, checks the pinned base version first (`BaseImageUnavailable`), and
+  builds one MicroVM image per size with a deterministic name; a new digest is a new version of the
+  same image, and a restarted Job adopts its own builds through client tokens. Prune and delete act
+  only on images tagged with the `Provider` (`NotOwned` otherwise). The termination line is the
+  `LambdaMicrovmImages` row or a typed error code. `--vmimage` is the cluster-scoped `VMImage`'s
+  name. OCI build contexts are refused for now.
+- `src/reconciler/{image,image_plan,publish_job}.rs`: the provider's `VMImage` reconciler. One image
+  per distinct `instanceSizes` value that is a MicroVM size; the finalizer
+  `banlieue.io/vmimage-lambda-microvms` before the first publish; `Template` images recorded, never
+  deleted; superseded versions pruned once no `LambdaMicrovmMachine` runs them; a delete Job when the
+  `VMImage` goes; `BaseImageDeprecated` (row stays ready) and `BaseImageUnavailable` (not ready);
+  reasons `PublishNotEnabled`, `PublisherNotConfigured`, `ArchitectureMismatch`,
+  `OciContextUnsupported` and the Job's codes. New flags `--publish-image`, `--build-namespace`,
+  `--publisher-service-account`.
+- Operator: the publisher ServiceAccount, Job RBAC, `--lambda-microvms-{arm64,amd64}-memory-quota-code`
+  forwarded to the provider. `deploy/admission/provider-jobs.yaml` admits the publisher;
+  `deploy/network-policies/lambda-microvms-publish.yaml`; `deploy/provider-lambda-microvms/rbac/build-role.yaml`;
+  `deploy/imagebuilder/rbac/serviceaccount-lambda-microvms-publisher.yaml`.
+- Pools (ADR-0169 Decision 8, `crates/banlieue-controller`): a member whose MicroVM ended `Expired`
+  is reaped and refilled outside the failure path; an unclaimed member with less life left than
+  `minRemainingLifetimeSeconds` is recycled replacement first, never when its whole life is under the
+  threshold; the pool requeues for the next crossing; a claim binds only a member with at least its
+  TTL of life left, else waits with `NoMemberAvailable`. New counter
+  `banlieue_pool_member_removals_total{reason,cause}`.
+- `tests/e2e_pool_claim.rs` (ignored): warm, claim, release, refill and lifetime recycle.
+- IAM (`deploy/provider-lambda-microvms/iam/`): checked against the AWS IAM reference for Lambda.
+  `CreateMicrovmImage` on `*` (it has no resource type), the managed base image read on its
+  `aws`-account ARN, KMS split per role, the staging grant limited to the `Provider`'s prefix with
+  `DeleteObject`, new bucket policy, lifecycle and key-policy setup files, `PARTITION` placeholders.
+  `scripts/render-lambda-microvms-iam.sh` and its test; `make lambda-microvms-iam-check`,
+  `lambda-microvms-iam-check-test` and `lambda-microvms-iam-render` (with `EXTRA_TAG_KEYS` for a
+  `Provider`'s `extraTags`); both checks run in CI. Six items still to measure on the first live run
+  are listed in the README.
+- Docs: `docs/src/providers/lambda-microvms.md`, the comparison column, the provider index, the
+  admission policies in the core-controller guide, a pool lifetime section. CALM: `banlieue-cloud`
+  used by the Lambda provider, the publisher's relationships.
+
+### Changed
+- `FakeLambdaMicrovms`: an update honours its client token; deleting an image that still has
+  versions is refused (stricter than measured; the live run checks it).
+
+### Security
+- Threat model full pass for ADR-0168 and ADR-0169: components and actors for the provider, the
+  publish Job and the build role, assets A-40 to A-43, boundary TB-28 with its diagram, a Lambda
+  STRIDE section, §7 item 40, and eight §8 risks (shared snapshot state, classical X25519 to the
+  Lambda endpoint, untaggable MicroVMs, public egress by default, no source binding or session
+  revocation, not yet run live, the publish Job's NetworkPolicy, provider and publisher separation).
+  Last full pass advanced to 2026-12-06.
+
+### Why
+Roadmap 25 phases E, F and G: the image path, pools that live with an 8-hour lifetime, and the
+docs and threat-model pass that make ADR-0168 and ADR-0169 implemented apart from the live run.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-06 10:00] - docs(rules): release prep re-reviews VEX statements and deny.toml exceptions
 
 **Author:** Erick Bourgeois

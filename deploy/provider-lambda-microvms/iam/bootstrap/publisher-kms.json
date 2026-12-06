@@ -1,0 +1,33 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DescribeTheKeyThroughLambdaOnly",
+      "Effect": "Allow",
+      "Action": "kms:DescribeKey",
+      "Resource": "arn:PARTITION:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "lambda.REGION.amazonaws.com"
+        }
+      }
+    },
+    {
+      "Sid": "EncryptImagesOfThisAccount",
+      "Effect": "Allow",
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": "arn:PARTITION:kms:REGION:ACCOUNT_ID:key/KMS_KEY_ID",
+      "Condition": {
+        "StringEquals": {
+          "kms:ViaService": "lambda.REGION.amazonaws.com"
+        },
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:MicrovmImageArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+        }
+      }
+    }
+  ]
+}

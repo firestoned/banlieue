@@ -207,6 +207,18 @@ full install *plus* a reboot have finished. Lowering it reaps healthy
 members mid-install, which then get replaced by members that are reaped the
 same way.
 
+### Members with a lifetime
+
+On a backend whose machines end on their own (an
+[AWS Lambda MicroVM](../providers/lambda-microvms.md) lives at most eight
+hours), each member's `VirtualMachine` reports `status.expiresAt`. A member
+that ended at its maximum duration is treated like a reaped one and
+replaced; an unclaimed member with less than `minRemainingLifetimeSeconds`
+of life left (default 3600 on such a backend, ignored elsewhere) is
+recycled; and a claim binds only a member whose `expiresAt` is at least its
+`ttlSeconds` away. Keep `minRemainingLifetimeSeconds` at or above the
+longest TTL your consumers ask for.
+
 ### Follows the image
 
 `recycleOnImageChange` defaults **on**, unlike most booleans in this API. A

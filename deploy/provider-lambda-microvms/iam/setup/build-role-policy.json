@@ -5,7 +5,7 @@
       "Sid": "ReadTheStagedContexts",
       "Effect": "Allow",
       "Action": "s3:GetObject",
-      "Resource": "arn:aws:s3:::STAGING_BUCKET/*",
+      "Resource": "arn:PARTITION:s3:::STAGING_BUCKET/*",
       "Condition": {
         "StringEquals": {
           "s3:ResourceAccount": "ACCOUNT_ID"
@@ -21,8 +21,8 @@
         "logs:PutLogEvents"
       ],
       "Resource": [
-        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*",
-        "arn:aws:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*:log-stream:*"
+        "arn:PARTITION:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*",
+        "arn:PARTITION:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*:log-stream:*"
       ]
     }
   ]

@@ -9,13 +9,17 @@ SPDX-License-Identifier: Apache-2.0
 > implemented class is measured: Cloud Hypervisor ✅ · vSphere ⏳ ·
 > libvirt ✅ · Proxmox ⏳ (implemented; its column is roadmap 06's last
 > item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ✅ (alpha, roadmap 24;
-> control plane and `GuestReady` only, no guest rows). Last updated
-> **2026-12-02**.
+> control plane and `GuestReady` only, no guest rows) · AWS Lambda
+> MicroVMs ⏳ (alpha, roadmap 25). Last updated
+> **2026-12-06**.
 > The open columns are tracked as tasks in roadmaps 05 (vSphere), 06
-> (Proxmox), 23 (Azure) and 24 (Amazon EC2).
+> (Proxmox), 23 (Azure), 24 (Amazon EC2) and 25 (AWS Lambda MicroVMs).
 > To add or refresh a column, see [Adding a column](#adding-a-column).
 > Firecracker (roadmap 20) has no column yet: nothing runs a guest there
 > today ([Firecracker](firecracker.md)).
+> AWS Lambda MicroVMs (roadmap 25) has a capabilities column and no
+> performance column yet: it has not run through the harness. Its phase 0
+> measurements are below ([Lambda MicroVMs](lambda-microvms.md)).
 
 banlieue runs the same `VirtualMachine` on any backend. This page answers
 two questions for someone choosing one: *what does each backend support*,
@@ -25,26 +29,26 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 
 ## Capabilities
 
-| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 (alpha) |
-| --- | --- | --- | --- | --- | --- | --- |
-| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | **Alpha** (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02; Graviton not yet |
-| Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider |
-| Talks to | The local VMM's REST API on a Unix socket | vCenter VI JSON API via `vim_rs` | Remote `libvirtd`, native RPC over mutual TLS | Proxmox VE REST API with an API token | Azure Resource Manager REST, first-party client `banlieue-azure` | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 |
-| Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** |
-| Hypervisor | Cloud Hypervisor v53 (Rust, KVM) | ESXi | QEMU/KVM (C) via libvirt | Proxmox VE (QEMU/KVM) | Azure (Hyper-V) | AWS Nitro |
-| One VM is | A systemd unit (`banlieue-ch@<uid>`) running one VMM process | A vSphere VM | A libvirt domain | A Proxmox VM, a full clone of a template | An Azure VM with its NIC and OS disk, deleted with it | An EC2 instance with its root EBS volume, deleted with it |
-| Failure domain | The host | A `(datacenter, cluster)` pair | The host | The node | An availability zone the subscription can use for the mapped sizes | An availability zone offering a mapped instance type; zone ID published beside the name |
-| Guest isolation on the host | **Own uid and private group per guest**, systemd sandbox, seccomp and Landlock in the VMM | ESXi | Host-configured: `libvirt-qemu` user, per-domain AppArmor/SELinux (sVirt) | Not recorded yet | Azure's | AWS's (Nitro) |
-| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** | Per-zone ISO import, templates | Admin-placed pool volume, or import Job into each pool | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet | Hand-published AMI by ID (`Template`), or a `Url` source published as an AMI by a Job through VM Import |
-| `Immediate` install (clone) | Reflink, or sparse copy | Template clone | Backing-volume overlay | Full clone | VM created from the gallery image version | Instance launched from the AMI |
-| `Deferred` install | Installer as a read-only virtio disk, hot-unplugged when installed | Installer CD-ROM | Installer CD-ROM, ejected when installed | Not recorded yet | Not supported: no install media in a cloud | Not supported: no install media in a cloud |
-| vTPM | swtpm per guest | vTPM, needs a KMS | swtpm via libvirt | Not recorded yet | Trusted Launch vTPM | NitroTPM 2.0, on a UEFI `TpmSupport=v2.0` AMI and a type that supports it |
-| EK certificate source | **Read on the host**, where it was minted | Read from vCenter | Reported by the guest | Not recorded yet | **None**: an Azure AK certificate instead, chaining to Microsoft's vTPM root | **None**: the EK **public keys** (RSA-2048, ECC P-384) read host-side with `GetInstanceTpmEkPub` |
-| `GuestReady` signal | vsock report | `guestinfo` | `qemu-guest-agent` file read | Not recorded yet | The VM's provisioning state, which the image itself reports ready | A `/dev/kmsg` line naming the instance, read from the serial console with `GetConsoleOutput` |
-| UEFI Secure Boot | **No**: no persistent UEFI variables | Yes | Yes (OVMF secboot, SMM) | Not recorded yet | Yes, with Trusted Launch | No (`trustedBoot` refused) |
-| Live migration | No: a move between hosts of one zone has its API, no controller yet (roadmap 14) | No | No | No | No | No |
-| Snapshots | No (roadmap 10 not started) | No | No | Not recorded yet | No | No |
-| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) | Yes, verified live 2026-11-30, sealed pools included (roadmap 24 phase F) |
+| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 (alpha) | AWS Lambda MicroVMs (alpha) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | **Alpha** (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02; Graviton not yet | **Alpha** (roadmap 25): API, admission, client, provider and controller in the tree; image publishing and pool lifetimes in progress; not yet run live |
+| Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider |
+| Talks to | The local VMM's REST API on a Unix socket | vCenter VI JSON API via `vim_rs` | Remote `libvirtd`, native RPC over mutual TLS | Proxmox VE REST API with an API token | Azure Resource Manager REST, first-party client `banlieue-azure` | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 | Lambda MicroVMs REST-JSON API, STS and Service Quotas, first-party client `banlieue-aws` with its own SigV4 |
+| Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** | As Amazon EC2: a projected ServiceAccount token exchanged at STS for a 900 s session; **no Secret**, and no grant to mint a MicroVM access token |
+| Hypervisor | Cloud Hypervisor v53 (Rust, KVM) | ESXi | QEMU/KVM (C) via libvirt | Proxmox VE (QEMU/KVM) | Azure (Hyper-V) | AWS Nitro | Firecracker, operated by AWS |
+| One VM is | A systemd unit (`banlieue-ch@<uid>`) running one VMM process | A vSphere VM | A libvirt domain | A Proxmox VM, a full clone of a template | An Azure VM with its NIC and OS disk, deleted with it | An EC2 instance with its root EBS volume, deleted with it | A MicroVM restored from its image's memory and disk snapshot; ends at most 8 hours after it starts |
+| Failure domain | The host | A `(datacenter, cluster)` pair | The host | The node | An availability zone the subscription can use for the mapped sizes | An availability zone offering a mapped instance type; zone ID published beside the name | The region (the service has no zones) |
+| Guest isolation on the host | **Own uid and private group per guest**, systemd sandbox, seccomp and Landlock in the VMM | ESXi | Host-configured: `libvirt-qemu` user, per-domain AppArmor/SELinux (sVirt) | Not recorded yet | Azure's | AWS's (Nitro) | AWS's (Firecracker). Every MicroVM of one image version shares the snapshot's pre-launch state |
+| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** | Per-zone ISO import, templates | Admin-placed pool volume, or import Job into each pool | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet | Hand-published AMI by ID (`Template`), or a `Url` source published as an AMI by a Job through VM Import | A MicroVM image per size, built by the service from a Dockerfile build context (publishing by banlieue in progress), or an existing image by ARN (`Template`) |
+| `Immediate` install (clone) | Reflink, or sparse copy | Template clone | Backing-volume overlay | Full clone | VM created from the gallery image version | Instance launched from the AMI | Snapshot restore |
+| `Deferred` install | Installer as a read-only virtio disk, hot-unplugged when installed | Installer CD-ROM | Installer CD-ROM, ejected when installed | Not recorded yet | Not supported: no install media in a cloud | Not supported: no install media in a cloud | Not supported: no install media |
+| vTPM | swtpm per guest | vTPM, needs a KMS | swtpm via libvirt | Not recorded yet | Trusted Launch vTPM | NitroTPM 2.0, on a UEFI `TpmSupport=v2.0` AMI and a type that supports it | None (`tpmEnabled` refused) |
+| EK certificate source | **Read on the host**, where it was minted | Read from vCenter | Reported by the guest | Not recorded yet | **None**: an Azure AK certificate instead, chaining to Microsoft's vTPM root | **None**: the EK **public keys** (RSA-2048, ECC P-384) read host-side with `GetInstanceTpmEkPub` | None: no vTPM |
+| `GuestReady` signal | vsock report | `guestinfo` | `qemu-guest-agent` file read | Not recorded yet | The VM's provisioning state, which the image itself reports ready | A `/dev/kmsg` line naming the instance, read from the serial console with `GetConsoleOutput` | The service's `RUNNING` state, reached only after the image's `/run` hook answered |
+| UEFI Secure Boot | **No**: no persistent UEFI variables | Yes | Yes (OVMF secboot, SMM) | Not recorded yet | Yes, with Trusted Launch | No (`trustedBoot` refused) | No (`trustedBoot` refused) |
+| Live migration | No: a move between hosts of one zone has its API, no controller yet (roadmap 14) | No | No | No | No | No | No (a move is refused) |
+| Snapshots | No (roadmap 10 not started) | No | No | Not recorded yet | No | No | No (the image snapshot is the service's, not a VM snapshot) |
+| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) | Yes, verified live 2026-11-30, sealed pools included (roadmap 24 phase F) | Designed for them; warm members may sleep suspended (lifetime rules in progress, roadmap 25 phase F) |
 
 ## Performance through banlieue
 
@@ -159,6 +163,14 @@ the harness, with the trial's guest layer: **144 to 156 s** for the first
 unsealed images' first boot, **49.9 s** for a sealed image from a pre-laid
 8 GiB template that grows on first boot, and **40 s** for a restart. They do
 not compare row for row with the column above.
+
+**AWS Lambda MicroVMs: phase 0 measurement.** Measured by hand against the
+service in `ca-central-1` before banlieue drove it (512 MiB, `arm64`), not
+through the harness: an image build took **169 s** from create to `CREATED`;
+`RunMicrovm` to `RUNNING` (after the image's `/run` hook answered) **1.2 to
+2.0 s**; suspend and resume about **1.1 s** each, memory kept; the first
+authenticated request 1.9 s cold, then 0.8 s and 0.13 s. They do not compare
+row for row with the columns above.
 
 **Sandbox pools.** Stage-by-stage timings for a `tpmEnabled`, `Deferred`
 `VirtualMachinePool` on Cloud Hypervisor, from pool creation through claim,

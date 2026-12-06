@@ -75,6 +75,25 @@ pub struct Cli {
     #[arg(long = "build-toleration", value_name = "KEY[=VALUE]:EFFECT")]
     pub build_toleration: Vec<String>,
 
+    /// Forwarded to every `lambda-microvms` provider workload as
+    /// `--arm64-memory-quota-code`: the Service Quotas code of the `arm64`
+    /// baseline-memory quota (ADR-0169 Decision 6). AWS does not publish it;
+    /// read it with `aws service-quotas list-service-quotas --service-code
+    /// lambda`. Unset, an `arm64` Provider publishes no capacity.
+    #[arg(
+        long = "lambda-microvms-arm64-memory-quota-code",
+        env = "BANLIEUE_LAMBDA_MICROVMS_ARM64_MEMORY_QUOTA_CODE"
+    )]
+    pub lambda_microvms_arm64_memory_quota_code: Option<String>,
+
+    /// As `--lambda-microvms-arm64-memory-quota-code`, for the `amd64`
+    /// (x86_64) quota.
+    #[arg(
+        long = "lambda-microvms-amd64-memory-quota-code",
+        env = "BANLIEUE_LAMBDA_MICROVMS_AMD64_MEMORY_QUOTA_CODE"
+    )]
+    pub lambda_microvms_amd64_memory_quota_code: Option<String>,
+
     /// Seconds without a Lease renewal after which a provider's heartbeat is
     /// `Stale` and it takes no new VirtualMachine (ADR-0102).
     #[arg(
@@ -139,6 +158,17 @@ pub struct Cli {
     /// Holder identity. Falls back to `POD_NAME` / `HOSTNAME` / "unknown".
     #[arg(long, env = "BANLIEUE_LEADER_ELECTION_IDENTITY")]
     pub leader_election_identity: Option<String>,
+}
+
+impl Cli {
+    /// The Lambda MicroVMs quota codes the flags name.
+    #[must_use]
+    pub fn lambda_microvms_quota(&self) -> crate::workload::LambdaMicrovmsQuotaCodes {
+        crate::workload::LambdaMicrovmsQuotaCodes {
+            arm64: self.lambda_microvms_arm64_memory_quota_code.clone(),
+            amd64: self.lambda_microvms_amd64_memory_quota_code.clone(),
+        }
+    }
 }
 
 /// Run `banlieue-operator` to completion (until a shutdown signal or the
@@ -213,6 +243,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             cli.build_toleration.clone(),
         )
         .with_provider_stale_after(Duration::from_secs(cli.provider_stale_after_secs))
+        .with_lambda_microvms_quota(cli.lambda_microvms_quota())
         .with_namespace_gate(gate),
     );
 

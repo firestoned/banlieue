@@ -442,6 +442,7 @@ async fn apply_workload(
         workload_namespace: &workload_namespace,
         credentials_secret: provider.spec.connection.credentials_secret(),
         build_toleration: &ctx.build_toleration,
+        lambda_microvms_quota: Some(&ctx.lambda_microvms_quota),
         ca_bundle_config_map: ca_config_map.as_deref(),
         ca_bundle_secret: ca_secret.as_deref(),
         watch_namespace_selector: namespace_selector.as_deref(),

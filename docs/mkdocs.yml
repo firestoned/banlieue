@@ -217,6 +217,7 @@ nav:
       - Firecracker (in progress): providers/firecracker.md
       - Azure (alpha): providers/azure.md
       - Amazon EC2 (alpha): providers/ec2.md
+      - AWS Lambda MicroVMs (alpha): providers/lambda-microvms.md
 
   - Guides:
       - Overview: guides/index.md

@@ -6,7 +6,7 @@
       "Effect": "Allow",
       "Action": "lambda:PassNetworkConnector",
       "Resource": [
-        "arn:aws:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID"
+        "arn:PARTITION:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID"
       ]
     }
   ]

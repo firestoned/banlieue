@@ -1,0 +1,46 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Allow list for the Lambda MicroVM image publish, prune and delete Jobs
+# (ADR-0094, ADR-0169 Decision 5). They run in the image-build namespace
+# (banlieue-imagebuild by default) and talk only over HTTPS: STS for their
+# session (AssumeRoleWithWebIdentity), S3 for the staged build context,
+# Lambda for the images and their versions, and the build context's own host
+# (an HTTPS URL or an OCI registry) for the download. They never call the
+# Kubernetes API server (they mount no API token), so there is no rule for
+# it, and they serve nothing, so no ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: banlieue-lambda-microvms-publish
+  labels:
+    app.kubernetes.io/name: banlieue
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: banlieue
+      app.kubernetes.io/component: lambda-microvms-publish
+  policyTypes:
+    - Egress
+  egress:
+    # DNS: cluster DNS pods only.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # STS, S3 and Lambda in the Provider's region (or their VPC endpoints),
+    # and the context's host. AWS publishes its public ranges as a JSON file
+    # that changes, which a NetworkPolicy cannot follow, so this rule allows
+    # any address on 443. Pin it with VPC endpoint addresses, an egress proxy
+    # or a CNI that matches FQDNs, if you have one.
+    - ports:
+        - protocol: TCP
+          port: 443

@@ -1,0 +1,52 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "LambdaMicrovmsBuildsAndLaunchesThisAccountsImages",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "lambda.amazonaws.com"
+      },
+      "Action": [
+        "kms:GenerateDataKey",
+        "kms:Decrypt"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "ACCOUNT_ID"
+        },
+        "ArnLike": {
+          "aws:SourceArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+        },
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:MicrovmImageArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+        }
+      }
+    },
+    {
+      "Sid": "LambdaMicrovmsRotatesTheRunHookPayloadKey",
+      "Effect": "Allow",
+      "Principal": {
+        "Service": "lambda.amazonaws.com"
+      },
+      "Action": [
+        "kms:GenerateDataKeyWithoutPlaintext",
+        "kms:ReEncryptFrom",
+        "kms:ReEncryptTo"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:SourceAccount": "ACCOUNT_ID"
+        },
+        "ArnLike": {
+          "aws:SourceArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+        },
+        "StringLike": {
+          "kms:EncryptionContext:aws:lambda:MicrovmImageArn": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+        }
+      }
+    }
+  ]
+}
