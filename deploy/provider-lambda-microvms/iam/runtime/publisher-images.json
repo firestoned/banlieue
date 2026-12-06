@@ -4,11 +4,8 @@
     {
       "Sid": "CreateImagesTaggedForThisProvider",
       "Effect": "Allow",
-      "Action": [
-        "lambda:CreateMicrovmImage",
-        "lambda:TagResource"
-      ],
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Action": "lambda:CreateMicrovmImage",
+      "Resource": "*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
@@ -22,7 +19,52 @@
             "banlieue-owner-kind",
             "banlieue-owner-namespace",
             "banlieue-provider",
-            "banlieue-source-sha256"
+            "banlieue-source-sha256",
+            "banlieue-size"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagOnCreateUntaggedOrOwnImages",
+      "Effect": "Allow",
+      "Action": "lambda:TagResource",
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "StringEqualsIfExists": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider",
+            "banlieue-source-sha256",
+            "banlieue-size"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "RetagOwnImagesButNeverTheirOwnership",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:TagResource",
+        "lambda:UntagResource"
+      ],
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "banlieue-source-sha256",
+            "banlieue-size"
           ]
         }
       }
@@ -34,14 +76,10 @@
         "lambda:UpdateMicrovmImage",
         "lambda:DeleteMicrovmImage",
         "lambda:DeleteMicrovmImageVersion",
-        "lambda:GetMicrovmImage",
         "lambda:GetMicrovmImageVersion",
-        "lambda:ListMicrovmImageVersions",
-        "lambda:GetMicrovmImageBuild",
-        "lambda:ListMicrovmImageBuilds",
-        "lambda:ListTags"
+        "lambda:ListMicrovmImageVersions"
       ],
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
@@ -49,23 +87,24 @@
       }
     },
     {
-      "Sid": "ReadTheManagedBaseImage",
+      "Sid": "TellAnAbsentImageFromAForeignOne",
       "Effect": "Allow",
       "Action": [
         "lambda:GetMicrovmImage",
-        "lambda:GetMicrovmImageVersion"
+        "lambda:ListTags"
       ],
-      "Resource": "arn:aws:lambda:REGION:aws:microvm-image:*"
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
     },
     {
-      "Sid": "ListWithoutAResource",
+      "Sid": "ReadTheManagedBaseImageVersions",
       "Effect": "Allow",
-      "Action": [
-        "lambda:ListMicrovmImages",
-        "lambda:ListManagedMicrovmImages",
-        "lambda:ListManagedMicrovmImageVersions",
-        "lambda:ListMicrovms"
-      ],
+      "Action": "lambda:ListManagedMicrovmImageVersions",
+      "Resource": "arn:PARTITION:lambda:REGION:aws:microvm-image:*"
+    },
+    {
+      "Sid": "FindImagesByName",
+      "Effect": "Allow",
+      "Action": "lambda:ListMicrovmImages",
       "Resource": "*"
     },
     {

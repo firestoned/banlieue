@@ -351,6 +351,12 @@ flowchart LR
     service-lambda-microvms-image-publisher --> network-aws-lambda-microvms
     network-aws-lambda-microvms --> system-lambda-microvm
     service-provider-lambda-microvms --> service-cloud-provider-layer
+    service-provider-lambda-microvms -->|HTTPS| service-kubernetes-api
+    service-banlieue-controller --> data-asset-lambda-microvm-machine-cr
+    service-banlieue-controller --> data-asset-provider-cr
+    service-lambda-microvms-image-publisher -->|HTTPS| network-aws-sts
+    service-lambda-microvms-image-publisher -->|HTTPS| network-aws-s3-staging
+    network-aws-lambda-microvms -->|HTTPS| network-aws-s3-staging
 ```
 
 <sub>Source: nodes and relationships in `architecture.json`.</sub>

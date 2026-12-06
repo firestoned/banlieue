@@ -1968,6 +1968,7 @@ mod tests {
             ca_bundle_secret: None,
             watch_namespace_selector: None,
             azure_openbao: None,
+            lambda_microvms_quota: None,
             owner: None,
         };
         let role = crate::workload::build_role(&inputs);
@@ -2713,6 +2714,7 @@ mod tests {
         for name in [
             AZURE_PUBLISHER_SERVICE_ACCOUNT,
             EC2_PUBLISHER_SERVICE_ACCOUNT,
+            LAMBDA_MICROVMS_PUBLISHER_SERVICE_ACCOUNT,
         ] {
             let publisher = manifests
                 .service_accounts
@@ -2884,10 +2886,12 @@ mod tests {
     }
 
     /// A lambda-microvms provider installs under its own name, with its own
-    /// ClusterRole, the projected STS token EC2's uses, and no Job Role: it
-    /// publishes no image until roadmap 25 phase E.
+    /// ClusterRole (now reading VMImages and writing their status and its
+    /// finalizer, ADR-0169 Decision 5), the projected STS token EC2's uses,
+    /// the Job Role the operator renders and the installed image for its
+    /// publish Jobs.
     #[test]
-    fn a_lambda_microvms_provider_is_a_cloud_provider_without_jobs() {
+    fn a_lambda_microvms_provider_is_a_cloud_provider_that_publishes() {
         let role = InstallRole::Provider("lambda-microvms".to_string());
         assert_eq!(role.name(), "banlieue-provider-lambda-microvms");
         let cluster_role = role.cluster_role().expect("embedded ClusterRole");
@@ -2900,6 +2904,8 @@ mod tests {
             "lambdamicrovmmachines",
             "lambdamicrovmmachines/status",
             "lambdamicrovmmachines/finalizers",
+            "vmimages",
+            "vmimages/status",
         ] {
             assert!(
                 granted.iter().any(|(_, r, _)| r == resource),
@@ -2907,7 +2913,47 @@ mod tests {
             );
         }
         assert!(!granted.iter().any(|(_, r, _)| r == "secrets"));
-        assert!(crate::workload::job_rules("lambda-microvms").is_none());
+        // Jobs and pods never in the cluster-wide role: only the build
+        // namespace's Job Role.
+        assert!(!granted.iter().any(|(_, r, _)| r == "jobs" || r == "pods"));
+        assert_eq!(
+            crate::workload::job_rules("lambda-microvms"),
+            crate::workload::job_rules("ec2")
+        );
         assert!(crate::workload::cloud_token("lambda-microvms").is_some());
+
+        let manifests = build_role_install(&role, &opts()).unwrap();
+        let jobs = manifests
+            .roles
+            .iter()
+            .find(|r| r.metadata.name.as_deref() == Some("banlieue-provider-lambda-microvms-jobs"))
+            .expect("the lambda-microvms Job Role");
+        assert_eq!(
+            jobs.metadata.namespace.as_deref(),
+            Some(DEFAULT_IMAGEBUILD_NAMESPACE)
+        );
+        assert_eq!(jobs.rules, crate::workload::job_rules("lambda-microvms"));
+
+        let d = build_deployment(&role, &opts());
+        let args = d.spec.template.spec.as_ref().unwrap().containers[0]
+            .args
+            .clone()
+            .unwrap();
+        let want = install_image(&opts());
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == "--publish-image" && w[1] == want),
+            "{args:?}"
+        );
+    }
+
+    /// The Lambda MicroVMs publisher is the name `banlieue provider
+    /// lambda-microvms` runs its Jobs as by default.
+    #[test]
+    fn the_lambda_microvms_publisher_is_the_one_the_provider_runs_its_jobs_as() {
+        assert_eq!(
+            LAMBDA_MICROVMS_PUBLISHER_SERVICE_ACCOUNT,
+            banlieue_provider_lambda_microvms::reconciler::publish_job::DEFAULT_PUBLISHER_SERVICE_ACCOUNT
+        );
     }
 }

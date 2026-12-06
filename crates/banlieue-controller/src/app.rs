@@ -54,7 +54,7 @@ use tracing::{info, warn};
 
 use crate::{
     context::Context,
-    metrics::{FailureDomainCollector, HeartbeatCollector, VirtualMachineCollector},
+    metrics::{FailureDomainCollector, HeartbeatCollector, PoolMetrics, VirtualMachineCollector},
     reconciler::bootstrap_data,
     reconciler::claim,
     reconciler::pool,
@@ -310,12 +310,17 @@ pub async fn run(cli: Cli) -> Result<()> {
     let vm_store_for_audit = vm_store.clone();
     // The duplicate-address check (ADR-0083) reads every VM from this store
     // rather than listing them from the API on each reconcile.
+    // `banlieue_pool_member_removals_total` (ADR-0169 Decision 8): registered
+    // once here, recorded into by the pool reconciler through the context.
+    let pool_metrics = PoolMetrics::default();
+    pool_metrics.register(&metrics);
     let ctx = Arc::new(
         Context::new(client.clone(), scope.namespace().map(str::to_owned))
             .with_namespace_gate(gate.clone())
             .with_vm_store(vm_store.clone())
             .with_first_boot_sealing(cli.enable_first_boot_sealing)
-            .with_provider_namespace(cli.provider_namespace.clone()),
+            .with_provider_namespace(cli.provider_namespace.clone())
+            .with_pool_metrics(pool_metrics),
     );
     info!(
         provider_namespace = ?ctx.provider_namespace(),

@@ -287,4 +287,166 @@ mod tests {
     fn a_vm_outside_any_pool_reaches_none() {
         assert!(pool_for_member(&member_vm(&[])).is_none());
     }
+
+    // ------------------------------------------------------------------
+    // Members with a lifetime, and suspended members (ADR-0169 Decision 8)
+    // ------------------------------------------------------------------
+
+    fn at(secs: i64) -> Time {
+        Time(k8s_openapi::jiff::Timestamp::from_second(secs).unwrap())
+    }
+
+    fn cond_at(type_: &str, status: &str, reason: &str, secs: i64) -> Condition {
+        Condition {
+            type_: type_.to_string(),
+            status: status.to_string(),
+            reason: reason.to_string(),
+            message: String::new(),
+            last_transition_time: at(secs),
+            observed_generation: None,
+        }
+    }
+
+    const NOW: i64 = 1_800_000_000;
+
+    /// A member created at `NOW - 1000`, with the given conditions.
+    fn mortal_vm(labels: &[(&str, &str)], conditions: Vec<Condition>) -> VirtualMachine {
+        let mut vm = member_vm(labels);
+        vm.metadata.creation_timestamp = Some(at(NOW - 1000));
+        vm.status = Some(banlieue_api::banlieue::VirtualMachineStatus {
+            conditions,
+            ..Default::default()
+        });
+        vm
+    }
+
+    /// What the status mirror writes for a machine that ended `reason`:
+    /// `InfrastructureReady`, `GuestReady` and `Ready` all `False` with it.
+    fn ended(reason: &str) -> Vec<Condition> {
+        ["InfrastructureReady", "GuestReady", "Ready"]
+            .iter()
+            .map(|t| cond_at(t, "False", reason, NOW - 10))
+            .collect()
+    }
+
+    fn now() -> k8s_openapi::jiff::Timestamp {
+        k8s_openapi::jiff::Timestamp::from_second(NOW).unwrap()
+    }
+
+    #[test]
+    fn an_unclaimed_member_that_ended_expired_is_expired() {
+        let vm = mortal_vm(&[(LABEL_POOL, "p1")], ended("Expired"));
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.phase, MemberPhase::Expired);
+    }
+
+    /// Any other end is a failure, and stays on the failure path it always
+    /// had: not Ready, so reaped by the provisioning timeout.
+    #[test]
+    fn a_member_that_ended_failed_keeps_the_failure_path() {
+        for reason in ["Failed", "RunHookFailed"] {
+            let vm = mortal_vm(&[(LABEL_POOL, "p1")], ended(reason));
+            let v = member_view(&vm, PoolReadiness::GuestReady, now());
+            assert_eq!(v.phase, MemberPhase::Provisioning, "{reason}");
+        }
+    }
+
+    /// A claimed member is the claim's whatever its machine says; the pool
+    /// never deletes it (pool_plan invariant 1).
+    #[test]
+    fn a_claimed_member_that_expired_stays_claimed() {
+        let vm = mortal_vm(&[(LABEL_POOL, "p1"), (LABEL_CLAIM, "c1")], ended("Expired"));
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.phase, MemberPhase::Claimed);
+    }
+
+    #[test]
+    fn remaining_life_is_expires_at_less_now() {
+        let mut vm = mortal_vm(
+            &[(LABEL_POOL, "p1")],
+            vec![cond_at("GuestReady", "True", "RunHookSucceeded", NOW - 60)],
+        );
+        let st = vm.status.as_mut().unwrap();
+        st.expires_at = Some(at(NOW + 7200));
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.expires_in_secs, Some(7200));
+        assert_eq!(v.phase, MemberPhase::Ready);
+
+        vm.status.as_mut().unwrap().expires_at = Some(at(NOW - 5));
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.expires_in_secs, Some(0), "past is zero, not a wrap");
+
+        vm.status.as_mut().unwrap().expires_at = None;
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.expires_in_secs, None, "no lifetime");
+    }
+
+    /// A warm member its `Provider`'s idle policy suspended keeps
+    /// `GuestReady=True` (the provider reports it so, and the service
+    /// resumes it on the broker's first request), so it counts available.
+    ///
+    /// Without `autoResume` the status reads the same: `autoResume` lives on
+    /// the `Provider`, not on the member, and a member whose
+    /// `desiredPowerState` is `PoweredOn` is resumed by the provider at once.
+    /// There is nothing on the member to tell the two apart, so both count.
+    #[test]
+    fn a_suspended_member_that_is_guest_ready_is_available() {
+        let mut vm = mortal_vm(
+            &[(LABEL_POOL, "p1")],
+            vec![cond_at("GuestReady", "True", "RunHookSucceeded", NOW - 60)],
+        );
+        vm.status.as_mut().unwrap().observed_power_state =
+            Some(banlieue_api::common::PowerState::Suspended);
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.phase, MemberPhase::Ready);
+        assert_eq!(v.ready_for_secs, 60);
+    }
+
+    fn pool_spec(extra: serde_json::Value) -> VirtualMachinePool {
+        let mut json = serde_json::json!({
+            "warmReplicas": 1,
+            "maxReplicas": 2,
+            "readiness": "GuestReady",
+            "template": {
+                "spec": {
+                    "classRef": { "name": "sandbox" },
+                    "imageRef": { "name": "sandbox" }
+                }
+            }
+        });
+        if let (Some(o), Some(e)) = (json.as_object_mut(), extra.as_object()) {
+            o.extend(e.clone());
+        }
+        VirtualMachinePool::new("test", serde_json::from_value(json).unwrap())
+    }
+
+    #[test]
+    fn pool_inputs_default_the_minimum_remaining_lifetime() {
+        let pool = pool_spec(serde_json::json!({}));
+        let inputs = pool_inputs(&pool, "rev").unwrap();
+        assert_eq!(
+            inputs.min_remaining_lifetime_secs,
+            banlieue_api::banlieue::DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS
+        );
+        let pool = pool_spec(serde_json::json!({ "minRemainingLifetimeSeconds": 900 }));
+        assert_eq!(
+            pool_inputs(&pool, "rev")
+                .unwrap()
+                .min_remaining_lifetime_secs,
+            900
+        );
+    }
+
+    #[test]
+    fn requeue_is_long_when_idle_and_sooner_for_a_lifetime_check() {
+        use banlieue_provider_sdk::reconciler::{REQUEUE_DEFAULT_SECS, REQUEUE_LONG_SECS};
+        assert_eq!(requeue_secs(false, None), REQUEUE_LONG_SECS);
+        assert_eq!(requeue_secs(true, None), REQUEUE_DEFAULT_SECS);
+        assert_eq!(requeue_secs(false, Some(42)), 42);
+        assert_eq!(requeue_secs(true, Some(42)), REQUEUE_DEFAULT_SECS);
+        assert_eq!(
+            requeue_secs(false, Some(REQUEUE_LONG_SECS + 1)),
+            REQUEUE_LONG_SECS
+        );
+    }
 }

@@ -851,9 +851,15 @@ pub const AZURE_PUBLISHER_SERVICE_ACCOUNT: &str = "banlieue-azure-publisher";
 /// default of `banlieue provider ec2 --publisher-service-account`.
 pub const EC2_PUBLISHER_SERVICE_ACCOUNT: &str = "banlieue-ec2-publisher";
 
+/// The ServiceAccount the Lambda MicroVM image publish, prune and delete
+/// Jobs run as, in the build namespace (ADR-0169 Decision 5); the default of
+/// `banlieue provider lambda-microvms --publisher-service-account`.
+pub const LAMBDA_MICROVMS_PUBLISHER_SERVICE_ACCOUNT: &str = "banlieue-lambda-microvms-publisher";
+
 /// The identities Jobs in the build namespace run as: the import identity
-/// (ADR-0016 §4) and the Azure and EC2 publishers (ADR-0162 Decisions 1 and
-/// 9). A publisher mounts no API server token: it never calls the API server.
+/// (ADR-0016 §4) and the Azure, EC2 and Lambda MicroVMs publishers
+/// (ADR-0162 Decisions 1 and 9, ADR-0169 Decision 5). A publisher mounts no
+/// API server token: it never calls the API server.
 #[must_use]
 pub fn build_job_service_accounts() -> Vec<ServiceAccount> {
     let account = |name: &str, automount: Option<bool>| ServiceAccount {
@@ -869,6 +875,7 @@ pub fn build_job_service_accounts() -> Vec<ServiceAccount> {
         account(crate::workload::IMPORT_SERVICE_ACCOUNT, None),
         account(AZURE_PUBLISHER_SERVICE_ACCOUNT, Some(false)),
         account(EC2_PUBLISHER_SERVICE_ACCOUNT, Some(false)),
+        account(LAMBDA_MICROVMS_PUBLISHER_SERVICE_ACCOUNT, Some(false)),
     ]
 }
 
@@ -1047,7 +1054,8 @@ pub fn build_namespaced_role(role: &InstallRole, opts: &InstallOptions) -> Role 
 const PROVIDER_JOBS_ROLE_SUFFIX: &str = "-jobs";
 
 /// A standalone provider's Job Role and its RoleBinding, in the build
-/// namespace, for a backend that runs Jobs (vSphere, libvirt, Azure, EC2); `None`
+/// namespace, for a backend that runs Jobs (vSphere, libvirt, Azure, EC2,
+/// Lambda MicroVMs); `None`
 /// for any other role or backend.
 ///
 /// The rules are [`crate::workload::job_rules`], the ones the operator renders
@@ -1350,14 +1358,18 @@ fn role_env(role: &InstallRole) -> Vec<EnvVar> {
     env
 }
 
-/// The publish image a static EC2 provider is handed: the image being
-/// installed, so its publish Jobs (ADR-0162 Decision 9) run the same bytes.
-/// `banlieue provider ec2` has no compiled-in default, so without it a static
-/// install would grant the Job Role and still never publish. Empty for every
-/// other role; the operator passes a managed provider its image itself.
+/// The publish image a static EC2 or Lambda MicroVMs provider is handed:
+/// the image being installed, so its publish Jobs (ADR-0162 Decision 9,
+/// ADR-0169 Decision 5) run the same bytes. Neither provider has a
+/// compiled-in default, so without it a static install would grant the Job
+/// Role and still never publish. Empty for every other role; the operator
+/// passes a managed provider its image itself.
 fn static_publish_args(role: &InstallRole, opts: &InstallOptions) -> Vec<String> {
     match role {
-        InstallRole::Provider(backend) if backend == crate::workload::EC2_BACKEND => {
+        InstallRole::Provider(backend)
+            if backend == crate::workload::EC2_BACKEND
+                || backend == crate::workload::LAMBDA_MICROVMS_BACKEND =>
+        {
             vec!["--publish-image".to_string(), install_image(opts)]
         }
         _ => Vec::new(),

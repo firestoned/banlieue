@@ -11,7 +11,21 @@
         "lambda:ResumeMicrovm",
         "lambda:TerminateMicrovm"
       ],
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        }
+      }
+    },
+    {
+      "Sid": "ReadThisProvidersImages",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:GetMicrovmImage",
+        "lambda:ListMicrovmImageVersions"
+      ],
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
@@ -25,15 +39,20 @@
         "lambda:ListTags",
         "lambda:GetMicrovmImageVersion"
       ],
-      "Resource": "arn:aws:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*"
+    },
+    {
+      "Sid": "ReadTheManagedBaseImageVersions",
+      "Effect": "Allow",
+      "Action": "lambda:ListManagedMicrovmImageVersions",
+      "Resource": "arn:PARTITION:lambda:REGION:aws:microvm-image:*"
     },
     {
       "Sid": "ListWithoutAResource",
       "Effect": "Allow",
       "Action": [
         "lambda:ListMicrovms",
-        "lambda:ListMicrovmImages",
-        "lambda:ListManagedMicrovmImageVersions"
+        "lambda:ListMicrovmImages"
       ],
       "Resource": "*"
     },
@@ -41,7 +60,7 @@
       "Sid": "ReadTheBaselineMemoryQuota",
       "Effect": "Allow",
       "Action": "servicequotas:GetServiceQuota",
-      "Resource": "arn:aws:servicequotas:REGION:ACCOUNT_ID:lambda/*"
+      "Resource": "arn:PARTITION:servicequotas:REGION:ACCOUNT_ID:lambda/*"
     },
     {
       "Sid": "NeverMintAMicrovmToken",

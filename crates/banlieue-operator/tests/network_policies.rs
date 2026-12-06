@@ -76,12 +76,15 @@ const OPERATOR_SPAWNED_BACKENDS: [&str; 6] = [
 /// - `vsphere-import`: `crates/banlieue-provider-vsphere/src/reconciler/vmimage.rs`
 /// - `azure-publish`: `crates/banlieue-provider-azure/src/reconciler/publish_job.rs`
 /// - `ec2-publish`: `crates/banlieue-provider-ec2/src/reconciler/publish_job.rs`
-const JOB_COMPONENTS: [&str; 5] = [
+/// - `lambda-microvms-publish`:
+///   `crates/banlieue-provider-lambda-microvms/src/reconciler/publish_job.rs`
+const JOB_COMPONENTS: [&str; 6] = [
     "registry-push",
     "libvirt-import",
     "vsphere-import",
     "azure-publish",
     "ec2-publish",
+    banlieue_provider_lambda_microvms::reconciler::publish_job::COMPONENT,
 ];
 
 fn repo_root() -> PathBuf {
@@ -291,6 +294,13 @@ fn expected_egress() -> BTreeMap<String, BTreeSet<(String, u16)>> {
         // DNS, then STS, S3 and EC2 over HTTPS.
         (
             "ec2-publish".to_string(),
+            ports(&[(UDP, DNS), (TCP, DNS), (TCP, HTTPS)]),
+        ),
+        // The Lambda MicroVM image Jobs (ADR-0169 Decision 5) mount no API
+        // server token: DNS, then STS, S3, Lambda and the context's host over
+        // HTTPS.
+        (
+            "lambda-microvms-publish".to_string(),
             ports(&[(UDP, DNS), (TCP, DNS), (TCP, HTTPS)]),
         ),
     ])

@@ -864,10 +864,11 @@ fn an_ec2_provider_with_an_ek_trust_bundle_is_refused() {
 
 /// The ServiceAccounts a provider's Jobs may run as, sorted, as the policy
 /// spells the list.
-const JOB_ACCOUNTS: [&str; 3] = [
+const JOB_ACCOUNTS: [&str; 4] = [
     "banlieue-azure-publisher",
     "banlieue-ec2-publisher",
     "banlieue-import",
+    "banlieue-lambda-microvms-publisher",
 ];
 
 #[test]
@@ -930,7 +931,7 @@ fn the_provider_jobs_policy_pins_the_build_namespace() {
     );
 }
 
-/// The allowed identities are exactly the three Job ServiceAccounts, sorted;
+/// The allowed identities are exactly the four Job ServiceAccounts, sorted;
 /// the provider's own identity is never one of them.
 #[test]
 fn the_provider_jobs_policy_allows_only_the_job_identities() {
@@ -948,10 +949,12 @@ fn the_provider_jobs_policy_allows_only_the_job_identities() {
     let mut sorted = JOB_ACCOUNTS;
     sorted.sort_unstable();
     assert_eq!(sorted, JOB_ACCOUNTS);
-    assert_eq!(
-        JOB_ACCOUNTS[JOB_ACCOUNTS.len() - 1],
-        banlieue_provider_sdk::defaults::DEFAULT_IMPORT_SERVICE_ACCOUNT
+    assert!(
+        JOB_ACCOUNTS.contains(&banlieue_provider_sdk::defaults::DEFAULT_IMPORT_SERVICE_ACCOUNT)
     );
+    assert!(JOB_ACCOUNTS.contains(
+        &banlieue_provider_lambda_microvms::reconciler::publish_job::DEFAULT_PUBLISHER_SERVICE_ACCOUNT
+    ));
     assert!(!expression.contains("banlieue-provider-"));
 }
 

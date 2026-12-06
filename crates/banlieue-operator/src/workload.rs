@@ -110,6 +110,24 @@ pub const AZURE_FEDERATED_TOKEN_FILE_ENV: &str = "AZURE_FEDERATED_TOKEN_FILE";
 /// AWS STS (ADR-0174 Decision 6) and so gets a projected token.
 pub const EC2_BACKEND: &str = "ec2";
 
+/// The Service Quotas codes of the Lambda MicroVMs baseline-memory quota,
+/// one per architecture (ADR-0169 Decision 6). AWS does not publish them, so
+/// the operator is given them (`--lambda-microvms-arm64-memory-quota-code`,
+/// `--lambda-microvms-amd64-memory-quota-code`) and forwards them to every
+/// `lambda-microvms` provider it renders.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LambdaMicrovmsQuotaCodes {
+    /// The `arm64` quota code (`L-` and eight hex digits), if known.
+    pub arm64: Option<String>,
+    /// The `amd64` (x86_64) quota code, if known.
+    pub amd64: Option<String>,
+}
+
+/// Flag of `banlieue provider lambda-microvms` naming the `arm64` quota code.
+pub const ARM64_MEMORY_QUOTA_CODE_FLAG: &str = "--arm64-memory-quota-code";
+/// Flag of `banlieue provider lambda-microvms` naming the `amd64` quota code.
+pub const AMD64_MEMORY_QUOTA_CODE_FLAG: &str = "--amd64-memory-quota-code";
+
 /// Backend whose provider runs AWS Lambda MicroVMs (ADR-0169): it
 /// authenticates at STS exactly as [`EC2_BACKEND`] does, with the same
 /// projected token.
@@ -259,6 +277,12 @@ pub struct WorkloadInputs<'a> {
     /// projected token and the settings the provider reads. Ignored for any
     /// other backend; `None` renders nothing about OpenBao.
     pub azure_openbao: Option<&'a AzureOpenBao>,
+    /// The baseline-memory quota codes a `lambda-microvms` provider reads
+    /// its capacity under (ADR-0169 Decision 6), rendered as
+    /// `--arm64-memory-quota-code` and `--amd64-memory-quota-code`. Ignored
+    /// for any other backend; `None`, or a code unset, renders nothing and
+    /// that architecture publishes no capacity.
+    pub lambda_microvms_quota: Option<&'a LambdaMicrovmsQuotaCodes>,
     /// Owner reference to the `Provider`, applied only to objects that share
     /// its namespace (a cross-namespace owner reference is invalid).
     pub owner: Option<OwnerReference>,
@@ -402,6 +426,9 @@ const JOB_RUNNER_VERBS: &[&str] = &["get", "list", "watch", "create", "patch", "
 /// - **ec2** (ADR-0162 Decision 9): the Azure set, for the same reasons. Its
 ///   publish and delete Jobs run as `banlieue-ec2-publisher`, which holds no
 ///   Kubernetes RBAC; these rules are the provider's, to run them.
+/// - **lambda-microvms** (ADR-0169 Decision 5): the EC2 set, for the same
+///   reasons. Its publish, prune and delete Jobs run as
+///   `banlieue-lambda-microvms-publisher`, which holds no Kubernetes RBAC.
 ///
 /// None of them uses `update`. These rules sit in a Role in the build
 /// namespace, never in the backend's cluster-wide ClusterRole: bound
@@ -412,7 +439,7 @@ pub fn job_rules(backend: &str) -> Option<Vec<PolicyRule>> {
     match backend {
         "libvirt" => Some(vec![rule("batch", "jobs", &["get", "create", "patch"])]),
         "vsphere" => Some(vec![rule("batch", "jobs", JOB_RUNNER_VERBS)]),
-        AZURE_BACKEND | EC2_BACKEND => Some(vec![
+        AZURE_BACKEND | EC2_BACKEND | LAMBDA_MICROVMS_BACKEND => Some(vec![
             rule("batch", "jobs", JOB_RUNNER_VERBS),
             rule("", "pods", &["list"]),
         ]),
@@ -1123,6 +1150,23 @@ fn build_args(inputs: &WorkloadInputs<'_>) -> Vec<String> {
     if let Some(image) = inputs.class.image.as_ref() {
         args.push("--import-image".to_string());
         args.push(image.reference());
+    }
+
+    // The baseline-memory quota codes (ADR-0169 Decision 6): AWS does not
+    // publish them, so without these a lambda-microvms Provider publishes no
+    // capacity. A blank code is not forwarded.
+    if inputs.class.backend == LAMBDA_MICROVMS_BACKEND
+        && let Some(quota) = inputs.lambda_microvms_quota
+    {
+        for (flag, code) in [
+            (ARM64_MEMORY_QUOTA_CODE_FLAG, &quota.arm64),
+            (AMD64_MEMORY_QUOTA_CODE_FLAG, &quota.amd64),
+        ] {
+            if let Some(code) = code.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+                args.push(flag.to_string());
+                args.push(code.to_string());
+            }
+        }
     }
 
     // Only tolerations. Placement of an import Job follows its PVC, so a node

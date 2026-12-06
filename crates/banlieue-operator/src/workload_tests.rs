@@ -43,6 +43,7 @@ mod tests {
             ca_bundle_secret: None,
             watch_namespace_selector: None,
             azure_openbao: None,
+            lambda_microvms_quota: None,
             owner: None,
         }
     }
@@ -1308,6 +1309,109 @@ mod tests {
         assert_eq!(config.service_account, "banlieue-ec2-publisher");
         assert_eq!(config.build_namespace, "banlieue-imagebuild");
         assert_eq!(config.tolerations.len(), 1);
+    }
+
+    /// The command line the operator renders for a lambda-microvms Provider
+    /// is one `banlieue provider lambda-microvms` accepts, and it turns
+    /// publishing on with the provider's own image (ADR-0169 Decision 5);
+    /// its Jobs get the EC2 Job Role, in the build namespace.
+    #[test]
+    fn lambda_microvms_args_parse_and_turn_publishing_on() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            cli: banlieue_provider_lambda_microvms::Cli,
+        }
+
+        let class = ProviderClassSpec {
+            backend: LAMBDA_MICROVMS_BACKEND.to_string(),
+            ..class_spec()
+        };
+        let tolerations = vec!["dedicated=imagebuild:NoSchedule".to_string()];
+        let mut i = WorkloadInputs {
+            class_name: LAMBDA_MICROVMS_BACKEND,
+            provider_name: "lmvm-cc",
+            credentials_secret: None,
+            ..inputs(&class)
+        };
+        i.build_toleration = &tolerations;
+        let args = args_of(&build_deployment(&i));
+        assert_eq!(&args[..2], ["provider", LAMBDA_MICROVMS_BACKEND]);
+        let argv = std::iter::once("lambda-microvms").chain(args[2..].iter().map(String::as_str));
+        let cli = Wrapper::try_parse_from(argv)
+            .unwrap_or_else(|e| panic!("the provider refuses {args:?}: {e}"))
+            .cli;
+        let config = banlieue_provider_lambda_microvms::app::publish_config(&cli)
+            .expect("valid")
+            .expect("publishing on");
+        assert_eq!(
+            config.image,
+            class.image.as_ref().expect("image").reference()
+        );
+        assert_eq!(config.service_account, "banlieue-lambda-microvms-publisher");
+        assert_eq!(config.build_namespace, "banlieue-imagebuild");
+        assert_eq!(config.tolerations.len(), 1);
+
+        let set = build_workload(&i, "banlieue-imagebuild");
+        let jobs = set.jobs_role.expect("lambda-microvms runs publish Jobs");
+        assert_eq!(jobs.rules, job_rules(EC2_BACKEND));
+        let binding = set.jobs_role_binding.expect("bound");
+        assert_ne!(
+            binding.subjects.as_ref().unwrap()[0].name,
+            "banlieue-lambda-microvms-publisher"
+        );
+    }
+
+    /// The quota codes reach a lambda-microvms provider as the flags it
+    /// reads, and the provider parses them into its quota configuration; a
+    /// blank code, and every other backend, gets nothing.
+    #[test]
+    fn lambda_microvms_quota_codes_reach_the_provider() {
+        use clap::Parser;
+
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            cli: banlieue_provider_lambda_microvms::Cli,
+        }
+
+        let class = ProviderClassSpec {
+            backend: LAMBDA_MICROVMS_BACKEND.to_string(),
+            ..class_spec()
+        };
+        let quota = LambdaMicrovmsQuotaCodes {
+            arm64: Some("L-0000AAAA".into()),
+            amd64: Some("  ".into()),
+        };
+        let i = WorkloadInputs {
+            class_name: LAMBDA_MICROVMS_BACKEND,
+            provider_name: "lmvm-cc",
+            credentials_secret: None,
+            lambda_microvms_quota: Some(&quota),
+            ..inputs(&class)
+        };
+        let args = args_of(&build_deployment(&i));
+        assert!(
+            args.windows(2)
+                .any(|w| w[0] == ARM64_MEMORY_QUOTA_CODE_FLAG && w[1] == "L-0000AAAA"),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a == AMD64_MEMORY_QUOTA_CODE_FLAG));
+        let argv = std::iter::once("lambda-microvms").chain(args[2..].iter().map(String::as_str));
+        let cli = Wrapper::try_parse_from(argv)
+            .unwrap_or_else(|e| panic!("the provider refuses {args:?}: {e}"))
+            .cli;
+        assert_eq!(cli.quota_config().arm64_code.as_deref(), Some("L-0000AAAA"));
+
+        let ec2 = ec2_class();
+        let other = WorkloadInputs {
+            lambda_microvms_quota: Some(&quota),
+            ..ec2_inputs(&ec2)
+        };
+        let args = args_of(&build_deployment(&other));
+        assert!(!args.iter().any(|a| a == ARM64_MEMORY_QUOTA_CODE_FLAG));
     }
 
     #[test]

@@ -1,0 +1,30 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Namespaced Role for the Lambda MicroVMs provider's image publish, prune and
+# delete Jobs (ADR-0169 Decision 5). Bind it to the identity the provider runs
+# as, in the build namespace only (default `banlieue-imagebuild`). Confined
+# further by deploy/admission/provider-jobs.yaml. The same rules the operator
+# renders for a lambda-microvms Provider (`job_rules` in
+# crates/banlieue-operator/src/workload.rs), and `banlieue bootstrap provider
+# lambda-microvms` installs as banlieue-provider-lambda-microvms-jobs. The
+# Jobs themselves run as banlieue-lambda-microvms-publisher, which holds no
+# RBAC and mounts no API server token.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: banlieue-provider-lambda-microvms-publish
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: provider-lambda-microvms
+rules:
+  - apiGroups: ["batch"]
+    resources: ["jobs"]
+    verbs: ["get", "list", "watch", "create", "patch", "delete"]
+  # Read a finished Job's termination message (the images built, or the
+  # error), by the batch.kubernetes.io/job-name label: list only, no get or
+  # logs.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list"]

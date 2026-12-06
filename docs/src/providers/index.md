@@ -17,7 +17,7 @@ class, from preparing the host or account to a first VM.
 | --- | --- | --- | --- |
 | `ProviderClass` | cluster | `banlieue bootstrap operator`, once per compiled backend | **What banlieue runs** for a class of backends: the provider image, and whether the process runs in the cluster (`Managed`) or on a host (`External`) |
 | `Provider` | namespaced | you, one per backend instance | **Where**: one vCenter, one libvirt host, one Cloud Hypervisor host, one Proxmox cluster, one Azure subscription in one region, one AWS account in one region. Its `connection`, its storage and network class mappings, and the features you assert |
-| Infrastructure CR (`CloudHypervisorMachine`, `VSphereMachine`, `LibvirtMachine`, `ProxmoxMachine`, `AzureVirtualMachine`, `EC2Machine`, ...) | namespaced | `banlieue-controller`, never you | **One scheduled VM** on that backend, satisfying the Cluster API v1beta2 InfraMachine contract |
+| Infrastructure CR (`CloudHypervisorMachine`, `VSphereMachine`, `LibvirtMachine`, `ProxmoxMachine`, `AzureVirtualMachine`, `EC2Machine`, `LambdaMicrovmMachine`, ...) | namespaced | `banlieue-controller`, never you | **One scheduled VM** on that backend, satisfying the Cluster API v1beta2 InfraMachine contract |
 
 Applying a `Provider` is what brings a backend up: `banlieue-operator` gives
 each one its own ServiceAccount and a Role scoped to that one `Provider`, and,
@@ -38,6 +38,7 @@ day-two lifecycle of a `Provider` (upgrades, liveness, deletion) are in
 | `firecracker` | **In progress** (roadmap 20): API only, nothing runs a guest yet | On the host (`External`) | n/a yet | [Firecracker](firecracker.md) |
 | `azure` | **New, alpha** (roadmap 23) | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at Entra ID; no Secret | [Azure](azure.md) |
 | `ec2` | **New, alpha** (roadmap 24): lifecycle not yet verified live | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
+| `lambda-microvms` | **New, alpha** (roadmap 25): a sandbox pool backend; image publishing and pool lifetimes in progress, not yet run live | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
 
 The [Provider Comparison](comparison.md) sets the classes side by side,
 capability by capability, with performance measured through banlieue's own
@@ -64,6 +65,10 @@ API.
   region, a role assumed by web identity, NitroTPM for `tpmEnabled`.
 - **You want many small, identical, short-lived sandboxes:** Firecracker
   is being built for that; until it runs guests, use Cloud Hypervisor pools.
+  To burst sandbox pools into AWS with nothing to rack, AWS Lambda MicroVMs
+  (alpha): members ready in about two seconds, at most eight hours each, and
+  every member restores one image snapshot, so per-instance keys must be made
+  at launch.
 
 Classes mix freely: one cluster can run several classes at once, and a
 `VirtualMachine` moves between them by changing a placement selector, never

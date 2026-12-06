@@ -39,7 +39,7 @@ use super::claim_plan::{
     BoundMember, ClaimInputs, ClaimStep, FinishBind, MemberPlacement, MirroredMemberState, Pick,
     PickDetail, PoolMembers, PoolWaitState, PoolWarm, SelectionInputs, bound_message, expiry,
     finish_bind, hold_message, is_expired, member_placement, mirrored_member_state, next_step,
-    pool_selection, rank_pick, subject_held, wait_reason,
+    outlives_claim, pool_selection, rank_pick, subject_held, wait_reason,
 };
 use super::pool::member_view;
 use super::pool_plan::{MemberPhase, MemberView};
@@ -286,10 +286,13 @@ async fn pick(
         .collect();
 
     let strategy = claim.spec.strategy();
+    // ADR-0169 Decision 8: a member with less life left than the claim's TTL
+    // is not a candidate; with none that is, the claim waits as for none.
+    let ttl = claim.spec.ttl_seconds;
     let ready: Vec<&str> = candidates
         .iter()
         .flat_map(|p| p.views.iter())
-        .filter(|m| m.phase == MemberPhase::Ready)
+        .filter(|m| m.phase == MemberPhase::Ready && outlives_claim(m, ttl))
         .map(|m| m.name.as_str())
         .collect();
     let mut placements: BTreeMap<String, MemberPlacement> = BTreeMap::new();
@@ -310,6 +313,7 @@ async fn pick(
         strategy,
         placements: &placements,
         subject_held: &held,
+        min_member_lifetime_secs: ttl,
     };
     let chosen = rank_pick(&candidates, &inputs)
         .map(|ranked| candidate(ranked.pick, Some(ranked.detail), &members));

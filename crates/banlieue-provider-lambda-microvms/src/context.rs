@@ -7,6 +7,7 @@ use std::sync::Arc;
 use banlieue_api::banlieue::Architecture;
 use banlieue_api::common::ProviderReference;
 use banlieue_provider_sdk::scope::{NamespaceGate, ProviderScope, SharedServing};
+use k8s_openapi::api::core::v1::Toleration;
 use kube::Client;
 use kube::runtime::controller::Action;
 
@@ -67,6 +68,21 @@ impl QuotaConfig {
     }
 }
 
+/// What publishing a `VMImage`'s build context needs besides the
+/// `Provider`'s own settings (ADR-0169 Decision 5): the Job's image, where
+/// it runs and who it runs as.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PublishConfig {
+    /// banlieue's own image, which runs `publish-image`.
+    pub image: String,
+    /// The build namespace the Job runs in.
+    pub build_namespace: String,
+    /// The ServiceAccount the Job runs as.
+    pub service_account: String,
+    /// Taints the Job may tolerate.
+    pub tolerations: Vec<Toleration>,
+}
+
 /// Context passed into every reconcile call.
 #[derive(Clone)]
 pub struct Context {
@@ -91,6 +107,9 @@ pub struct Context {
     pub pacer: Arc<LaunchPacer>,
     /// Where the baseline-memory quota is read.
     pub quota: QuotaConfig,
+    /// Publishing settings; `None` leaves `BuildContext` sources
+    /// unpublished (`PublishNotEnabled`).
+    pub publish: Option<PublishConfig>,
     /// What this provider serves (ADR-0133).
     serving: SharedServing,
     /// The same scope, kept to list every `LambdaMicrovmMachine` this
@@ -116,6 +135,7 @@ impl Context {
             sweep_metrics: SweepMetrics::default(),
             pacer: Arc::new(LaunchPacer::default()),
             quota: QuotaConfig::default(),
+            publish: None,
             serving: SharedServing::default(),
             scope: None,
         }
@@ -149,6 +169,13 @@ impl Context {
     #[must_use]
     pub fn with_quota(mut self, quota: QuotaConfig) -> Self {
         self.quota = quota;
+        self
+    }
+
+    /// Turn on publishing `BuildContext` sources.
+    #[must_use]
+    pub fn with_publish(mut self, publish: Option<PublishConfig>) -> Self {
+        self.publish = publish;
         self
     }
 

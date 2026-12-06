@@ -15,10 +15,11 @@
 #
 #   - it is in the build namespace;
 #   - its pod runs as `banlieue-import` (the read-only import identity,
-#     ADR-0016 section 4), `banlieue-azure-publisher` or `banlieue-ec2-publisher`
-#     (no RBAC, no API token, ADR-0159 Decision 3; the EC2 publish Job of
-#     ADR-0162 Decision 9 lands with roadmap 24 phase D), never the provider's
-#     own identity or another one;
+#     ADR-0016 section 4), `banlieue-azure-publisher`, `banlieue-ec2-publisher`
+#     or `banlieue-lambda-microvms-publisher` (no RBAC, no API token, ADR-0159
+#     Decision 3; the EC2 publish Job of ADR-0162 Decision 9, the Lambda
+#     MicroVM image Jobs of ADR-0169 Decision 5), never the provider's own
+#     identity or another one;
 #   - its pod is restricted: runAsNonRoot, no runAsUser 0, no host network,
 #     PID or IPC namespace, no privileged container, no privilege escalation,
 #     no added capability, no Unconfined seccomp;
@@ -29,9 +30,9 @@
 #     and a pod reads any Secret of its namespace through a mount whatever its
 #     ServiceAccount may do.
 #
-# Every Job the three providers build meets each rule
+# Every Job the providers build meets each rule
 # (crates/banlieue-provider-{vsphere,libvirt}/src/reconciler/vmimage.rs,
-# crates/banlieue-provider-azure/src/reconciler/publish_job.rs).
+# crates/banlieue-provider-{azure,ec2,lambda-microvms}/src/reconciler/publish_job.rs).
 #
 # A provider identity is any ServiceAccount named `banlieue-provider-*`: the
 # operator names each Provider's `banlieue-provider-<class>-<provider>`
@@ -80,10 +81,10 @@ spec:
       reason: Forbidden
     - expression: >-
         has(variables.pod.serviceAccountName)
-        && variables.pod.serviceAccountName in ['banlieue-azure-publisher', 'banlieue-ec2-publisher', 'banlieue-import']
+        && variables.pod.serviceAccountName in ['banlieue-azure-publisher', 'banlieue-ec2-publisher', 'banlieue-import', 'banlieue-lambda-microvms-publisher']
         && (!has(variables.pod.serviceAccount)
             || variables.pod.serviceAccount == variables.pod.serviceAccountName)
-      message: "a provider's Job runs as spec.template.spec.serviceAccountName banlieue-import, banlieue-azure-publisher or banlieue-ec2-publisher only"
+      message: "a provider's Job runs as spec.template.spec.serviceAccountName banlieue-import, banlieue-azure-publisher, banlieue-ec2-publisher or banlieue-lambda-microvms-publisher only"
       reason: Forbidden
     - expression: >-
         !(has(variables.pod.hostNetwork) && variables.pod.hostNetwork)

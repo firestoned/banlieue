@@ -44,10 +44,14 @@ prometheus-client.workspace = true
 # The launch's client token: a SHA-256 of the machine's UID (ADR-0169
 # Decision 3). Hash only: it neither agrees keys nor signs.
 sha2.workspace = true
+# The publish Job (roadmap 25 phase E): fetches the build context over
+# HTTPS (rustls with the process provider above, aws-lc-rs) and writes its
+# result as JSON. Both already in the workspace graph.
+reqwest.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 # The live e2e (tests/e2e_machine.rs): teardown runs after a failed case
 # (`catch_unwind` on the case's future). Already in the workspace graph.
 futures.workspace = true
-serde_json.workspace = true

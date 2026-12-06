@@ -45,6 +45,9 @@ pub struct Context {
     pub build_node_selector: Vec<String>,
     /// `--build-toleration` values, forwarded for the same reason.
     pub build_toleration: Vec<String>,
+    /// The Lambda MicroVMs baseline-memory quota codes forwarded to every
+    /// `lambda-microvms` provider (ADR-0169 Decision 6).
+    pub lambda_microvms_quota: crate::workload::LambdaMicrovmsQuotaCodes,
 
     /// How long a provider's Lease may go unrenewed before its heartbeat is
     /// `Stale` (ADR-0102).
@@ -108,6 +111,7 @@ impl Context {
             imagebuild_namespace,
             build_node_selector,
             build_toleration,
+            lambda_microvms_quota: crate::workload::LambdaMicrovmsQuotaCodes::default(),
             provider_stale_after: Duration::from_secs(crate::heartbeat::DEFAULT_STALE_AFTER_SECS),
             namespace_gate: NamespaceGate::none(),
         }
@@ -117,6 +121,17 @@ impl Context {
     #[must_use]
     pub fn with_provider_stale_after(mut self, stale_after: Duration) -> Self {
         self.provider_stale_after = stale_after;
+        self
+    }
+
+    /// Set the Lambda MicroVMs quota codes forwarded to every
+    /// `lambda-microvms` provider workload.
+    #[must_use]
+    pub fn with_lambda_microvms_quota(
+        mut self,
+        quota: crate::workload::LambdaMicrovmsQuotaCodes,
+    ) -> Self {
+        self.lambda_microvms_quota = quota;
         self
     }
 

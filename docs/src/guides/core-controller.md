@@ -218,6 +218,9 @@ CEL, with **no webhook to run or certificates to rotate** (Kubernetes 1.30+):
 | `banlieue-vmimage-first-boot-sealing` | `VMImage.spec.firstBootSealing` names only plain, sealable Kairos partitions and is not combined with `trustedBoot`. |
 | `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields. Required when VMs are moved. |
 | `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys. Required with an `ec2` Provider. |
+| `banlieue-provider-lambda-microvms-governance` | A `lambda-microvms` Provider's idle policy, extra tags, separate publisher and build roles, sizes and egress connectors. |
+| `banlieue-vmimage-lambda-microvms` | A `lambda-microvms` image source is a pinned `BuildContext` or a `Template` naming a MicroVM image ARN; no `trustedBoot` or `firstBootSealing`. |
+| `banlieue-lambdamicrovmmachine-spec` | A `LambdaMicrovmMachine`'s run payload (at most 4096 characters), duration (at most 28800 s), size, power state and default route. |
 | `banlieue-capi-machine-bootstrap-data-authorization` | Who may point a Cluster API `Machine` at a bootstrap Secret. Matches nothing without Cluster API. |
 
 `deploy/admission/virtualmachine-created-by.yaml` is a

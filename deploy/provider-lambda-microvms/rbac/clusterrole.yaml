@@ -5,10 +5,14 @@
 # ADR-0169).
 #
 # Mirrors deploy/provider-ec2/rbac/clusterrole.yaml with LambdaMicrovmMachine
-# in place of EC2Machine, and narrower still: no VMImage grant (publishing a
-# MicroVM image is roadmap 25 phase E, which adds it with its Job Role), and
-# no Job or pod grant at all. It reads VMClasses by name, to refuse a size
-# mapping whose class does not fit the MicroVM size (ADR-0169 Decision 1).
+# in place of EC2Machine. It reads VMImages, patches their status (its own
+# row of status.perProvider and the BaseImageDeprecated/BaseImageUnavailable
+# conditions), and holds the finalizer banlieue.io/vmimage-lambda-microvms on
+# a BuildContext source (ADR-0169 Decision 5). The Job and pod grants are NOT
+# here: they live in a Role in the build namespace
+# (deploy/provider-lambda-microvms/rbac/build-role.yaml). It reads VMClasses
+# by name, to refuse a size mapping whose class does not fit the MicroVM size
+# (ADR-0169 Decision 1).
 #
 # No Secrets anywhere (ADR-0159 Decision 1): the provider's only cloud
 # credential is the projected ServiceAccount token (audience
@@ -40,6 +44,28 @@ rules:
       - vmclasses
     verbs: ["get"]
 
+  # VMImage is cluster-scoped. Read every one, write only this provider's own
+  # row of status.perProvider (server-side apply, merge-keyed, ADR-0015) and
+  # its base image conditions, and its own finalizer (below). No update on the
+  # VMImage itself.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmimages
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmimages/status
+    verbs: ["get", "update", "patch"]
+  # The finalizer banlieue.io/vmimage-lambda-microvms on a BuildContext
+  # source: held until the images it published are deleted. Added and removed
+  # by a merge patch of metadata.finalizers on the VMImage itself, so `patch`
+  # on the main resource. No `vmimages/finalizers`: the Jobs' ownerReferences
+  # set no blockOwnerDeletion.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - vmimages
+    verbs: ["patch"]
+
   # ---------------------------------------------------------------------------
   # infrastructure.banlieue.io group: LambdaMicrovmMachine lifecycle
   # ---------------------------------------------------------------------------
@@ -60,6 +86,14 @@ rules:
     resources:
       - lambdamicrovmmachines/finalizers
     verbs: ["update"]
+
+  # ---------------------------------------------------------------------------
+  # Image publish, prune and delete Jobs: NOT here
+  # ---------------------------------------------------------------------------
+  # `jobs` (create/get/list/watch/patch/delete) and `pods` (list) are granted by
+  # a Role in the build namespace (default `banlieue-imagebuild`) only. This
+  # ClusterRole is bound cluster-wide, so a `jobs` create here would be pod
+  # create in EVERY namespace. See build-role.yaml beside this file.
 
   # ---------------------------------------------------------------------------
   # Core resources

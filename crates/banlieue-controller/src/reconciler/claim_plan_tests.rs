@@ -31,6 +31,7 @@ mod tests {
             ready_for_secs,
             image_revision: revision.to_string(),
             address: None,
+            expires_in_secs: None,
         }
     }
 
@@ -834,6 +835,7 @@ mod tests {
             strategy,
             placements,
             subject_held,
+            min_member_lifetime_secs: 0,
         }
     }
 
@@ -1351,5 +1353,115 @@ mod tests {
             },
             status: None,
         }
+    }
+
+    // ------------------------------------------------------------------
+    // Members with a lifetime (ADR-0169 Decision 8)
+    // ------------------------------------------------------------------
+
+    /// A claim's TTL in these tests: one hour.
+    const TTL: u64 = 3600;
+
+    fn mortal(name: &str, ready_for_secs: u64, life_left: Option<u64>) -> MemberView {
+        MemberView {
+            expires_in_secs: life_left,
+            ..member(name, MemberPhase::Ready, ready_for_secs, CURRENT)
+        }
+    }
+
+    fn pick_with_ttl(views: &[MemberView], ttl: u64) -> Option<String> {
+        let placements = BTreeMap::new();
+        let held = BTreeMap::new();
+        let inputs = SelectionInputs {
+            min_member_lifetime_secs: ttl,
+            ..inputs(SelectionStrategy::LongestReady, &placements, &held)
+        };
+        picked(rank_pick(&one_pool(views), &inputs))
+    }
+
+    #[test]
+    fn a_member_outlives_a_claim_only_with_its_whole_ttl_left() {
+        assert!(outlives_claim(&mortal("m", 10, Some(TTL)), TTL));
+        assert!(outlives_claim(&mortal("m", 10, Some(TTL + 1)), TTL));
+        assert!(!outlives_claim(&mortal("m", 10, Some(TTL - 1)), TTL));
+        assert!(
+            outlives_claim(&mortal("m", 10, None), u64::MAX),
+            "a member with no lifetime outlives any claim"
+        );
+    }
+
+    /// The longest-Ready member is the oldest, and so the one closest to its
+    /// end: it is passed over for one that will outlive the claim.
+    #[test]
+    fn a_claim_skips_a_member_that_would_expire_under_it() {
+        let views = [
+            mortal("old", 5000, Some(TTL - 1)),
+            mortal("young", 100, Some(TTL * 2)),
+        ];
+        assert_eq!(pick_with_ttl(&views, TTL), Some("young".into()));
+    }
+
+    #[test]
+    fn a_member_with_exactly_the_ttl_left_is_eligible() {
+        let views = [mortal("m", 100, Some(TTL))];
+        assert_eq!(pick_with_ttl(&views, TTL), Some("m".into()));
+    }
+
+    #[test]
+    fn members_without_a_lifetime_are_unaffected_by_the_ttl() {
+        let views = [mortal("a", 5000, None), mortal("b", 100, None)];
+        assert_eq!(pick_with_ttl(&views, u64::MAX), Some("a".into()));
+    }
+
+    /// With no eligible member the claim waits exactly as it does with no
+    /// member: the step is `Wait`, and the reason the one a busy pool gives.
+    #[test]
+    fn with_no_eligible_member_the_claim_waits_as_for_none() {
+        let views = [mortal("a", 5000, Some(60)), mortal("b", 100, Some(120))];
+        let candidate = pick_with_ttl(&views, TTL);
+        assert_eq!(candidate, None);
+        let inputs = ClaimInputs {
+            deleting: false,
+            expired: false,
+            bound: None,
+        };
+        assert_eq!(next_step(&inputs, candidate), ClaimStep::Wait);
+        let (reason, _) = wait_reason(&PoolWaitState {
+            selection: PoolSelection::Named("pool"),
+            pools: &[PoolWarm {
+                name: "pool",
+                warm: Some(("Warm", "2/2 warm member(s) available")),
+            }],
+        });
+        assert_eq!(reason, pool_condition_reasons::NO_MEMBER_AVAILABLE);
+    }
+
+    /// The pool-wide picker the claim reconciler does not use (no TTL)
+    /// filters nothing.
+    #[test]
+    fn pick_across_pools_applies_no_lifetime_filter() {
+        let views = [mortal("a", 5000, Some(0))];
+        assert_eq!(
+            pick_across_pools(&one_pool(&views)).map(|p| p.member),
+            Some("a".into())
+        );
+    }
+
+    /// The broker's half of a Lambda MicroVM claim (ADR-0168 Decision 3):
+    /// the MicroVM's endpoint host, an `ExternalDNS` address, reaches the
+    /// claim with the member's other addresses.
+    #[test]
+    fn a_bound_claim_mirrors_its_members_endpoint() {
+        use banlieue_api::common::{MachineAddress, MachineAddressType};
+        let endpoint = MachineAddress {
+            address_type: MachineAddressType::ExternalDNS,
+            address: "microvm-0f1e.lambda-microvm.ca-central-1.on.aws".into(),
+        };
+        let mut vm = member_vm();
+        vm.status = Some(banlieue_api::banlieue::VirtualMachineStatus {
+            addresses: vec![endpoint.clone()],
+            ..Default::default()
+        });
+        assert_eq!(mirrored_member_state(&vm).addresses, vec![endpoint]);
     }
 }
