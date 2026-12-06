@@ -2314,7 +2314,7 @@ it to be ready (ADR-0169 Decision 5).
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `baseImage` | string | Yes | The managed base image name, such as `al2023-1`. |
-| `baseImageVersion` | string | Yes | The base image's version, pinned: never `latest`. A pinned base that the service deprecates sets `BaseImageDeprecated` on the `VMImage`, and one that is recalled or gone sets `BaseImageUnavailable`. |
+| `baseImageVersion` | string | Yes | The base image's version, pinned: never `latest`. A version carries at least one digit, which keeps `latest` out without a CEL rule (one per source would exceed the API server's cost budget). A pinned base that the service deprecates sets `BaseImageDeprecated` on the `VMImage`, and one that is recalled or gone sets `BaseImageUnavailable`. |
 | `hooks` | object |  | Which runtime hooks the guest serves. |
 | `port` | integer | Yes | The port the guest's runtime hooks (`/ready`, `/run` and those enabled below) listen on. |
 | `readyTimeoutSeconds` | integer |  | Seconds the build waits for the guest's `/ready` hook before failing. Unset: the service's default. |

@@ -328,16 +328,16 @@ spec:
                           type: string
                         baseImageVersion:
                           description: |-
-                            The base image's version, pinned: never `latest`. A pinned base that
-                            the service deprecates sets `BaseImageDeprecated` on the `VMImage`,
-                            and one that is recalled or gone sets `BaseImageUnavailable`.
+                            The base image's version, pinned: never `latest`. A version carries
+                            at least one digit, which keeps `latest` out without a CEL rule (one
+                            per source would exceed the API server's cost budget). A pinned base
+                            that the service deprecates sets `BaseImageDeprecated` on the
+                            `VMImage`, and one that is recalled or gone sets
+                            `BaseImageUnavailable`.
                           maxLength: 64
                           minLength: 1
-                          pattern: ^[A-Za-z0-9._-]+$
+                          pattern: ^[A-Za-z._-]*[0-9][A-Za-z0-9._-]*$
                           type: string
-                          x-kubernetes-validations:
-                          - message: baseImageVersion must be pinned, never latest
-                            rule: self.lowerAscii() != 'latest'
                         hooks:
                           default: {}
                           description: Which runtime hooks the guest serves.

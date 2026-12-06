@@ -1354,6 +1354,8 @@ mod tests {
         let mut src = oci_context();
         src.microvm.as_mut().unwrap().base_image_version = "latest".to_string();
         refused(&src, "microvm.baseImageVersion");
+        src.microvm.as_mut().unwrap().base_image_version = "stable".to_string();
+        refused(&src, "microvm.baseImageVersion");
 
         let mut src = oci_context();
         src.microvm.as_mut().unwrap().port = 0;

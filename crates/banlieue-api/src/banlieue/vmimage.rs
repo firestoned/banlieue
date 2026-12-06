@@ -626,16 +626,15 @@ pub struct MicrovmBuildSpec {
     #[schemars(length(min = 1, max = MAX_MICROVM_BASE_IMAGE_LEN), pattern(r"^[a-z0-9][a-z0-9.-]*$"))]
     pub base_image: String,
 
-    /// The base image's version, pinned: never `latest`. A pinned base that
-    /// the service deprecates sets `BaseImageDeprecated` on the `VMImage`,
-    /// and one that is recalled or gone sets `BaseImageUnavailable`.
+    /// The base image's version, pinned: never `latest`. A version carries
+    /// at least one digit, which keeps `latest` out without a CEL rule (one
+    /// per source would exceed the API server's cost budget). A pinned base
+    /// that the service deprecates sets `BaseImageDeprecated` on the
+    /// `VMImage`, and one that is recalled or gone sets
+    /// `BaseImageUnavailable`.
     #[schemars(
         length(min = 1, max = MAX_MICROVM_BASE_IMAGE_LEN),
-        pattern(r"^[A-Za-z0-9._-]+$"),
-        extend("x-kubernetes-validations" = [{
-            "rule": "self.lowerAscii() != 'latest'",
-            "message": "baseImageVersion must be pinned, never latest",
-        }])
+        pattern(r"^[A-Za-z._-]*[0-9][A-Za-z0-9._-]*$")
     )]
     pub base_image_version: String,
 
@@ -729,7 +728,8 @@ impl MicrovmBuildSpec {
             && self
                 .base_image_version
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && self.base_image_version.bytes().any(|b| b.is_ascii_digit());
         if !base_ok {
             return Err(format!(
                 "microvm.baseImage {:?} is not a managed base image name such as al2023-1",
