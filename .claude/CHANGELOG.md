@@ -67,6 +67,32 @@ docs and threat-model pass that make ADR-0168 and ADR-0169 implemented apart fro
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-06 12:00] - docs(rules): every VM is created in Canada, never the US
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.claude/rules/canada-only-regions.md` (new): every VM the project's work creates (by hand, from a live
+  or e2e test, a script or a banlieue `Provider`) is in a Canadian region: `ca-central-1` or `ca-west-1`
+  on AWS, `canadacentral` or `canadaeast` on Azure. Image-build VMs, AMIs, gallery versions and replicas,
+  and staging storage follow the VM. When Canada cannot offer a service, size or quota, the work stops and
+  asks; it never falls back to a US region. Offline fixtures, signing test vectors and admission tests'
+  "another region" cases may keep a US region, since they create nothing.
+- `.claude/CLAUDE.md`: points at the new rule from the critical-patterns list.
+- `crates/banlieue-aws/tests/live_ec2.rs`, `crates/banlieue-azure/tests/live_arm.rs`: the copy-paste
+  recipes in the module docs use `ca-central-1` and `canadacentral`.
+- `docs/src/providers/azure.md`: the example `Provider` uses `location: canadacentral`.
+
+### Why
+The maintainer requires every VM in Canada. A recipe or example naming a US region is one paste away
+from creating a VM there.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-06 10:00] - docs(rules): release prep re-reviews VEX statements and deny.toml exceptions
 
 **Author:** Erick Bourgeois
