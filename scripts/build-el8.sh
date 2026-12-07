@@ -10,7 +10,9 @@
 # build runs off-host, in an el8 container:
 #
 #   1. `cargo vendor` on the machine running this script (needs network), so
-#      the container builds --offline.
+#      the container builds --offline. Not --locked, like the other release
+#      builds: a Cargo.lock that trails Cargo.toml is resolved here (and the
+#      checkout's lockfile updated) rather than failing the release.
 #   2. An el8 toolchain image (EL8_IMAGE + gcc + rustup at the workspace MSRV),
 #      built once and cached under a tag that names the toolchain.
 #   3. `cargo build --release -p banlieue` in that image, with the same
@@ -120,9 +122,11 @@ main() {
   mkdir -p "$out/ctx"
   if [ -n "$ca" ]; then cp "$ca" "$out/ctx/ca.pem"; else : >"$out/ctx/ca.pem"; fi
 
-  # 1. vendor on this machine, so the container never needs a registry.
+  # 1. vendor on this machine, so the container never needs a registry. This
+  # also brings the checkout's Cargo.lock up to date, so the read-only build
+  # below finds a lockfile it does not need to write.
   echo "==> vendoring crates into $out/vendor"
-  run bash -c "cd '$root' && cargo vendor --locked '$out/vendor' >/dev/null"
+  run bash -c "cd '$root' && cargo vendor '$out/vendor' >/dev/null"
   cat >"$out/vendor.toml" <<'EOF'
 [source.crates-io]
 replace-with = "vendored-sources"
@@ -173,7 +177,7 @@ EOF
   run "$docker" run --rm --platform "$platform" \
     -v "$root:/src:ro" -v "$out:/out" ${proxy_run[@]+"${proxy_run[@]}"} \
     -e "RUSTFLAGS=$remap" "$tag" \
-    sh -c "cd /src && cargo --config /out/vendor.toml build --release --offline --locked -j $jobs -p banlieue --target-dir /out/target && cp /out/target/release/banlieue /out/banlieue"
+    sh -c "cd /src && cargo --config /out/vendor.toml build --release --offline -j $jobs -p banlieue --target-dir /out/target && cp /out/target/release/banlieue /out/banlieue"
 
   # 4. nothing in the binary may need a newer glibc than the ceiling.
   [ -n "${EL8_DRY_RUN:-}" ] && return 0
