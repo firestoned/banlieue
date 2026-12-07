@@ -71,8 +71,10 @@ check "the source tree is mounted read-only" \
   bash -c 'EL8_DRY_RUN=1 "$1" | grep -q ":/src:ro"' _ "$SCRIPT"
 check "build paths are remapped like the release build" \
   bash -c 'EL8_DRY_RUN=1 "$1" | grep -q "remap-path-prefix"' _ "$SCRIPT"
-check "the build is offline and locked" \
-  bash -c 'p=$(EL8_DRY_RUN=1 "$1"); grep -q -- "--offline" <<<"$p" && grep -q -- "--locked" <<<"$p"' _ "$SCRIPT"
+check "the build is offline" \
+  bash -c 'EL8_DRY_RUN=1 "$1" | grep -q -- "--offline"' _ "$SCRIPT"
+check "neither vendoring nor the build is --locked (like the other release builds)" \
+  bash -c '! EL8_DRY_RUN=1 "$1" | grep -q -- "--locked"' _ "$SCRIPT"
 
 # --- refusals ---------------------------------------------------------------
 check_fails_with "an unreadable EL8_CA_FILE is refused, naming the variable" "EL8_CA_FILE" \

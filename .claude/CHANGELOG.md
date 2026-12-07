@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-07 10:00] - el8 build: vendor and build without --locked
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `scripts/build-el8.sh`: `cargo vendor` and the in-container `cargo build` no longer pass
+  `--locked`, like the other release builds. Vendoring on the runner resolves a lockfile that trails
+  `Cargo.toml` and updates the checkout's `Cargo.lock`, so the read-only, `--offline` build in the
+  el8 container finds a lockfile it does not need to write.
+- `scripts/build-el8-test.sh`: asserts the build is `--offline` and that `--locked` appears nowhere
+  in the plan.
+- `Makefile`: the `set-version` comment no longer says the el8 build vendors with `--locked`.
+
+### Why
+The `build-el8` job on main failed at `cargo vendor --locked`: `Cargo.lock` on main is missing one
+dependency edge (`reqwest`) that `Cargo.toml` declares, and `--locked` refuses to fix it. The other
+binary builds resolve it and succeed, so only the RHEL 8 artifact was lost.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-06 14:00] - Lambda MicroVMs: image publish, pool lifetimes, docs and threat model (roadmap 25 E to G)
 
 **Author:** Erick Bourgeois

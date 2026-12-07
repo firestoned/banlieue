@@ -1555,10 +1555,11 @@ VERSION_LOCK ?= Cargo.lock
 # the header line, which itself starts with `[`, so the range closed at once
 # and the edit silently changed nothing (v0.4.1 shipped reporting 0.4.0).
 #
-# The lockfile records each workspace crate's version too, and the el8 build
-# vendors with `--locked`: a tag with no release commit (v0.7.1) moved
+# The lockfile records each workspace crate's version too. The el8 build used
+# to vendor with `--locked`: a tag with no release commit (v0.7.1) moved
 # Cargo.toml alone, and that build refused the stale lockfile, so the release
-# shipped no binaries. A workspace crate is a lockfile package with no
+# shipped no binaries. It no longer passes `--locked`, but a release still
+# ships a lockfile that names its own version. A workspace crate is a lockfile package with no
 # `source`; each one at the old version moves with Cargo.toml. No cargo, so
 # it runs before a job installs a toolchain, or in one that installs none.
 .PHONY: set-version
