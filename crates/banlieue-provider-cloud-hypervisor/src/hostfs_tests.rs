@@ -133,7 +133,9 @@ lan = "br0"
     fn directories_are_created_owned_and_shared_with_the_provider_group() {
         let h = host();
         prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
-        for d in [&h.plan.machine_dir, &h.plan.run_dir] {
+        // The vsock directory too: the VMM binds its socket there and the
+        // provider its port listeners.
+        for d in [&h.plan.machine_dir, &h.plan.run_dir, &h.plan.vsock_dir] {
             let m = std::fs::metadata(d).unwrap();
             assert_eq!(m.uid(), h.plan.host_uid);
             assert_eq!(m.gid(), sys::effective_gid());
@@ -143,6 +145,21 @@ lan = "br0"
         }
         // Idempotent.
         prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+    }
+
+    /// The guest owns the run directory, so it could put a symlink where
+    /// the vsock directory belongs: refused, never followed and re-owned.
+    #[test]
+    fn a_symlink_at_the_vsock_directory_is_refused() {
+        let h = host();
+        std::fs::create_dir(&h.plan.run_dir).unwrap();
+        let elsewhere = h.plan.machine_dir.with_file_name("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &h.plan.vsock_dir).unwrap();
+
+        assert!(prepare_dirs(&h.plan, sys::effective_gid()).is_err());
+        assert_eq!(mode(&elsewhere), 0o755);
     }
 
     #[test]

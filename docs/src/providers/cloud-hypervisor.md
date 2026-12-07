@@ -1772,6 +1772,7 @@ hand.
 | Kairos disk not grown | The first boot fails to add its state partition and stays in recovery, with no user-data applied | Grow the disk before first boot |
 | Relative swtpm paths | Daemonized swtpm changes directory to `/`; the VMM then dies with `CmdInit returned error code : 0x9` | Absolute paths only |
 | Reading `serial.log` for boot history | The VMM truncates it on every guest reboot | Treat it as the current boot only |
+| A vsock socket under `--landlock` | The guest's own reboot recreates the vsock device, which cannot unlink its socket where the VMM may only create one: the VMM exits with `Address in use (os error 98)` | Put the socket in a directory of its own and allow the VMM to write to it (`--landlock-rules path=<dir>,access=w`) |
 | Addressing guest disks as `/dev/vdX` | Names shift once a disk is unplugged | Use filesystem labels |
 | Looking for guests in `virsh` | Cloud Hypervisor guests are processes, not libvirt domains | `pgrep -a cloud-hypervisor`, or `status` |
 

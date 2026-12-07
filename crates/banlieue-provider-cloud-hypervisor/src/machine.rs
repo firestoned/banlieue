@@ -13,12 +13,14 @@
 //!    state to the guest, and start its swtpm before the VMM;
 //!    with a PCI device (ADR-0136): root's grant of its IOMMU group to the
 //!    guest's uid, re-run before every VMM start;
-//! 3. the listener for the guest's vsock report (ADR-0065 Decision 5), then
-//!    the VMM's unit (an instance of `banlieue-ch@.service`); a failed one
+//! 3. the VMM's unit (an instance of `banlieue-ch@.service`); a failed one
 //!    is cleared and restarted;
 //! 4. wait for the API socket;
 //! 5. version gate (ADR-0061 Decision 5);
-//! 6. `vm.create` then `vm.boot`, each only when the VM needs it;
+//! 6. the listener for the guest's vsock report (ADR-0065 Decision 5) and
+//!    its attestation signer, beside the vsock socket the VM has (an older
+//!    VM's is in the run directory itself), then `vm.create` and `vm.boot`,
+//!    each only when the VM needs it;
 //! 7. addresses from the neighbour table;
 //! 8. once the installed system reports, hot-unplug the installer
 //!    (ADR-0065 Decision 4).
@@ -144,12 +146,6 @@ pub async fn converge(
         devices_granted: plan.grant.is_some(),
         ..observed(phase, vec![])
     };
-    // Before the VMM: a report sent on the guest's first boot is not lost.
-    host.ensure_report_listener(plan).await?;
-    // Likewise the signer: the guest's helper may ask as soon as it boots
-    // (ADR-0146). A no-op unless the host opted in.
-    host.ensure_attestation_signer(plan).await?;
-
     match host.unit_state(&plan.unit).await? {
         Some(state) if state.is_running() => {}
         // Report before restarting: a VMM that cannot even start (bad user,
@@ -180,7 +176,20 @@ pub async fn converge(
 
     let ping = host.vmm_ping(plan).await?;
     check_version(&ping)?;
-    match host.vm_info(plan).await?.map(|i| i.state) {
+    let info = host.vm_info(plan).await?;
+    // The listeners go beside the vsock socket the VM has: a VM an earlier
+    // provider created keeps its socket in the run directory until it is
+    // next created. Before the VM: a report sent on the guest's first boot
+    // is not lost, and its helper may ask the signer (ADR-0146, a no-op
+    // unless the host opted in) as soon as it boots.
+    let live = plan.following_live_vsock(
+        info.as_ref()
+            .and_then(|i| i.config.vsock.as_ref())
+            .map(|v| v.socket.as_path()),
+    );
+    host.ensure_report_listener(&live).await?;
+    host.ensure_attestation_signer(&live).await?;
+    match info.map(|i| i.state) {
         None => {
             info!(unit = %plan.unit, "creating VM");
             host.remove_stale_vsock_socket(plan).await?;
@@ -189,8 +198,8 @@ pub async fn converge(
         }
         Some(VmState::Created | VmState::Shutdown) => {
             info!(unit = %plan.unit, "booting VM");
-            host.remove_stale_vsock_socket(plan).await?;
-            host.vm_boot(plan).await?;
+            host.remove_stale_vsock_socket(&live).await?;
+            host.vm_boot(&live).await?;
         }
         Some(_) => {}
     }

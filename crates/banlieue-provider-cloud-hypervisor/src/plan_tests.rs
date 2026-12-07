@@ -422,19 +422,25 @@ mod tests {
     }
 
     /// Decision 5: every guest gets a vsock; the provider listens on one
-    /// fixed port, whose host end is `<socket>_<port>` in the run directory.
+    /// fixed port, whose host end is `<socket>_<port>` beside it. The socket
+    /// has a directory of its own in the run directory, the only one the
+    /// VMM may write to under Landlock, so that a reboot can replace it.
     #[test]
-    fn every_guest_gets_a_vsock_and_a_report_socket_in_its_run_directory() {
+    fn every_guest_gets_a_vsock_and_a_report_socket_in_a_directory_of_their_own() {
         let p = plan();
-        let run = Path::new("/run/banlieue/ch").join(HOST_UID.to_string());
+        let vsock = Path::new("/run/banlieue/ch")
+            .join(HOST_UID.to_string())
+            .join("vsock");
+        assert_eq!(p.vsock_dir, vsock);
         assert_eq!(
             p.guest.vsock_socket.as_deref(),
-            Some(run.join("vsock.sock").as_path())
+            Some(vsock.join("vsock.sock").as_path())
         );
         assert_eq!(
             p.report_socket,
-            run.join(format!("vsock.sock_{}", crate::report::REPORT_PORT))
+            vsock.join(format!("vsock.sock_{}", crate::report::REPORT_PORT))
         );
+        assert!(p.guest.vmm_can_unlink_vsock());
     }
 
     fn tpm_plan() -> MachinePlan {
@@ -698,8 +704,23 @@ mod tests {
     }
 
     #[test]
-    fn an_opted_in_host_plans_the_signer_socket_in_the_run_directory() {
-        let p = plan_machine(
+    fn an_opted_in_host_plans_the_signer_socket_beside_the_vsock() {
+        let p = attesting_plan();
+        let vsock = Path::new("/run/banlieue/ch")
+            .join(HOST_UID.to_string())
+            .join("vsock");
+        assert_eq!(
+            p.attestation_socket,
+            Some(vsock.join(format!("vsock.sock_{ATTESTATION_PORT}")))
+        );
+        assert_ne!(
+            p.attestation_socket.as_deref(),
+            Some(p.report_socket.as_path())
+        );
+    }
+
+    fn attesting_plan() -> MachinePlan {
+        plan_machine(
             UID,
             "m1",
             "ch-a",
@@ -707,16 +728,58 @@ mod tests {
             &crate::test_fixtures::with_attestation(config()),
             HOST_UID,
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    // ------------------------------------------------------------------
+    // A guest created before its vsock had a directory of its own
+    // ------------------------------------------------------------------
+
+    /// Its VMM still binds `<run>/vsock.sock`, and a guest's connection to
+    /// port `P` lands beside that, so its listeners stay there until its VM
+    /// is next created.
+    #[test]
+    fn a_guest_on_the_old_vsock_path_keeps_its_ports_beside_it() {
+        let p = attesting_plan();
         let run = Path::new("/run/banlieue/ch").join(HOST_UID.to_string());
+        let old = run.join("vsock.sock");
+
+        let live = p.following_live_vsock(Some(&old));
+
+        assert_eq!(live.guest.vsock_socket.as_deref(), Some(old.as_path()));
         assert_eq!(
-            p.attestation_socket,
+            live.report_socket,
+            run.join(format!("vsock.sock_{}", crate::report::REPORT_PORT))
+        );
+        assert_eq!(
+            live.attestation_socket,
             Some(run.join(format!("vsock.sock_{ATTESTATION_PORT}")))
         );
-        assert_ne!(
-            p.attestation_socket.as_deref(),
-            Some(p.report_socket.as_path())
-        );
+    }
+
+    /// The VMM runs as the guest, so what it reports is not trusted: only
+    /// the old path is followed. Anything else (including no vsock at all)
+    /// leaves the plan as it is, and the provider never binds a listener
+    /// where a guest asked it to.
+    #[test]
+    fn any_other_live_vsock_path_is_ignored() {
+        let p = attesting_plan();
+        for live in [
+            None,
+            Some(Path::new("/etc/shadow")),
+            Some(Path::new("/run/banlieue/ch/2000001/vsock.sock")),
+            p.guest.vsock_socket.as_deref(),
+        ] {
+            assert_eq!(*p.following_live_vsock(live), p, "{live:?}");
+        }
+    }
+
+    /// An attestation socket is followed only when the host opted in.
+    #[test]
+    fn the_old_path_adds_no_signer_socket_to_a_host_that_did_not_opt_in() {
+        let p = plan();
+        let old = p.run_dir.join("vsock.sock");
+        assert_eq!(p.following_live_vsock(Some(&old)).attestation_socket, None);
     }
 
     // ------------------------------------------------------------------

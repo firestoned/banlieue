@@ -66,14 +66,15 @@ pub enum DiskOutcome {
     CreatedEmpty,
 }
 
-/// Create the machine and run directories, owned by the guest, shared with
-/// `group`. Existing directories are re-owned and re-moded, which also
-/// repairs a directory a previous crash left half set up.
+/// Create the machine and run directories, and the vsock's directory in the
+/// run directory, owned by the guest, shared with `group`. Existing
+/// directories are re-owned and re-moded, which also repairs a directory a
+/// previous crash left half set up.
 ///
 /// # Errors
 /// The I/O error, including a missing storage or run root.
 pub fn prepare_dirs(plan: &MachinePlan, group: u32) -> io::Result<()> {
-    for dir in [&plan.machine_dir, &plan.run_dir] {
+    for dir in [&plan.machine_dir, &plan.run_dir, &plan.vsock_dir] {
         match fs::create_dir(dir) {
             Ok(()) => {}
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}

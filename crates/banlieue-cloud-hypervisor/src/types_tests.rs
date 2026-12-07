@@ -182,6 +182,53 @@ mod tests {
         );
     }
 
+    /// A reboot recreates the vsock device, which unlinks its socket and
+    /// binds it again. Cloud Hypervisor's own Landlock rule lets it create a
+    /// socket in that directory but not remove one, so the bind then fails
+    /// with `Address in use` and the VMM exits. A write rule on the socket's
+    /// own directory lets the unlink through, and nothing wider.
+    #[test]
+    fn landlock_lets_the_vmm_replace_its_vsock_socket_in_its_own_directory() {
+        let mut p = plan();
+        p.vsock_socket = Some(PathBuf::from("/run/banlieue/ch/m/vsock/vsock.sock"));
+        let c = serde_json::to_value(VmConfigRequest::for_guest(&p)).unwrap();
+        assert_eq!(
+            c["landlock_rules"],
+            serde_json::json!([
+                {"path": "/sys/devices/virtual/net/bch0f3c9a1e00", "access": "r"},
+                {"path": "/run/banlieue/ch/m/vsock", "access": "w"},
+            ])
+        );
+        assert!(p.vmm_can_unlink_vsock());
+    }
+
+    /// A guest with no vsock needs no rule for one, and without Landlock
+    /// nothing stops the unlink.
+    #[test]
+    fn the_vsock_rule_needs_a_vsock_and_landlock() {
+        assert!(!config()["landlock_rules"].to_string().contains("vsock"));
+        let mut p = plan();
+        p.landlock = false;
+        p.vsock_socket = Some(PathBuf::from("/run/banlieue/ch/m/vsock/vsock.sock"));
+        assert!(p.vmm_can_unlink_vsock());
+    }
+
+    /// The VMM reports the vsock it runs with: the provider follows it for a
+    /// guest created before the socket had a directory of its own.
+    #[test]
+    fn a_vm_info_names_its_vsock_socket() {
+        let json = serde_json::json!({
+            "config": { "vsock": { "id": "_vsock0", "cid": 3,
+                "socket": "/run/banlieue/ch/2000003/vsock.sock", "socket_type": "Stream" } },
+            "state": "Running",
+        });
+        let info: VmInfo = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            info.config.vsock.map(|v| v.socket),
+            Some(PathBuf::from("/run/banlieue/ch/2000003/vsock.sock"))
+        );
+    }
+
     #[test]
     fn landlock_follows_the_plan() {
         assert_eq!(config()["landlock_enable"], true);

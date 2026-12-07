@@ -21,7 +21,10 @@ SPDX-License-Identifier: Apache-2.0
   (Decision 6: `/sys` and `/proc` read-only to the provider too, without
   `ProtectKernelTunables=`/`ProtectControlGroups=`, and it leaves the kvm
   group; Decision 3: every template gets a read-only `/dev` and a private
-  IPC namespace)
+  IPC namespace); 2026-12-07 (Decisions 4 and 5: the guest's vsock has a
+  directory of its own, the one directory Landlock lets the VMM write to,
+  so a guest-initiated reboot no longer kills the VMM; see *Amendment
+  2026-12-07*)
 - **Related:** [ADR-0060](0060-cloud-hypervisor-first-class-provider-topology.md)
   (host-resident provider), [ADR-0061](0061-banlieue-cloud-hypervisor-vmm-client.md)
   (the socket this ADR places), [ADR-0062](0062-cloudhypervisormachine-inframachine-contract.md)
@@ -114,6 +117,42 @@ are not enabled, so nothing starts on boot until the provider starts it.
 `BindsTo=` between the VMM and swtpm (Decision 1) was never implemented;
 the provider orders them (swtpm, then its socket, then the VMM) and stops
 the VMM first.
+
+## Amendment 2026-12-07: the vsock gets a directory the VMM may write to
+
+**What broke.** Every new `Deferred` guest lost its VMM once, at the
+installer's own reboot: `VmReboot(... CreateVsockBackend(UnixBind(Address
+in use)))`, then the unit failed and the provider recreated the VM. Cloud
+Hypervisor (v55.0 measured) reboots by recreating the VM in the same
+process. The old vsock device unlinks its socket when it shuts down, and
+the new one binds it again. With Landlock on, the VMM's own rule gives the
+socket's directory `MakeSock` only, not `RemoveFile`, so the unlink is
+denied, the error is ignored and the bind fails. A reboot without Landlock,
+on the same guest, works. The upstream fix (grant `RemoveFile` there too)
+is proposed to Cloud Hypervisor; until a release carries it, banlieue
+grants the right itself.
+
+**Decision.** The vsock socket moves from `<run dir>/vsock.sock` to
+`<run dir>/vsock/vsock.sock`, with its port listeners (`vsock.sock_1024`,
+`vsock.sock_1025`) beside it. The provider creates that directory with the
+run directory, same owner and mode, and `vm.create` adds one Landlock rule,
+write on that directory and nothing wider (`types.rs`). Write is the
+narrowest grant that includes `RemoveFile`, and Landlock grants it per
+directory, never per file, so the socket needs a directory of its own:
+granted on the run directory itself, it would also let the VMM unlink or
+replace `api.sock` and `swtpm.sock`. In the vsock directory the VMM can
+reach only its own socket and the listeners the provider made for it.
+
+**A VM created before this keeps the old path** until it is next created:
+the VMM holds its configuration in memory, and a move carries it to the
+destination unchanged. The provider therefore reads the vsock socket from
+`vm.info` and puts the listeners beside it (`MachinePlan::following_live_vsock`).
+It follows only `<run dir>/vsock.sock`, the one path an earlier provider
+used: the VMM runs as the guest, and the provider never binds a socket
+where a guest asked it to. Listeners now start once the VMM answers,
+before `vm.create` and `vm.boot`, rather than before the VMM starts; a
+guest still cannot connect before they exist. Such a VM still loses its
+VMM on its next reboot, and comes back on the new path for good.
 
 ## Decision
 
@@ -220,7 +259,9 @@ device silently fails and drops out of the VM's configuration (the guest
 boots with no NIC). `vm.create` therefore adds one read-only Landlock rule
 per tap, on `/sys/devices/virtual/net/<tap>` — the resolved path, since
 Landlock does not match through the `/sys/class/net` symlink — and nothing
-wider (`banlieue-cloud-hypervisor` `types.rs`). Landlock stays on.
+wider (`banlieue-cloud-hypervisor` `types.rs`). Landlock stays on. It also
+adds write on the vsock's own directory, so a reboot can replace the
+socket (*Amendment 2026-12-07*).
 
 Tap names are `bch<10 hex digits from the UID><NIC index>`, 14 characters,
 under Linux's 15-character interface name limit. (The original 13 had no
@@ -233,7 +274,9 @@ room for a second NIC.)
 /run/banlieue/ch/<uid>/          guest-uid:banlieue 2770
     api.sock                     guest-uid:banlieue 0660  (VMM API, ADR-0061)
     swtpm.sock                   guest-uid:guest-uid 0600 (ADR-0065)
-    vsock.sock*                  (ADR-0065)
+    vsock/                       guest-uid:banlieue 2770  (amendment 2026-12-07)
+        vsock.sock               the VMM's (ADR-0065)
+        vsock.sock_<port>        guest-uid:banlieue 0660, the provider's listeners
 <storage-target>/                banlieue:banlieue 0711
 <storage-target>/images/         banlieue:banlieue 0750   (image cache)
 <storage-target>/<uid>/          guest-uid:banlieue 2770

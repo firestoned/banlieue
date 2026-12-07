@@ -95,8 +95,19 @@ The VMM also sandboxes itself: seccomp filters per thread (on by default) and
 **Landlock** (`landlock_enable`, set by the provider). Landlock denies reading
 a tap's flags from sysfs, which the VMM does when it opens the tap, so the
 provider adds one read-only Landlock rule per tap, on
-`/sys/devices/virtual/net/<tap>` — nothing wider. Without it the network
+`/sys/devices/virtual/net/<tap>`, nothing wider. Without it the network
 device silently drops out of the VM and the guest boots with no NIC.
+
+The provider also lets the VMM write to one directory, the guest's vsock
+directory (`/run/banlieue/ch/<guest uid>/vsock/`). When the guest reboots
+itself, as the Kairos installer does at the end of an install, the VMM
+recreates the vsock device, which unlinks its socket and binds it again;
+Landlock otherwise lets it create the socket but not remove it, and the VMM
+exits with `Address in use`. The directory holds only that socket and the
+provider's listeners for it, so the VMM cannot touch its API or swtpm
+socket. A guest created by a provider older than 0.7.4 keeps its socket in
+the run directory until its VM is next created, and loses its VMM once more
+on its next reboot; the provider then recreates it on the new path.
 
 ## The guests slice
 
@@ -320,7 +331,8 @@ host is SysV IPC and POSIX message queues; `ReadOnlyPaths=/dev` still keeps
 <storage class dir>/            banlieue:banlieue   0711   guests traverse, cannot list
 <storage class dir>/images/     banlieue:banlieue   0750   image cache, provider only
 <storage class dir>/<machine UID>/  guest:banlieue  2770   disk, seed, serial log
-/run/banlieue/ch/<guest uid>/       guest:banlieue  2770   API, swtpm and vsock sockets
+/run/banlieue/ch/<guest uid>/       guest:banlieue  2770   API and swtpm sockets
+/run/banlieue/ch/<guest uid>/vsock/ guest:banlieue  2770   vsock socket and its port listeners
 /var/lib/banlieue/                  banlieue        0751   traverse only
 /var/lib/banlieue/tpm/              banlieue        0711   guests traverse, cannot list
 /var/lib/banlieue/tpm/<guest uid>/  guest:banlieue  2770   swtpm state

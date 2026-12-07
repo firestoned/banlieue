@@ -29,8 +29,9 @@ use banlieue_api::infrastructure::{
 use banlieue_cloud_hypervisor::{GuestPlan, PlannedDevice, PlannedDisk, PlannedNic};
 use banlieue_provider_sdk::capacity::{BYTES_PER_GIB, BYTES_PER_MIB};
 use banlieue_provider_sdk::cloudinit::{SeedNic, network_config};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 /// Length of a canonical UUID string.
@@ -101,8 +102,12 @@ pub const DISK_ID_SEED: &str = "seed";
 pub const DISK_ID_INSTALL: &str = "install";
 /// The installer's per-machine copy, in the machine directory.
 const INSTALL_MEDIA_FILE: &str = "install.iso";
-/// The guest's vsock, host end, in the run directory.
+/// The guest's vsock, host end, in [`VSOCK_DIR`].
 const VSOCK_SOCKET: &str = "vsock.sock";
+/// The vsock's own directory in the run directory, with its port listeners:
+/// the one directory the VMM may write to under Landlock, so that a reboot
+/// can unlink the socket and bind it again.
+const VSOCK_DIR: &str = "vsock";
 /// The host vsock port a guest asks for its attestation certificate on,
 /// beside [`crate::report::REPORT_PORT`] (ADR-0146 Decision 6).
 pub const ATTESTATION_PORT: u32 = 1025;
@@ -206,6 +211,9 @@ pub struct MachinePlan {
     pub machine_dir: PathBuf,
     /// Per-machine run directory, for sockets.
     pub run_dir: PathBuf,
+    /// The vsock's directory in the run directory: its socket and the
+    /// provider's port listeners, nothing else.
+    pub vsock_dir: PathBuf,
     /// The VMM API socket.
     pub api_socket: PathBuf,
     /// The installed image in the host's cache.
@@ -294,6 +302,37 @@ impl MachinePlan {
     pub fn needs_seed(&self) -> bool {
         self.guest.disks.iter().any(|d| d.id == DISK_ID_SEED)
     }
+
+    /// The plan as the running VM's `live` vsock socket has it.
+    ///
+    /// A VM created before the socket had a directory of its own binds
+    /// `<run>/vsock.sock`, and a guest's connection to a port lands beside
+    /// it, so its listeners are there until its VM is next created. Only
+    /// that one path is followed: the VMM runs as the guest, and the
+    /// provider never binds a listener where a guest asked it to. Any other
+    /// value, or none, leaves the plan as it is.
+    #[must_use]
+    pub fn following_live_vsock(&self, live: Option<&Path>) -> Cow<'_, Self> {
+        let old = self.run_dir.join(VSOCK_SOCKET);
+        if live != Some(old.as_path()) {
+            return Cow::Borrowed(self);
+        }
+        let mut plan = self.clone();
+        plan.report_socket = port_socket(&old, crate::report::REPORT_PORT);
+        plan.attestation_socket = self
+            .attestation_socket
+            .as_ref()
+            .map(|_| port_socket(&old, ATTESTATION_PORT));
+        plan.guest.vsock_socket = Some(old);
+        Cow::Owned(plan)
+    }
+}
+
+/// Where a guest's connection to host `port` lands: `<vsock socket>_<port>`.
+pub(crate) fn port_socket(vsock_socket: &Path, port: u32) -> PathBuf {
+    let mut s = vsock_socket.as_os_str().to_owned();
+    s.push(format!("_{port}"));
+    s.into()
 }
 
 /// Plan `spec` for the machine with `uid` on this host.
@@ -345,12 +384,13 @@ pub fn plan_machine(
     let seed = machine_dir.join("seed.iso");
     let serial_log = machine_dir.join("serial.log");
     let api_socket = run_dir.join("api.sock");
-    let vsock_socket = run_dir.join(VSOCK_SOCKET);
-    let report_socket = run_dir.join(format!("{VSOCK_SOCKET}_{}", crate::report::REPORT_PORT));
+    let vsock_dir = run_dir.join(VSOCK_DIR);
+    let vsock_socket = vsock_dir.join(VSOCK_SOCKET);
+    let report_socket = port_socket(&vsock_socket, crate::report::REPORT_PORT);
     let attestation_socket = config
         .attestation
         .is_some()
-        .then(|| run_dir.join(format!("{VSOCK_SOCKET}_{ATTESTATION_PORT}")));
+        .then(|| port_socket(&vsock_socket, ATTESTATION_PORT));
     let tpm = spec.tpm_enabled.then(|| TpmPlan {
         state_dir: config
             .paths
@@ -456,6 +496,7 @@ pub fn plan_machine(
         unit: instance_unit(VMM_TEMPLATE, &host_uid_str),
         machine_dir,
         run_dir,
+        vsock_dir,
         api_socket,
         image,
         install_media,

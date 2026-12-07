@@ -17,7 +17,9 @@ SPDX-License-Identifier: Apache-2.0
   *Implementation notes*); 2026-09-27 (Decision 3: the VMM attaches the
   machine's own read-only copy of the installer, not the cache file;
   `Deferred` verified live); 2026-11-25 (lost TPM state is terminal: see
-  *Amendment 2026-11-25*)
+  *Amendment 2026-11-25*); 2026-12-07 (Decision 5: the socket is
+  `<run dir>/vsock/vsock.sock`, in a directory of its own; ADR-0063
+  *Amendment 2026-12-07*)
 - **Related:** [ADR-0040](0040-deferred-install-for-vtpm-encryption.md)
   (`Deferred` install), [ADR-0043](0043-guestready-installed-guest-signal.md)
   (`GuestReady`), [ADR-0044](0044-detach-install-media-after-install.md)
@@ -165,7 +167,8 @@ libvirt, with the same accepted risk.
 
 ### 5. `GuestReady` and the EK certificate travel over vsock
 
-Every machine gets a vsock device, `--vsock cid=<n>,socket=/run/banlieue/ch/<uid>/vsock.sock`.
+Every machine gets a vsock device, `--vsock cid=<n>,socket=/run/banlieue/ch/<uid>/vsock/vsock.sock`
+(in the run directory itself before 2026-12-07: ADR-0063 *Amendment 2026-12-07*).
 
 **The provider listens; the guest connects and reports.** In Cloud
 Hypervisor's hybrid vsock, a guest connecting to host port `P` reaches the
@@ -296,8 +299,8 @@ planned).
   `true` (sticky). Every later start is planned without the installer.
   `GuestReady` is `False, InstallMediaAttached` until then.
 - **Decision 5.** Every guest gets a hybrid vsock (`cid` 3,
-  `<run dir>/vsock.sock`). The provider listens on
-  `vsock.sock_1024` before starting the VMM, so a first-boot report is
+  `<run dir>/vsock/vsock.sock` since 2026-12-07). The provider listens on
+  `vsock.sock_1024` before creating the VM, so a first-boot report is
   never lost, and hands that socket to the guest's uid through an
   `O_PATH | O_NOFOLLOW` handle. Reports are capped at 16 KiB, read with a
   10 s timeout, and only an exact `phase=installed` line counts; nothing

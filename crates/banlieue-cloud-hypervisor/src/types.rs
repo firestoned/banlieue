@@ -24,7 +24,7 @@
 //! [`VmState::Unknown`], so a newer VMM does not break decoding.
 
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Bytes in one MiB, for converting the plan's memory size to the API's.
 const BYTES_PER_MIB: u64 = 1024 * 1024;
@@ -59,7 +59,8 @@ pub struct GuestPlan {
     /// swtpm control socket, when the guest has a vTPM.
     pub tpm_socket: Option<PathBuf>,
     /// Host end of the guest's vsock device (ADR-0065 Decision 5): a guest
-    /// connecting to host port `P` reaches `<socket>_P`.
+    /// connecting to host port `P` reaches `<socket>_P`. Under Landlock the
+    /// VMM may write to the socket's directory, so it holds nothing else.
     pub vsock_socket: Option<PathBuf>,
     /// SMBIOS system UUID (type 1). Without one the VMM writes zeros, which
     /// Linux drops, so the guest has no `/sys/class/dmi/id/product_uuid`.
@@ -107,6 +108,8 @@ pub struct PlannedDevice {
 const SYSFS_VIRTUAL_NET: &str = "/sys/devices/virtual/net";
 /// Landlock access string for read-only.
 const LANDLOCK_READ: &str = "r";
+/// Landlock access string for write, which includes removing a file.
+const LANDLOCK_WRITE: &str = "w";
 
 // ----------------------------------------------------------------------
 // vm.create
@@ -282,18 +285,51 @@ impl VmConfigRequest {
                 system_uuid: u.clone(),
             }),
             landlock_enable: plan.landlock,
-            landlock_rules: if plan.landlock {
-                plan.nics
-                    .iter()
-                    .map(|n| LandlockRule {
-                        path: PathBuf::from(SYSFS_VIRTUAL_NET).join(&n.tap),
-                        access: LANDLOCK_READ,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            },
+            landlock_rules: plan.landlock_rules(),
         }
+    }
+}
+
+impl GuestPlan {
+    /// The extra Landlock rules the VMM needs; none without Landlock.
+    ///
+    /// Each tap's sysfs directory, read-only: v53 reads a tap's flags there
+    /// when it opens it. And write on the vsock socket's directory: a reboot
+    /// recreates the vsock device, which unlinks the socket before binding it
+    /// again, and the VMM's own rule allows creating a socket there but not
+    /// removing one. The socket must therefore be in a directory of its own.
+    fn landlock_rules(&self) -> Vec<LandlockRule> {
+        if !self.landlock {
+            return Vec::new();
+        }
+        let taps = self.nics.iter().map(|n| LandlockRule {
+            path: PathBuf::from(SYSFS_VIRTUAL_NET).join(&n.tap),
+            access: LANDLOCK_READ,
+        });
+        let vsock = self.vsock_dir().map(|dir| LandlockRule {
+            path: dir.to_path_buf(),
+            access: LANDLOCK_WRITE,
+        });
+        taps.chain(vsock).collect()
+    }
+
+    /// The directory holding the vsock socket, when the guest has one.
+    fn vsock_dir(&self) -> Option<&Path> {
+        self.vsock_socket.as_deref().and_then(Path::parent)
+    }
+
+    /// Whether a VMM created from this plan can unlink its vsock socket,
+    /// which a guest-initiated reboot needs to bind it again.
+    #[must_use]
+    pub fn vmm_can_unlink_vsock(&self) -> bool {
+        let Some(dir) = self.vsock_dir() else {
+            return true;
+        };
+        !self.landlock
+            || self
+                .landlock_rules()
+                .iter()
+                .any(|r| r.path == dir && r.access == LANDLOCK_WRITE)
     }
 }
 
@@ -363,6 +399,16 @@ pub struct VmConfig {
     /// Network interfaces.
     #[serde(default)]
     pub net: Vec<NetConfig>,
+    /// The vsock device, when the VM has one.
+    #[serde(default)]
+    pub vsock: Option<VsockConfig>,
+}
+
+/// A vsock device as the VMM reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct VsockConfig {
+    /// Host end of the device's Unix socket.
+    pub socket: PathBuf,
 }
 
 /// A network interface as the VMM reports it.
