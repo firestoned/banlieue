@@ -1,0 +1,42 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Secret scanning (gitleaks), the same gate as bindy's. Its own workflow rather than a job
+# in build.yaml for the reason sast.yaml is: it runs on every pull request and every push
+# to main with no `paths:` filter, because a credential can land in any file, docs
+# included. The checkout is the full history (fetch-depth: 0), so a secret committed and
+# then removed again inside a pull request still fails it.
+#
+# All the logic is `make gitleaks`, which runs identically locally; `make install-git-hooks`
+# runs the same scan on the staged changes before every commit.
+
+name: Secrets
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  # Reusable: a release pipeline can call the gate.
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: 🔑 Secrets (gitleaks)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan the git history for secrets
+        run: make gitleaks

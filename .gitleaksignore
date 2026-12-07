@@ -1,0 +1,9 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# gitleaks findings in history reviewed as false positives, one fingerprint each
+# (commit:file:rule:line). Patterns belong in .gitleaks.toml; this is only for one-off
+# occurrences already committed. Every entry was checked: none is a live credential.
+
+# An e2e transcript's test Secret: the base64 of a --from-literal test value.
+b11d8f0102f655567a9428f55ff5ff34684b097c:docs/design/vtpm-kairos-k0s-encryption.md:kubernetes-secret-data:794
