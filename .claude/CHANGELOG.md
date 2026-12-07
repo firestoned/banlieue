@@ -1,5 +1,52 @@
 # Changelog
 
+## [2026-12-07 10:00] - fix(cloud-hypervisor): a guest-initiated reboot no longer kills the VMM (ADR-0063 amendment)
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- Every new `Deferred` guest lost its VMM once, at the Kairos installer's reboot:
+  `VmReboot(... CreateVsockBackend(UnixBind(Address in use (os error 98))))`. Cloud Hypervisor
+  reboots by recreating the VM in-process; the old vsock device's unlink of its socket is denied
+  by the VMM's own Landlock rule (`MakeSock` only on the parent) and ignored, so the new bind
+  fails. Reproduced with v55.0: `ch-remote reboot` of the same guest fails with `--landlock` and
+  succeeds without it. The upstream fix (`RemoveFile` on the parent) is proposed separately.
+
+### Changed
+- `crates/banlieue-cloud-hypervisor/src/types.rs`: `vm.create` adds a Landlock write rule on the
+  vsock socket's directory (`GuestPlan::landlock_rules`); `GuestPlan::vmm_can_unlink_vsock`;
+  `VmConfig.vsock` decodes the socket a running VM has.
+- `crates/banlieue-provider-cloud-hypervisor/src/plan.rs`: the vsock socket and its port listeners
+  move to `<run dir>/vsock/` (`MachinePlan::vsock_dir`), so the write rule reaches nothing else;
+  `MachinePlan::following_live_vsock` keeps a VM created by an older provider on its old path
+  (`<run dir>/vsock.sock`), the only other path it follows.
+- `src/hostfs.rs`: `prepare_dirs` creates the vsock directory, `2770` guest-uid:banlieue,
+  refusing a symlink there.
+- `src/machine.rs`: the report listener and attestation signer start once the VMM answers and
+  before `vm.create`/`vm.boot`, beside the socket `vm.info` reports.
+- `src/fake.rs`: the fake models each VM's configured vsock and whether its VMM may unlink it,
+  `guest_reboot` (a failed rebind fails the unit, as Cloud Hypervisor's does), and reports heard
+  only beside the VM's own socket. Power button and send-migration no longer unlink a socket the
+  VMM could not.
+- Tests: reboot survives with the rule and fails without it; an old-layout guest keeps its
+  listeners beside its socket and comes back on the new path after its VMM exits; a symlinked
+  vsock directory is refused; a live vsock path other than the old one is ignored. Removing the
+  rule fails 3 tests, not following the live socket fails 1.
+- Docs: ADR-0063 *Amendment 2026-12-07* (Decisions 4 and 5), ADR-0065 Decision 5 and ADR-0146
+  paths; `docs/src/providers/cloud-hypervisor-host-systemd.md` (Landlock, directory layout);
+  a gotcha row in `docs/src/providers/cloud-hypervisor.md`; threat model: the VMM control row,
+  the attestation signer row and the TB-21 diagram. Targeted update, not a full pass: the
+  `Last full pass` line is unchanged.
+
+### Why
+About one VMM exit per new pool member, each recovered by the provider's stale-socket path.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (provider on each Cloud Hypervisor host)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-07 10:00] - el8 build: vendor and build without --locked
 
 **Author:** Erick Bourgeois

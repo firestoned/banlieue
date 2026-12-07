@@ -70,12 +70,18 @@ pub struct State {
     /// VMM leaves it, and the next bind then fails as Cloud Hypervisor's
     /// does (`Address in use`).
     pub vsock_sockets: BTreeSet<std::path::PathBuf>,
+    /// Each VM's vsock as its VMM was configured, by unit: the socket, and
+    /// whether the VMM may unlink it (under Landlock, only with a write rule
+    /// on its directory). Cloud Hypervisor unlinks it when its devices shut
+    /// down and binds it again on a reboot; a refused unlink is ignored, and
+    /// the bind then fails.
+    pub vm_vsocks: BTreeMap<String, (std::path::PathBuf, bool)>,
     /// Neighbour entries: (mac, bridge) → ip.
     pub neighbours: Vec<(String, String, Ipv4Addr)>,
     /// Environment files written, by path.
     pub env_files: BTreeMap<std::path::PathBuf, String>,
-    /// Machines (by UID) with a report listener.
-    pub listening: BTreeSet<String>,
+    /// Machines (by UID) with a report listener, and where it listens.
+    pub listening: BTreeMap<String, std::path::PathBuf>,
     /// Taps whose guest ARP is being read (ADR-0179).
     pub watching: BTreeSet<String>,
     /// What each tap's guest has named in its ARP, most recent first: tests
@@ -84,6 +90,8 @@ pub struct State {
     /// Machines (by UID) with a running attestation signer, and the subject
     /// each signs for (ADR-0146).
     pub signing: BTreeMap<String, String>,
+    /// Where each machine's signer listens, by UID.
+    pub signer_sockets: BTreeMap<String, std::path::PathBuf>,
     /// How many times a signer was started per machine UID.
     pub signer_starts: BTreeMap<String, u32>,
     /// Machines (by UID) whose guest reported `phase=installed`.
@@ -249,6 +257,7 @@ impl FakeHost {
         }
         s.units.remove(&plan.unit);
         s.vms.remove(&plan.unit);
+        s.vm_vsocks.remove(&plan.unit);
     }
 
     /// The guest sends `phase=installed`. As on the real host, it is heard
@@ -260,6 +269,7 @@ impl FakeHost {
         let mut s = self.lock();
         s.listening.clear();
         s.signing.clear();
+        s.signer_sockets.clear();
         // In memory, as on a host: what was heard goes with the process.
         s.watching.clear();
         s.heard.clear();
@@ -269,14 +279,51 @@ impl FakeHost {
     /// A machine's signer died without being stopped, as a crashed serve
     /// task would.
     pub fn kill_signer(&self, plan: &MachinePlan) {
-        self.lock().signing.remove(&plan.uid);
+        let mut s = self.lock();
+        s.signing.remove(&plan.uid);
+        s.signer_sockets.remove(&plan.uid);
     }
 
+    /// Heard only by a listener beside the VM's vsock socket, where the
+    /// guest's connection to the report port lands.
     pub fn guest_reports_installed(&self, plan: &MachinePlan) {
         let mut s = self.lock();
-        if s.listening.contains(&plan.uid) {
+        let lands = s
+            .vm_vsocks
+            .get(&plan.unit)
+            .map(|(path, _)| crate::plan::port_socket(path, crate::report::REPORT_PORT));
+        if lands.is_some() && s.listening.get(&plan.uid) == lands.as_ref() {
             s.reported_installed.insert(plan.uid.clone());
         }
+    }
+
+    /// The guest reboots itself (the Kairos installer does, at the end of an
+    /// install). Cloud Hypervisor recreates the VM in the same VMM: its vsock
+    /// device unlinks the socket, if it may, and binds it again. When the
+    /// bind fails, the VMM exits and its unit fails.
+    ///
+    /// # Errors
+    /// The VM is not running, or the VMM exited.
+    pub fn guest_reboot(&self, plan: &MachinePlan) -> Result<()> {
+        let mut s = self.lock();
+        if s.vms.get(&plan.unit) != Some(&VmState::Running) {
+            return Err(Self::api_error(&["Error from API", "VM is not running"]));
+        }
+        let Some((path, may_unlink)) = s.vm_vsocks.get(&plan.unit).cloned() else {
+            return Ok(());
+        };
+        if may_unlink {
+            s.vsock_sockets.remove(&path);
+        }
+        if s.vsock_sockets.insert(path) {
+            return Ok(());
+        }
+        let why = "Error rebooting VM: Error binding to the host-side Unix socket: Address in use (os error 98)";
+        s.vms.remove(&plan.unit);
+        s.vm_vsocks.remove(&plan.unit);
+        s.units.insert(plan.unit.clone(), UnitState::Failed);
+        s.unit_failures.insert(plan.unit.clone(), why.into());
+        Err(Self::api_error(&[why]))
     }
 
     /// The guest sends `sealed=<partitions>` (ADR-0112). Recorded even before
@@ -305,10 +352,10 @@ impl FakeHost {
     /// Bind the guest's vsock host end, failing as Cloud Hypervisor does
     /// when a file is already at its path.
     fn bind_vsock(s: &mut State, plan: &MachinePlan, what: &str) -> Result<()> {
-        let Some(path) = &plan.guest.vsock_socket else {
+        let Some((path, _)) = s.vm_vsocks.get(&plan.unit).cloned() else {
             return Ok(());
         };
-        if !s.vsock_sockets.insert(path.clone()) {
+        if !s.vsock_sockets.insert(path) {
             return Err(Self::api_error(&[
                 "Error from API",
                 what,
@@ -317,6 +364,25 @@ impl FakeHost {
             ]));
         }
         Ok(())
+    }
+
+    /// Record the vsock a VM is configured with, as `vm.create` or a
+    /// receive does.
+    fn configure_vsock(s: &mut State, plan: &MachinePlan) {
+        if let Some(path) = &plan.guest.vsock_socket {
+            s.vm_vsocks.insert(
+                plan.unit.clone(),
+                (path.clone(), plan.guest.vmm_can_unlink_vsock()),
+            );
+        }
+    }
+
+    /// The VM's devices shut down: the vsock socket is unlinked if the VMM
+    /// may.
+    fn shut_down_vsock(s: &mut State, plan: &MachinePlan) {
+        if let Some((path, true)) = s.vm_vsocks.get(&plan.unit).cloned() {
+            s.vsock_sockets.remove(&path);
+        }
     }
 
     /// The VMM API is only reachable with the unit running.
@@ -365,6 +431,7 @@ impl HostOps for FakeHost {
         s.calls.push("prepare_dirs".into());
         s.dirs.insert(plan.machine_dir.clone());
         s.dirs.insert(plan.run_dir.clone());
+        s.dirs.insert(plan.vsock_dir.clone());
         Ok(())
     }
 
@@ -430,6 +497,7 @@ impl HostOps for FakeHost {
         s.vsock_sockets.retain(|p| !p.starts_with(&plan.run_dir));
         s.dirs.remove(&plan.machine_dir);
         s.dirs.remove(&plan.run_dir);
+        s.dirs.remove(&plan.vsock_dir);
         s.disks.remove(&plan.os_disk);
         s.seeds.remove(&plan.seed);
         if let Some(t) = &plan.tpm {
@@ -578,7 +646,10 @@ impl HostOps for FakeHost {
     }
 
     async fn ensure_report_listener(&self, plan: &MachinePlan) -> Result<()> {
-        self.lock().listening.insert(plan.uid.clone());
+        let mut s = self.lock();
+        s.calls.push("ensure_report_listener".into());
+        s.listening
+            .insert(plan.uid.clone(), plan.report_socket.clone());
         Ok(())
     }
 
@@ -608,25 +679,32 @@ impl HostOps for FakeHost {
         }
         let mut s = self.lock();
         s.calls.push("ensure_attestation_signer".into());
-        // The socket is bound in the guest's run directory: without it,
+        // The socket is bound beside the vsock: without its directory,
         // `bind` fails with ENOENT.
-        if !s.dirs.contains(&plan.run_dir) {
+        let Some(socket) = plan.attestation_socket.clone() else {
+            return Ok(());
+        };
+        if !socket.parent().is_some_and(|d| s.dirs.contains(d)) {
             return Err(io_err(
                 std::io::ErrorKind::NotFound,
-                "run dir missing".into(),
+                "vsock dir missing".into(),
             ));
         }
-        if s.signing.contains_key(&plan.uid) {
+        // As the real one: a signer listening elsewhere is started again.
+        if s.signing.contains_key(&plan.uid) && s.signer_sockets.get(&plan.uid) == Some(&socket) {
             return Ok(());
         }
         let subject = crate::attestation::signer_subject(plan).to_string();
         s.signing.insert(plan.uid.clone(), subject);
+        s.signer_sockets.insert(plan.uid.clone(), socket);
         *s.signer_starts.entry(plan.uid.clone()).or_default() += 1;
         Ok(())
     }
 
     async fn stop_attestation_signer(&self, plan: &MachinePlan) {
-        self.lock().signing.remove(&plan.uid);
+        let mut s = self.lock();
+        s.signing.remove(&plan.uid);
+        s.signer_sockets.remove(&plan.uid);
     }
 
     async fn ensure_taps(&self, plan: &MachinePlan) -> Result<()> {
@@ -727,6 +805,7 @@ impl HostOps for FakeHost {
         s.units.remove(name);
         s.unit_failures.remove(name);
         s.vms.remove(name);
+        s.vm_vsocks.remove(name);
         Ok(())
     }
 
@@ -790,10 +869,9 @@ impl HostOps for FakeHost {
         Self::require_vmm(&s, plan)?;
         // The VM leaves; the VMM stays up with none (as Cloud Hypervisor v53 does).
         // Its devices shut down, unlinking the vsock's host end.
+        Self::shut_down_vsock(&mut s, plan);
         s.vms.remove(&plan.unit);
-        if let Some(path) = &plan.guest.vsock_socket {
-            s.vsock_sockets.remove(path);
-        }
+        s.vm_vsocks.remove(&plan.unit);
         Ok(())
     }
 
@@ -807,6 +885,7 @@ impl HostOps for FakeHost {
                 "VM is already created",
             ]));
         }
+        Self::configure_vsock(&mut s, plan);
         Self::bind_vsock(&mut s, plan, "The VM could not be restored")?;
         // Restored paused (ADR-0127 Decision 5).
         s.vms.insert(plan.unit.clone(), VmState::Paused);
@@ -861,7 +940,14 @@ impl HostOps for FakeHost {
         let s = self.lock();
         Self::require_vmm(&s, plan)?;
         Ok(s.vms.get(&plan.unit).map(|state| VmInfo {
-            config: banlieue_cloud_hypervisor::types::VmConfig::default(),
+            config: banlieue_cloud_hypervisor::types::VmConfig {
+                vsock: s.vm_vsocks.get(&plan.unit).map(|(socket, _)| {
+                    banlieue_cloud_hypervisor::types::VsockConfig {
+                        socket: socket.clone(),
+                    }
+                }),
+                ..Default::default()
+            },
             state: *state,
         }))
     }
@@ -924,6 +1010,7 @@ impl HostOps for FakeHost {
                 .map(|d| (d.id.clone(), d.path.clone()))
                 .collect(),
         );
+        Self::configure_vsock(&mut s, plan);
         s.vms.insert(plan.unit.clone(), VmState::Created);
         Ok(())
     }
@@ -959,9 +1046,7 @@ impl HostOps for FakeHost {
         // A cooperative guest shuts down; its devices shut down with it,
         // and the vsock's host end is unlinked.
         s.vms.insert(plan.unit.clone(), VmState::Shutdown);
-        if let Some(path) = &plan.guest.vsock_socket {
-            s.vsock_sockets.remove(path);
-        }
+        Self::shut_down_vsock(&mut s, plan);
         Ok(())
     }
 

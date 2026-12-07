@@ -8,7 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-27
 - **Proposed:** 2026-11-19
 - **Notes:** Not implemented.
-- **Amended:** 2026-11-25 (Decision 8: verified against a real OpenBao by the OpenBao repository's `scripts/attestation-ca.sh` tests; the path length is pinned and sent as a string, all five parameters are required, no default policy on the token), 2026-11-20 (Decision 7: the CA certificate may be signed by an upstream CA, by CSR; Decision 8: the installer may have that one request signed by OpenBao, logging in as the host's own ServiceAccount with a token pinned to its own CA name)
+- **Amended:** 2026-12-07 (the vsock and its listeners are in `<run dir>/vsock/`, ADR-0063 *Amendment 2026-12-07*), 2026-11-25 (Decision 8: verified against a real OpenBao by the OpenBao repository's `scripts/attestation-ca.sh` tests; the path length is pinned and sent as a string, all five parameters are required, no default policy on the token), 2026-11-20 (Decision 7: the CA certificate may be signed by an upstream CA, by CSR; Decision 8: the installer may have that one request signed by OpenBao, logging in as the host's own ServiceAccount with a token pinned to its own CA name)
 - **Deciders:** Erick Bourgeois
 - **Related:** Extends [ADR-0143](0143-firecracker-host-attestation-ca-and-guest-signer.md)
   (Decisions 1 to 7 apply to a Cloud Hypervisor host unchanged unless this ADR says
@@ -40,7 +40,7 @@ its own key, the host signs a certificate for it with a dedicated CA, and SPIRE'
 for Firecracker (the CA, its assertion on the Provider, the subject, the signer). Nothing
 in it is specific to Firecracker except the transport, and a Cloud Hypervisor guest
 already has the same transport: every guest gets a hybrid vsock whose host end is
-`<run dir>/vsock.sock`, with a listener at `vsock.sock_1024` for the install report
+`<run dir>/vsock/vsock.sock`, with a listener at `vsock.sock_1024` beside it for the install report
 (ADR-0065 Decision 5, `report.rs`).
 
 This is not a claim that `x509pop` is stronger than a trusted TPM. The signer still
@@ -76,7 +76,7 @@ For a host that opted in:
   `CloudHypervisorMachineStatus.attestationSubject` publishes it and is mirrored to the
   `VirtualMachine` and the claim by the path ADR-0143 added for Firecracker
   (ADR-0143 Decision 3). A `Recreate` makes a new machine and so a new subject;
-- the signer answers on `<run dir>/vsock.sock_1025`, per guest, created with the guest's
+- the signer answers on `<run dir>/vsock/vsock.sock_1025`, per guest, created with the guest's
   unit and removed when it stops, owned by the guest's uid; one connection is one
   request, bounded, EC P-256 only, takes only the public key, forces `CA:FALSE`,
   `digitalSignature`, no SAN, a bounded validity, rate-limited per guest, and never logs

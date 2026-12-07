@@ -156,7 +156,7 @@ mod tests {
             );
         }
         assert!(
-            h.state.lock().unwrap().listening.contains(&plan.uid),
+            h.state.lock().unwrap().listening.contains_key(&plan.uid),
             "the report listener is back"
         );
     }
@@ -222,6 +222,113 @@ mod tests {
 
         assert_eq!(o.phase, Phase::Running);
         assert_eq!(vm_state(&h, &plan), Some(VmState::Running));
+    }
+
+    // ------------------------------------------------------------------
+    // A guest-initiated reboot (the Kairos installer's, at the end of a
+    // Deferred install) recreates the vsock device under Landlock
+    // ------------------------------------------------------------------
+
+    async fn booted(plan: &MachinePlan) -> FakeHost {
+        let h = host(plan);
+        pass(&h, plan, &PowerState::PoweredOn).await;
+        let o = pass(&h, plan, &PowerState::PoweredOn).await;
+        assert_eq!(o.phase, Phase::Running);
+        h
+    }
+
+    /// The VMM unlinks its vsock socket and binds it again, which Landlock
+    /// allows only in a directory the VMM may write to: the fake refuses the
+    /// unlink otherwise, and the VMM then exits as Cloud Hypervisor's does.
+    #[tokio::test]
+    async fn a_guest_initiated_reboot_keeps_the_vmm_running() {
+        let plan = plan_for(&spec());
+        let h = booted(&plan).await;
+
+        h.guest_reboot(&plan).expect("the VMM survives the reboot");
+
+        assert_eq!(vm_state(&h, &plan), Some(VmState::Running));
+        assert_eq!(
+            h.state.lock().unwrap().units.get(&plan.unit),
+            Some(&UnitState::Active)
+        );
+    }
+
+    /// A guest created before the vsock had a directory of its own: its VMM
+    /// binds `<run>/vsock.sock`, cannot unlink it, and its ports land beside
+    /// it, as an earlier provider created it.
+    fn make_old_layout(h: &FakeHost, plan: &MachinePlan) -> std::path::PathBuf {
+        let old = plan.run_dir.join("vsock.sock");
+        let mut s = h.state.lock().unwrap();
+        let new = plan.guest.vsock_socket.clone().unwrap();
+        s.vsock_sockets.remove(&new);
+        s.vsock_sockets.insert(old.clone());
+        s.vm_vsocks.insert(plan.unit.clone(), (old.clone(), false));
+        old
+    }
+
+    /// After an upgrade its listeners stay beside its socket, where its
+    /// connections land, rather than moving to the new directory.
+    #[tokio::test]
+    async fn a_running_guest_on_the_old_vsock_path_keeps_its_listeners_beside_it() {
+        let plan = attesting_plan();
+        let h = booted(&plan).await;
+        let old = make_old_layout(&h, &plan);
+        h.restart_provider();
+
+        let o = pass(&h, &plan, &PowerState::PoweredOn).await;
+
+        assert_eq!(o.phase, Phase::Running);
+        let s = h.state.lock().unwrap();
+        let beside = |port: u32| plan.run_dir.join(format!("vsock.sock_{port}"));
+        assert_eq!(
+            s.listening.get(&plan.uid),
+            Some(&beside(crate::report::REPORT_PORT))
+        );
+        assert_eq!(
+            s.signer_sockets.get(&plan.uid),
+            Some(&beside(crate::plan::ATTESTATION_PORT))
+        );
+        assert!(s.vsock_sockets.contains(&old));
+    }
+
+    /// Its next reboot still loses the VMM (it was created without the
+    /// rule), and the provider brings it back on the new path, for good.
+    #[tokio::test]
+    async fn a_guest_on_the_old_vsock_path_comes_back_on_the_new_one_after_its_vmm_exits() {
+        let plan = plan_for(&spec());
+        let h = booted(&plan).await;
+        make_old_layout(&h, &plan);
+
+        assert!(h.guest_reboot(&plan).is_err(), "created without the rule");
+        assert_eq!(
+            h.state.lock().unwrap().units.get(&plan.unit),
+            Some(&UnitState::Failed)
+        );
+
+        let mut phase = None;
+        for _ in 0..4 {
+            phase = converge(
+                &h,
+                &plan,
+                "db-01",
+                Some("#cloud-config\n"),
+                &PowerState::PoweredOn,
+            )
+            .await
+            .ok()
+            .map(|o| o.phase);
+        }
+
+        assert_eq!(phase, Some(Phase::Running));
+        let s = h.state.lock().unwrap();
+        assert_eq!(
+            s.vm_vsocks.get(&plan.unit),
+            Some(&(plan.guest.vsock_socket.clone().unwrap(), true))
+        );
+        assert_eq!(s.listening.get(&plan.uid), Some(&plan.report_socket));
+        drop(s);
+        h.guest_reboot(&plan).expect("and now survives a reboot");
     }
 
     /// Killed mid-delete, after the unit and taps went but before the files
@@ -1208,19 +1315,31 @@ mod tests {
             .map(|c| (c.status.clone(), c.reason.clone()))
     }
 
-    /// The report listener is up before the VMM, so a guest's first report
-    /// is never lost.
+    /// The installer is staged before the VMM starts, and the report
+    /// listener is up before the VM exists, so a guest's first report is
+    /// never lost.
     #[tokio::test]
-    async fn the_report_listener_starts_before_the_vmm() {
+    async fn the_report_listener_starts_before_the_vm() {
         let plan = plan_for(&deferred_spec());
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
+        {
+            let s = h.state.lock().unwrap();
+            assert!(s.disks.contains(&plan.os_disk), "empty OS disk created");
+            assert!(
+                s.installers.contains(&plan.install_media),
+                "the installer is staged in the machine directory before the VMM starts"
+            );
+        }
+        pass(&h, &plan, &PowerState::PoweredOn).await;
         let s = h.state.lock().unwrap();
-        assert!(s.listening.contains(&plan.uid));
-        assert!(s.disks.contains(&plan.os_disk), "empty OS disk created");
+        assert_eq!(s.listening.get(&plan.uid), Some(&plan.report_socket));
+        let at = |prefix: &str| s.calls.iter().position(|c| c.starts_with(prefix));
+        let listener = at("ensure_report_listener").expect("listener started");
         assert!(
-            s.installers.contains(&plan.install_media),
-            "the installer is staged in the machine directory before the VMM starts"
+            listener < at("vm_create").expect("vm created"),
+            "{:?}",
+            s.calls
         );
     }
 
@@ -1344,7 +1463,7 @@ mod tests {
         let h = host(&plan);
         pass(&h, &plan, &PowerState::PoweredOn).await;
         teardown(&h, &plan).await.unwrap();
-        assert!(!h.state.lock().unwrap().listening.contains(&plan.uid));
+        assert!(!h.state.lock().unwrap().listening.contains_key(&plan.uid));
     }
 
     // ------------------------------------------------------------------
@@ -1537,16 +1656,19 @@ mod tests {
         h.state.lock().unwrap().signing.clone()
     }
 
+    /// Before the VM exists, so its helper can ask as soon as it boots; not
+    /// before the VMM, which names the vsock the signer listens beside.
     #[tokio::test]
-    async fn an_opted_in_host_starts_the_signer_before_the_vmm_with_the_machine_uid() {
+    async fn an_opted_in_host_starts_the_signer_before_the_vm_with_the_machine_uid() {
         let plan = attesting_plan();
         let h = host(&plan);
+        pass(&h, &plan, &PowerState::PoweredOn).await;
         pass(&h, &plan, &PowerState::PoweredOn).await;
         assert_eq!(signing(&h).get(&plan.uid), Some(&UID.to_string()));
         let calls = h.state.lock().unwrap().calls.clone();
         let at = |prefix: &str| calls.iter().position(|c| c.starts_with(prefix));
         let signer = at("ensure_attestation_signer").expect("signer started");
-        assert!(signer < at("start_unit").expect("vmm started"), "{calls:?}");
+        assert!(signer < at("vm_create").expect("vm created"), "{calls:?}");
     }
 
     #[tokio::test]
@@ -1577,8 +1699,7 @@ mod tests {
     #[tokio::test]
     async fn a_signer_that_died_is_started_again_by_the_next_pass() {
         let plan = attesting_plan();
-        let h = host(&plan);
-        pass(&h, &plan, &PowerState::PoweredOn).await;
+        let h = booted(&plan).await;
         h.kill_signer(&plan);
         assert!(signing(&h).is_empty());
         pass(&h, &plan, &PowerState::PoweredOn).await;
@@ -1620,8 +1741,7 @@ mod tests {
     #[tokio::test]
     async fn the_signer_stops_when_a_dead_guest_is_powered_off() {
         let plan = attesting_plan();
-        let h = host(&plan);
-        pass(&h, &plan, &PowerState::PoweredOn).await;
+        let h = booted(&plan).await;
         assert!(signing(&h).contains_key(&plan.uid));
         h.fail_unit(&plan.unit, "exit-code");
         pass(&h, &plan, &PowerState::PoweredOff).await;
