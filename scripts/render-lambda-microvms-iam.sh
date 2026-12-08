@@ -39,8 +39,11 @@
 # by its base; every runtime file denies both MicroVM token actions and no
 # Allow anywhere grants one; an action IAM defines with no resource type
 # (CreateMicrovmImage, the account-wide lists) is granted on "*" only and
-# every other Lambda action on an ARN; no template names a role except
-# through a placeholder. LAMBDA_MICROVMS_IAM_DIR points it at another copy of
+# every other Lambda action on an ARN; the only managed network connectors
+# granted are HTTP_INGRESS and INTERNET_EGRESS (the latter never to the
+# provider); the only NotResource is the tag-on-create grant (TagResource on
+# "arn:*:*:*:*:*", so on "*" and no existing ARN); no template names a role
+# except through a placeholder. LAMBDA_MICROVMS_IAM_DIR points it at another copy of
 # the templates (`make lambda-microvms-iam-check-test`).
 #
 # The output is real infrastructure: keep it out of the repository
@@ -55,6 +58,10 @@ readonly IAM_DIR
 
 # IAM's limit on a customer managed policy, whitespace not counted.
 readonly MANAGED_POLICY_MAX_CHARS=6144
+
+# Upper-case words that are AWS's own names, not placeholders: the managed
+# network connectors a role may pass.
+readonly AWS_LITERALS='HTTP_INGRESS|INTERNET_EGRESS'
 
 # Longest first, so a name that contains another (SERVICEACCOUNT_NAMESPACE,
 # SERVICEACCOUNT_NAME) is replaced before any shorter one could match inside it.
@@ -198,7 +205,7 @@ check() {
   done
   render "$tmp"
   verify "$tmp"
-  if grep -rnoE '\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b' "$tmp"; then
+  if grep -rnoE '\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b' "$tmp" | grep -vE ":($AWS_LITERALS)\$"; then
     echo "a template uses a placeholder this script does not list" >&2
     return 1
   fi
@@ -266,9 +273,21 @@ RESOURCELESS = {
     "lambda:ListMicrovmImages",
     "lambda:ListManagedMicrovmImages",
 }
-# Listed with no resource type too, but scoped to connector ARNs on purpose
-# until a live run says how IAM matches it (README, "Unconfirmed").
+# Listed with no resource type, but measured live: IAM matches it on the
+# connector ARN as passed (version-qualified for a site connector, the
+# managed ARN for one the service passes implicitly).
 SCOPED_ON_PURPOSE = {"lambda:PassNetworkConnector"}
+# The managed connectors a role may pass: HTTP_INGRESS (a run with no
+# ingress list passes it) and INTERNET_EGRESS (a build with no egress list
+# passes it). Never SHELL_INGRESS, never a wildcard over them.
+MANAGED_CONNECTOR = re.compile(r"^arn:[^:]+:lambda:[^:]*:aws:network-connector:")
+PASSABLE_MANAGED = re.compile(
+    r"^arn:[^:]+:lambda:[^:]*:aws:network-connector:aws-network-connector:(HTTP_INGRESS|INTERNET_EGRESS)$"
+)
+# Measured live: a create with tags is authorized as TagResource on "*".
+# The only NotResource allowed is this one, which matches "*" and no ARN,
+# so the grant cannot tag an image (or anything else) that exists.
+TAG_ON_CREATE_NOT_RESOURCE = "arn:*:*:*:*:*"
 failed = False
 
 
@@ -297,14 +316,44 @@ def actions(doc):
 def check_owner(rel, doc, site_owned):
     for s in allows(doc):
         for r in listed(s.get("Resource", [])):
+            if MANAGED_CONNECTOR.search(r):
+                continue
             if bool(SITE_OWNED.search(r)) != site_owned:
                 where = "bootstrap" if not site_owned else "runtime"
                 fail(f"{rel}: {s.get('Sid')} grants on {r}, which belongs in {where}")
 
 
+def check_managed(rel, doc):
+    for s in allows(doc):
+        for r in listed(s.get("Resource", [])):
+            if MANAGED_CONNECTOR.search(r) and not PASSABLE_MANAGED.search(r):
+                fail(f"{rel}: {s.get('Sid')} grants on {r}; only HTTP_INGRESS and INTERNET_EGRESS may be passed")
+            if r.endswith(":INTERNET_EGRESS") and rel.split("/")[-1].startswith("provider-"):
+                fail(f"{rel}: {s.get('Sid')} lets the provider pass INTERNET_EGRESS")
+
+
+def check_not_resource(rel, s):
+    acts = listed(s["Action"])
+    keys = {k for cond in s.get("Condition", {}).values() for k in cond}
+    if (
+        acts != ["lambda:TagResource"]
+        or s["NotResource"] != TAG_ON_CREATE_NOT_RESOURCE
+        or "Resource" in s
+        or "aws:RequestTag/banlieue-provider" not in keys
+    ):
+        fail(
+            f"{rel}: {s.get('Sid')} uses NotResource; only lambda:TagResource on "
+            f"NotResource {TAG_ON_CREATE_NOT_RESOURCE} with a banlieue-provider request tag may"
+        )
+
+
 def check_shapes(rel, doc):
+    check_managed(rel, doc)
     for s in allows(doc):
         acts = set(listed(s["Action"]))
+        if "NotResource" in s:
+            check_not_resource(rel, s)
+            continue
         res = listed(s.get("Resource", []))
         for a in acts:
             if a in TOKEN_ACTIONS or a in ("*", "lambda:*") or a.endswith("AuthToken"):

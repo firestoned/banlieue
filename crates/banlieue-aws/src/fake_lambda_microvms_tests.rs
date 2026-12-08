@@ -406,8 +406,13 @@ mod tests {
             image_arn: arn.clone(),
             config: config(&fake),
         };
+        // Measured: an update while a build runs is a 400, not a 409.
         let err = fake.update_microvm_image(&update).await.unwrap_err();
-        assert!(err.is_conflict(), "a build is in progress: {err}");
+        assert_eq!(
+            code(&err),
+            "ValidationException",
+            "a build is in progress: {err}"
+        );
 
         fake.complete_build(&arn, "1.0");
         let built = fake.get_microvm_image(&arn).await.unwrap().unwrap();
@@ -487,21 +492,34 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn versions_and_images_delete_idempotently() {
+    /// An image with versions `1.0` and `2.0`, both built, settled.
+    async fn fake_with_two_versions() -> (FakeLambdaMicrovms, String) {
         let (fake, arn) = fake_with_image();
-        fake.delete_microvm_image_version(&arn, "1.0")
+        let update = UpdateMicrovmImageRequest {
+            image_arn: arn.clone(),
+            config: config(&fake),
+        };
+        let v2 = fake.update_microvm_image(&update).await.unwrap();
+        fake.complete_build(&arn, v2.image_version.as_deref().unwrap());
+        (fake, arn)
+    }
+
+    #[tokio::test]
+    async fn the_last_version_is_refused_and_goes_with_its_image() {
+        let (fake, arn) = fake_with_image();
+        // Measured: "This is the last version. Please delete the entire image".
+        let err = fake
+            .delete_microvm_image_version(&arn, FIRST_IMAGE_VERSION)
             .await
-            .unwrap();
+            .unwrap_err();
+        assert_eq!(code(&err), "ValidationException", "{err}");
         assert!(
-            fake.get_microvm_image_version(&arn, "1.0")
+            fake.get_microvm_image_version(&arn, FIRST_IMAGE_VERSION)
                 .await
                 .unwrap()
-                .is_none()
+                .is_some()
         );
-        fake.delete_microvm_image_version(&arn, "1.0")
-            .await
-            .unwrap();
+        // Measured: deleting the image takes its last version with it.
         fake.delete_microvm_image(&arn).await.unwrap();
         assert!(fake.get_microvm_image(&arn).await.unwrap().is_none());
         fake.delete_microvm_image(&arn).await.unwrap();
@@ -514,16 +532,39 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_image_with_versions_left_is_not_deleted() {
-        let (fake, arn) = fake_with_image();
+    async fn a_version_delete_leaves_the_image_updating_until_read() {
+        let (fake, arn) = fake_with_two_versions().await;
+        fake.delete_microvm_image_version(&arn, FIRST_IMAGE_VERSION)
+            .await
+            .unwrap();
+        // A second delete straight after is measured as a 409.
         let err = fake.delete_microvm_image(&arn).await.unwrap_err();
-        assert!(err.is_conflict(), "versions are left: {err}");
-        assert!(fake.get_microvm_image(&arn).await.unwrap().is_some());
+        assert!(err.is_conflict(), "the image is updating: {err}");
+        let update = UpdateMicrovmImageRequest {
+            image_arn: arn.clone(),
+            config: config(&fake),
+        };
+        let err = fake.update_microvm_image(&update).await.unwrap_err();
+        assert_eq!(code(&err), "ValidationException", "{err}");
+        // The read that sees UPDATING is the last one to see it.
+        let busy = fake.get_microvm_image(&arn).await.unwrap().unwrap();
+        assert_eq!(busy.state, MicrovmImageState::Updating);
+        let idle = fake.get_microvm_image(&arn).await.unwrap().unwrap();
+        assert_eq!(idle.state, MicrovmImageState::Updated);
+        // Gone is done.
         fake.delete_microvm_image_version(&arn, FIRST_IMAGE_VERSION)
             .await
             .unwrap();
         fake.delete_microvm_image(&arn).await.unwrap();
         assert!(fake.get_microvm_image(&arn).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn an_image_with_several_versions_left_is_not_deleted() {
+        let (fake, arn) = fake_with_two_versions().await;
+        let err = fake.delete_microvm_image(&arn).await.unwrap_err();
+        assert!(err.is_conflict(), "versions are left: {err}");
+        assert!(fake.get_microvm_image(&arn).await.unwrap().is_some());
     }
 
     #[tokio::test]

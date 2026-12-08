@@ -136,6 +136,31 @@ mod tests {
     }
 
     #[test]
+    fn base_check_matches_a_resolved_minor_against_the_listed_major() {
+        // The service lists managed versions by major ("4") and records the
+        // resolved one ("4.2") on a built image.
+        let arm = AwsArchitecture::Arm64;
+        let listed = vec![
+            managed("3", ManagedImageVersionStatus::Deprecated),
+            managed("4", ManagedImageVersionStatus::Available),
+        ];
+        assert_eq!(base_check(&listed, "4.2", &arm), BaseCheck::Available);
+        assert_eq!(base_check(&listed, "4", &arm), BaseCheck::Available);
+        assert!(matches!(
+            base_check(&listed, "3.7", &arm),
+            BaseCheck::Deprecated { .. }
+        ));
+        assert!(matches!(
+            base_check(&listed, "41.0", &arm),
+            BaseCheck::Unavailable { .. }
+        ));
+        assert!(matches!(
+            base_check(&listed, "5.0", &arm),
+            BaseCheck::Unavailable { .. }
+        ));
+    }
+
+    #[test]
     fn a_size_is_stale_without_an_entry_or_with_another_digest_or_base() {
         let recorded = images(vec![entry(2048, ARN_2G, "1.0", Some(DIGEST))]);
         assert!(stale_sizes(Some(&recorded), &[2048], DIGEST, BASE).is_empty());

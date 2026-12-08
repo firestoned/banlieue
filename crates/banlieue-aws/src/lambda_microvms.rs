@@ -1390,7 +1390,7 @@ pub struct MicrovmImage {
     #[serde(default, deserialize_with = "epoch_seconds")]
     pub updated_at: Option<Timestamp>,
     /// Its tags.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub tags: BTreeMap<String, String>,
 }
 
@@ -1415,21 +1415,21 @@ struct RawImageVersion {
     status: Option<MicrovmImageVersionStatus>,
     #[serde(default)]
     state_reason: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     base_image_arn: String,
     #[serde(default)]
     base_image_version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     build_role_arn: String,
     #[serde(default, deserialize_with = "epoch_seconds")]
     created_at: Option<Timestamp>,
     #[serde(default, deserialize_with = "epoch_seconds")]
     updated_at: Option<Timestamp>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     resources: Vec<RawResources>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     cpu_configurations: Vec<RawCpuConfiguration>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     tags: BTreeMap<String, String>,
 }
 
@@ -1505,7 +1505,7 @@ struct RawManagedVersion {
     image_version: String,
     #[serde(default)]
     status: Option<ManagedImageVersionStatus>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     supported_cpu_configurations: Vec<RawCpuConfiguration>,
     #[serde(default, deserialize_with = "epoch_seconds")]
     created_at: Option<Timestamp>,
@@ -1640,7 +1640,7 @@ pub fn parse_managed_image_version_page(body: &str) -> Result<Page<ManagedMicrov
 
 #[derive(Deserialize)]
 struct RawTags {
-    #[serde(rename = "Tags", default)]
+    #[serde(rename = "Tags", default, deserialize_with = "null_as_default")]
     tags: BTreeMap<String, String>,
 }
 
@@ -1650,6 +1650,35 @@ struct RawTags {
 /// [`Error::Decode`] for malformed JSON.
 pub fn parse_tags(body: &str) -> Result<BTreeMap<String, String>> {
     decode::<RawTags>("ListTags", body).map(|r| r.tags)
+}
+
+/// Separates a base image version's major from its minor (`4.2`).
+const BASE_MINOR_SEPARATOR: char = '.';
+
+/// Whether a base image version as pinned or listed (`pinned`) covers one as
+/// a built version records it (`recorded`). The service lists and takes base
+/// versions by major (`4`) and records the resolved `major.minor` (`4.2`), so
+/// `4` covers `4.2`; an exact match always covers, and a pinned `4.2` covers
+/// only `4.2`.
+#[must_use]
+pub fn base_version_covers(pinned: &str, recorded: &str) -> bool {
+    if pinned.is_empty() {
+        return false;
+    }
+    pinned == recorded
+        || recorded
+            .strip_prefix(pinned)
+            .is_some_and(|rest| rest.starts_with(BASE_MINOR_SEPARATOR))
+}
+
+/// Reads a JSON `null` as the type's default: the service sends `"tags":null`
+/// (and other nulls) on a version that is still building.
+fn null_as_default<'de, D, T>(deserializer: D) -> std::result::Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 /// Reads epoch seconds (a JSON number, possibly fractional, or null).

@@ -23,6 +23,17 @@
 //!   "Invalid ARN format".
 //! - **IDs** are `microvm-<uuid>`; the **endpoint** is a host without a
 //!   scheme; the first image version is `1.0`.
+//! - **An update while a build runs**, or while a version delete settles:
+//!   `ValidationException` ("Cannot update MicroVM Image in its current
+//!   state").
+//! - **A version delete** leaves the image `UPDATING` for a while: another
+//!   version delete or an image delete meanwhile is `ConflictException`
+//!   ("already in state: UPDATING"). The fake settles it at the first
+//!   [`LambdaMicrovmsApi::get_microvm_image`] after the delete, which still
+//!   reports `UPDATING`; the next read reports `UPDATED`.
+//! - **The last version** cannot be deleted: `ValidationException` ("This
+//!   is the last version. Please delete the entire image"). Deleting the
+//!   image takes its last version with it.
 //! - **A MicroVM cannot be tagged** (only an image ARN can).
 //!
 //! From the API reference and the service model:
@@ -62,14 +73,14 @@
 //!
 //! - **A version that is not `SUCCESSFUL` and `ACTIVE`** refuses a run with
 //!   `ValidationException`.
-//! - **A name in use** on create, and **an update while a build runs**:
-//!   `ConflictException`.
+//! - **A name in use** on create: `ConflictException`.
 //! - **A client token on an update** is honoured as on a create: the same
 //!   token and body return the version it started (even while it builds),
 //!   the same token with another body is `ValidationException`.
-//! - **Deleting an image that still has versions**: `ConflictException`.
-//!   The publisher deletes every version first, so the stricter answer is
-//!   the safe one to test against.
+//! - **Deleting an image with more than one version**, or one that is
+//!   building or settling: `ConflictException`. The publisher deletes all
+//!   but the last version first, waiting for the image between deletes, so
+//!   the stricter answer is the safe one to test against.
 //! - **Versions after the first** are `2.0`, `3.0`, ...
 //! - **The expiry's `stateReason`** is [`FAKE_EXPIRED_REASON`]; the
 //!   service documents no reason code, so banlieue decides `Expired` from
@@ -80,8 +91,8 @@
 //!   `SUSPENDED` MicroVMs (the guide names only running and suspended).
 //! - **An unknown or recalled base image version** on create:
 //!   `ResourceNotFoundException` and `ValidationException`.
-//! - **Deletes are immediate**: a deleted version or image is gone at
-//!   once, and a MicroVM running a deleted version keeps running.
+//! - **A deleted version or image is gone at once** (no `DELETING`), and a
+//!   MicroVM running a deleted version keeps running.
 //! - **A terminated MicroVM** stays listed and readable until
 //!   [`FakeLambdaMicrovms::forget`].
 //! - **`ListMicrovms` by an unknown image**: `ResourceNotFoundException`.
@@ -107,8 +118,12 @@ use crate::retry::Throttling;
 
 /// The first version of every image (measured).
 pub const FIRST_IMAGE_VERSION: &str = "1.0";
-/// The managed base image version the fake publishes from the start.
+/// The managed base image version the fake publishes from the start, as a
+/// built version records it (the resolved `major.minor`).
 pub const FAKE_BASE_VERSION: &str = "4.2";
+/// The same base as the service lists it and takes it: the major alone. A
+/// version built from it records [`FAKE_BASE_VERSION`].
+pub const FAKE_BASE_MAJOR: &str = "4";
 /// The fake's account, the documentation account.
 pub const FAKE_ACCOUNT: &str = "111122223333";
 /// The fake's `stateReason` for a MicroVM ended by its maximum duration.
@@ -137,6 +152,12 @@ const FAKE_REQUEST_ID: &str = "fake-request";
 const BASE_IMAGE_NAME: &str = "al2023-1";
 const AWS_OWNED_ACCOUNT: &str = "aws";
 const TOKEN_REUSED: &str = "The client token was already used with different parameters";
+/// Measured text of an update refused while the image is busy.
+const UPDATE_BUSY: &str = "Cannot update MicroVM Image in its current state";
+/// Measured text of a delete refused while the image is updating.
+const DELETE_BUSY: &str = "MicroVM Image is already in state: UPDATING";
+/// Measured text of a refused delete of an image's last version.
+const LAST_VERSION: &str = "This is the last version. Please delete the entire image";
 /// `microvm-` and a UUID-shaped counter: `8-4-4-4-12` hex.
 const ID_HEAD_HEX: usize = 8;
 const ID_TAIL_HEX: usize = 12;
@@ -179,6 +200,18 @@ struct Image {
     versions: BTreeMap<String, MicrovmImageVersion>,
     /// Versions ever created, for the next version's number.
     created_versions: usize,
+    /// A version delete is settling: `UPDATING` until the next read.
+    settling: bool,
+}
+
+impl Image {
+    /// A build is running or a version delete is settling.
+    fn busy(&self) -> bool {
+        matches!(
+            self.view.state,
+            MicrovmImageState::Creating | MicrovmImageState::Updating
+        )
+    }
 }
 
 struct State {
@@ -446,7 +479,17 @@ impl State {
             status: Some(MicrovmImageVersionStatus::Active),
             state_reason: None,
             base_image_arn: config.base_image_arn.clone(),
-            base_image_version: config.base_image_version.clone(),
+            base_image_version: config
+                .base_image_version
+                .as_deref()
+                .map(|v| {
+                    if v == FAKE_BASE_MAJOR {
+                        FAKE_BASE_VERSION
+                    } else {
+                        v
+                    }
+                })
+                .map(str::to_string),
             build_role_arn: config.build_role_arn.clone(),
             minimum_memory_mib: config.minimum_memory_mib,
             architectures: config.architecture.iter().cloned().collect(),
@@ -486,6 +529,14 @@ impl FakeLambdaMicrovms {
             throttling: Throttling::default(),
             service_quotas: BTreeMap::new(),
         };
+        state.managed.push(ManagedMicrovmImageVersion {
+            image_arn: state.base_image_arn(),
+            image_version: FAKE_BASE_MAJOR.to_string(),
+            status: Some(ManagedImageVersionStatus::Available),
+            architectures: vec![Architecture::Arm64, Architecture::X86_64],
+            created_at: Some(Timestamp::UNIX_EPOCH),
+            updated_at: None,
+        });
         state.managed.push(ManagedMicrovmImageVersion {
             image_arn: state.base_image_arn(),
             image_version: FAKE_BASE_VERSION.to_string(),
@@ -564,6 +615,7 @@ impl FakeLambdaMicrovms {
             },
             versions: BTreeMap::from([(FIRST_IMAGE_VERSION.to_string(), version)]),
             created_versions: 1,
+            settling: false,
         };
         s.images.insert(arn.clone(), image);
         arn
@@ -950,6 +1002,7 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
                 view: view.clone(),
                 versions: BTreeMap::from([(FIRST_IMAGE_VERSION.to_string(), version)]),
                 created_versions: 1,
+                settling: false,
             },
         );
         if let Some(token) = &request.config.client_token {
@@ -984,11 +1037,8 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
             });
         }
         let image = s.image(&request.image_arn)?;
-        if matches!(
-            image.view.state,
-            MicrovmImageState::Creating | MicrovmImageState::Updating
-        ) {
-            return Err(conflict("A build of this image is in progress"));
+        if image.busy() {
+            return Err(validation(UPDATE_BUSY));
         }
         if image.versions.len() >= MAX_VERSIONS_PER_IMAGE {
             return Err(fault(STATUS_PAYMENT_REQUIRED, QUOTA, "Too many versions"));
@@ -1018,8 +1068,16 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
 
     async fn get_microvm_image(&self, image_arn: &str) -> Result<Option<MicrovmImage>> {
         lambda_microvms::get_microvm_image(image_arn)?;
-        let s = self.gate()?;
-        Ok(s.images.get(image_arn).map(|i| i.view.clone()))
+        let mut s = self.gate()?;
+        let Some(image) = s.images.get_mut(image_arn) else {
+            return Ok(None);
+        };
+        let view = image.view.clone();
+        if image.settling {
+            image.settling = false;
+            image.view.state = MicrovmImageState::Updated;
+        }
+        Ok(Some(view))
     }
 
     async fn get_microvm_image_version(
@@ -1052,10 +1110,23 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
         lambda_microvms::delete_microvm_image_version(image_arn, image_version)?;
         let mut s = self.gate()?;
         // ResourceNotFoundException for one already gone: gone is done.
+        let now = s.now;
         let Some(image) = s.images.get_mut(image_arn) else {
             return Ok(());
         };
+        if !image.versions.contains_key(image_version) {
+            return Ok(());
+        }
+        if image.busy() {
+            return Err(conflict(DELETE_BUSY));
+        }
+        if image.versions.len() == 1 {
+            return Err(validation(LAST_VERSION));
+        }
         image.versions.remove(image_version);
+        image.view.state = MicrovmImageState::Updating;
+        image.view.updated_at = Some(now);
+        image.settling = true;
         image.view.latest_active_image_version = image
             .versions
             .values()
@@ -1068,12 +1139,15 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
     async fn delete_microvm_image(&self, image_arn: &str) -> Result<()> {
         lambda_microvms::delete_microvm_image(image_arn)?;
         let mut s = self.gate()?;
-        if s.images
-            .get(image_arn)
-            .is_some_and(|i| !i.versions.is_empty())
-        {
+        let Some(image) = s.images.get(image_arn) else {
+            return Ok(());
+        };
+        if image.busy() {
+            return Err(conflict(DELETE_BUSY));
+        }
+        if image.versions.len() > 1 {
             return Err(conflict(
-                "The image still has versions: delete them before the image",
+                "The image has more than one version: delete all but the last first",
             ));
         }
         s.images.remove(image_arn);

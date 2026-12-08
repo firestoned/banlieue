@@ -57,6 +57,9 @@ is phase E).
 - **No zones, no subnets, no security groups.** Egress goes through VPC
   egress network connectors the site creates; the provider may pass only
   the ones its network classes map (`bootstrap/provider-network.json`).
+  A run with no ingress list passes the AWS-managed `HTTP_INGRESS`
+  connector, so the provider may pass that one too, and nothing else AWS
+  manages: never `INTERNET_EGRESS` and never `SHELL_INGRESS`.
 
 ## The base policies
 
@@ -66,7 +69,10 @@ boundary** of both, as on EC2: `make lambda-microvms-iam-render` writes
 them as one `boundary.json` when both are rendered. Each mutating action
 needs the `banlieue-provider` tag (any value) on the image it acts on, or
 on the request that creates one; the per-role files narrow it to **its
-own** `Provider`'s value. The runtime base explicitly denies both MicroVM
+own** `Provider`'s value. Changing or deleting an image also needs the
+`banlieue-owner-uid` tag on it, which only a published image carries: a
+hand-built `Template` image can be run and read, never changed, retagged
+or deleted by banlieue. The runtime base explicitly denies both MicroVM
 token actions, so no inline policy a role later gains can grant them. They
 grant no IAM beyond `iam:PassRole` of the execution and build roles to
 `lambda.amazonaws.com`, no STS (`AssumeRoleWithWebIdentity` needs none), no
@@ -80,7 +86,7 @@ key management and no Service Quotas increase.
 | File | Grants |
 | --- | --- |
 | `iam/runtime/provider-microvms.json` | Run, get, suspend, resume and terminate MicroVMs of images tagged as this `Provider`'s; read those images and list their versions; `ListTags` and `GetMicrovmImageVersion` on every image of the account (to find its own images by tag for the orphan sweep, and to size every live MicroVM for the capacity count); `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovms` and `ListMicrovmImages` (no resource type); `servicequotas:GetServiceQuota` on Lambda's quotas. Denies both token actions. |
-| `iam/bootstrap/provider-network.json` | `lambda:PassNetworkConnector` on the mapped VPC egress connectors only. One `Resource` entry per connector a network class maps. |
+| `iam/bootstrap/provider-network.json` | `lambda:PassNetworkConnector` on the mapped VPC egress connectors only, by ARN and by version (`nc-<id>` and `nc-<id>:*`: IAM checks the version-qualified ARN the provider passes). One pair of `Resource` entries per connector a network class maps. Also the AWS-managed `HTTP_INGRESS`, which every run passes implicitly. |
 | `iam/bootstrap/provider-iam.json` | Only when `executionRoleArn` is set: `iam:PassRole` of that role, to `lambda.amazonaws.com` only. Leave it out otherwise: a MicroVM then has no AWS credentials at all. |
 | `iam/bootstrap/provider-kms.json` | Only with `kmsKeyArn`: what `RunMicrovm` needs of the key to encrypt the run hook payload (`DescribeKey`; `GenerateDataKeyWithoutPlaintext`, `ReEncryptFrom`, `ReEncryptTo`, `Decrypt` for this account's images only), through Lambda only. |
 
@@ -88,14 +94,17 @@ key management and no Service Quotas increase.
 
 | File | Grants |
 | --- | --- |
-| `iam/runtime/publisher-images.json` | `CreateMicrovmImage` only with this `Provider`'s tags on the request and only banlieue's tag keys; `TagResource` with the same tags on an image that is untagged (the create) or already this `Provider`'s; `TagResource` and `UntagResource` of the digest and size tags only on its own images (never the ownership tags); update, delete, and read versions of images tagged as this `Provider`'s; `GetMicrovmImage` and `ListTags` on every image of the account, so the Job tells an absent image from a foreign one and refuses the foreign one (`NotOwned`) instead of failing on `AccessDenied`; `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovmImages`. Denies both token actions. |
+| `iam/runtime/publisher-images.json` | `CreateMicrovmImage` only with this `Provider`'s tags on the request and only banlieue's tag keys; the `TagResource` a create with tags is authorised as, on `"*"` only (`NotResource` `arn:*:*:*:*:*`), so it can never tag an image or anything else that exists; `TagResource` and `UntagResource` of the digest and size tags only on its own published images (never the ownership tags); update, delete, and read versions of images tagged as this `Provider`'s **and** carrying a `banlieue-owner-uid`; `PassNetworkConnector` of the AWS-managed `INTERNET_EGRESS` only, which every build passes implicitly; `GetMicrovmImage` and `ListTags` on every image of the account, so the Job tells an absent image from a foreign one and refuses the foreign one (`NotOwned`) instead of failing on `AccessDenied`; `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovmImages`. Denies both token actions. |
 | `iam/bootstrap/publisher-s3.json` | Under `STAGING_BUCKET/PROVIDER_NAME/` only: `GetObject` (also what `HeadObject` needs), `PutObject` (every multipart step but the abort), `AbortMultipartUpload`, and `DeleteObject` (the Job deletes the staged context once the build is done, so nothing stays in the bucket after a publish); on the bucket, `ListBucket` (so a missing context reads as 404, not 403) and `ListBucketMultipartUploads` (to adopt an upload a restarted Job left). Only in this account (`s3:ResourceAccount`). The bucket's one-day lifecycle is the backstop for a context a failed Job left. |
 | `iam/bootstrap/publisher-iam.json` | `iam:PassRole` of the build role, to `lambda.amazonaws.com` only. `CreateMicrovmImage` and `UpdateMicrovmImage` both pass it. |
 | `iam/bootstrap/publisher-kms.json` | Only with `kmsKeyArn`: what creating and updating an image needs of the key (`DescribeKey`; `GenerateDataKey`, `Decrypt` for this account's images only), through Lambda only. |
 
-The Job passes no network connector at build time (the build gets the
-service's default egress), so the publisher holds no
-`lambda:PassNetworkConnector`.
+The Job names no network connector at build time, so the build gets the
+service's default egress: the AWS-managed `INTERNET_EGRESS`, which the
+create or update passes implicitly and IAM checks. That is the only
+connector the publisher may pass. The context is pulled from the staging
+bucket and the base image from AWS, so a site that wants builds without
+internet egress has no way to ask for one yet.
 
 The publisher may set only banlieue's own tag keys (`banlieue-owner-uid`,
 `banlieue-owner-kind`, `banlieue-owner-namespace`, `banlieue-provider`,
@@ -165,7 +174,7 @@ inside their bases, never grants a MicroVM token, and uses the resource
 shapes IAM defines (below); `make lambda-microvms-iam-check-test` tests
 that check against broken copies.
 
-## What IAM defines, and what is still to measure
+## What IAM defines, and what a live run measured
 
 From the [Service Authorization Reference for AWS Lambda](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html)
 (the MicroVM actions are in Lambda's `lambda:` namespace) and the Lambda
@@ -183,10 +192,11 @@ and [security](https://docs.aws.amazon.com/lambda/latest/dg/microvms-security.ht
   `ListMicrovms`, `ListMicrovmImages`, `ListManagedMicrovmImages`.
   `CreateMicrovmImage` also authorises `lambda:TagResource` when it carries
   tags, `iam:PassRole` of the build role (`iam:PassedToService` =
-  `lambda.amazonaws.com`) and `lambda:PassNetworkConnector` when it names
-  egress connectors; `UpdateMicrovmImage` the same pass of the role and
-  connectors; `RunMicrovm` `PassNetworkConnector` and `iam:PassRole` of the
-  execution role.
+  `lambda.amazonaws.com`) and `lambda:PassNetworkConnector`;
+  `UpdateMicrovmImage` the same pass of the role and connectors;
+  `RunMicrovm` `PassNetworkConnector` and `iam:PassRole` of the execution
+  role. The reference lists `PassNetworkConnector` with no resource type,
+  but IAM checks it on the connector ARN (measured, below).
 - **`ListManagedMicrovmImageVersions`** requires `microvmImage`: the
   managed base, whose ARN carries `aws` as its account
   (`arn:aws:lambda:<region>:aws:microvm-image:al2023-1`), so it is granted
@@ -213,42 +223,39 @@ and [security](https://docs.aws.amazon.com/lambda/latest/dg/microvms-security.ht
   an interface endpoint) is valid only in a VPC endpoint policy, never in an
   identity policy, so no file names it.
 
-**Unconfirmed, to measure on the first live run** (a refused call names the
-action and resource it was refused on, so each fails loudly, never by
-granting too much):
+**Measured on the first live run** (December 2026, `ca-central-1`, every
+call as the provider or publisher role under these files):
 
-1. **`PassNetworkConnector`'s resource.** The reference lists the action
-   with no resource type, which would make IAM match it only on `"*"`; the
-   files still scope it to the mapped connector ARNs. Measure:
-   `aws accessanalyzer validate-policy` on the rendered
-   `bootstrap/provider-network.json` (a finding about the resource answers
-   it), then a `RunMicrovm` with `egressNetworkConnectors` as the provider
-   role. If it is refused on `PassNetworkConnector`, widen the resource to
-   `"*"` and record that the provider can then pass any connector of the
-   account, the AWS-managed `SHELL_INGRESS` included (both token actions
-   stay denied).
-2. **`TagResource` during `CreateMicrovmImage`.** Whether the not yet
-   created image presents no `aws:ResourceTag/banlieue-provider` (the
-   `StringEqualsIfExists` in `TagOnCreateUntaggedOrOwnImages` assumes so).
-   Measure: the first publish, as the publisher role, must create the image
-   with its tags.
-3. **The build role's trust.** That Lambda sets `aws:SourceAccount` when it
-   assumes the build role. Measure: the first build reaches `SUCCESSFUL`;
-   a build failing to assume the role with this condition in place answers
-   no.
-4. **`HeadObject` of a missing context.** That `s3:ListBucket` on the
-   bucket turns the missing key into 404 for the publisher. Measure:
-   `aws s3api head-object --bucket <bucket> --key <provider>/sha256-0.zip`
-   as the publisher role returns `Not Found`.
-5. **`ListManagedMicrovmImageVersions` on the `aws` account ARN.** Measure:
-   `aws iam simulate-principal-policy --policy-source-arn <provider role ARN>
-   --action-names lambda:ListManagedMicrovmImageVersions --resource-arns
-   arn:aws:lambda:ca-central-1:aws:microvm-image:al2023-1` reports
-   `allowed`, and the live tier's `reads_images_and_base_versions` passes as
+1. **`PassNetworkConnector` is checked on the connector ARN**, despite the
+   reference's empty resource column: on the version-qualified ARN the run
+   names (`nc-<id>:1`), hence the `nc-<id>:*` entry. A run with no ingress
+   list passes the AWS-managed `HTTP_INGRESS` and needs a grant for it; a
+   run, create or update with no egress list passes the managed
+   `INTERNET_EGRESS`. The provider is refused `INTERNET_EGRESS` by design
+   (a launch names a site connector or fails), the publisher is granted it
+   for builds.
+2. **A create with tags is authorised as `TagResource` on `"*"`**, not on
+   the image's ARN. The grant matches `"*"` and no ARN (`NotResource`
+   `arn:*:*:*:*:*`), so it cannot be used to tag an image that exists, an
+   untagged one included.
+3. **The build role's trust** with `aws:SourceAccount`: yes, builds reach
+   `SUCCESSFUL`.
+4. **`HeadObject` of a missing context** is a 404 with `s3:ListBucket`:
+   yes.
+5. **`ListManagedMicrovmImageVersions` on the `aws` account ARN**: yes, as
    the provider role.
 6. **KMS** with a customer managed key is taken from the guide and not yet
    measured: a `RunMicrovm` with `kmsKeyIdentifier` as the provider role,
    and a publish with `--kms-key-arn`, each under only these files.
+
+Also measured, and handled by the Job rather than IAM: a version delete
+leaves the image `UPDATING` for some seconds and the service refuses
+another delete or an update meanwhile; the last version of an image cannot
+be deleted (the image delete takes it); and `RunMicrovm`, `SuspendMicrovm`,
+`ResumeMicrovm`, `TerminateMicrovm` and `TagResource` are **not** CloudTrail
+management events, so a MicroVM's lifecycle is audited through the
+provider's own logs, Events and `LambdaMicrovmMachine` objects, not the
+account's trail. Image create, update and delete calls are in the trail.
 
 ## Credential
 

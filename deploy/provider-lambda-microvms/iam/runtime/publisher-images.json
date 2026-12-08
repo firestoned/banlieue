@@ -26,16 +26,16 @@
       }
     },
     {
-      "Sid": "TagOnCreateUntaggedOrOwnImages",
+      "Sid": "TagOnlyOnCreate",
       "Effect": "Allow",
       "Action": "lambda:TagResource",
-      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "NotResource": "arn:*:*:*:*:*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
         },
-        "StringEqualsIfExists": {
-          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        "Null": {
+          "aws:RequestTag/banlieue-owner-uid": "false"
         },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
@@ -61,6 +61,9 @@
         "StringEquals": {
           "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
         },
+        "Null": {
+          "aws:ResourceTag/banlieue-owner-uid": "false"
+        },
         "ForAllValues:StringEquals": {
           "aws:TagKeys": [
             "banlieue-source-sha256",
@@ -83,8 +86,17 @@
       "Condition": {
         "StringEquals": {
           "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "Null": {
+          "aws:ResourceTag/banlieue-owner-uid": "false"
         }
       }
+    },
+    {
+      "Sid": "PassTheManagedInternetEgressToBuilds",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": "arn:PARTITION:lambda:REGION:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
     },
     {
       "Sid": "TellAnAbsentImageFromAForeignOne",

@@ -30,10 +30,10 @@
       }
     },
     {
-      "Sid": "TagWithTheBanlieueProviderTag",
+      "Sid": "TagBanlieueImagesOnCreate",
       "Effect": "Allow",
       "Action": "lambda:TagResource",
-      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "NotResource": "arn:*:*:*:*:*",
       "Condition": {
         "Null": {
           "aws:RequestTag/banlieue-provider": "false"
@@ -48,17 +48,35 @@
         "lambda:UntagResource",
         "lambda:UpdateMicrovmImage",
         "lambda:DeleteMicrovmImage",
-        "lambda:DeleteMicrovmImageVersion",
-        "lambda:GetMicrovmImage",
-        "lambda:GetMicrovmImageVersion",
-        "lambda:ListMicrovmImageVersions"
+        "lambda:DeleteMicrovmImageVersion"
       ],
+      "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
+      "Condition": {
+        "Null": {
+          "aws:ResourceTag/banlieue-provider": "false",
+          "aws:ResourceTag/banlieue-owner-uid": "false"
+        }
+      }
+    },
+    {
+      "Sid": "ListVersionsOfBanlieueImages",
+      "Effect": "Allow",
+      "Action": "lambda:ListMicrovmImageVersions",
       "Resource": "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:*",
       "Condition": {
         "Null": {
           "aws:ResourceTag/banlieue-provider": "false"
         }
       }
+    },
+    {
+      "Sid": "PassTheManagedConnectors",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": [
+        "arn:PARTITION:lambda:REGION:aws:network-connector:aws-network-connector:HTTP_INGRESS",
+        "arn:PARTITION:lambda:REGION:aws:network-connector:aws-network-connector:INTERNET_EGRESS"
+      ]
     },
     {
       "Sid": "ReadImageTagsAndVersions",

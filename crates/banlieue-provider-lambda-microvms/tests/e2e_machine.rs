@@ -429,7 +429,13 @@ async fn run(fx: &Fixture, name: &str, launched: &mut Option<String>) {
         live.image_arn, machine.spec.image_arn,
         "the machine's image"
     );
-    assert_eq!(live.expires_at(), Some(expires), "the account's expiry");
+    // The service reports milliseconds; a Kubernetes `Time` keeps whole
+    // seconds, so the status is the account's expiry truncated.
+    assert_eq!(
+        live.expires_at().map(|at| at.as_second()),
+        Some(expires.as_second()),
+        "the account's expiry, to the second"
+    );
     assert!(
         st.addresses.iter().any(|a| a.address == live.endpoint),
         "the endpoint is the machine's address"

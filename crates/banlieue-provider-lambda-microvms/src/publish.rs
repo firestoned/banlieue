@@ -26,8 +26,11 @@
 //! 4. a missing image is created, an existing one updated: a rebuilt context
 //!    is a new **version** of the same image, never an overwrite. Each call
 //!    carries a client token derived from the build's inputs, so a restarted
-//!    Job that repeats it gets the version it started rather than another;
-//!    after an update the image's tags are rewritten with the new digest;
+//!    Job that repeats it gets the version it started rather than another.
+//!    An update the service refuses because the image is busy (a build, or a
+//!    version delete settling) waits for the image and is sent again. After
+//!    an update the digest and size tags are rewritten, never the ownership
+//!    tags;
 //! 5. every version started or adopted is polled until `SUCCESSFUL`
 //!    (bounded by [`Timings::build_deadline`]); `FAILED` is
 //!    [`PublishError::BuildFailed`]. A version found `FAILED` at the start of
@@ -35,10 +38,14 @@
 //! 6. the staging object is deleted once every size has built. After a
 //!    failure it is kept, so the retry does not fetch again.
 //!
-//! [`prune`] deletes the superseded versions of an image this `Provider`
-//! owns, and [`delete`] every version and then the image, each only for an
-//! image tagged `banlieue-provider` with this `Provider`: any other is
-//! [`PublishError::NotOwned`] and left alone.
+//! [`prune`] deletes the superseded versions of an image, and [`delete`]
+//! all but the last version and then the image (which takes the last one
+//! with it), each only for an image tagged with this `Provider`
+//! ([`TAG_PROVIDER`]) **and** this `VMImage` ([`TAG_OWNER_UID`]): any other,
+//! a hand-built `Template` image included, is [`PublishError::NotOwned`] and
+//! left alone. The service keeps an image `UPDATING` for a while after each
+//! version delete and refuses another meanwhile, so both wait for the image
+//! before every delete.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -46,6 +53,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use banlieue_api::banlieue::{LambdaMicrovmImage, LambdaMicrovmImages};
 use banlieue_aws::LambdaMicrovmsApi;
+use banlieue_aws::lambda_microvms::base_version_covers;
 use banlieue_aws::lambda_microvms::{
     Architecture, CreateMicrovmImageRequest, HookState, Hooks, ManagedImageVersionStatus,
     MicrovmHooks, MicrovmImage, MicrovmImageConfig, MicrovmImageHooks, MicrovmImageState,
@@ -520,6 +528,18 @@ impl PublishPlan {
         .map_err(|e| PublishError::InvalidArgument(e.to_string()))
     }
 
+    /// The tags a new version of an existing image rewrites: the digest and
+    /// the size. The ownership tags were set when the image was created and
+    /// are never sent again, so the publisher's policy needs no grant to
+    /// write them on an image that exists.
+    #[must_use]
+    pub fn retags(&self, size: u32) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (TAG_SOURCE_SHA256.to_string(), self.checksum_hex.clone()),
+            (TAG_SIZE.to_string(), size.to_string()),
+        ])
+    }
+
     /// The hooks sent with every version.
     #[must_use]
     pub fn service_hooks(&self) -> Hooks {
@@ -628,7 +648,10 @@ fn newest(versions: Vec<MicrovmImageVersion>) -> Option<MicrovmImageVersion> {
 /// Whether `version` was built from what `plan` asks for at `size` (the
 /// fields the service reports back; absent ones are not held against it).
 fn built_as_planned(version: &MicrovmImageVersion, plan: &PublishPlan, size: u32) -> bool {
-    version.base_image_version.as_deref() == Some(plan.base_image_version.as_str())
+    version
+        .base_image_version
+        .as_deref()
+        .is_some_and(|recorded| base_version_covers(&plan.base_image_version, recorded))
         && version.minimum_memory_mib.is_none_or(|m| m == size)
         && (version.architectures.is_empty() || version.architectures.contains(&plan.architecture))
 }
@@ -831,7 +854,22 @@ fn started_version(image: &MicrovmImage) -> Result<String, PublishError> {
     })
 }
 
-/// Waits until no build of image `arn` is in flight.
+/// Whether image `arn` is building or settling (`CREATING`, `UPDATING`).
+async fn image_busy(api: &dyn LambdaMicrovmsApi, arn: &str) -> Result<bool, PublishError> {
+    Ok(api
+        .get_microvm_image(arn)
+        .await
+        .map_err(aws)?
+        .is_some_and(|image| {
+            matches!(
+                image.state,
+                MicrovmImageState::Creating | MicrovmImageState::Updating
+            )
+        }))
+}
+
+/// Waits until image `arn` is neither building nor settling from a version
+/// delete.
 async fn await_idle(
     api: &dyn LambdaMicrovmsApi,
     arn: &str,
@@ -885,17 +923,20 @@ async fn start(
             };
             let image = match api.update_microvm_image(&request).await {
                 Ok(image) => image,
-                Err(e) if e.is_conflict() => {
-                    info!(image = %arn, "another build is in flight; waiting for it");
+                Err(e) => {
+                    // A busy image is refused with a conflict or, measured,
+                    // a validation error: ask the image rather than the text.
+                    if !e.is_conflict() && !image_busy(api, &arn).await? {
+                        return Err(aws(e));
+                    }
+                    info!(image = %arn, "the image is busy; waiting for it");
                     await_idle(api, &arn, timings).await?;
                     api.update_microvm_image(&request).await.map_err(aws)?
                 }
-                Err(e) => return Err(aws(e)),
             };
             let version = started_version(&image)?;
-            // The digest moves to the new version; the whole set is sent so
-            // the request carries the ownership tags the policy asks for.
-            api.tag_resource(&arn, &plan.tags(size)?)
+            // The digest moves to the new version.
+            api.tag_resource(&arn, &plan.retags(size))
                 .await
                 .map_err(aws)?;
             info!(image = %arn, %version, size, "image version started");
@@ -1010,12 +1051,22 @@ pub struct Deleted {
     pub images: usize,
 }
 
-/// The image `arn` with its tags, when it exists and is this `Provider`'s;
+/// Whose images a prune or delete may touch: this `Provider`'s, built for
+/// this `VMImage`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ImageOwner<'a> {
+    /// The [`TAG_PROVIDER`] value, [`provider_tag`].
+    pub provider_tag: &'a str,
+    /// The `VMImage`'s `metadata.uid`, the [`TAG_OWNER_UID`] value.
+    pub vmimage_uid: &'a str,
+}
+
+/// The image `arn` with its tags, when it exists and is `owner`'s;
 /// `Ok(None)` when it is gone.
 async fn owned_image(
     api: &dyn LambdaMicrovmsApi,
     arn: &str,
-    provider_tag: &str,
+    owner: &ImageOwner<'_>,
 ) -> Result<Option<MicrovmImage>, PublishError> {
     banlieue_aws::lambda_microvms::check_image_arn(arn).map_err(aws)?;
     let Some(mut image) = api.get_microvm_image(arn).await.map_err(aws)? else {
@@ -1028,38 +1079,87 @@ async fn owned_image(
             Err(e) => return Err(aws(e)),
         };
     }
-    if image.tags.get(TAG_PROVIDER).map(String::as_str) != Some(provider_tag) {
+    let provider = image.tags.get(TAG_PROVIDER).map(String::as_str);
+    let uid = image.tags.get(TAG_OWNER_UID).map(String::as_str);
+    if owner.vmimage_uid.is_empty()
+        || provider != Some(owner.provider_tag)
+        || uid != Some(owner.vmimage_uid)
+    {
         return Err(PublishError::NotOwned(format!(
-            "image {arn} is not tagged {TAG_PROVIDER}={provider_tag}; left alone"
+            "image {arn} is not tagged {TAG_PROVIDER}={} and {TAG_OWNER_UID}={}; left alone",
+            owner.provider_tag, owner.vmimage_uid
         )));
     }
     Ok(Some(image))
 }
 
-/// The versions of `arn`; none when the image is gone.
+/// The versions of `arn`, oldest first; none when the image is gone.
 async fn versions_of(
     api: &dyn LambdaMicrovmsApi,
     arn: &str,
 ) -> Result<Vec<MicrovmImageVersion>, PublishError> {
-    match api.list_microvm_image_versions(arn).await {
-        Ok(versions) => Ok(versions),
-        Err(e) if e.is_not_found() => Ok(Vec::new()),
+    let mut versions = match api.list_microvm_image_versions(arn).await {
+        Ok(versions) => versions,
+        Err(e) if e.is_not_found() => return Ok(Vec::new()),
+        Err(e) => return Err(aws(e)),
+    };
+    versions.sort_by_key(|v| version_key(&v.image_version));
+    Ok(versions)
+}
+
+/// Deletes version `version` of `arn` once the image is idle. A conflict
+/// (the image went busy between the read and the delete) waits once more.
+async fn delete_version(
+    api: &dyn LambdaMicrovmsApi,
+    arn: &str,
+    version: &str,
+    timings: Timings,
+) -> Result<(), PublishError> {
+    await_idle(api, arn, timings).await?;
+    match api.delete_microvm_image_version(arn, version).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.is_conflict() => {
+            await_idle(api, arn, timings).await?;
+            api.delete_microvm_image_version(arn, version)
+                .await
+                .map_err(aws)
+        }
+        Err(e) => Err(aws(e)),
+    }
+}
+
+/// Deletes image `arn` once it is idle, taking its last version with it.
+async fn delete_image(
+    api: &dyn LambdaMicrovmsApi,
+    arn: &str,
+    timings: Timings,
+) -> Result<(), PublishError> {
+    await_idle(api, arn, timings).await?;
+    match api.delete_microvm_image(arn).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.is_conflict() => {
+            await_idle(api, arn, timings).await?;
+            api.delete_microvm_image(arn).await.map_err(aws)
+        }
         Err(e) => Err(aws(e)),
     }
 }
 
 /// Deletes every version of `arn` except those in `keep` and those still
-/// building, when the image is this `Provider`'s.
+/// building, when the image is `owner`'s, waiting for the image between
+/// deletes.
 ///
 /// # Errors
-/// [`PublishError::InvalidArgument`] for no version to keep or an ARN that
-/// is not one; [`PublishError::NotOwned`] for an image of someone else's;
-/// any service error.
+/// [`PublishError::InvalidArgument`] for no version to keep, none of them
+/// existing (nothing is deleted then) or an ARN that is not one;
+/// [`PublishError::NotOwned`] for an image of someone else's; any service
+/// error.
 pub async fn prune(
     api: &dyn LambdaMicrovmsApi,
-    provider_tag: &str,
+    owner: &ImageOwner<'_>,
     arn: &str,
     keep: &[String],
+    timings: Timings,
 ) -> Result<Deleted, PublishError> {
     if keep.is_empty() {
         return Err(PublishError::InvalidArgument(
@@ -1067,10 +1167,17 @@ pub async fn prune(
         ));
     }
     let mut deleted = Deleted::default();
-    if owned_image(api, arn, provider_tag).await?.is_none() {
+    if owned_image(api, arn, owner).await?.is_none() {
         return Ok(deleted);
     }
-    for version in versions_of(api, arn).await? {
+    let versions = versions_of(api, arn).await?;
+    if !versions.iter().any(|v| keep.contains(&v.image_version)) {
+        return Err(PublishError::InvalidArgument(format!(
+            "none of the versions to keep ({}) exists on {arn}; nothing pruned",
+            keep.join(", ")
+        )));
+    }
+    for version in versions {
         if keep.contains(&version.image_version)
             || matches!(
                 version.state,
@@ -1079,27 +1186,27 @@ pub async fn prune(
         {
             continue;
         }
-        api.delete_microvm_image_version(arn, &version.image_version)
-            .await
-            .map_err(aws)?;
+        delete_version(api, arn, &version.image_version, timings).await?;
         info!(image = %arn, version = %version.image_version, "superseded version deleted");
         deleted.versions += 1;
     }
     Ok(deleted)
 }
 
-/// Deletes every version and then each image of `arns` this `Provider`
-/// owns. An image that is gone is success; one of someone else's is left
-/// alone, the others are still deleted, and the run ends
-/// [`PublishError::NotOwned`].
+/// Deletes each image of `arns` that is `owner`'s: all but its last
+/// version, waiting for the image between deletes, then the image, which
+/// takes the last version with it. An image that is gone is success; one of
+/// someone else's is left alone, the others are still deleted, and the run
+/// ends [`PublishError::NotOwned`].
 ///
 /// # Errors
 /// [`PublishError::InvalidArgument`] for no ARN or one that is not an
 /// image ARN; [`PublishError::NotOwned`]; any service error.
 pub async fn delete(
     api: &dyn LambdaMicrovmsApi,
-    provider_tag: &str,
+    owner: &ImageOwner<'_>,
     arns: &[String],
+    timings: Timings,
 ) -> Result<Deleted, PublishError> {
     if arns.is_empty() {
         return Err(PublishError::InvalidArgument(
@@ -1109,7 +1216,7 @@ pub async fn delete(
     let mut deleted = Deleted::default();
     let mut refused = Vec::new();
     for arn in arns {
-        let image = match owned_image(api, arn, provider_tag).await {
+        let image = match owned_image(api, arn, owner).await {
             Ok(Some(image)) => image,
             Ok(None) => continue,
             Err(PublishError::NotOwned(why)) => {
@@ -1119,15 +1226,14 @@ pub async fn delete(
             }
             Err(e) => return Err(e),
         };
-        for version in versions_of(api, arn).await? {
-            api.delete_microvm_image_version(arn, &version.image_version)
-                .await
-                .map_err(aws)?;
+        let mut versions = versions_of(api, arn).await?;
+        let last = versions.pop();
+        for version in versions {
+            delete_version(api, arn, &version.image_version, timings).await?;
             deleted.versions += 1;
         }
-        api.delete_microvm_image(&image.image_arn)
-            .await
-            .map_err(aws)?;
+        delete_image(api, &image.image_arn, timings).await?;
+        deleted.versions += usize::from(last.is_some());
         info!(image = %arn, "image deleted");
         deleted.images += 1;
     }

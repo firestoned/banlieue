@@ -149,16 +149,20 @@ pub trait LambdaMicrovmsApi: Send + Sync {
     ) -> Result<Vec<MicrovmImageVersion>>;
 
     /// `DeleteMicrovmImageVersion`. Idempotent: one already gone is success.
+    /// The image is `UPDATING` for a while after, and the service refuses
+    /// the image's last version (delete the image instead).
     ///
     /// # Errors
-    /// Any service error but not-found.
+    /// Any service error but not-found: a conflict while the image is
+    /// building or updating, a validation error for the last version.
     async fn delete_microvm_image_version(
         &self,
         image_arn: &str,
         image_version: &str,
     ) -> Result<()>;
 
-    /// `DeleteMicrovmImage`. Idempotent: one already gone is success.
+    /// `DeleteMicrovmImage`. Idempotent: one already gone is success. Takes
+    /// the image's last version with it.
     ///
     /// # Errors
     /// Any service error but not-found.

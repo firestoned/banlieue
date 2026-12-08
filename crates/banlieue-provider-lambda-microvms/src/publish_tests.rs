@@ -11,7 +11,9 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use banlieue_aws::fake_lambda_microvms::{FAKE_BASE_VERSION, FIRST_IMAGE_VERSION};
+    use banlieue_aws::fake_lambda_microvms::{
+        FAKE_BASE_MAJOR, FAKE_BASE_VERSION, FIRST_IMAGE_VERSION,
+    };
     use banlieue_aws::fake_s3::FakeS3;
     use banlieue_aws::lambda_microvms::{
         Architecture, CreateMicrovmImageRequest, ManagedImageVersionStatus, MicrovmImageConfig,
@@ -303,6 +305,37 @@ mod tests {
         assert!(s3.object(&p.staging_key()).is_none());
         assert_eq!(s3.parts_uploaded(), 0);
         assert!(fake.list_microvm_images(None).await.unwrap().is_empty());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_base_pinned_by_major_reuses_the_build_it_resolved_to() {
+        // The service takes "4" and records "4.2" on the built version.
+        let (fake, s3) = fakes();
+        let mut p = plan(CONTEXT, &[SMALL]);
+        p.base_image_version = FAKE_BASE_MAJOR.into();
+        let first = run_publish(
+            &fake,
+            &s3,
+            &StaticFetcher::new(CONTEXT),
+            &p,
+            Builds::Complete,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            first.images[0].base_version.as_deref(),
+            Some(FAKE_BASE_VERSION)
+        );
+        let again = run_publish(&fake, &s3, &StaticFetcher::new(CONTEXT), &p, Builds::Never)
+            .await
+            .unwrap();
+        assert_eq!(first, again);
+        let arn = &again.images[0].image_arn;
+        assert_eq!(
+            fake.list_microvm_image_versions(arn).await.unwrap().len(),
+            1,
+            "no second version for the same digest and base"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -602,11 +635,47 @@ mod tests {
             .clone()
     }
 
+    const OURS: ImageOwner<'static> = ImageOwner {
+        provider_tag: OWNER_TAG,
+        vmimage_uid: UID,
+    };
+
+    fn keep(version: &str) -> Vec<String> {
+        vec![version.to_string()]
+    }
+
+    async fn published_three_times(fake: &FakeLambdaMicrovms, s3: &FakeS3) -> String {
+        let arn = published_twice(fake, s3).await;
+        let third: &[u8] = b"PK fake zip: Dockerfile v3";
+        run_publish(
+            fake,
+            s3,
+            &StaticFetcher::new(third),
+            &plan(third, &[SMALL]),
+            Builds::Complete,
+        )
+        .await
+        .unwrap();
+        arn
+    }
+
+    async fn version_names(fake: &FakeLambdaMicrovms, arn: &str) -> Vec<String> {
+        let mut names: Vec<String> = fake
+            .list_microvm_image_versions(arn)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|v| v.image_version)
+            .collect();
+        names.sort();
+        names
+    }
+
     #[tokio::test(start_paused = true)]
     async fn prune_deletes_all_but_the_kept_versions() {
         let (fake, s3) = fakes();
         let arn = published_twice(&fake, &s3).await;
-        let gone = prune(&fake, OWNER_TAG, &arn, &["2.0".to_string()])
+        let gone = prune(&fake, &OURS, &arn, &keep("2.0"), timings())
             .await
             .unwrap();
         assert_eq!(
@@ -616,37 +685,95 @@ mod tests {
                 images: 0
             }
         );
-        let left = fake.list_microvm_image_versions(&arn).await.unwrap();
-        assert_eq!(left.len(), 1);
-        assert_eq!(left[0].image_version, "2.0");
+        assert_eq!(version_names(&fake, &arn).await, ["2.0"]);
         // Again: nothing more to do.
-        let again = prune(&fake, OWNER_TAG, &arn, &["2.0".to_string()])
+        let again = prune(&fake, &OURS, &arn, &keep("2.0"), timings())
             .await
             .unwrap();
         assert_eq!(again, Deleted::default());
         assert_eq!(
-            prune(&fake, OWNER_TAG, &arn, &[]).await.unwrap_err().code(),
+            prune(&fake, &OURS, &arn, &[], timings())
+                .await
+                .unwrap_err()
+                .code(),
             ErrorCode::InvalidArgument
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prune_waits_for_the_image_between_deletes() {
+        let (fake, s3) = fakes();
+        let arn = published_three_times(&fake, &s3).await;
+        // The service is UPDATING after each version delete: a second
+        // delete sent at once is a 409.
+        let gone = prune(&fake, &OURS, &arn, &keep("3.0"), timings())
+            .await
+            .unwrap();
+        assert_eq!(gone.versions, 2);
+        assert_eq!(version_names(&fake, &arn).await, ["3.0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prune_refuses_when_no_kept_version_exists() {
+        let (fake, s3) = fakes();
+        let arn = published_twice(&fake, &s3).await;
+        let err = prune(&fake, &OURS, &arn, &keep("9.0"), timings())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert_eq!(version_names(&fake, &arn).await, ["1.0", "2.0"]);
     }
 
     #[tokio::test(start_paused = true)]
     async fn prune_and_delete_refuse_another_providers_image() {
         let (fake, s3) = fakes();
         let arn = published_twice(&fake, &s3).await;
-        let other = "banlieue-system.someone-else";
-        let err = prune(&fake, other, &arn, &["2.0".to_string()])
+        let other = ImageOwner {
+            provider_tag: "banlieue-system.someone-else",
+            vmimage_uid: UID,
+        };
+        let err = prune(&fake, &other, &arn, &keep("2.0"), timings())
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::NotOwned);
-        let err = delete(&fake, other, std::slice::from_ref(&arn))
+        let err = delete(&fake, &other, std::slice::from_ref(&arn), timings())
             .await
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::NotOwned);
-        assert_eq!(
-            fake.list_microvm_image_versions(&arn).await.unwrap().len(),
-            2
-        );
+        assert_eq!(version_names(&fake, &arn).await, ["1.0", "2.0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn prune_and_delete_refuse_an_image_of_another_or_no_vmimage() {
+        let (fake, s3) = fakes();
+        let arn = published_twice(&fake, &s3).await;
+        let another = ImageOwner {
+            provider_tag: OWNER_TAG,
+            vmimage_uid: "99999999-1111-4222-8333-444455556666",
+        };
+        let err = prune(&fake, &another, &arn, &keep("2.0"), timings())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotOwned);
+        let err = delete(&fake, &another, std::slice::from_ref(&arn), timings())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotOwned);
+        assert_eq!(version_names(&fake, &arn).await, ["1.0", "2.0"]);
+
+        // A Template image: this Provider's tag, built by hand, no owner.
+        let template = fake.add_image("hand-built-512", SMALL, Architecture::Arm64);
+        fake.tag_resource(
+            &template,
+            &BTreeMap::from([(TAG_PROVIDER.to_string(), OWNER_TAG.to_string())]),
+        )
+        .await
+        .unwrap();
+        let err = delete(&fake, &OURS, std::slice::from_ref(&template), timings())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::NotOwned);
+        assert!(fake.get_microvm_image(&template).await.unwrap().is_some());
     }
 
     #[tokio::test(start_paused = true)]
@@ -654,7 +781,7 @@ mod tests {
         let (fake, s3) = fakes();
         let arn = published_twice(&fake, &s3).await;
         let foreign = fake.add_image("not-ours", SMALL, Architecture::Arm64);
-        let err = delete(&fake, OWNER_TAG, &[foreign.clone(), arn.clone()])
+        let err = delete(&fake, &OURS, &[foreign.clone(), arn.clone()], timings())
             .await
             .unwrap_err();
         // Ours is deleted; the foreign one is refused and left alone.
@@ -662,12 +789,12 @@ mod tests {
         assert!(fake.get_microvm_image(&arn).await.unwrap().is_none());
         assert!(fake.get_microvm_image(&foreign).await.unwrap().is_some());
 
-        let again = delete(&fake, OWNER_TAG, std::slice::from_ref(&arn))
+        let again = delete(&fake, &OURS, std::slice::from_ref(&arn), timings())
             .await
             .unwrap();
         assert_eq!(again, Deleted::default());
         assert_eq!(
-            delete(&fake, OWNER_TAG, &["microvm-image-name".to_string()])
+            delete(&fake, &OURS, &["microvm-image-name".to_string()], timings())
                 .await
                 .unwrap_err()
                 .code(),
@@ -678,15 +805,53 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn delete_counts_what_it_removed() {
         let (fake, s3) = fakes();
-        let arn = published_twice(&fake, &s3).await;
-        let gone = delete(&fake, OWNER_TAG, &[arn]).await.unwrap();
+        let arn = published_three_times(&fake, &s3).await;
+        // All but the last version, waiting between deletes, then the
+        // image, which takes the last version with it.
+        let gone = delete(&fake, &OURS, std::slice::from_ref(&arn), timings())
+            .await
+            .unwrap();
         assert_eq!(
             gone,
             Deleted {
-                versions: 2,
+                versions: 3,
                 images: 1
             }
         );
+        assert!(fake.get_microvm_image(&arn).await.unwrap().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_publish_right_after_a_prune_waits_for_the_image() {
+        let (fake, s3) = fakes();
+        let arn = published_twice(&fake, &s3).await;
+        prune(&fake, &OURS, &arn, &keep("2.0"), timings())
+            .await
+            .unwrap();
+        // The image is still settling from the prune's delete.
+        let third: &[u8] = b"PK fake zip: Dockerfile v3";
+        let out = run_publish(
+            &fake,
+            &s3,
+            &StaticFetcher::new(third),
+            &plan(third, &[SMALL]),
+            Builds::Complete,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.images[0].version, "3.0");
+    }
+
+    #[test]
+    fn a_new_version_retags_only_the_digest_and_size() {
+        let p = plan(OTHER_CONTEXT, &[SMALL]);
+        let tags = p.retags(SMALL);
+        assert_eq!(
+            tags.keys().map(String::as_str).collect::<Vec<_>>(),
+            [TAG_SIZE, TAG_SOURCE_SHA256]
+        );
+        assert_eq!(tags[TAG_SOURCE_SHA256], sha256_hex(OTHER_CONTEXT));
+        assert_eq!(tags[TAG_SIZE], SMALL.to_string());
     }
 
     // ----- error codes --------------------------------------------------------

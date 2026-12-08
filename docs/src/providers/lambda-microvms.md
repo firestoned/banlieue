@@ -4,19 +4,15 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # AWS Lambda MicroVMs Provider
 
-!!! warning "New and alpha: not yet run live"
+!!! warning "New and alpha"
     The `lambda-microvms` provider class is new (roadmap 25) and **alpha**:
-    its API and behaviour may still change between releases. In the tree
-    today: the API and CRDs, the admission policies, the AWS client and its
-    strict fake, the provider (launch, observe, suspend, resume, terminate,
-    the orphan sweep, capacity from the baseline-memory quota) and the
-    controller's scheduling, refusals and `expiresAt` mirror. Being built:
-    the image publish Job and `VMImage` reconciler (roadmap 25 phase E, so a
-    `BuildContext` source does not publish yet; a `Template` source naming an
-    image you built yourself is the way in until it lands) and the pool's
-    lifetime rules (phase F). Nothing has yet run through banlieue against a
-    real account: the service itself was measured by hand in `ca-central-1`
-    (section [How it performs](#how-it-performs)). Current state:
+    its API and behaviour may still change between releases. It has run
+    live in `ca-central-1` (December 2026): a machine's launch, suspend,
+    resume and delete, a sandbox pool's warm, claim, refill and recycle,
+    and publishing a `BuildContext` source (a new version, reuse), all
+    under the IAM documents below. Not yet run live: pruning and deleting
+    published images after the fixes that run prompted, a customer managed
+    KMS key, and OCI build contexts (refused for now). Current state:
     [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md),
     row 25.
 
@@ -61,7 +57,7 @@ this page links to it rather than repeating it.
 | `Provider` | One account, one region and one architecture (`arm64` or `amd64`); the role it assumes names the account |
 | Failure domain | The region itself. The service has no zones, so a `Provider` publishes exactly one failure domain, named after the region |
 | `VMClass` | A MicroVM **size**: baseline memory in MiB, one of `512`, `1024`, `2048`, `4096` or `8192`, mapped per `Provider` in `capabilities.instanceSizes`. vCPU follows memory (half a vCPU per GiB) and both burst to four times the baseline. The class's `cpus` and `memoryMiB` must fit the size's peak |
-| Network class | A VPC egress network connector, by ARN (`target.networkConnectorArn`). No network class: the service's default, public internet egress |
+| Network class | A VPC egress network connector, by ARN (`target.networkConnectorArn`). **Required**: the provider may not pass the service's default internet egress, so a machine whose class names no network class is refused at launch |
 | `VMImage` | One MicroVM image **per size**: built by the service from a `BuildContext` source (a zip with a `Dockerfile`), or an existing image named by ARN (`Template`) |
 | `spec.userData` | The `/run` hook's payload (`runHookPayload`), at most 4096 characters once resolved |
 | `desiredPowerState: Suspended` | `SuspendMicrovm`: memory and disk are kept, storage is billed, compute is not. `PoweredOff` does not exist here |
@@ -128,7 +124,8 @@ The files, from
   `kms-key-policy-lambda.json` (only with a customer managed key), and
   `admin-tag-images.json` for a person tagging a hand-built image;
 - **bootstrap** (banlieue's grants on what the site created):
-  `provider-network.json` (pass the mapped egress connectors only),
+  `provider-network.json` (pass the mapped egress connectors and the
+  service's managed HTTPS ingress only),
   `provider-iam.json` (only with an execution role), `publisher-s3.json`
   (objects under `<bucket>/<provider name>/` only), `publisher-iam.json`,
   and `provider-kms.json` and `publisher-kms.json` (only with a customer
@@ -142,8 +139,8 @@ Render them with your values into a directory **outside** the repository
 with `make lambda-microvms-iam-render` (`LAMBDA_MICROVMS_IAM_OUT` names the
 directory; rendering both bases also writes them as one `boundary.json`),
 validate each with `aws accessanalyzer validate-policy`, then create the
-roles. The README lists every placeholder, and the few grants still to be
-confirmed on a first live run.
+roles. The README lists every placeholder, and what a live run measured
+about how IAM checks these actions.
 
 **Tag hand-built images.** The provider role may act only on MicroVMs of
 images tagged `banlieue-provider` with the `Provider`'s
@@ -255,11 +252,13 @@ still refuses a launch over quota (`QuotaExceeded`, below).
 Ingress is the service's HTTPS proxy only: a MicroVM has no address of its
 own to reach and accepts no inbound TCP.
 
-Egress is the **public internet by default**. To build an isolated sandbox
-network, create a VPC egress network connector into a subnet with no route
-out except your egress proxy (measured: such a connector leaves the MicroVM
-no internet), map it as a network class, and name that class on the
-`VMClass`'s interface:
+The service's own default egress is the public internet, and banlieue's
+provider role is **not** allowed to pass it: every MicroVM leaves through a
+VPC egress network connector you create and map. For an isolated sandbox
+network, put the connector into a subnet with no route out except your
+egress proxy (measured: such a connector leaves the MicroVM no internet),
+map it as a network class, and name that class on the `VMClass`'s
+interface:
 
 ```yaml
 capabilities:
@@ -270,8 +269,10 @@ capabilities:
 ```
 
 The provider role may pass only the connectors listed in
-`bootstrap/provider-network.json`, so add each mapped connector there too.
-A `VirtualMachine` whose class names no network class gets the default.
+`bootstrap/provider-network.json`, so add each mapped connector there too
+(the template grants it by ARN and by version, which is what IAM checks).
+A `VirtualMachine` whose class names no network class is refused by IAM at
+launch (`CreateRefused`).
 
 ## 5. The image
 
@@ -361,8 +362,12 @@ status:
 A rebuilt context (a new digest) becomes a **new version** of the same
 image, never an overwrite; superseded versions banlieue created are deleted
 once no machine runs them, and the images themselves when the `VMImage` is
-deleted (finalizer `banlieue.io/vmimage-lambda-microvms`). A delete touches
-only images tagged as this `Provider`'s.
+deleted (finalizer `banlieue.io/vmimage-lambda-microvms`). A prune or delete
+touches only images tagged with this `Provider` **and** this `VMImage`'s
+UID, and waits for the image between version deletes (the service keeps it
+`UPDATING` for a few seconds after each). Builds run with the service's
+default internet egress: the publisher may pass that one managed
+connector, and nothing else.
 
 **What publishing needs.** On the `Provider`, a `publisher` block. On the
 provider, a publish image: `--publish-image` (`BANLIEUE_PUBLISH_IMAGE`;
@@ -399,8 +404,9 @@ row stops being ready. Plan to rebuild a MicroVM image about every 90 days.
 
 ### `VMImage` with a `Template` source
 
-An image you built yourself, by its unqualified ARN. banlieue never deletes
-it. It must carry the `banlieue-provider` tag (section 2), or every launch
+An image you built yourself, by its unqualified ARN. banlieue never deletes,
+updates or retags it: the publisher acts only on images carrying a
+`banlieue-owner-uid` tag, which a hand-built image does not have. It must carry the `banlieue-provider` tag (section 2), or every launch
 is refused by IAM.
 
 ```yaml
@@ -678,7 +684,7 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 | Admission refuses the `Provider` | A `credentialsRef`, an endpoint that is not the region's own, `maxIdleSeconds` under 60, a reserved or invalid extra tag, the same role used twice, or a size not in the list |
 | `Scheduled=False`, `LambdaMicrovmsRefused` | Read the message: it names the field (section 9) |
 | The VM waits with "no ready lambdaMicrovms image" | No image of the class's size is recorded on the `VMImage` row yet: the publish is running, failed, or the size was mapped after the last publish |
-| `VMCreated=False`, `CreateRefused` | IAM refused the launch: the image is not tagged `banlieue-provider=<namespace>.<name>`, a connector is not in `provider-network.json`, an execution role is set without `provider-iam.json`, or a key without `provider-kms.json` and its key policy |
+| `VMCreated=False`, `CreateRefused` | IAM refused the launch: the image is not tagged `banlieue-provider=<namespace>.<name>`, a connector is not in `provider-network.json`, the machine's class names no network class (the default internet egress is refused), an execution role is set without `provider-iam.json`, or a key without `provider-kms.json` and its key policy |
 | `VMCreated=False`, `QuotaExceeded` | The account's baseline-memory quota for the architecture. Raise it in Service Quotas, or delete machines |
 | `terminationReason: RunHookFailed` | The `/run` hook did not answer 200: read your guest's logs. A payload the hook cannot parse is the usual cause |
 | `terminationReason: Expired` on a pool member | Normal: the member reached 8 hours. The pool refills |
@@ -697,7 +703,9 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
   `Provider`'s own images that no machine records, at least 15 minutes after
   it started. A MicroVM whose launch response was lost is left to that
   sweep, and every MicroVM ends at its maximum duration anyway.
-- Egress is the public internet unless you map a connector (section 4).
+- Every MicroVM's egress is a connector you map; the service's default
+  internet egress is refused (section 4). Image builds do have internet
+  egress.
 - The provider offers the post-quantum hybrid X25519MLKEM768 first; STS
   negotiates it, but the Lambda endpoint answered with classical X25519
   when measured, so the Lambda calls are not post-quantum today.

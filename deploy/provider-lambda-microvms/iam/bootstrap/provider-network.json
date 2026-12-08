@@ -6,8 +6,15 @@
       "Effect": "Allow",
       "Action": "lambda:PassNetworkConnector",
       "Resource": [
-        "arn:PARTITION:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID"
+        "arn:PARTITION:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID",
+        "arn:PARTITION:lambda:REGION:ACCOUNT_ID:network-connector:NETWORK_CONNECTOR_ID:*"
       ]
+    },
+    {
+      "Sid": "PassTheManagedHttpIngress",
+      "Effect": "Allow",
+      "Action": "lambda:PassNetworkConnector",
+      "Resource": "arn:PARTITION:lambda:REGION:aws:network-connector:aws-network-connector:HTTP_INGRESS"
     }
   ]
 }

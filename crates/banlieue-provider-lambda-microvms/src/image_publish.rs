@@ -41,8 +41,8 @@ use tracing::{info, warn};
 use crate::app::{Cli, LOG_DIRECTIVES, ROLE};
 use crate::client::install_default_crypto_provider;
 use crate::publish::{
-    ContextFetcher, ContextSource, Deleted, MAX_CONTEXT_BYTES, PublishError, PublishPlan,
-    RuntimeHooks, Timings, delete, normalize_checksum, provider_tag, prune, publish,
+    ContextFetcher, ContextSource, Deleted, ImageOwner, MAX_CONTEXT_BYTES, PublishError,
+    PublishPlan, RuntimeHooks, Timings, delete, normalize_checksum, provider_tag, prune, publish,
 };
 
 /// Where the kubelet reads a container's termination message.
@@ -170,7 +170,8 @@ pub struct PublishImageArgs {
     /// The `VMImage`, `<namespace>/<name>` (publish).
     #[arg(long)]
     pub vmimage: Option<String>,
-    /// The `VMImage`'s `metadata.uid` (publish).
+    /// The `VMImage`'s `metadata.uid`: the owner a publish tags, and the
+    /// only owner a prune or delete touches (every mode).
     #[arg(long)]
     pub vmimage_uid: Option<String>,
     /// The context at an `https://` URL (publish).
@@ -440,6 +441,26 @@ pub fn write_termination_log(path: &Path, line: &str) {
     }
 }
 
+/// The owner a prune or delete is limited to: this `Provider` and the
+/// `VMImage` of `--vmimage-uid`.
+fn image_owner<'a>(
+    args: &'a PublishImageArgs,
+    mode: &str,
+    provider_tag: &'a str,
+) -> Result<ImageOwner<'a>, PublishError> {
+    let vmimage_uid = args
+        .vmimage_uid
+        .as_deref()
+        .filter(|v| !v.trim().is_empty())
+        .ok_or_else(|| {
+            PublishError::InvalidArgument(format!("--vmimage-uid is required to {mode}"))
+        })?;
+    Ok(ImageOwner {
+        provider_tag,
+        vmimage_uid,
+    })
+}
+
 /// Runs the mode `args` asks for against `api` (and, to publish, `s3` and
 /// `fetcher`); returns the success line.
 ///
@@ -452,7 +473,7 @@ pub async fn execute(
     fetcher: &dyn ContextFetcher,
     timings: Timings,
 ) -> Result<String, PublishError> {
-    let owner = provider_tag(&args.provider_namespace, &args.provider);
+    let provider_tag = provider_tag(&args.provider_namespace, &args.provider);
     match args.mode {
         Mode::Prune => {
             let [arn] = args.image_arns.as_slice() else {
@@ -460,11 +481,17 @@ pub async fn execute(
                     "prune takes exactly one --image-arn".to_string(),
                 ));
             };
+            let owner = image_owner(args, "prune", &provider_tag)?;
             Ok(deleted_line(
-                prune(api, &owner, arn, &args.keep_versions).await?,
+                prune(api, &owner, arn, &args.keep_versions, timings).await?,
             ))
         }
-        Mode::Delete => Ok(deleted_line(delete(api, &owner, &args.image_arns).await?)),
+        Mode::Delete => {
+            let owner = image_owner(args, "delete", &provider_tag)?;
+            Ok(deleted_line(
+                delete(api, &owner, &args.image_arns, timings).await?,
+            ))
+        }
         Mode::Publish => {
             let plan = plan_from_args(args)?;
             let s3 = s3.ok_or_else(|| {

@@ -428,10 +428,12 @@ impl Fixture {
             condition_true(&st.conditions, condition_types::GUEST_READY),
             "{vm} is warm but not GuestReady"
         );
+        // The service reports milliseconds; a Kubernetes `Time` keeps whole
+        // seconds.
         assert_eq!(
-            st.expires_at.map(|t| t.0),
-            live.expires_at(),
-            "{vm}'s expiresAt is the account's"
+            st.expires_at.map(|t| t.0.as_second()),
+            live.expires_at().map(|at| at.as_second()),
+            "{vm}'s expiresAt is the account's, to the second"
         );
         assert!(
             st.addresses

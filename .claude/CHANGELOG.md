@@ -1,5 +1,70 @@
 # Changelog
 
+## [2026-12-08 15:49] - Lambda MicroVMs: fixes from the first live run (roadmap 25 B, D to F)
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `deploy/provider-lambda-microvms/iam/`: with the templates as merged, every launch and every
+  publish was refused. `bootstrap/provider-network.json` grants each connector by ARN and by version
+  (`nc-<id>:*`: IAM checks `PassNetworkConnector` on the version-qualified ARN, despite the
+  reference's empty resource column) plus the managed `HTTP_INGRESS` every run passes implicitly.
+  `runtime/publisher-images.json` grants the managed `INTERNET_EGRESS` every build passes
+  implicitly, and the tag-on-create (authorised as `TagResource` on `"*"`, measured) as
+  `TagOnlyOnCreate` on `NotResource` `arn:*:*:*:*:*`, which matches `"*"` and no ARN: the publisher
+  can no longer tag an existing untagged image as its own (the old `StringEqualsIfExists` grant
+  allowed it). Update, delete, retag and version reads need `banlieue-owner-uid` on the image, so a
+  hand-built `Template` image is never changed. The boundary (`runtime-base.json`) follows:
+  `TagBanlieueImagesOnCreate`, `OperateBanlieueImages` with the owner UID, `ListVersionsOfBanlieueImages`,
+  `PassTheManagedConnectors`. `setup/build-role-policy.json` drops a log-stream ARN its log-group
+  ARN already covers. Checked with the IAM policy simulator and Access Analyzer (no findings).
+- `scripts/render-lambda-microvms-iam.sh`: the check allows the managed `HTTP_INGRESS` and
+  `INTERNET_EGRESS` in either half, never `SHELL_INGRESS`, a wildcard over them, or `INTERNET_EGRESS`
+  in a provider file; the only `NotResource` allowed is the tag-on-create one. Six new cases in
+  `render-lambda-microvms-iam-test.sh`.
+- `crates/banlieue-provider-lambda-microvms/src/publish.rs`: prune and delete act only on images
+  tagged with the `Provider` **and** the `VMImage`'s UID (`ImageOwner`; a delete Job tried to delete
+  a hand-built image live). Both wait for the image between version deletes (409 live); delete
+  removes all but the last version and then the image, which takes it (the service refuses the last
+  version's delete); prune refuses when none of the versions to keep exists. An update refused while
+  the image is busy (a 400 live, not a 409) waits and is sent again. A new version rewrites only the
+  digest and size tags (`PublishPlan::retags`). A base pinned by major (`4`) matches the
+  `major.minor` a build records (`4.2`), for the base check and for reuse.
+- `crates/banlieue-provider-lambda-microvms/src/{image_publish.rs,reconciler/publish_job.rs}`:
+  `--vmimage-uid` is passed to, and required by, every mode.
+- `crates/banlieue-aws/src/lambda_microvms.rs`: `null` collections and strings in a reply (`"tags":
+  null` while a version builds) read as empty.
+- `crates/banlieue-aws/src/fake_lambda_microvms.rs`: the fake now refuses what the service refused
+  live: an update while a build runs or a delete settles (`ValidationException`), a delete while the
+  image is `UPDATING` (`ConflictException`), the last version's delete; an image delete takes its
+  last version. It lists the base by major and records `major.minor`.
+- `crates/banlieue-aws/tests/live_lambda_microvms.rs`: `run_suspend_resume_terminate` takes
+  `BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN` (without one a run passes `INTERNET_EGRESS`, which the
+  provider is refused by design). The e2e suites compare `expiresAt` in whole seconds.
+
+### Changed
+- `deploy/provider-lambda-microvms/README.md`: "Unconfirmed" becomes what the live run measured
+  (items 1 to 5 answered, KMS still open), plus the CloudTrail finding.
+- `docs/src/providers/{lambda-microvms,comparison,index}.md`: run live; a machine needs a network
+  class (the default internet egress is refused); prune and delete scope; builds have internet egress.
+- `docs/src/security/threat-model.md`: Lambda rows of TB-4 and TB-28 (the delete's owner check, a
+  new row for the untagged-image claim, the connectors), the publish Job's NetworkPolicy and
+  admission (shipped in phase E, the text still said not), §8: "not run live" replaced by the KMS
+  gap; new entries for the MicroVM lifecycle missing from CloudTrail's management events and for
+  builds' internet egress. Not a full pass (no ADR); `Last full pass` unchanged.
+- Roadmap 25 detail doc and `ROADMAPS.md`: D and F done live (`e2e_machine` 24.7 s,
+  `e2e_pool_claim` 160.6 s), B and E advanced.
+
+### Why
+The first live run in `ca-central-1` (roadmap 25 D to F) answered the README's unconfirmed IAM items
+and found the bugs above; every one is now tested against a fake that refuses what the service did.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (re-render and re-attach the Lambda IAM documents)
+- [ ] Documentation only
+
 ## [2026-12-08 13:00] - fix(security): the gitleaks pre-commit hook no longer reports a secret it never scanned for
 
 **Author:** Erick Bourgeois
