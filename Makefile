@@ -2670,7 +2670,7 @@ GITLEAKS_PLATFORM := $(shell uname -s | tr '[:upper:]' '[:lower:]')_$(patsubst x
 GITLEAKS          ?= $(GITLEAKS_DIR)/gitleaks-$(GITLEAKS_VERSION)
 GITLEAKS_FLAGS    ?= --no-banner --redact --verbose --config .gitleaks.toml --gitleaks-ignore-path .gitleaksignore
 
-.PHONY: gitleaks gitleaks-install gitleaks-staged install-git-hooks
+.PHONY: gitleaks gitleaks-install gitleaks-staged install-git-hooks pre-commit-gitleaks-test
 
 gitleaks-install: ## Install gitleaks GITLEAKS_VERSION into GITLEAKS_DIR, checked against its pinned SHA-256
 	@[ -x "$(GITLEAKS)" ] || { \
@@ -2701,3 +2701,6 @@ install-git-hooks: ## Install the pre-commit hook that runs gitleaks on the stag
 	  fi; \
 	  mkdir -p "$$hooks" && ln -sf "$$target" "$$hook" && \
 	  echo "pre-commit hook installed: $$hook -> scripts/pre-commit-gitleaks.sh (bypass: git commit --no-verify)"
+
+pre-commit-gitleaks-test: ## Test scripts/pre-commit-gitleaks.sh against throwaway repositories (no gitleaks needed)
+	@scripts/pre-commit-gitleaks-test.sh

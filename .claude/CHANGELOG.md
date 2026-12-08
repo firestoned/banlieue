@@ -1,5 +1,33 @@
 # Changelog
 
+## [2026-12-08 13:00] - fix(security): the gitleaks pre-commit hook no longer reports a secret it never scanned for
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `scripts/pre-commit-gitleaks.sh`: the hook printed "gitleaks found a secret" whenever
+  `make gitleaks-staged` failed for any reason. It lives in the common git directory, so every
+  worktree runs it, including branches cut before the gitleaks targets existed; there `make`
+  has no such target and the hook reported a leak in a commit that was never scanned. It now
+  refuses three ways, each with its own message: a Makefile without `gitleaks-staged` (bring in
+  `origin/main`), a gitleaks that will not install, and a real finding. Every refusal still
+  blocks the commit.
+
+### Changed
+- `scripts/pre-commit-gitleaks-test.sh` (new), `make pre-commit-gitleaks-test`, and a step in
+  `.github/workflows/gitleaks.yaml`: seven cases in throwaway repositories with stub Makefiles
+  (no gitleaks download). The previous hook fails four of them.
+
+### Why
+A false "found a secret" sends the author hunting for a credential that is not there, and
+teaches `--no-verify`.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-07 12:00] - docs(security): threat model full pass after ADR-0063's vsock amendment and the el8 build change
 
 **Author:** Erick Bourgeois
