@@ -1,5 +1,43 @@
 # Changelog
 
+## [2026-12-08 16:17] - chore(release): v0.7.4
+
+**Author:** Erick Bourgeois
+
+### Changed
+- Workspace version 0.7.4; `Cargo.lock` and the libvirt fuzz lock refreshed; `deploy/` images,
+  the ProviderClass examples (canary to v0.7.5) and the rust-api-crate page pinned to v0.7.4;
+  `CHANGELOG.md` regenerated with git-cliff 2.14.2, `--tag v0.7.4`.
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.3 to 0.7.4 section. No CRD change; re-apply
+  `provider-jobs.yaml`; Cloud Hypervisor hosts need only the provider stage (the vsock socket
+  moves under Landlock, running guests adopted); Lambda MicroVMs gain image publishing, new
+  RBAC, NetworkPolicy and IAM documents, and refuse a machine with no network class.
+- `Dockerfile`: the distroless `cc-debian13:nonroot` base pin moves to
+  `sha256:46bae195...`, which clears the 13 `libssl3t64` findings Debian has fixed (3.5.10)
+  that the v0.7.3 distroless image carried. The Chainguard pin is left to Dependabot: v0.7.3's
+  Chainguard image has no findings.
+- **VEX review:** scanned `ghcr.io/firestoned/banlieue:v0.7.3` (Chainguard, no findings) and
+  `v0.7.3-distroless` without `--vex`, after `grype db update`. Removed
+  `.vex/CVE-2026-27171.json` (zlib): no longer reported. Removed all 12 keys of
+  `.vex/.affected-functions.json` (CVE-2026-18374, 19499, 19542, 5435, 5450, 5928, 6238, 6368,
+  6791, 77117, 80489, 85091) and their three notes: none is reported by either scan. The seven
+  glibc statements (CVE-2010-4756, CVE-2018-20796, CVE-2019-1010022 to 1010025, CVE-2019-9192)
+  are still reported, still unfixed upstream, and stay unchanged. `.vex/prelay/` holds no
+  statements. `.vex/README.md` no longer points at the removed statement.
+- **deny.toml review:** `[advisories] ignore` is already empty. The `hashbrown@0.16` skip is
+  still needed (the duplicate warning returns without it); its comment now names the chains of
+  today: 0.16 via `kube-runtime` 5.2, 0.17 via `indexmap` 2.14. `cargo deny check` passes.
+
+### Why
+Prepares the v0.7.4 tag: #328 and #330 to #337 since v0.7.3, chiefly the Cloud Hypervisor
+reboot fix and the Lambda MicroVM image publisher with its live-run fixes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (image bump to v0.7.4)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-08 17:30] - kube 5.3
 
 **Author:** Erick Bourgeois

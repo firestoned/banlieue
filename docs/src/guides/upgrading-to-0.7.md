@@ -12,7 +12,7 @@ image bump, plus one Cloud Hypervisor host change
 should read [the Azure changes](#azure) before upgrading. Coming from 0.6.0,
 follow [Upgrading from 0.6.0 to 0.6.1](upgrading-to-0.6.1.md) first. For 0.7.1, see
 [0.7.0 to 0.7.1](#070-to-071); for 0.7.2, [0.7.1 to 0.7.2](#071-to-072); for 0.7.3,
-[0.7.2 to 0.7.3](#072-to-073).
+[0.7.2 to 0.7.3](#072-to-073); for 0.7.4, [0.7.3 to 0.7.4](#073-to-074).
 
 ## At a glance
 
@@ -361,6 +361,47 @@ VMM pin stays at v55.0.
   Nothing runs unless you create a `lambda-microvms` `Provider`.
 - **For developers:** `banlieue-api` 0.7.3 adds the types and fields above;
   nothing was removed or retyped. Pin `banlieue-api = "=0.7.3"`.
+
+## 0.7.3 to 0.7.4
+
+A patch release. No CRD changed, no guest restarts, and the Cloud Hypervisor
+VMM pin stays at v55.0.
+
+- **CRDs and the controller's and operator's RBAC:** unchanged. Re-applying
+  `crds.yaml` and `install.yaml` is harmless.
+- **Admission:** re-apply `provider-jobs.yaml`. It now lets a provider's Job
+  run as `banlieue-lambda-microvms-publisher`, the image publish Job's
+  identity. Nothing else changed.
+- **Controller, operator, image builder and in-cluster providers:** the usual
+  image bump to `v0.7.4`. The distroless variant is rebuilt on a newer
+  `cc-debian13` base, which carries the current Debian OpenSSL fixes.
+- **Cloud Hypervisor hosts:** only the provider stage changed. Upgrade each
+  host's provider as for 0.7.3 (`install --only provider`, repeating the
+  slice flags). A guest-initiated reboot (the Kairos installer reboots every
+  new `Deferred` guest once) no longer kills the VMM with `Address in use`:
+  the guest's vsock socket moves to a `vsock/` directory under its run
+  directory, which the VMM's Landlock rules let it replace. A guest created
+  by 0.7.3 keeps its old socket path until it is next created; the provider
+  follows whichever path the VMM reports, so running guests are adopted, not
+  restarted.
+- **Lambda MicroVMs** (alpha; see [Lambda MicroVMs](../providers/lambda-microvms.md)):
+    - The provider now publishes `VMImage`s with a `BuildContext` source.
+      Apply the new `deploy/imagebuilder/rbac/serviceaccount-lambda-microvms-publisher.yaml`,
+      `deploy/network-policies/lambda-microvms-publish.yaml` and
+      `deploy/provider-lambda-microvms/rbac/build-role.yaml`, and re-apply the
+      provider's `clusterrole.yaml`.
+    - The IAM documents under `deploy/provider-lambda-microvms/iam/` changed
+      after the first live run. Re-render them with
+      `scripts/render-lambda-microvms-iam.sh <out-dir>` and re-attach every
+      one.
+    - A machine whose `VMClass` names no network class is now refused at
+      launch rather than given the service's default internet egress. Map a
+      network class on the `Provider` and name it on every `VMClass` that
+      targets a `lambda-microvms` Provider.
+    - Prune and delete act only on images carrying both the `Provider`'s tag
+      and the owning `VMImage`'s UID.
+- **For developers:** `banlieue-api` 0.7.4 is the same API as 0.7.3. Pin
+  `banlieue-api = "=0.7.4"`.
 
 ## For developers
 

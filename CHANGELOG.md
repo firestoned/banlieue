@@ -8,6 +8,29 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
+## [0.7.4](https://github.com/firestoned/banlieue/releases/tag/v0.7.4) (2026-12-08)
+
+### Features
+
+- **provider:** publish Lambda MicroVM images from a build context (ADR-0169, roadmap 25) ([#330](https://github.com/firestoned/banlieue/pull/330))
+
+### Bug fixes
+
+- **build:** vendor and build el8 without --locked ([#332](https://github.com/firestoned/banlieue/pull/332))
+- **cloud-hypervisor:** keep the VMM through a guest reboot under Landlock (ADR-0063) ([#333](https://github.com/firestoned/banlieue/pull/333))
+- **security:** pre-commit hook tells a missing target or failed install from a secret ([#336](https://github.com/firestoned/banlieue/pull/336))
+- **lambda-microvms:** fixes from the first live run (roadmap 25) ([#337](https://github.com/firestoned/banlieue/pull/337))
+
+### Documentation
+
+- **rules:** release prep re-reviews VEX and deny.toml exceptions ([#328](https://github.com/firestoned/banlieue/pull/328))
+- **rules:** every VM is created in Canada, never the US ([#331](https://github.com/firestoned/banlieue/pull/331))
+- **security:** threat model full pass after the vsock directory and el8 build changes (ADR-0063) ([#335](https://github.com/firestoned/banlieue/pull/335))
+
+### Build and CI
+
+- **security:** gitleaks secret scanning, as in bindy ([#334](https://github.com/firestoned/banlieue/pull/334))
+
 ## [0.7.3](https://github.com/firestoned/banlieue/releases/tag/v0.7.3) (2026-12-06)
 
 ### Features

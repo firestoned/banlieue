@@ -32,8 +32,8 @@ the Grype scan (`grype --vex`) so justified findings do not re-alarm. See
   Prefer adding a CVE here over hand-writing a statement: the claim is then
   re-derived against every build's actual binary instead of being asserted once
   and going stale. Hand-write a statement only when the argument is not
-  "this symbol is not linked" (see `CVE-2026-27171.json`, which turns on the
-  absence of a *crate*, not a symbol).
+  "this symbol is not linked", for example one that turns on the absence of
+  a *crate* rather than a symbol.
 - **`prelay/`**: statements for the pre-lay image (`pkg:oci/banlieue-prelay`),
   which has its own Grype gate (`make grype-prelay`, ADR-0113). Kept out of
   the `*.json` glob on purpose: nothing here applies to the banlieue image.
