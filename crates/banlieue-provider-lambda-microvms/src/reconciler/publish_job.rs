@@ -363,10 +363,12 @@ pub fn job_args(inputs: &JobInputs<'_>) -> Vec<String> {
         "provider-namespace",
         &inputs.provider.namespace().unwrap_or_default(),
     );
+    // Every mode: a publish tags this owner, a prune or delete touches only
+    // images tagged with it.
+    flag("vmimage-uid", &inputs.vmimage.uid().unwrap_or_default());
     match inputs.work {
         Work::Publish(request) => {
             flag("vmimage", &vmimage_flag(inputs.vmimage));
-            flag("vmimage-uid", &inputs.vmimage.uid().unwrap_or_default());
             match &request.source {
                 ContextSource::Url(url) => flag("source-url", url),
                 ContextSource::Oci(reference) => flag("source-oci", reference),

@@ -64,7 +64,7 @@ use banlieue_api::banlieue::{
 };
 use banlieue_aws::lambda_microvms::{
     Architecture as AwsArchitecture, ManagedImageVersionStatus, ManagedMicrovmImageVersion,
-    MicrovmImageVersion,
+    MicrovmImageVersion, base_version_covers,
 };
 
 use super::publish_job::{ContextSource, JobOutput, JobState, error_codes};
@@ -208,14 +208,24 @@ pub enum BaseCheck {
 }
 
 /// Judge the pinned `version` of the base image among its `versions` for
-/// `architecture`. Pure.
+/// `architecture`. Pure. The service lists versions by major (`4`) and a
+/// built image records the resolved one (`4.2`): an exact listing wins,
+/// else the listed major of `version`.
 #[must_use]
 pub fn base_check(
     versions: &[ManagedMicrovmImageVersion],
     version: &str,
     architecture: &AwsArchitecture,
 ) -> BaseCheck {
-    let Some(found) = versions.iter().find(|v| v.image_version == version) else {
+    let found = versions
+        .iter()
+        .find(|v| v.image_version == version)
+        .or_else(|| {
+            versions
+                .iter()
+                .find(|v| base_version_covers(&v.image_version, version))
+        });
+    let Some(found) = found else {
         return BaseCheck::Unavailable {
             message: format!("base image version {version} is not published (gone)"),
         };

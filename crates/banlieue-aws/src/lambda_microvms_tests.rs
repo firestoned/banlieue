@@ -574,6 +574,53 @@ mod tests {
     }
 
     #[test]
+    fn a_pinned_major_covers_its_resolved_minor() {
+        // The service lists and takes base versions by major ("4") and
+        // records the resolved one ("4.2") on a built version.
+        assert!(base_version_covers("4", "4.2"));
+        assert!(base_version_covers("4.2", "4.2"));
+        assert!(base_version_covers("4", "4"));
+        assert!(!base_version_covers("4", "41.0"));
+        assert!(!base_version_covers("4.2", "4.3"));
+        assert!(!base_version_covers("4.2", "4"));
+        assert!(!base_version_covers("", "4.2"));
+    }
+
+    #[test]
+    fn null_collections_and_strings_read_as_empty() {
+        // GetMicrovmImageVersion answers "tags":null (and other nulls) on a
+        // version that is still building; the CLI hides them.
+        let version = parse_microvm_image_version(
+            r#"{"additionalOsCapabilities":null,
+                "imageArn":"arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-512",
+                "imageVersion":"2.0","state":"IN_PROGRESS","status":"INACTIVE",
+                "baseImageArn":null,"baseImageVersion":"4.2","buildRoleArn":null,
+                "resources":null,"cpuConfigurations":null,"stateReason":null,
+                "tags":null,"updatedAt":1.79664384762E9}"#,
+        )
+        .unwrap();
+        assert!(version.tags.is_empty());
+        assert!(version.architectures.is_empty());
+        assert_eq!(version.minimum_memory_mib, None);
+        assert!(version.base_image_arn.is_empty());
+
+        let image = parse_microvm_image(
+            r#"{"name":"sandbox-512","imageArn":"arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-512",
+                "state":"UPDATING","tags":null}"#,
+        )
+        .unwrap();
+        assert!(image.tags.is_empty());
+
+        let page = parse_managed_image_version_page(
+            r#"{"items":[{"imageArn":"arn:aws:lambda:ca-central-1:aws:microvm-image:al2023-1",
+                "imageVersion":"4","status":"AVAILABLE","supportedCpuConfigurations":null}]}"#,
+        )
+        .unwrap();
+        assert!(page.items[0].architectures.is_empty());
+        assert!(parse_tags(r#"{"Tags":null}"#).unwrap().is_empty());
+    }
+
+    #[test]
     fn managed_base_versions_and_tags_are_read() {
         let page = parse_managed_image_version_page(
             r#"{"items":[{"imageArn":"arn:aws:lambda:ca-central-1:aws:microvm-image:al2023-1",

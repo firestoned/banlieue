@@ -95,6 +95,13 @@ mod tests {
     }
 
     fn delete_args(mode: &str, extra: &[&str]) -> PublishImageArgs {
+        let mut owned = vec!["--vmimage-uid", UID];
+        owned.extend_from_slice(extra);
+        unowned_args(mode, &owned)
+    }
+
+    /// Prune or delete flags without `--vmimage-uid` unless `extra` has it.
+    fn unowned_args(mode: &str, extra: &[&str]) -> PublishImageArgs {
         let mut argv: Vec<String> = [
             "test",
             "publish-image",
@@ -402,6 +409,22 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(counts(&line), (2, 2));
+    }
+
+    #[tokio::test]
+    async fn prune_and_delete_need_the_vmimage_uid() {
+        let fake = FakeLambdaMicrovms::ca_central_1();
+        let arn = fake.add_image("sandbox-512", 512, Architecture::Arm64);
+        for args in [
+            unowned_args("prune", &["--image-arn", &arn, "--keep-version", "1.0"]),
+            unowned_args("delete", &["--image-arn", &arn]),
+        ] {
+            let err = execute(&args, &fake, None, &Fixed, timings())
+                .await
+                .unwrap_err();
+            assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        }
+        assert!(fake.get_microvm_image(&arn).await.unwrap().is_some());
     }
 
     #[tokio::test]

@@ -27,6 +27,7 @@
 //! AWS_ROLE_ARN=arn:aws:iam::111122223333:role/banlieue-lambda-microvms \
 //! AWS_WEB_IDENTITY_TOKEN_FILE="$TOKEN_FILE" \
 //! BANLIEUE_LIVE_MICROVM_IMAGE_ARN=arn:aws:lambda:ca-central-1:111122223333:microvm-image:banlieue-live-512 \
+//! BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN=arn:aws:lambda:ca-central-1:111122223333:network-connector:nc-0123456789abcdef:1 \
 //!   cargo test -p banlieue-aws --test live_lambda_microvms -- --ignored --test-threads=1
 //! ```
 //!
@@ -41,7 +42,13 @@
 //! lambda`), and takes `BANLIEUE_LIVE_MICROVM_QUOTA_SERVICE` (default
 //! `lambda`).
 //!
-//! `run_suspend_resume_terminate` launches **one** MicroVM with a
+//! `run_suspend_resume_terminate` also needs
+//! `BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN`, the site's egress network
+//! connector, version-qualified as the provider passes it
+//! (`...:network-connector:nc-<id>:1`). A run with no egress connector
+//! passes the managed `INTERNET_EGRESS`, which the provider's policy
+//! refuses by design, so the test runs the way the provider does. It
+//! launches **one** MicroVM with a
 //! [`LIVE_MAXIMUM_DURATION_SECONDS`] lifetime, so one this test lost costs
 //! at most that; observes `RUNNING`; checks a reused client token returns
 //! the same MicroVM and refuses other parameters; suspends, resumes and
@@ -78,6 +85,7 @@ const ENV_IMAGE_ARN: &str = "BANLIEUE_LIVE_MICROVM_IMAGE_ARN";
 const ENV_IMAGE_VERSION: &str = "BANLIEUE_LIVE_MICROVM_IMAGE_VERSION";
 const ENV_QUOTA_CODE: &str = "BANLIEUE_LIVE_MICROVM_QUOTA_CODE";
 const ENV_QUOTA_SERVICE: &str = "BANLIEUE_LIVE_MICROVM_QUOTA_SERVICE";
+const ENV_EGRESS_CONNECTOR: &str = "BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN";
 const DEFAULT_QUOTA_SERVICE: &str = "lambda";
 const DEFAULT_SESSION_NAME: &str = "banlieue-system.lambda-microvms-live";
 /// The managed base image every region publishes.
@@ -261,6 +269,7 @@ fn run_request(image_arn: &str, token: &str, payload: &str) -> RunMicrovmRequest
         client_token: token.to_string(),
         run_hook_payload: Some(payload.to_string()),
         maximum_duration_seconds: LIVE_MAXIMUM_DURATION_SECONDS,
+        egress_network_connectors: vec![env(ENV_EGRESS_CONNECTOR)],
         ..RunMicrovmRequest::default()
     }
 }

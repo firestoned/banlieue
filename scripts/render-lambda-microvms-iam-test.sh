@@ -133,6 +133,32 @@ fresh
 edit runtime/provider-microvms.json '.Statement[0].Resource = "arn:PARTITION:lambda:REGION:ACCOUNT_ID:microvm-image:NOT_A_PLACEHOLDER"'
 expect_fail "a template uses a placeholder the script does not fill"
 
+readonly MANAGED='arn:PARTITION:lambda:REGION:aws:network-connector:aws-network-connector'
+
+fresh
+edit bootstrap/provider-network.json ".Statement += [$(allow X lambda:PassNetworkConnector "$MANAGED:SHELL_INGRESS")]"
+expect_fail "a role may pass the managed SHELL_INGRESS"
+
+fresh
+edit bootstrap/provider-network.json ".Statement += [$(allow X lambda:PassNetworkConnector "$MANAGED:*")]"
+expect_fail "a wildcard over the managed connectors"
+
+fresh
+edit bootstrap/provider-network.json ".Statement += [$(allow X lambda:PassNetworkConnector "$MANAGED:INTERNET_EGRESS")]"
+expect_fail "the provider may pass the managed INTERNET_EGRESS"
+
+fresh
+edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .NotResource) = "arn:PARTITION:lambda:REGION:ACCOUNT_ID:function:*"'
+expect_fail "a NotResource other than the tag-on-create one"
+
+fresh
+edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .Action) = ["lambda:TagResource", "lambda:UntagResource"]'
+expect_fail "a NotResource statement allowing more than TagResource"
+
+fresh
+edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .Condition) |= del(.StringEquals)'
+expect_fail "tag-on-create without the banlieue-provider request tag"
+
 fresh
 printf '{"Version": ' >"$WORK/iam/runtime/broken.json"
 expect_fail "a template that does not parse"

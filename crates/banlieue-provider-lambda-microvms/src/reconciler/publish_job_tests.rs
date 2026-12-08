@@ -163,6 +163,7 @@ mod tests {
         assert_eq!(one(&args, "mode"), "prune");
         assert_eq!(one(&args, "image-arn"), ARN);
         assert_eq!(values(&args, "keep-version"), ["2.0", "3.0"]);
+        assert_eq!(one(&args, "vmimage-uid"), IMAGE_UID);
         assert!(values(&args, "size").is_empty());
         assert!(values(&args, "vmimage").is_empty());
     }
@@ -175,6 +176,7 @@ mod tests {
         });
         assert_eq!(one(&args, "mode"), "delete");
         assert_eq!(values(&args, "image-arn"), [ARN.to_string(), other]);
+        assert_eq!(one(&args, "vmimage-uid"), IMAGE_UID);
         assert!(values(&args, "checksum").is_empty());
     }
 

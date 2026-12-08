@@ -20,10 +20,7 @@
         "logs:CreateLogStream",
         "logs:PutLogEvents"
       ],
-      "Resource": [
-        "arn:PARTITION:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*",
-        "arn:PARTITION:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*:log-stream:*"
-      ]
+      "Resource": "arn:PARTITION:logs:REGION:ACCOUNT_ID:log-group:/aws/lambda-microvms/*"
     }
   ]
 }

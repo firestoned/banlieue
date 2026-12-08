@@ -38,7 +38,7 @@ day-two lifecycle of a `Provider` (upgrades, liveness, deletion) are in
 | `firecracker` | **In progress** (roadmap 20): API only, nothing runs a guest yet | On the host (`External`) | n/a yet | [Firecracker](firecracker.md) |
 | `azure` | **New, alpha** (roadmap 23) | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at Entra ID; no Secret | [Azure](azure.md) |
 | `ec2` | **New, alpha** (roadmap 24): lifecycle not yet verified live | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
-| `lambda-microvms` | **New, alpha** (roadmap 25): a sandbox pool backend; image publishing and pool lifetimes in progress, not yet run live | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
+| `lambda-microvms` | **New, alpha** (roadmap 25): a sandbox pool backend; machines, pools and publishing verified live 2026-12-07 | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
 
 The [Provider Comparison](comparison.md) sets the classes side by side,
 capability by capability, with performance measured through banlieue's own
