@@ -751,7 +751,7 @@
           "unique-id": "guest-report-unix-socket",
           "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/host-port.json",
           "config": {
-            "host": "unix:/run/banlieue/ch/<uid>/vsock.sock_1024",
+            "host": "unix:/run/banlieue/ch/<uid>/vsock/vsock.sock_1024",
             "port": 1024
           }
         },
@@ -1123,13 +1123,13 @@
       "unique-id": "service-ch-attestation-signer",
       "node-type": "service",
       "name": "In-provider attestation signer (vsock, per guest)",
-      "description": "PROPOSED (ADR-0146), not yet implemented. Part of banlieue-provider-cloud-hypervisor, implemented in the new library crate banlieue-attestation-ca shared with the future Firecracker provider (ADR-0146 Decision 3): the CA, the CSR checks, the certificate builder and the vsock request loop, with no Kubernetes dependency and no subprocess. Answers on <run dir>/vsock.sock_1025, per guest, created with the guest's unit, owned by the guest's uid and removed when it stops. One connection is one request, bounded; EC P-256 only; takes only the public key; forces CA:FALSE, digitalSignature, no SAN and a bounded validity; the subject CN is the CloudHypervisorMachine's metadata.uid; rate-limited per guest; never logs a CSR or certificate (ADR-0143 Decisions 4 and 5; mediatore ADR-0049 Decision 6).",
+      "description": "PROPOSED (ADR-0146), not yet implemented. Part of banlieue-provider-cloud-hypervisor, implemented in the new library crate banlieue-attestation-ca shared with the future Firecracker provider (ADR-0146 Decision 3): the CA, the CSR checks, the certificate builder and the vsock request loop, with no Kubernetes dependency and no subprocess. Answers on <run dir>/vsock/vsock.sock_1025, per guest, created with the guest's unit, owned by the guest's uid and removed when it stops. One connection is one request, bounded; EC P-256 only; takes only the public key; forces CA:FALSE, digitalSignature, no SAN and a bounded validity; the subject CN is the CloudHypervisorMachine's metadata.uid; rate-limited per guest; never logs a CSR or certificate (ADR-0143 Decisions 4 and 5; mediatore ADR-0049 Decision 6).",
       "interfaces": [
         {
           "unique-id": "ch-attestation-signer-unix-socket",
           "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/host-port.json",
           "config": {
-            "host": "unix:/run/banlieue/ch/<uid>/vsock.sock_1025",
+            "host": "unix:/run/banlieue/ch/<uid>/vsock/vsock.sock_1025",
             "port": 1025
           }
         }
@@ -2383,7 +2383,7 @@
     },
     {
       "unique-id": "rel-cloud-hypervisor-vmm-guest-report",
-      "description": "The guest's hybrid vsock (ADR-0065 Decision 5): the installed system's boot stage connects to host port 1024, which the VMM forwards to <run dir>/vsock.sock_1024, where the provider listens, and writes phase=installed. The provider sends nothing back. On that report it hot-unplugs the installer (vm.remove-device install) and publishes GuestReady.",
+      "description": "The guest's hybrid vsock (ADR-0065 Decision 5): the installed system's boot stage connects to host port 1024, which the VMM forwards to <run dir>/vsock/vsock.sock_1024, where the provider listens, and writes phase=installed. The provider sends nothing back. On that report it hot-unplugs the installer (vm.remove-device install) and publishes GuestReady.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -3801,7 +3801,7 @@
     },
     {
       "unique-id": "rel-ch-guest-helper-attestation-signer",
-      "description": "PROPOSED (ADR-0146), not yet implemented. The guest helper connects to host vsock port 1025, which the VMM forwards to <run dir>/vsock.sock_1025, where the signer listens, and sends one CSR; the signer answers with a certificate and closes (ADR-0146 Decision 2; mediatore ADR-0049 Decision 6). Same transport as the install report on port 1024 (rel-cloud-hypervisor-vmm-guest-report).",
+      "description": "PROPOSED (ADR-0146), not yet implemented. The guest helper connects to host vsock port 1025, which the VMM forwards to <run dir>/vsock/vsock.sock_1025, where the signer listens, and sends one CSR; the signer answers with a certificate and closes (ADR-0146 Decision 2; mediatore ADR-0049 Decision 6). Same transport as the install report on port 1024 (rel-cloud-hypervisor-vmm-guest-report).",
       "relationship-type": {
         "connects": {
           "source": {

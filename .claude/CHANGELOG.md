@@ -1,5 +1,45 @@
 # Changelog
 
+## [2026-12-07 12:00] - docs(security): threat model full pass after ADR-0063's vsock amendment and the el8 build change
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass over all ten sections against everything merged
+  since the 2026-12-06 pass (the ADR-0063 amendment of 2026-12-07, the el8 build without
+  `--locked`, the Canada-only rule). `Last full pass` advanced to 2026-12-07; the ADR range is
+  unchanged (ADR-0184 is still the newest).
+  - §2 Components: the attestation signer starts once the VMM answers, before `vm.create` or
+    `vm.boot`, not before the VMM starts.
+  - §3 A-12: the run directory's `vsock/` subdirectory is listed.
+  - TB-9: new row for an escaped VMM that answers `vm.info` with a vsock path of its choosing
+    (T, E), mapped to `plan.rs::following_live_vsock` and its tests; the report listener rows say
+    the vsock directory.
+  - TB-21: the intro's socket path, and the VMM-replaces-its-signer-socket row now says Landlock
+    lets the VMM write that directory.
+  - TB-6: the RHEL 8 binary row no longer claims `--locked` vendoring and builds.
+  - §8: new accepted risk, release builds do not refuse a `Cargo.lock` that trails `Cargo.toml`,
+    revisit when a pull-request check fails on a stale lockfile.
+  - Trigger questions: no new binary, CRD, credential, identity, namespace, external call,
+    shared-storage write or boot-path dependency; no new trust boundary, so the §5 diagram is
+    unchanged beyond the paths #333 already fixed. The Canada-only rule creates nothing and
+    changes no boundary.
+- `docs/architecture/calm/architecture.json`: the report and signer vsock paths moved to
+  `<run dir>/vsock/` (`make calm-validate` clean; rendered diagrams unchanged).
+- `crates/banlieue-provider-cloud-hypervisor/tests/e2e_restart.rs`: the restart e2e looked for
+  the report socket at the old path and would have failed on its next run.
+- `crates/banlieue-provider-cloud-hypervisor/src/attestation.rs`: module doc path.
+
+### Why
+The ADR-0063 amendment is not implemented until this pass is done; the pass also found the el8
+row asserting a `--locked` build that no longer happens.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus an ignored e2e test's path)
+
 ## [2026-12-07 10:00] - fix(cloud-hypervisor): a guest-initiated reboot no longer kills the VMM (ADR-0063 amendment)
 
 **Author:** Erick Bourgeois
