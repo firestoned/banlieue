@@ -4,7 +4,7 @@
 //! (ADR-0146 Decision 2, ADR-0143 Decisions 3 to 5).
 //!
 //! A guest connecting to host vsock port [`ATTESTATION_PORT`] reaches the
-//! Unix socket `<run dir>/vsock.sock_1025`, where the provider runs
+//! Unix socket `<run dir>/vsock/vsock.sock_1025`, where the provider runs
 //! [`banlieue_attestation_ca::serve`] for that guest alone. The CA and the
 //! request loop live in `banlieue-attestation-ca`; this module decides
 //! *when* to sign and *for whom*: the certificate subject is always the

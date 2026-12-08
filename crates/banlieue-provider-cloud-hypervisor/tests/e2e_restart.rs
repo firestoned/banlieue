@@ -165,6 +165,7 @@ async fn restarting_the_provider_never_disturbs_a_guest() {
         let before = invocation(&vmm);
         let report = run_root
             .join(n.to_string())
+            .join("vsock")
             .join(format!("vsock.sock_{REPORT_PORT}"));
         let listener_before = inode(&report).expect("the report socket exists");
         restart_provider(&provider_unit);
