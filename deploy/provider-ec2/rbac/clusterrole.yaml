@@ -11,13 +11,19 @@
 # banlieue.io/vmimage-ec2 on a Url source. The Job and pod grants are NOT here:
 # they live in a Role in the build namespace (see below).
 #
-# No Secrets anywhere, here or in the per-instance Role (ADR-0159 Decision 1):
-# the provider's only cloud credential is the projected ServiceAccount token
-# (audience sts.amazonaws.com) the operator mounts into its pod, exchanged at
-# STS by AssumeRoleWithWebIdentity for a fifteen-minute session (ADR-0174
-# Decision 6). An ec2 Provider carries no credentialsRef (enforced by
-# deploy/admission/provider-connection.yaml, and refused again by the
-# provider).
+# No Secrets in this ClusterRole (ADR-0159 Decision 1, ADR-0185 Decision 3).
+# By default the provider's only cloud credential is the projected
+# ServiceAccount token (audience sts.amazonaws.com) the operator mounts into
+# its pod, exchanged at STS by AssumeRoleWithWebIdentity for a fifteen-minute
+# session (ADR-0174 Decision 6), and no Secret is read at all.
+#
+# An ec2 Provider that sets spec.connection.credentialsRef instead (the
+# static access key fallback, ADR-0185) reads exactly that one Secret through
+# the narrow per-Provider Role the operator renders with resourceNames, never
+# through this cluster-wide grant. deploy/admission/provider-connection.yaml
+# requires exactly one of roleArn and credentialsRef, and
+# provider-credentialsref-authorization.yaml requires whoever sets it to be
+# able to get or reference that Secret.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -96,8 +102,9 @@ rules:
   # ---------------------------------------------------------------------------
   # NO secrets / configmaps here, deliberately (security review 2026-07-31
   # CHAIN-002, ADR-0159 Decision 1). This ClusterRole is bound cluster-wide, so
-  # any rule here would reach EVERY Secret in the cluster. The EC2 provider
-  # reads no Secret at all.
+  # any rule here would reach EVERY Secret in the cluster. A federated EC2
+  # Provider reads no Secret; a static-key one (ADR-0185) reads its one named
+  # Secret through the per-Provider Role, not from here.
 
   # Namespaces, read-only (ADR-0133): the shared provider's namespace selector
   # gate. No write verb: labelling a namespace in is a platform admin's act.

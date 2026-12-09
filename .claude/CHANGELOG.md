@@ -131,6 +131,40 @@ and found the bugs above; every one is now tested against a fake that refuses wh
 - [x] Config change only (re-render and re-attach the Lambda IAM documents)
 - [ ] Documentation only
 
+## [2026-12-08 15:00] - feat(ec2): a static access key fallback where federation is unworkable (ADR-0185)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md`: an ec2 `Provider` may name `spec.connection.credentialsRef` (a Secret with `accessKeyId`, `secretAccessKey`, optional `sessionToken`) so the Provider has three modes: no `credentialsRef` is web identity (`roleArn` required); `credentialsRef` without `roleArn` has the key sign directly (no STS call); `credentialsRef` with `roleArn` has the key call `sts:AssumeRole` on `roleArn` and the session (900 s default, refreshed) sign requests. Amended the same day to add the AssumeRole shape.
+- `crates/banlieue-aws`: `AssumeRoleSource` over `StaticSource` (`auth.rs`, `sts.rs`), restored from the code removed in `2252dc3` and reshaped for the key as base credential; `crates/banlieue-provider-ec2/src/client.rs` `assume_role_config`.
+- New optional `spec.connection.ec2` fields, valid only with `credentialsRef` and `roleArn`: `roleSessionName` (default `<namespace>.<name>`), `externalId`, `sessionDurationSeconds` (900 to 43200); `stsEndpoint` is allowed in that case and pinned.
+- `docs/src/providers/ec2.md`, `deploy/provider-ec2/README.md`: federation first; new section "When federation is not possible" (three-mode table, the AssumeRole Provider snippet, trust policy and `externalId` rules, errors, creating the Secret without the key in a file or shell history, rotation, `Template` images only, managed ProviderClass, runtime policy).
+
+### Changed
+- CRD: `Ec2Connection.roleArn` is optional (`crates/banlieue-api/src/banlieue/provider.rs`, `deploy/crds/banlieue.io_providers.yaml`, `docs/src/reference/api.md`); `ProviderConnection::validate_ec2` (`ec2_assumes_role`) requires `roleArn` or `credentialsRef`, refuses `publisher` with `credentialsRef`, `stsEndpoint` with `credentialsRef` and no `roleArn`, and the session fields without both; checks session name, external ID and duration. CRDs and `docs/src/reference/api.md` regenerated.
+- Admission: `deploy/admission/provider-connection.yaml` (CEL for the three modes and the session fields; `stsEndpoint` pinned when a role is assumed; `publisher` refused with a key), `deploy/admission/README.md`, `scripts/test-provider-connection-policy.py`.
+- Provider: `crates/banlieue-provider-ec2` builds a static-key client from the Secret on every client build (rotation without a restart), key in memory only; a `Url` source on a static-key Provider reports `StaticKeyPublishUnsupported`. `deploy/provider-ec2/rbac/clusterrole.yaml` comments updated; it still grants no Secret.
+- Operator finding: the per-Provider `Role` that reads the one named Secret (`resourceNames`, `get`) is rendered only for a managed ProviderClass, so an ec2 class with `deployment: External` cannot use the mode (tests in `crates/banlieue-operator/src/workload_tests.rs`, `tests/admission_policies.rs`). Documented on the provider pages.
+- ADR-0159 (Decision 4) and ADR-0174 (Decision 5, amendment 2026-12-01): dated `Amended 2026-12-08` notes pointing at ADR-0185; history not rewritten.
+- `docs/architecture/calm/architecture.json`: ec2 credential path modelled, three modes; `rel-provider-ec2-sts` covers web identity or the key's `AssumeRole`; `ec2-static-key-narrow-read` updated for AssumeRole (control ids unchanged). `make calm-validate` and `make calm-diagrams` pass.
+- `.github/community/24-ec2-provider.md`: notes that federation stays the default and the static key (signing or assuming a role) is a fallback. `ROADMAPS.md`: no status change.
+
+### Threat model
+- `docs/src/security/threat-model.md`: full pass; `Last full pass` advanced to ADR-0185. Trigger answers: new Secret read path for ec2 (yes), long-lived credential with no session expiry, which with a named role is only used to call `sts:AssumeRole` so the role's trust policy, policy, session limit and `externalId` bound a stolen key, and CloudTrail sees the session name (yes), signed requests only to pinned AWS endpoints (unchanged, now stated for both modes), no publish in this mode (yes), new component or namespace (no), new trust boundary (no; TB-2 and TB-4 gain a path). Sections touched: 1, 2 (ec2 row), 3 (A-34), 4 (new actor: reader of the key Secret), 5 (TB-4 diagram text only, no boundary added), 6 (TB-1, TB-2, TB-4 rows, STRIDE), 7 (hardening 38 l: etcd encryption at rest, Secret RBAC, rotation), 8 (new accepted risk, stating the key can assume the role until deactivated, *Revisit when* ADR-0176's pattern reaches AWS or the site gets an IAM OIDC provider). Sections 9 and 10 walked, no change. Replaced the claims that ec2 has no static key mode and reads no Secret.
+
+### Why
+The on-premises management cluster has no public issuer and its AWS account issues access keys instead of OIDC providers, so without this there is no EC2 provider at all; this is the case ADR-0159 Decision 4 allows.
+
+### Verification
+- Live tests (2026-12-08, `ca-central-1`): `assume_role_with_a_static_key` passed with a long-lived IAM user key assuming the project role. Of the three earlier direct-key tests, 2 passed (`describe_image_reads_a_real_ami`, `reads_zones_offerings_and_instance_types`) and `reads_the_vcpu_quota_and_its_usage` failed with `AccessDenied` on `servicequotas:GetServiceQuota` because the user's own policy lacks it; that is superseded by the role path. EC2 provider unit tests pass. `crates/banlieue-aws/tests/live_ec2.rs` no longer requires `AWS_SESSION_TOKEN`. The provider's Secret-reading path is covered by unit tests only; a live Provider needs the next release.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Existing Providers that set `roleArn` are unaffected
+
 ## [2026-12-08 13:00] - fix(security): the gitleaks pre-commit hook no longer reports a secret it never scanned for
 
 **Author:** Erick Bourgeois

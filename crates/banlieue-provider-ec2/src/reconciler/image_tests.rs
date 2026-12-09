@@ -316,4 +316,49 @@ mod tests {
         assert!(!d.transient, "no call was made");
         assert_eq!(d.row.reason.as_deref(), Some(reasons::INVALID_REF));
     }
+
+    // ----- static access key Provider (ADR-0185 Decision 6) --------------------
+
+    fn static_key_provider() -> Provider {
+        let mut p = provider();
+        let mut ec2 = test_support::ec2();
+        ec2.role_arn = None;
+        p.spec.connection.ec2 = Some(ec2);
+        p.spec.connection.credentials_ref = Some(banlieue_api::common::LocalObjectReference {
+            name: "aws-keys".into(),
+        });
+        p
+    }
+
+    #[test]
+    fn a_url_image_on_a_static_key_provider_is_plainly_unsupported() {
+        let row = static_key_url_row(&static_key_provider()).expect("refused");
+        assert!(!row.ready);
+        assert_eq!(row.provider_name, PROVIDER);
+        assert_eq!(row.provider_namespace, HOME);
+        assert_eq!(
+            row.reason.as_deref(),
+            Some(ami::reasons::STATIC_KEY_NO_PUBLISH)
+        );
+        let message = row.message.expect("message");
+        assert!(message.contains("credentialsRef"), "{message}");
+        assert!(message.contains("Template"), "{message}");
+        assert!(row.resolved_ref.is_none());
+    }
+
+    #[test]
+    fn a_web_identity_provider_publishes_as_before() {
+        assert!(static_key_url_row(&provider()).is_none());
+    }
+
+    /// The Template path is untouched: a static key Provider serves a
+    /// hand-published AMI like any other.
+    #[test]
+    fn a_template_ami_is_ready_on_a_static_key_provider() {
+        let row = row_for(
+            &static_key_provider(),
+            &source(ImageSourceKind::Template, IMAGE_ID),
+        );
+        assert!(row.ready);
+    }
 }

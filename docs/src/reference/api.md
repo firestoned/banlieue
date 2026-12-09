@@ -348,7 +348,7 @@ Connection details for the backend.
 | `azure` | object |  | `azure` only: the subscription, region and resource group this `Provider` creates into, and the Entra ID identity it federates to (ADR-0158 Decision 1, ADR-0159 Decision 1). `endpoint` is the ARM endpoint (`https://management.azure.com`) and `credentialsRef` is not set: the provider's ServiceAccount token is its only credential. |
 | `caBundle` | object |  | Optional CA bundle to validate the endpoint's TLS certificate. |
 | `credentialsRef` | object |  | Reference to a Secret in the Provider's namespace containing the credentials. Required keys depend on provider class: vsphere: username, password proxmox: username (the full API token id, user@realm!tokenid), tokenValue (API tokens only; password/ticket auth is not supported, ADR-0074) libvirt: tls.crt, tls.key (mutual TLS, ADR-0011) |
-| `ec2` | object |  | `ec2` only: the region this `Provider` launches into and the IAM role it assumes by web identity (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of an interface VPC endpoint for it) and `credentialsRef` is not set: the provider's ServiceAccount token is its only credential. |
+| `ec2` | object |  | `ec2` only: the region this `Provider` launches into and the IAM role it acts as (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of an interface VPC endpoint for it). Without `credentialsRef`, `ec2.roleArn` is required and assumed by web identity (the default). With `credentialsRef` (a static access key, the fallback where federation is unworkable, ADR-0185), `ec2.roleArn` is optional: unset, the key signs directly; set, the key calls `sts:AssumeRole` on it. |
 | `endpoint` | string | Yes | Endpoint URL or URI. Format depends on provider class: vsphere: https://vcenter.example.com/sdk proxmox: https://pve.example.com:8006 libvirt: qemu+ssh://kvm-host.example.com/system azure: https://management.azure.com ec2: https://ec2.<region>.amazonaws.com (or a VPC endpoint of it) lambda-microvms: https://lambda.<region>.amazonaws.com (or a VPC endpoint of it) |
 | `insecureSkipTLSVerify` | boolean |  | Skip TLS verification. Applies to vsphere and proxmox. |
 | `lambdaMicrovms` | object |  | `lambda-microvms` only: the region this `Provider` runs MicroVMs in, the IAM role it assumes by web identity, the architecture of every image it publishes and MicroVM it runs, and what each launch carries (ADR-0169 Decision 1). `endpoint` is the region's Lambda endpoint (`https://lambda.<region>.amazonaws.com`, or the DNS name of an interface VPC endpoint for it) and `credentialsRef` is not set: the provider's ServiceAccount token is its only credential. |
@@ -479,20 +479,25 @@ the operator grants no Secret access whatsoever.
 ##### `.spec.connection.ec2`
 
 `ec2` only: the region this `Provider` launches into and the IAM role
-it assumes by web identity (ADR-0174 Decision 5, ADR-0159). `endpoint`
-is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or
-the DNS name of an interface VPC endpoint for it) and
-`credentialsRef` is not set: the provider's ServiceAccount token is
-its only credential.
+it acts as (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's
+EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of
+an interface VPC endpoint for it). Without `credentialsRef`,
+`ec2.roleArn` is required and assumed by web identity (the default).
+With `credentialsRef` (a static access key, the fallback where
+federation is unworkable, ADR-0185), `ec2.roleArn` is optional: unset,
+the key signs directly; set, the key calls `sts:AssumeRole` on it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
+| `externalId` | string |  | `AssumeRole` only: the external ID sent with the call, for a role whose trust policy requires one. 2 to 1224 characters of letters, digits and `_ + = , . @ : / -`. It is not a secret. |
 | `kmsKeyId` | string |  | KMS key that encrypts every root volume this `Provider` creates: a key ID, key ARN, alias name or alias ARN. Unset: the account's default EBS key. Volumes are encrypted either way (ADR-0174 Decision 3). The provider's role needs `kms:CreateGrant` on it. |
 | `publisher` | object |  | The image publisher's own identity and staging (ADR-0162 Decision 9, ADR-0159 Decision 3), separate from `roleArn`: the publish Job assumes it, and only it can import, register and delete images. Unset: no `Url` source is published to this `Provider` (`PublisherNotConfigured`); `Template` AMIs need none. |
 | `region` | string | Yes | The region, such as `ca-central-1`. Its availability zones are the failure domains (ADR-0158 Decisions 1 and 3). Only the `aws`, `aws-cn` and `aws-us-gov` partitions. |
-| `roleArn` | string | Yes | ARN of the IAM role the provider assumes with `AssumeRoleWithWebIdentity`, whose trust policy names this provider's ServiceAccount as the subject (ADR-0159): `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the region's. |
+| `roleArn` | string |  | ARN of the IAM role the provider acts as: `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the region's. What it means depends on `connection.credentialsRef` (ADR-0185 Decision 1): |
+| `roleSessionName` | string |  | `AssumeRole` only (`credentialsRef` and `roleArn` both set): the role session name, which CloudTrail records as who acted. 2 to 64 characters of letters, digits and `_ + = , . @ -`. Unset: the provider uses `<namespace>.<name>` of the `Provider`; that default is applied by the provider, not by the CRD. Not available with web identity, where the provider derives its own session name. |
 | `serviceQuotasEndpoint` | string |  | Service Quotas endpoint the provider reads the On-Demand vCPU quota from (`GetServiceQuota`, ADR-0161), signed with the same session as EC2. Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for Service Quotas in the same region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since the session token goes there. |
-| `stsEndpoint` | string |  | STS endpoint the ServiceAccount token is exchanged at. Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for STS in the same region (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since this is where the token goes. |
+| `sessionDurationSeconds` | integer |  | `AssumeRole` only: the session's lifetime in seconds, 900 to 43200 (STS's range; the role's maximum session duration applies as well). Unset: the provider's default (900). |
+| `stsEndpoint` | string |  | STS endpoint the call is made at: the ServiceAccount token is exchanged there (web identity), or the `AssumeRole` call is signed for it (`credentialsRef` and `roleArn`). Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for STS in the same region (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since this is where the token or signed request goes. Refused with `credentialsRef` and no `roleArn`: there is no STS call. |
 | `tags` | map[string]string |  | Extra tags put on every resource this `Provider` and its publisher create (instances and their volumes, import tasks, snapshots and AMIs), in the create call itself, for an account whose service control or tag policies require them (the EC2 counterpart of ADR-0172 Decision 1). |
 
 ###### `.spec.connection.ec2.publisher`

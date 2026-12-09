@@ -60,11 +60,13 @@ authenticates with its own projected Kubernetes ServiceAccount token, which
 STS exchanges for a fifteen-minute role session by
 `AssumeRoleWithWebIdentity`
 (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0159-cloud-credentials-by-workload-identity-federation.md)).
-No access key, no `Secret` read, and no static key mode to fall back to: the
-provider has none. A cluster whose ServiceAccount issuer is not public cannot
-run it yet; an assertion signed by OpenBao (more details
+In that default mode there is no access key and no `Secret` read. A cluster
+whose ServiceAccount issuer is not public cannot federate yet; an assertion
+signed by OpenBao (more details
 [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0176-openbao-signs-the-federation-assertion-for-clusters-without-a-public-issuer.md))
-is the intended answer, built for Azure only so far.
+is the intended answer, built for Azure only so far. Until then such a cluster
+can use a static access key instead, optionally assuming a role, as a fallback: see
+[When federation is not possible](#when-federation-is-not-possible).
 
 This page is the operator's guide. The IAM reference (every policy file,
 the placeholders, the source binding and the incident step) is
@@ -255,7 +257,8 @@ spec:
       #   stagingBucket: banlieue-image-staging
       #   vmImportRoleName: vmimport
       #   kmsKeyId: alias/banlieue-snapshots
-    # No credentialsRef: admission refuses one on an ec2 Provider.
+    # Federation sets roleArn and no credentialsRef. The static key fallback
+    # sets credentialsRef, with or without roleArn: see "When federation is not possible".
   capabilities:
     storageClasses:
       - name: ssd
@@ -293,22 +296,27 @@ spec:
 | Field | Required | What it is |
 | --- | --- | --- |
 | `region` | yes | The region; its availability zones are the failure domains. Only the `aws`, `aws-cn` and `aws-us-gov` partitions |
-| `roleArn` | yes | The `banlieue-provider` role, in the region's partition |
-| `stsEndpoint` | no | Where the ServiceAccount token is exchanged. Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region |
+| `roleArn` | yes, unless `credentialsRef` is set | The `banlieue-provider` role, in the region's partition. With `connection.credentialsRef` it is optional: unset, the key signs directly; set, the key assumes it (see [When federation is not possible](#when-federation-is-not-possible)) |
+| `stsEndpoint` | no | Where the ServiceAccount token is exchanged (or, with `credentialsRef` and `roleArn`, where `AssumeRole` is called). Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region. Refused with `credentialsRef` and no `roleArn` |
+| `roleSessionName`, `externalId`, `sessionDurationSeconds` | no | Only with `credentialsRef` and `roleArn`; see [When federation is not possible](#when-federation-is-not-possible) |
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
-`Provider` without `connection.ec2`, with a `credentialsRef`, or whose
-`endpoint` is not `https://ec2.<region>.amazonaws.com` (`.amazonaws.com.cn`
+`Provider` without `connection.ec2`, that sets neither `roleArn` nor
+`credentialsRef`, that sets `publisher` with `credentialsRef`, that sets
+`stsEndpoint` with `credentialsRef` and no `roleArn`, that sets
+`roleSessionName`, `externalId` or `sessionDurationSeconds` without both
+`credentialsRef` and `roleArn`, or whose `endpoint` is not `https://ec2.<region>.amazonaws.com` (`.amazonaws.com.cn`
 in China) or an EC2 interface VPC endpoint in that region, and pins
-`stsEndpoint` the same way: these two hosts receive the session and the
-ServiceAccount token, so neither is free text. It refuses `connection.ec2`
+`stsEndpoint` the same way: these hosts receive the session, the
+ServiceAccount token or a request signed with the access key, so none is free
+text. It refuses `connection.ec2`
 on any other class, and `spec.attestation.ekTrustBundle` on an `ec2`
 `Provider` (`provider-attestation-ektrustbundle.yaml`; NitroTPM has no EK
 certificate to chain). The provider checks the same
-rules again, refuses a `credentialsRef` itself, and sets `Ready=False`,
+rules again and sets `Ready=False`,
 reason `ConnectionInvalid`, if one is broken.
 
 `deploy/admission/provider-ec2-governance.yaml` checks `tags`: at most 44
@@ -463,7 +471,7 @@ static address, a second interface and `firmware: efi-secure` are refused.
    ServiceAccount and Role, and a projected token (audience
    `sts.amazonaws.com`, ten minutes) at
    `/var/run/secrets/aws/tokens/aws-identity-token`, named by
-   `AWS_WEB_IDENTITY_TOKEN_FILE`. No Secret.
+   `AWS_WEB_IDENTITY_TOKEN_FILE`. No Secret (federation; the static key fallback reads one, see [When federation is not possible](#when-federation-is-not-possible)).
 2. The provider exchanges the token at STS for a 900 s session, refreshed at
    ten minutes and held in memory only. It reads the region's zones, where
    each mapped type is offered and what each type supports (again every 10
@@ -808,6 +816,175 @@ touch /opt/spire/.data/hashes/<hash>
 
 More details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md).
 
+## When federation is not possible
+
+Federation (sections 2 to 5) is the way to run this provider, and the one the
+rest of this page describes. Use the static key fallback only where it cannot
+work for your cluster: no public ServiceAccount issuer, and an AWS account
+whose organisation issues IAM access keys instead of letting you register an
+IAM OIDC provider or a role that trusts the cluster (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md)).
+
+A long-lived key is a weaker credential than a fifteen-minute session. It does
+not expire and it sits in a Kubernetes `Secret`. banlieue cannot narrow what it
+may do, except that naming a role makes the key a means to assume that one
+role. Move to federation as soon as the cluster can.
+
+### The `Provider`
+
+`connection.credentialsRef` names a `Secret` in the `Provider`'s namespace and
+is what selects this fallback. Whether `ec2.roleArn` is also set picks one of
+three modes:
+
+| Mode | `credentialsRef` | `ec2.roleArn` | What happens |
+| --- | --- | --- | --- |
+| Web identity (federation) | unset | required | The projected ServiceAccount token is exchanged for a session of the role |
+| Key signs directly | set | unset | The key's own identity signs EC2 and Service Quotas requests; no STS call |
+| Key assumes a role | set | set | The key calls `sts:AssumeRole` on `roleArn`; the session signs requests and is refreshed before it ends |
+
+Neither `credentialsRef` nor `roleArn` is refused at admission and is
+`ConnectionInvalid` if it gets past it. Nothing else selects the mode: there is
+no flag and no environment variable. `publisher` is refused with
+`credentialsRef`. The request endpoints are pinned to the region's own AWS
+names (or its VPC endpoints) exactly as in federation, so a signed request goes
+only to AWS.
+
+A key that signs directly:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: ec2-cc
+  namespace: banlieue-system
+spec:
+  providerClassRef:
+    name: ec2
+  connection:
+    endpoint: https://ec2.ca-central-1.amazonaws.com
+    credentialsRef:
+      name: ec2-cc-access-key
+    ec2:
+      region: ca-central-1
+      # No roleArn: the key signs directly. stsEndpoint and the session fields are refused.
+  # capabilities: as in section 5
+```
+
+A key that assumes the project's role (the shape for an account whose cloud
+team issues a user key that may only assume a role):
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: ec2-cc
+  namespace: banlieue-system
+spec:
+  providerClassRef:
+    name: ec2
+  connection:
+    endpoint: https://ec2.ca-central-1.amazonaws.com
+    credentialsRef:
+      name: ec2-cc-access-key
+    ec2:
+      region: ca-central-1
+      roleArn: arn:aws:iam::111122223333:role/banlieue-provider
+      roleSessionName: banlieue-ec2-cc          # optional; default <namespace>.<name>
+      externalId: banlieue-project-token        # optional; only if the role's trust policy requires it
+      sessionDurationSeconds: 900               # optional; 900 to 43200, default 900
+      # stsEndpoint: https://sts.ca-central-1.amazonaws.com   # optional; pinned like the EC2 endpoint
+  # capabilities: as in section 5
+```
+
+For the assumed-role mode:
+
+- **Trust policy.** The role's trust policy must name the key's IAM user as
+  `Principal` for `sts:AssumeRole`. Without that, AWS refuses the call.
+- **`externalId`.** Set it only if the role's trust policy has an
+  `sts:ExternalId` condition, and then it must match that value. Omit it
+  otherwise. It is not a secret.
+- **`roleSessionName`.** CloudTrail records it as who acted. Unset, the
+  provider uses `<namespace>.<name>` of the `Provider`. It takes 2 to 64
+  characters of letters, digits and `_ + = , . @ -`.
+- **`sessionDurationSeconds`.** 900 to 43200. The role's own maximum session
+  duration applies as well; a value above it is refused by AWS.
+- **`stsEndpoint`.** The region's STS name or a VPC endpoint of it, as for
+  federation. Admission pins it, because the signed call goes there.
+- `roleSessionName`, `externalId` and `sessionDurationSeconds` are refused
+  unless `credentialsRef` and `roleArn` are both set.
+
+A bad or revoked key, or an `AssumeRole` that AWS refuses (for example the
+trust policy does not name the key's user, or `externalId` does not match),
+makes the `Provider` `Ready=False` with reason `Unauthorized` and the AWS error
+code. A session name or `externalId` that breaks STS's rules is
+`ConnectionInvalid`.
+
+### The Secret
+
+The `Secret` carries these keys:
+
+| Key | Required | What it is |
+| --- | --- | --- |
+| `accessKeyId` | yes | The access key ID |
+| `secretAccessKey` | yes | The secret access key |
+| `sessionToken` | no | Only for a key the cloud team issues as a temporary session |
+
+Create it without putting the key in a file, in your shell history or on a
+command line. Read each value from the terminal with `read -s`, which neither
+echoes nor records it, and hand it to `kubectl` through process substitution:
+
+```sh
+read -rs -p 'access key ID: ' AWS_KEY_ID; echo
+read -rs -p 'secret access key: ' AWS_KEY_SECRET; echo
+kubectl -n banlieue-system create secret generic ec2-cc-access-key \
+  --from-file=accessKeyId=<(printf '%s' "$AWS_KEY_ID") \
+  --from-file=secretAccessKey=<(printf '%s' "$AWS_KEY_SECRET")
+unset AWS_KEY_ID AWS_KEY_SECRET
+```
+
+Never commit the `Secret`, and never put it in a GitOps repository. If the site
+runs an external secrets operator, let it create the `Secret` from the secret
+store instead. Turn on etcd encryption at rest for the cluster, and keep the
+`Secret` out of unencrypted backups.
+
+Whoever sets `credentialsRef` must be allowed to `get` that `Secret`
+(`deploy/admission/provider-credentialsref-authorization.yaml`). The operator
+renders a `Role` for the provider that reads only that one `Secret`; the shared
+provider `ClusterRole` still grants no `Secret` access.
+
+### Rotation and revocation
+
+The provider reads the `Secret` again every time it builds a client, so a
+rotated key takes effect without a restart: write the new values into the same
+`Secret`. Rotate on the cloud team's schedule. The message never carries the
+key. To end a key's use, the cloud team deactivates it in IAM; the key itself
+has no expiry. With `roleArn`, a session already issued lasts until it ends
+(900 s by default).
+
+### What the identity needs
+
+The key is an IAM identity of the cloud team's, and its policy is the one
+banlieue has no say over. Without `roleArn`, give it the runtime policy in
+[`deploy/provider-ec2/iam/runtime`](https://github.com/firestoned/banlieue/tree/main/deploy/provider-ec2/iam/runtime)
+(and the bootstrap files for the resources the site creates), and nothing more.
+The permissions boundary and source binding of section 3 apply only if the
+cloud team attaches them to that identity. With `roleArn`, the runtime policy
+goes on the role, the key's user needs only `sts:AssumeRole` on it, and the
+role's boundary and source binding apply to the session as in federation.
+
+### What changes
+
+- **Template images only.** A `VMImage` with a `Template` source naming a
+  hand-published AMI works. A `Url` source cannot publish in this mode and
+  reports `StaticKeyPublishUnsupported`; publish the AMI by other means and use
+  a `Template` source (section 6).
+- **The class must be managed.** The operator renders the provider's `Role`
+  only for a `ProviderClass` whose `deployment` is not `External`; an `ec2`
+  class declared `External` runs no pod and has no `Role`, so it cannot read
+  the `Secret`.
+- Everything else (failure domains, instances, power, delete, pools) behaves as
+  in federation.
+
 ## Status, conditions and reasons
 
 ### Failure domains
@@ -845,9 +1022,9 @@ that fails publishes none and says why, and EC2's own refusal
 | `True` | `Reconciled` | Every mapped type and declared class is usable in some zone |
 | `False` | `CapabilitiesIncomplete` | A mapped type is offered in no zone, or a storage or network class has no usable target in any zone. The message lists each |
 | `False` | `Throttled` | EC2 throttled the read; the last failure domains are kept |
-| `False` | `Unauthorized` | STS refused the token exchange, or EC2 refused the action |
+| `False` | `Unauthorized` | STS refused the token exchange or the key's `AssumeRole`, the key itself was refused, or EC2 refused the action. The message carries the AWS error code |
 | `False` | `ConnectFailed` | EC2 or STS could not be reached, or answered with an error. No failure domains are published |
-| `False` | `ConnectionInvalid` | `spec.connection.ec2` is missing or breaks a rule in section 5, or a `credentialsRef` is set (the provider reads no Secret). No failure domains are published |
+| `False` | `ConnectionInvalid` | `spec.connection.ec2` is missing or breaks a rule in section 5, or it sets neither `roleArn` nor `credentialsRef`, or it sets `roleSessionName` or `externalId` without both `credentialsRef` and `roleArn`, or the session name or external ID breaks STS's rules, or the Secret `credentialsRef` names is missing a key. No failure domains are published |
 
 ### `VMImage`
 
@@ -958,7 +1135,7 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 | `Provider` `Ready=False`, `Unauthorized`; STS answers `InvalidIdentityToken` or `AccessDenied` on `AssumeRoleWithWebIdentity` | The role's trust policy does not match the token: the subject is not the provider's ServiceAccount (compare with `kubectl get sa -l banlieue.io/provider=<name>`), the audience is not `sts.amazonaws.com`, or the IAM OIDC provider's URL is not the token's issuer. STS cannot fetch the issuer's documents, or the published JWKS is stale after a key rotation: republish it |
 | `Provider` `Ready=False`, `Unauthorized` naming an EC2 action | The `banlieue-provider` role lacks the grant, the permissions boundary is missing an action, or the source binding refuses the call because it came from neither the site's egress nor its VPC endpoint |
 | `Provider` `Ready=False`, `CapabilitiesIncomplete` | A mapped type is offered in no zone of the region, or a storage or network class names no `volumeType`, `subnetId` or `securityGroupIds` in any usable zone. The message lists each |
-| Admission refuses the `Provider` | `connection.ec2` missing, a `credentialsRef` set, an `endpoint` or `stsEndpoint` that is not the region's own AWS name or VPC endpoint, an `ekTrustBundle`, or a governance rule on `tags` (section 5) |
+| Admission refuses the `Provider` | `connection.ec2` missing, neither `roleArn` nor `credentialsRef`, `publisher` with a `credentialsRef`, `stsEndpoint` with a `credentialsRef` and no `roleArn`, `roleSessionName`, `externalId` or `sessionDurationSeconds` without both, a `sessionDurationSeconds` outside 900 to 43200, an `endpoint` or `stsEndpoint` that is not the region's own AWS name or VPC endpoint, an `ekTrustBundle`, or a governance rule on `tags` (section 5) |
 | `Scheduled=False`, `InstanceSizeUnmapped` | Map the class in `capabilities.instanceSizes` |
 | `Scheduled=False`, `InstanceTypeNotOffered` | The type is not offered in any zone the placement allows. Map another type, or another type per zone with `instanceSizes[].perZone` |
 | `Scheduled=False`, `ArchitectureMismatch` | An `arm64` type for an `amd64` image, or the reverse. Map a type of the image's architecture, or use an image of the type's |
@@ -984,6 +1161,13 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 
 ## Security notes
 
+- With the static key fallback the key is long-lived, held in memory after
+  one `Secret` read, and a stolen copy works until the cloud team deactivates
+  it. Without `roleArn` it can do whatever its own policy allows. With
+  `roleArn` it can only call `sts:AssumeRole` on that one role, so the role's
+  trust policy, policy, maximum session duration and `externalId` bound what a
+  thief can do; the session the provider holds lasts 900 s by default.
+  Federation does not have the long-lived exposure.
 - The STS session the provider obtains lasts 900 s and the ServiceAccount
   token that buys it 600 s; both are held in memory only. A copied session
   is useful for at most fifteen minutes, and with the default source

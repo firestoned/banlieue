@@ -11,10 +11,13 @@
 //! instances through the EC2 API, never blocking a worker on a state change,
 //! and sweeps tagged instances whose owner is gone (ADR-0158 Decision 5).
 //!
-//! The only credential is the provider's own ServiceAccount token, exchanged
-//! at STS by `AssumeRoleWithWebIdentity` for a fifteen-minute session
-//! (ADR-0159, ADR-0174 Decision 6): no Secret is read. All protocol work
-//! lives in the first-party `banlieue-aws` crate.
+//! By default the only credential is the provider's own ServiceAccount token,
+//! exchanged at STS by `AssumeRoleWithWebIdentity` for a fifteen-minute
+//! session (ADR-0159, ADR-0174 Decision 6): no Secret is read. A `Provider`
+//! that names `spec.connection.credentialsRef` instead signs with the static
+//! access key in that one Secret (ADR-0185), the fallback for a cluster that
+//! cannot federate. All protocol work lives in the first-party `banlieue-aws`
+//! crate.
 //!
 //! Communication with `banlieue-controller` is **CRD-only**.
 //!

@@ -117,9 +117,10 @@ spec:
       reason: Invalid
     # credentialsRef became optional in the schema for ADR-0060 Decision 4;
     # every backend that authenticates to a remote endpoint with a stored
-    # secret still needs one. cloud-hypervisor (runs on the host), azure and
+    # secret still needs one. cloud-hypervisor (runs on the host), azure,
     # ec2 and lambda-microvms (workload identity federation, ADR-0159
-    # Decision 1) must read no Secret and are handled below.
+    # Decision 1) are handled below: lambda-microvms must read no Secret, and
+    # ec2 needs roleArn unless credentialsRef is set (ADR-0185).
     - expression: >-
         object.spec.providerClassRef.name in ['cloud-hypervisor', 'azure', 'ec2', 'lambda-microvms']
         || has(object.spec.connection.credentialsRef)
@@ -187,24 +188,122 @@ spec:
         management.chinacloudapi.cn: https://login.chinacloudapi.cn) (got '
         + variables.authority + ').'
       reason: Invalid
-    # ec2 authenticates the same way (ADR-0174 Decision 5): the projected
-    # ServiceAccount token is exchanged with STS by AssumeRoleWithWebIdentity
-    # for a short session as spec.connection.ec2.roleArn. No access key is
-    # ever read, so credentialsRef is refused.
+    # ec2 authenticates one of three ways, chosen by the Provider alone
+    # (ADR-0185 Decisions 1 and 2):
+    #   no credentialsRef:           web identity. The projected ServiceAccount
+    #                                token is exchanged with STS by
+    #                                AssumeRoleWithWebIdentity for a short
+    #                                session as spec.connection.ec2.roleArn,
+    #                                which is required (ADR-0174 Decision 5).
+    #   credentialsRef, no roleArn:  the access key in the Secret signs
+    #                                requests directly; there is no STS call.
+    #   credentialsRef and roleArn:  the key calls sts:AssumeRole on roleArn
+    #                                and the session signs requests.
+    # roleSessionName, externalId and sessionDurationSeconds belong to the
+    # AssumeRole call and are accepted only in the last mode (the web identity
+    # path derives its own session name). stsEndpoint is refused only in the
+    # direct-key mode. publisher is refused with any credentialsRef (Decision
+    # 6). The Rust check is ProviderConnection::validate_ec2; the shapes below
+    # mirror aws::ROLE_SESSION_NAME_PATTERN, EXTERNAL_ID_PATTERN (its length
+    # is a size() check: RE2 refuses a repetition over 1000) and the
+    # MIN/MAX_SESSION_DURATION_SECONDS bounds.
     - expression: >-
         object.spec.providerClassRef.name != 'ec2'
         || has(object.spec.connection.ec2)
       message: >-
-        spec.connection.ec2 (region, roleArn) is required for ec2 providers
-        (ADR-0174).
+        spec.connection.ec2 (region, and roleArn unless credentialsRef is set)
+        is required for ec2 providers (ADR-0174, ADR-0185).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || has(object.spec.connection.ec2.roleArn)
+        || has(object.spec.connection.credentialsRef)
+      message: >-
+        spec.connection.ec2.roleArn is required for an ec2 provider unless
+        spec.connection.credentialsRef is set (ADR-0185 Decision 1).
       reason: Invalid
     - expression: >-
         object.spec.providerClassRef.name != 'ec2'
         || !has(object.spec.connection.credentialsRef)
+        || !has(object.spec.connection.ec2)
+        || has(object.spec.connection.ec2.roleArn)
+        || !has(object.spec.connection.ec2.stsEndpoint)
       message: >-
-        spec.connection.credentialsRef must not be set for ec2: the provider
-        authenticates by workload identity federation and reads no Secret
-        (ADR-0159 Decision 1).
+        spec.connection.ec2.stsEndpoint must be unset with credentialsRef and
+        no roleArn: a direct key makes no STS call (ADR-0185 Decision 2).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.credentialsRef)
+        || !has(object.spec.connection.ec2)
+        || !has(object.spec.connection.ec2.publisher)
+      message: >-
+        spec.connection.ec2.publisher must be unset with credentialsRef: image
+        publishing needs federation (ADR-0185 Decision 6).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || (has(object.spec.connection.credentialsRef)
+            && has(object.spec.connection.ec2.roleArn))
+        || !has(object.spec.connection.ec2.roleSessionName)
+      message: >-
+        spec.connection.ec2.roleSessionName applies only to AssumeRole: set
+        both spec.connection.credentialsRef and spec.connection.ec2.roleArn
+        (ADR-0185 Decision 2).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || (has(object.spec.connection.credentialsRef)
+            && has(object.spec.connection.ec2.roleArn))
+        || !has(object.spec.connection.ec2.externalId)
+      message: >-
+        spec.connection.ec2.externalId applies only to AssumeRole: set both
+        spec.connection.credentialsRef and spec.connection.ec2.roleArn
+        (ADR-0185 Decision 2).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || (has(object.spec.connection.credentialsRef)
+            && has(object.spec.connection.ec2.roleArn))
+        || !has(object.spec.connection.ec2.sessionDurationSeconds)
+      message: >-
+        spec.connection.ec2.sessionDurationSeconds applies only to AssumeRole:
+        set both spec.connection.credentialsRef and spec.connection.ec2.roleArn
+        (ADR-0185 Decision 2).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || !has(object.spec.connection.ec2.roleSessionName)
+        || object.spec.connection.ec2.roleSessionName.matches('^[A-Za-z0-9_+=,.@-]{2,64}$')
+      message: >-
+        spec.connection.ec2.roleSessionName must be 2 to 64 characters of
+        letters, digits and _+=,.@- (STS's rule).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || !has(object.spec.connection.ec2.externalId)
+        || (size(object.spec.connection.ec2.externalId) >= 2
+            && size(object.spec.connection.ec2.externalId) <= 1224
+            && object.spec.connection.ec2.externalId.matches('^[A-Za-z0-9_+=,.@:/-]+$'))
+      message: >-
+        spec.connection.ec2.externalId must be 2 to 1224 characters of
+        letters, digits and _+=,.@:/- (STS's rule).
+      reason: Invalid
+    - expression: >-
+        object.spec.providerClassRef.name != 'ec2'
+        || !has(object.spec.connection.ec2)
+        || !has(object.spec.connection.ec2.sessionDurationSeconds)
+        || (object.spec.connection.ec2.sessionDurationSeconds >= 900
+            && object.spec.connection.ec2.sessionDurationSeconds <= 43200)
+      message: >-
+        spec.connection.ec2.sessionDurationSeconds must be 900 to 43200
+        (STS's range).
       reason: Invalid
     - expression: >-
         object.spec.providerClassRef.name == 'ec2'
@@ -215,10 +314,14 @@ spec:
     # to spec.connection.endpoint and spec.connection.ec2.serviceQuotasEndpoint
     # (the vCPU quota, ADR-0161) carries the STS session token, and
     # spec.connection.ec2.stsEndpoint receives the projected ServiceAccount
-    # token. ec2 has no credentialsRef, so the Secret-read check never fires
-    # for it: both are pinned to the region's own AWS names instead, the
-    # regional endpoint or the regional DNS name of an interface VPC endpoint
-    # for that service, with or without one trailing slash. The Rust check is
+    # token. In static key and AssumeRole modes (ADR-0185) the endpoints
+    # (stsEndpoint only when roleArn is set) receive requests signed with the
+    # access key instead, and the Secret-read check in
+    # provider-credentialsref-authorization.yaml authorizes who may point the
+    # Provider at the Secret, not where the key goes. So in both modes the
+    # hosts are pinned to the region's own AWS names, the regional endpoint
+    # or the regional DNS name of an interface VPC endpoint for that service,
+    # with or without one trailing slash. The Rust check is
     # Ec2Connection::validate (crates/banlieue-api/src/banlieue/provider.rs).
     - expression: >-
         !variables.isEc2

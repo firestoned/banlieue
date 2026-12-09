@@ -15,7 +15,9 @@
 > not create. A `GuestReady`, `tpmEnabled` pool warms across two zones and
 > refills, and its numbers sit in the provider comparison. The provider
 > authenticates by `AssumeRoleWithWebIdentity` with no access key in the
-> cluster.
+> cluster. (2026-12-08: a `Provider` may instead name a static access key
+> Secret where federation is unworkable, ADR-0185, signing directly or
+> assuming a configured role; federation stays the default.)
 >
 > **Status (2026-11-30): every phase is written and unit tested, and the
 > provider ran live in the production topology for the first time.** On
@@ -221,7 +223,9 @@ Roadmap 22 and its ADRs, then ADR-0043, 0045, 0049, 0088, 0101 and 0133.
       cover what is in the tree, and a pass after the live run of
       2026-11-30. 2026-12-01: ADR-0174 amended (no static access key
       mode; the experimental key path and its flags removed), with its
-      pass. 2026-12-02: ADR-0167 Decisions 3 and 4 and ADR-0175's release
+      pass. 2026-12-08: ADR-0185 reverses that for a per-`Provider`
+      fallback where federation is unworkable (the key signs or
+      assumes a configured role; federation stays the default), with its pass. 2026-12-02: ADR-0167 Decisions 3 and 4 and ADR-0175's release
       job built, with a pass. 2026-12-03: ADR-0175 amended for Graviton
       (the `aarch64` bundle, `arm64` pre-laying), with its pass.*
 - [x] Orphan sweep verified: kill the provider mid-create, restart it, and

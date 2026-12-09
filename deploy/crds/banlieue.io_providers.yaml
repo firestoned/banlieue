@@ -820,13 +820,25 @@ spec:
                   ec2:
                     description: |-
                       `ec2` only: the region this `Provider` launches into and the IAM role
-                      it assumes by web identity (ADR-0174 Decision 5, ADR-0159). `endpoint`
-                      is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or
-                      the DNS name of an interface VPC endpoint for it) and
-                      `credentialsRef` is not set: the provider's ServiceAccount token is
-                      its only credential.
+                      it acts as (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's
+                      EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of
+                      an interface VPC endpoint for it). Without `credentialsRef`,
+                      `ec2.roleArn` is required and assumed by web identity (the default).
+                      With `credentialsRef` (a static access key, the fallback where
+                      federation is unworkable, ADR-0185), `ec2.roleArn` is optional: unset,
+                      the key signs directly; set, the key calls `sts:AssumeRole` on it.
                     nullable: true
                     properties:
+                      externalId:
+                        description: |-
+                          `AssumeRole` only: the external ID sent with the call, for a role
+                          whose trust policy requires one. 2 to 1224 characters of letters,
+                          digits and `_ + = , . @ : / -`. It is not a secret.
+                        maxLength: 1224
+                        minLength: 2
+                        nullable: true
+                        pattern: ^[A-Za-z0-9_+=,.@:/-]+$
+                        type: string
                       kmsKeyId:
                         description: |-
                           KMS key that encrypts every root volume this `Provider` creates: a
@@ -893,12 +905,34 @@ spec:
                         type: string
                       roleArn:
                         description: |-
-                          ARN of the IAM role the provider assumes with
-                          `AssumeRoleWithWebIdentity`, whose trust policy names this
-                          provider's ServiceAccount as the subject (ADR-0159):
+                          ARN of the IAM role the provider acts as:
                           `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the
-                          region's.
+                          region's. What it means depends on `connection.credentialsRef`
+                          (ADR-0185 Decision 1):
+
+                          - no `credentialsRef`: required. The provider assumes it with
+                            `AssumeRoleWithWebIdentity`, whose trust policy names this
+                            provider's ServiceAccount as the subject (ADR-0159).
+                          - `credentialsRef`, no `roleArn`: the access key in the Secret signs
+                            requests directly and its own identity is the runtime identity;
+                            `stsEndpoint`, `publisher` and the session options are refused.
+                          - `credentialsRef` and `roleArn`: the key calls `sts:AssumeRole` on
+                            this role and the session signs requests (`roleSessionName`,
+                            `externalId`, `sessionDurationSeconds` and `stsEndpoint` apply);
+                            `publisher` is refused.
+                        nullable: true
                         pattern: ^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/([!-~]{0,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$
+                        type: string
+                      roleSessionName:
+                        description: |-
+                          `AssumeRole` only (`credentialsRef` and `roleArn` both set): the role
+                          session name, which CloudTrail records as who acted. 2 to 64
+                          characters of letters, digits and `_ + = , . @ -`. Unset: the provider
+                          uses `<namespace>.<name>` of the `Provider`; that default is applied
+                          by the provider, not by the CRD. Not available with web identity,
+                          where the provider derives its own session name.
+                        nullable: true
+                        pattern: ^[A-Za-z0-9_+=,.@-]{2,64}$
                         type: string
                       serviceQuotasEndpoint:
                         description: |-
@@ -912,14 +946,26 @@ spec:
                           the session token goes there.
                         nullable: true
                         type: string
+                      sessionDurationSeconds:
+                        description: |-
+                          `AssumeRole` only: the session's lifetime in seconds, 900 to 43200
+                          (STS's range; the role's maximum session duration applies as well).
+                          Unset: the provider's default (900).
+                        maximum: 43200.0
+                        minimum: 900.0
+                        nullable: true
+                        type: integer
                       stsEndpoint:
                         description: |-
-                          STS endpoint the ServiceAccount token is exchanged at. Unset: the
+                          STS endpoint the call is made at: the ServiceAccount token is
+                          exchanged there (web identity), or the `AssumeRole` call is signed for
+                          it (`credentialsRef` and `roleArn`). Unset: the
                           region's own (`https://sts.<region>.amazonaws.com`). Set only to the
                           DNS name of an interface VPC endpoint for STS in the same region
                           (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the
                           regional name itself; admission refuses any other host, since this is
-                          where the token goes.
+                          where the token or signed request goes. Refused with `credentialsRef`
+                          and no `roleArn`: there is no STS call.
                         nullable: true
                         type: string
                       tags:
@@ -942,7 +988,6 @@ spec:
                         type: object
                     required:
                     - region
-                    - roleArn
                     type: object
                   endpoint:
                     description: |-

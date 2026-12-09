@@ -505,4 +505,54 @@ mod tests {
         assert_eq!(account_of_arn("arn:aws-iso:iam::111122223333:role/x"), None);
         assert_eq!(account_of_arn("nope"), None);
     }
+
+    #[test]
+    fn role_session_name_shape_agrees_with_its_pattern() {
+        let long_ok = "a".repeat(64);
+        let long_bad = "a".repeat(65);
+        agree(
+            ROLE_SESSION_NAME_PATTERN,
+            is_role_session_name,
+            &[
+                ("ab", true, true),
+                ("a", false, false),
+                ("", false, false),
+                ("ns.name", true, true),
+                ("a+b=c,d.e@f-g_h", true, true),
+                (long_ok.as_str(), true, true),
+                (long_bad.as_str(), false, false),
+                ("has space", false, false),
+                ("a/b", false, false),
+                ("a:b", false, false),
+            ],
+        );
+    }
+
+    #[test]
+    fn external_id_shape_agrees_with_its_pattern() {
+        let long_ok = "a".repeat(1224);
+        let long_bad = "a".repeat(1225);
+        agree(
+            EXTERNAL_ID_PATTERN,
+            is_external_id,
+            &[
+                ("ab", true, true),
+                // The length is not in the pattern: minLength and maxLength
+                // carry it in the schema.
+                ("a", false, true),
+                ("", false, false),
+                ("org:team/id-1", true, true),
+                (long_ok.as_str(), true, true),
+                (long_bad.as_str(), false, true),
+                ("has space", false, false),
+                ("a;b", false, false),
+            ],
+        );
+    }
+
+    #[test]
+    fn session_duration_bounds_are_stss() {
+        assert_eq!(MIN_SESSION_DURATION_SECONDS, 900);
+        assert_eq!(MAX_SESSION_DURATION_SECONDS, 43_200);
+    }
 }

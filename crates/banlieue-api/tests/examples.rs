@@ -421,14 +421,14 @@ fn ec2_example_matches_the_types() {
                 assert_eq!(p.spec.provider_class_ref.name, "ec2");
                 assert!(
                     p.spec.connection.credentials_ref.is_none(),
-                    "an ec2 Provider must not name a Secret (ADR-0159 Decision 1)"
+                    "the ec2 example is federated: it names roleArn, not a Secret (ADR-0159 Decision 1)"
                 );
                 assert!(p.spec.connection.azure.is_none());
                 assert!(p.spec.attestation.is_none(), "no ekTrustBundle on ec2");
                 let ec2 = p.spec.connection.ec2.as_ref().expect("connection.ec2");
                 assert_eq!(ec2.validate(&p.spec.connection.endpoint), Ok(()));
                 assert_eq!(
-                    aws::account_of_role_arn(&ec2.role_arn),
+                    aws::account_of_role_arn(ec2.role_arn.as_deref().expect("roleArn")),
                     Some("111122223333")
                 );
                 let caps = &p.spec.capabilities;
