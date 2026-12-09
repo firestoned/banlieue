@@ -66,8 +66,8 @@ wildcards = "allow"
 allow-wildcard-paths = true
 
 skip = [
-    # hashbrown 0.16 (transitive via tracing-subscriber/foldhash-using crates)
-    # vs hashbrown 0.17 (newer chain). Transitive only.
+    # hashbrown 0.16 (via kube-runtime 5.2) vs hashbrown 0.17 (via indexmap
+    # 2.14, under h2 and hyper). Transitive only.
     { crate = "hashbrown@0.16" },
 ]
 

@@ -1578,6 +1578,11 @@ set-version: ## Set [workspace.package] version in VERSION_FILE, and the workspa
 	  if [ "$$stale" != "0" ] || [ "$$moved" = "0" ]; then echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION), $$stale still at $$old"; exit 1; fi; \
 	  echo "$(VERSION_LOCK): $$moved workspace crates at $(VERSION)"
 
+# The --locked check runs --offline, so it reads only crates already in the
+# registry. --filter-platform keeps it to the host's dependencies: unfiltered,
+# cargo metadata also needs every other target's (combine, under jni, is
+# Android only), which a Linux test job never downloads, and the check failed
+# whenever a Cargo.lock change missed the CI cache.
 .PHONY: set-version-test
 set-version-test: ## Prove set-version moves the workspace version, and only it, in Cargo.toml and Cargo.lock, and that cargo then accepts the lockfile with --locked
 	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
@@ -1591,7 +1596,8 @@ set-version-test: ## Prove set-version moves the workspace version, and only it,
 	  if [ "$$lockn" != "$$ws" ]; then echo "set-version changed $$lockn lines of Cargo.lock, expected $$ws (one per workspace crate)"; exit 1; fi; \
 	  if printf '%s\n' "$$lock" | grep -v '^> version = "0.0.0-set-version-test"$$' | grep -q .; then echo "set-version changed a Cargo.lock line other than a workspace crate version:"; printf '%s\n' "$$lock" | grep -v 'set-version-test'; exit 1; fi; \
 	  if ! command -v cargo >/dev/null; then echo "set-version-test: cargo not found, cannot check the lockfile with --locked"; exit 1; fi; \
-	  cargo metadata --locked --offline --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
+	  host=$$(rustc -vV | sed -n 's/^host: //p'); \
+	  cargo metadata --locked --offline --filter-platform "$$host" --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
 	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
 	  echo "set-version-test: ok ($$ws workspace crates)"
 
