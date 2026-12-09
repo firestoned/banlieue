@@ -49,7 +49,7 @@ pub const EXTRA_TAG: (&str, &str) = ("cost-centre", "1234");
 pub fn ec2() -> Ec2Connection {
     Ec2Connection {
         region: REGION.into(),
-        role_arn: ROLE_ARN.into(),
+        role_arn: Some(ROLE_ARN.into()),
         ..Ec2Connection::default()
     }
 }

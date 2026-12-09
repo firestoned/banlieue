@@ -1759,7 +1759,7 @@ attestation:
     fn ec2_connection() -> Ec2Connection {
         Ec2Connection {
             region: "ca-central-1".to_string(),
-            role_arn: ec2_role("banlieue-provider"),
+            role_arn: Some(ec2_role("banlieue-provider")),
             ..Ec2Connection::default()
         }
     }
@@ -1776,6 +1776,250 @@ attestation:
     fn ec2_refused(conn: &Ec2Connection, endpoint: &str, why: &str) {
         let err = conn.validate(endpoint).expect_err("refused");
         assert!(err.contains(why), "expected {why:?} in {err:?}");
+    }
+
+    // ---- ec2 authentication mode (ADR-0185 Decisions 1 and 2) ----------
+
+    fn ec2_provider_connection(
+        ec2: Ec2Connection,
+        credentials: Option<&str>,
+    ) -> ProviderConnection {
+        ProviderConnection {
+            endpoint: EC2_ENDPOINT.to_string(),
+            credentials_ref: credentials.map(|name| LocalObjectReference {
+                name: name.to_string(),
+            }),
+            insecure_skip_tls_verify: false,
+            ca_bundle: None,
+            azure: None,
+            ec2: Some(ec2),
+            lambda_microvms: None,
+        }
+    }
+
+    fn static_key_ec2() -> Ec2Connection {
+        Ec2Connection {
+            role_arn: None,
+            ..ec2_connection()
+        }
+    }
+
+    #[test]
+    fn ec2_role_arn_is_optional_in_serde_and_omitted_when_none() {
+        let conn: Ec2Connection =
+            serde_json::from_value(serde_json::json!({"region": "ca-central-1"})).unwrap();
+        assert_eq!(conn.role_arn, None);
+        let json = serde_json::to_value(&conn).unwrap();
+        assert!(json.get("roleArn").is_none());
+    }
+
+    #[test]
+    fn ec2_role_arn_alone_is_valid() {
+        let c = ec2_provider_connection(ec2_connection(), None);
+        assert_eq!(c.validate_ec2(), Ok(()));
+        assert!(!c.ec2_uses_static_key());
+    }
+
+    #[test]
+    fn ec2_credentials_ref_alone_is_valid_static_key_mode() {
+        let c = ec2_provider_connection(static_key_ec2(), Some("aws-key"));
+        assert_eq!(c.validate_ec2(), Ok(()));
+        assert!(c.ec2_uses_static_key());
+    }
+
+    #[test]
+    fn ec2_naming_both_role_arn_and_credentials_ref_is_assume_role_mode() {
+        let c = ec2_provider_connection(ec2_connection(), Some("aws-key"));
+        assert_eq!(c.validate_ec2(), Ok(()));
+        assert!(!c.ec2_uses_static_key());
+        assert!(c.ec2_assumes_role());
+    }
+
+    #[test]
+    fn ec2_assumes_role_only_with_both() {
+        assert!(!ec2_provider_connection(ec2_connection(), None).ec2_assumes_role());
+        assert!(!ec2_provider_connection(static_key_ec2(), Some("k")).ec2_assumes_role());
+        let mut c = ec2_provider_connection(ec2_connection(), Some("k"));
+        c.ec2 = None;
+        assert!(!c.ec2_assumes_role());
+    }
+
+    #[test]
+    fn ec2_naming_neither_role_arn_nor_credentials_ref_is_refused() {
+        let c = ec2_provider_connection(static_key_ec2(), None);
+        let err = c.validate_ec2().expect_err("refused");
+        assert!(err.contains("roleArn is required"), "{err}");
+    }
+
+    #[test]
+    fn ec2_static_key_mode_refuses_sts_endpoint_and_publisher() {
+        let mut ec2 = static_key_ec2();
+        ec2.sts_endpoint = Some("https://sts.ca-central-1.amazonaws.com".to_string());
+        let err = ec2_provider_connection(ec2, Some("aws-key"))
+            .validate_ec2()
+            .expect_err("refused");
+        assert!(err.contains("stsEndpoint"), "{err}");
+
+        let mut ec2 = static_key_ec2();
+        ec2.publisher = Some(ec2_publisher());
+        let err = ec2_provider_connection(ec2, Some("aws-key"))
+            .validate_ec2()
+            .expect_err("refused");
+        assert!(err.contains("publisher"), "{err}");
+    }
+
+    // ---- AssumeRole mode: credentialsRef and roleArn (ADR-0185 Decision 2)
+
+    fn assume_role_ec2() -> Ec2Connection {
+        Ec2Connection {
+            role_session_name: Some("ns.provider".to_string()),
+            external_id: Some("org:ext-1".to_string()),
+            session_duration_seconds: Some(3600),
+            sts_endpoint: Some("https://sts.ca-central-1.amazonaws.com".to_string()),
+            ..ec2_connection()
+        }
+    }
+
+    fn assume_role_refused(ec2: Ec2Connection, why: &str) {
+        let err = ec2_provider_connection(ec2, Some("aws-key"))
+            .validate_ec2()
+            .expect_err("refused");
+        assert!(err.contains(why), "expected {why:?} in {err:?}");
+    }
+
+    #[test]
+    fn ec2_assume_role_mode_accepts_every_option() {
+        let c = ec2_provider_connection(assume_role_ec2(), Some("aws-key"));
+        assert_eq!(c.validate_ec2(), Ok(()));
+        assert!(c.ec2_assumes_role());
+    }
+
+    #[test]
+    fn ec2_assume_role_mode_still_refuses_a_publisher() {
+        let mut ec2 = assume_role_ec2();
+        ec2.publisher = Some(ec2_publisher());
+        assume_role_refused(ec2, "publisher");
+    }
+
+    #[test]
+    fn ec2_assume_role_mode_pins_the_sts_endpoint() {
+        let mut ec2 = assume_role_ec2();
+        ec2.sts_endpoint = Some("https://sts.bar.foo.io".to_string());
+        assume_role_refused(ec2, "stsEndpoint");
+    }
+
+    fn with_option(base: Ec2Connection, field: &str) -> Ec2Connection {
+        let mut ec2 = base;
+        match field {
+            "roleSessionName" => ec2.role_session_name = Some("ab".to_string()),
+            "externalId" => ec2.external_id = Some("ab".to_string()),
+            _ => ec2.session_duration_seconds = Some(900),
+        }
+        ec2
+    }
+
+    #[test]
+    fn ec2_assume_role_options_without_assume_role_are_refused() {
+        for field in ["roleSessionName", "externalId", "sessionDurationSeconds"] {
+            // Static key, no roleArn: no STS call, so no option applies.
+            assume_role_refused(with_option(static_key_ec2(), field), field);
+            // Web identity: the options are AssumeRole's only.
+            let err = ec2_provider_connection(with_option(ec2_connection(), field), None)
+                .validate_ec2()
+                .expect_err("refused");
+            assert!(err.contains(field), "{err}");
+        }
+    }
+
+    #[test]
+    fn ec2_session_options_are_shape_checked() {
+        for bad in ["a", "has space", &"a".repeat(65)] {
+            let ec2 = Ec2Connection {
+                role_session_name: Some(bad.to_string()),
+                ..assume_role_ec2()
+            };
+            assume_role_refused(ec2, "roleSessionName");
+        }
+        for bad in ["a", "has space", &"a".repeat(1225)] {
+            let ec2 = Ec2Connection {
+                external_id: Some(bad.to_string()),
+                ..assume_role_ec2()
+            };
+            assume_role_refused(ec2, "externalId");
+        }
+        for bad in [0, 899, 43_201] {
+            let ec2 = Ec2Connection {
+                session_duration_seconds: Some(bad),
+                ..assume_role_ec2()
+            };
+            assume_role_refused(ec2, "sessionDurationSeconds");
+        }
+        for good in [900, 43_200] {
+            let ec2 = Ec2Connection {
+                session_duration_seconds: Some(good),
+                ..assume_role_ec2()
+            };
+            assert_eq!(
+                ec2_provider_connection(ec2, Some("aws-key")).validate_ec2(),
+                Ok(())
+            );
+        }
+    }
+
+    #[test]
+    fn ec2_session_options_round_trip_in_camel_case() {
+        let conn: Ec2Connection = serde_json::from_value(serde_json::json!({
+            "region": "ca-central-1",
+            "roleSessionName": "ab",
+            "externalId": "cd",
+            "sessionDurationSeconds": 900
+        }))
+        .unwrap();
+        assert_eq!(conn.session_duration_seconds, Some(900));
+        let json = serde_json::to_value(&conn).unwrap();
+        assert_eq!(json["roleSessionName"], "ab");
+        assert_eq!(json["externalId"], "cd");
+        let none = serde_json::to_value(static_key_ec2()).unwrap();
+        for k in ["roleSessionName", "externalId", "sessionDurationSeconds"] {
+            assert!(none.get(k).is_none(), "{k}");
+        }
+    }
+
+    #[test]
+    fn ec2_static_key_mode_keeps_the_endpoint_pins() {
+        let mut c = ec2_provider_connection(static_key_ec2(), Some("aws-key"));
+        c.endpoint = "https://evil.example.com".to_string();
+        let err = c.validate_ec2().expect_err("refused");
+        assert!(err.contains("endpoint"), "{err}");
+
+        let mut ec2 = static_key_ec2();
+        ec2.service_quotas_endpoint = Some("https://evil.example.com".to_string());
+        let err = ec2_provider_connection(ec2, Some("aws-key"))
+            .validate_ec2()
+            .expect_err("refused");
+        assert!(err.contains("serviceQuotasEndpoint"), "{err}");
+    }
+
+    #[test]
+    fn ec2_validate_ec2_needs_the_ec2_block() {
+        let mut c = ec2_provider_connection(ec2_connection(), None);
+        c.ec2 = None;
+        let err = c.validate_ec2().expect_err("refused");
+        assert!(err.contains("connection.ec2"), "{err}");
+        assert!(!c.ec2_uses_static_key());
+    }
+
+    #[test]
+    fn ec2_validate_checks_a_present_role_arn_but_tolerates_none() {
+        assert_eq!(static_key_ec2().validate(EC2_ENDPOINT), Ok(()));
+    }
+
+    #[test]
+    fn ec2_publisher_without_role_arn_is_refused_by_validate() {
+        let mut ec2 = static_key_ec2();
+        ec2.publisher = Some(ec2_publisher());
+        let err = ec2.validate(EC2_ENDPOINT).expect_err("refused");
+        assert!(err.contains("publisher"), "{err}");
     }
 
     #[test]
@@ -1854,16 +2098,16 @@ attestation:
     #[test]
     fn ec2_role_arn_must_be_an_iam_role_in_the_regions_partition() {
         let mut conn = ec2_connection();
-        conn.role_arn = format!("arn:aws:iam::{EC2_ACCOUNT}:user/banlieue");
+        conn.role_arn = Some(format!("arn:aws:iam::{EC2_ACCOUNT}:user/banlieue"));
         ec2_refused(&conn, EC2_ENDPOINT, "roleArn");
 
         let mut conn = ec2_connection();
-        conn.role_arn = format!("arn:aws-cn:iam::{EC2_ACCOUNT}:role/r");
+        conn.role_arn = Some(format!("arn:aws-cn:iam::{EC2_ACCOUNT}:role/r"));
         ec2_refused(&conn, EC2_ENDPOINT, "partition");
 
         let mut conn = ec2_connection();
         conn.region = "cn-north-1".to_string();
-        conn.role_arn = format!("arn:aws-cn:iam::{EC2_ACCOUNT}:role/r");
+        conn.role_arn = Some(format!("arn:aws-cn:iam::{EC2_ACCOUNT}:role/r"));
         assert_eq!(
             conn.validate("https://ec2.cn-north-1.amazonaws.com.cn"),
             Ok(())
@@ -2019,7 +2263,7 @@ attestation:
     fn ec2_publisher_is_not_the_providers_role() {
         let mut conn = ec2_connection();
         let mut p = ec2_publisher();
-        p.role_arn = conn.role_arn.clone();
+        p.role_arn = conn.role_arn.clone().expect("roleArn");
         conn.publisher = Some(p);
         ec2_refused(&conn, EC2_ENDPOINT, "separate");
     }

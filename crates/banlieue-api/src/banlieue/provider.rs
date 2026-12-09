@@ -422,11 +422,13 @@ pub struct ProviderConnection {
     pub azure: Option<AzureConnection>,
 
     /// `ec2` only: the region this `Provider` launches into and the IAM role
-    /// it assumes by web identity (ADR-0174 Decision 5, ADR-0159). `endpoint`
-    /// is the region's EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or
-    /// the DNS name of an interface VPC endpoint for it) and
-    /// `credentialsRef` is not set: the provider's ServiceAccount token is
-    /// its only credential.
+    /// it acts as (ADR-0174 Decision 5, ADR-0159). `endpoint` is the region's
+    /// EC2 endpoint (`https://ec2.<region>.amazonaws.com`, or the DNS name of
+    /// an interface VPC endpoint for it). Without `credentialsRef`,
+    /// `ec2.roleArn` is required and assumed by web identity (the default).
+    /// With `credentialsRef` (a static access key, the fallback where
+    /// federation is unworkable, ADR-0185), `ec2.roleArn` is optional: unset,
+    /// the key signs directly; set, the key calls `sts:AssumeRole` on it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ec2: Option<Ec2Connection>,
 
@@ -746,20 +748,61 @@ pub struct Ec2Connection {
     #[schemars(pattern(aws::REGION_PATTERN))]
     pub region: String,
 
-    /// ARN of the IAM role the provider assumes with
-    /// `AssumeRoleWithWebIdentity`, whose trust policy names this
-    /// provider's ServiceAccount as the subject (ADR-0159):
+    /// ARN of the IAM role the provider acts as:
     /// `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the
-    /// region's.
+    /// region's. What it means depends on `connection.credentialsRef`
+    /// (ADR-0185 Decision 1):
+    ///
+    /// - no `credentialsRef`: required. The provider assumes it with
+    ///   `AssumeRoleWithWebIdentity`, whose trust policy names this
+    ///   provider's ServiceAccount as the subject (ADR-0159).
+    /// - `credentialsRef`, no `roleArn`: the access key in the Secret signs
+    ///   requests directly and its own identity is the runtime identity;
+    ///   `stsEndpoint`, `publisher` and the session options are refused.
+    /// - `credentialsRef` and `roleArn`: the key calls `sts:AssumeRole` on
+    ///   this role and the session signs requests (`roleSessionName`,
+    ///   `externalId`, `sessionDurationSeconds` and `stsEndpoint` apply);
+    ///   `publisher` is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
-    pub role_arn: String,
+    pub role_arn: Option<String>,
 
-    /// STS endpoint the ServiceAccount token is exchanged at. Unset: the
+    /// `AssumeRole` only (`credentialsRef` and `roleArn` both set): the role
+    /// session name, which CloudTrail records as who acted. 2 to 64
+    /// characters of letters, digits and `_ + = , . @ -`. Unset: the provider
+    /// uses `<namespace>.<name>` of the `Provider`; that default is applied
+    /// by the provider, not by the CRD. Not available with web identity,
+    /// where the provider derives its own session name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(aws::ROLE_SESSION_NAME_PATTERN))]
+    pub role_session_name: Option<String>,
+
+    /// `AssumeRole` only: the external ID sent with the call, for a role
+    /// whose trust policy requires one. 2 to 1224 characters of letters,
+    /// digits and `_ + = , . @ : / -`. It is not a secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        pattern(aws::EXTERNAL_ID_PATTERN),
+        length(min = aws::MIN_EXTERNAL_ID_LEN, max = aws::MAX_EXTERNAL_ID_LEN)
+    )]
+    pub external_id: Option<String>,
+
+    /// `AssumeRole` only: the session's lifetime in seconds, 900 to 43200
+    /// (STS's range; the role's maximum session duration applies as well).
+    /// Unset: the provider's default (900).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = aws::MIN_SESSION_DURATION_SECONDS, max = aws::MAX_SESSION_DURATION_SECONDS))]
+    pub session_duration_seconds: Option<u32>,
+
+    /// STS endpoint the call is made at: the ServiceAccount token is
+    /// exchanged there (web identity), or the `AssumeRole` call is signed for
+    /// it (`credentialsRef` and `roleArn`). Unset: the
     /// region's own (`https://sts.<region>.amazonaws.com`). Set only to the
     /// DNS name of an interface VPC endpoint for STS in the same region
     /// (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the
     /// regional name itself; admission refuses any other host, since this is
-    /// where the token goes.
+    /// where the token or signed request goes. Refused with `credentialsRef`
+    /// and no `roleArn`: there is no STS call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sts_endpoint: Option<String>,
 
@@ -873,6 +916,11 @@ impl Ec2Connection {
     /// right shape, the extra tags ([`aws::validate_extra_tags`]), and a
     /// publisher in the same account under a separate role.
     ///
+    /// This does not decide between the authentication modes: that needs the
+    /// whole connection. Call
+    /// [`ProviderConnection::validate_ec2`], which checks the mode and then
+    /// this.
+    ///
     /// # Errors
     /// A human-readable reason for the first rule broken.
     pub fn validate(&self, endpoint: &str) -> Result<(), String> {
@@ -883,7 +931,9 @@ impl Ec2Connection {
             ));
         }
         let partition = aws::partition_of_region(&self.region);
-        check_role_arn("roleArn", &self.role_arn, partition)?;
+        if let Some(role_arn) = &self.role_arn {
+            check_role_arn("roleArn", role_arn, partition)?;
+        }
         if !aws::is_service_endpoint(endpoint, "ec2", &self.region) {
             return Err(format!(
                 "endpoint {endpoint:?} must be {} or a VPC endpoint of it",
@@ -907,23 +957,75 @@ impl Ec2Connection {
             ));
         }
         check_kms_key("kmsKeyId", self.kms_key_id.as_deref())?;
+        self.validate_session_options()?;
         aws::validate_extra_tags(&self.tags)?;
         let Some(publisher) = &self.publisher else {
             return Ok(());
         };
+        let Some(role_arn) = &self.role_arn else {
+            return Err(
+                "publisher needs roleArn: image publishing is not available with credentialsRef (ADR-0185 Decision 6)"
+                    .to_string(),
+            );
+        };
         publisher.validate(partition)?;
-        if aws::account_of_role_arn(&publisher.role_arn) != aws::account_of_role_arn(&self.role_arn)
-        {
+        if aws::account_of_role_arn(&publisher.role_arn) != aws::account_of_role_arn(role_arn) {
             return Err(
                 "publisher.roleArn must be in the same account as roleArn: the AMI is imported where the provider launches"
                     .to_string(),
             );
         }
-        if publisher.role_arn == self.role_arn {
+        if &publisher.role_arn == role_arn {
             return Err(
                 "publisher.roleArn must be a separate role from roleArn (ADR-0159 Decision 3)"
                     .to_string(),
             );
+        }
+        Ok(())
+    }
+}
+
+impl Ec2Connection {
+    /// Whether any of `roleSessionName`, `externalId` and
+    /// `sessionDurationSeconds` is set.
+    fn has_session_options(&self) -> bool {
+        self.role_session_name.is_some()
+            || self.external_id.is_some()
+            || self.session_duration_seconds.is_some()
+    }
+
+    /// Checks the shape of the `AssumeRole` options that are set: the session
+    /// name and external ID against STS's rules, the duration against STS's
+    /// range ([`aws::MIN_SESSION_DURATION_SECONDS`] to
+    /// [`aws::MAX_SESSION_DURATION_SECONDS`]).
+    fn validate_session_options(&self) -> Result<(), String> {
+        if let Some(name) = &self.role_session_name
+            && !aws::is_role_session_name(name)
+        {
+            return Err(format!(
+                "roleSessionName {name:?} must be {} to {} characters of letters, digits and _+=,.@-",
+                aws::MIN_ROLE_SESSION_NAME_LEN,
+                aws::MAX_ROLE_SESSION_NAME_LEN
+            ));
+        }
+        if let Some(id) = &self.external_id
+            && !aws::is_external_id(id)
+        {
+            return Err(format!(
+                "externalId must be {} to {} characters of letters, digits and _+=,.@:/-",
+                aws::MIN_EXTERNAL_ID_LEN,
+                aws::MAX_EXTERNAL_ID_LEN
+            ));
+        }
+        if let Some(seconds) = self.session_duration_seconds
+            && !(aws::MIN_SESSION_DURATION_SECONDS..=aws::MAX_SESSION_DURATION_SECONDS)
+                .contains(&seconds)
+        {
+            return Err(format!(
+                "sessionDurationSeconds {seconds} must be {} to {}",
+                aws::MIN_SESSION_DURATION_SECONDS,
+                aws::MAX_SESSION_DURATION_SECONDS
+            ));
         }
         Ok(())
     }
@@ -1741,6 +1843,77 @@ pub enum Heartbeat {
 }
 
 impl ProviderConnection {
+    /// Whether this is an `ec2` connection in static access key mode: an
+    /// `ec2` block with no `roleArn` and a `credentialsRef`, so the key signs
+    /// requests directly (ADR-0185 Decision 1). `false` for web identity, for
+    /// `AssumeRole` mode ([`ec2_assumes_role`](Self::ec2_assumes_role)) and
+    /// for a connection with no `ec2` block.
+    #[must_use]
+    pub fn ec2_uses_static_key(&self) -> bool {
+        self.credentials_ref.is_some() && self.ec2.as_ref().is_some_and(|e| e.role_arn.is_none())
+    }
+
+    /// Whether this is an `ec2` connection in `AssumeRole` mode: a
+    /// `credentialsRef` and an `ec2.roleArn`, so the key calls
+    /// `sts:AssumeRole` on the role and the session signs requests
+    /// (ADR-0185 Decision 2). `false` for web identity, for a bare static key
+    /// and for a connection with no `ec2` block.
+    #[must_use]
+    pub fn ec2_assumes_role(&self) -> bool {
+        self.credentials_ref.is_some() && self.ec2.as_ref().is_some_and(|e| e.role_arn.is_some())
+    }
+
+    /// Checks an `ec2` Provider's whole connection (ADR-0185 Decisions 1, 2
+    /// and 5): the `ec2` block is present; without `credentialsRef`,
+    /// `ec2.roleArn` is required (web identity); with `credentialsRef` and no
+    /// `roleArn`, `ec2.stsEndpoint` and the session options are unset; the
+    /// session options (`roleSessionName`, `externalId`,
+    /// `sessionDurationSeconds`) are set only in `AssumeRole` mode (they are
+    /// not wired into web identity); with `credentialsRef`, `ec2.publisher`
+    /// is unset; and [`Ec2Connection::validate`] passes with `endpoint` (the
+    /// endpoint pins, `stsEndpoint` included, apply in every mode).
+    ///
+    /// # Errors
+    /// A human-readable reason for the first rule broken. Never contains
+    /// credential material: only field names are reported.
+    pub fn validate_ec2(&self) -> Result<(), String> {
+        let Some(ec2) = &self.ec2 else {
+            return Err("spec.connection.ec2 is required for an ec2 Provider".to_string());
+        };
+        let has_secret = self.credentials_ref.is_some();
+        if !has_secret && ec2.role_arn.is_none() {
+            return Err(
+                "connection.ec2.roleArn is required unless connection.credentialsRef is set"
+                    .to_string(),
+            );
+        }
+        if has_secret && ec2.role_arn.is_none() && ec2.sts_endpoint.is_some() {
+            return Err(
+                "connection.ec2.stsEndpoint must be unset with credentialsRef and no roleArn: there is no STS call"
+                    .to_string(),
+            );
+        }
+        if has_secret && ec2.publisher.is_some() {
+            return Err(
+                "connection.ec2.publisher must be unset with credentialsRef: image publishing needs federation (ADR-0185 Decision 6)"
+                    .to_string(),
+            );
+        }
+        if ec2.has_session_options() && !self.ec2_assumes_role() {
+            let field = if ec2.role_session_name.is_some() {
+                "roleSessionName"
+            } else if ec2.external_id.is_some() {
+                "externalId"
+            } else {
+                "sessionDurationSeconds"
+            };
+            return Err(format!(
+                "connection.ec2.{field} applies only to AssumeRole: set both credentialsRef and roleArn"
+            ));
+        }
+        ec2.validate(&self.endpoint)
+    }
+
     /// Name of the credentials Secret, when one is referenced.
     ///
     /// Backends that authenticate to a remote endpoint treat `None` as a

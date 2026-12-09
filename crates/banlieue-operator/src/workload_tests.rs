@@ -1664,6 +1664,56 @@ mod tests {
         );
     }
 
+    /// A static-key ec2 Provider (ADR-0185 Decision 3) reads its one named
+    /// Secret through the per-Provider Role: `get` only, `resourceNames`
+    /// scoped, exactly as for the other backends.
+    #[test]
+    fn ec2_static_key_role_grants_get_on_only_the_named_secret() {
+        let class = class_for("ec2");
+        let i = WorkloadInputs {
+            class_name: "ec2",
+            provider_name: "aws-prod",
+            credentials_secret: Some("aws-prod-key"),
+            ..inputs(&class)
+        };
+        let role = build_role(&i);
+        let rules = rule_for(&role, "", "secrets");
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].verbs, vec!["get".to_string()]);
+        assert_eq!(
+            rules[0].resource_names.as_deref(),
+            Some(["aws-prod-key".to_string()].as_slice())
+        );
+    }
+
+    /// A federated ec2 Provider names no Secret, so its Role grants none.
+    #[test]
+    fn ec2_federated_role_grants_no_secret_access() {
+        let class = class_for("ec2");
+        let i = WorkloadInputs {
+            class_name: "ec2",
+            provider_name: "aws-prod",
+            credentials_secret: None,
+            ..inputs(&class)
+        };
+        assert!(rule_for(&build_role(&i), "", "secrets").is_empty());
+    }
+
+    /// The ec2 backend's Deployment is Managed (an External class would skip
+    /// the pod and the Role), so the Secret grant above is actually rendered.
+    #[test]
+    fn ec2_class_renders_a_managed_workload_with_the_role() {
+        let class = class_for("ec2");
+        let i = WorkloadInputs {
+            class_name: "ec2",
+            credentials_secret: Some("aws-prod-key"),
+            ..inputs(&class)
+        };
+        let set = build_workload(&i, "banlieue-imagebuild");
+        assert!(set.deployment.is_some());
+        assert_eq!(rule_for(&set.role, "", "secrets").len(), 1);
+    }
+
     /// Every other backend's pod spec is exactly what it was: no volumes, no
     /// mounts, and only the downward API environment.
     #[test]

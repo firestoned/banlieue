@@ -11,6 +11,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-28 (the shipped IAM of Decisions 3 and 6 is split into `deploy/provider-ec2/iam/setup/`, the account resources and trust a site's cloud team creates once, never held by banlieue, and `iam/runtime/`, each role's grant split by AWS resource (EC2, AMI, S3, IAM, KMS); runtime grants only what the code calls today, so `DescribeVolumes`, `DeleteVolume`, `GetServiceQuota` and `tag:GetResources` return with the code that calls them; the provider's launch-time `CreateTags` covers the network interface it tags, and KMS gains `DescribeKey` and re-encrypt per AWS's EBS encryption requirements)
 - **Amended:** 2026-12-01 (Decision 5: the EC2 provider has no static access key mode; the experimental flags, the `credentialsRef` key path, the publish Job's Secret-sourced key and `banlieue-aws`'s `AssumeRole` are removed; see "Amendment 2026-12-01")
+- **Amended:** 2026-12-08 (Decision 5: the 2026-12-01 removal of the static access key mode is reversed as a per-`Provider` fallback by ADR-0185; the binary still has no flag or environment variable for it)
 - **Amended:** 2026-12-03 (Decision 3's shipped IAM is split by who owns the resource: `iam/bootstrap/` grants only on what the site creates before banlieue starts (subnets, security groups, the staging bucket, the VM Import role, the KMS key), `iam/runtime/` only on what banlieue creates; `bootstrap-base.json` beside `runtime-base.json`, rendered together as one `boundary.json`; the role names are placeholders, not fixed; see "Amendment 2026-12-03")
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
   decision; that number went to
@@ -235,6 +236,8 @@ network for at most fifteen minutes.
 
 
 ## Amendment 2026-12-01: no static access key mode
+
+**Amended 2026-12-08:** [ADR-0185](0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md) reverses this amendment for one case: a `Provider` whose cluster cannot federate may name a `credentialsRef`, read through the per-`Provider` Role, with no flag or environment variable. What follows is kept as decided on 2026-12-01.
 
 Decided by the maintainer's delegate, recorded as such.
 

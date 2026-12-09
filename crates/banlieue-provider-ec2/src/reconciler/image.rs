@@ -30,6 +30,9 @@
 //!   [`VM_IMAGE_FINALIZER`] until a delete Job has removed the AMI and the
 //!   snapshot it published; one switched away from `Url` is released and
 //!   what was published stays in EC2 with its ownership tags.
+//!   A `Provider` that authenticates with a static access key
+//!   (`credentialsRef`, ADR-0185) cannot publish: its row is not ready with
+//!   `StaticKeyPublishUnsupported`, and only `Template` sources are served.
 //! - Every other kind: not ready, `UnsupportedSourceKind`.
 
 use std::sync::Arc;
@@ -61,6 +64,7 @@ use tracing::{info, warn};
 
 use super::ami::{self, JobAction, classify_ami, decide_delete, decide_publish, gate_build};
 use super::publish_job::{self, JobInputs, JobOutput, JobState, Mode};
+use crate::client::is_static_key;
 use crate::context::Context;
 use crate::error::Result;
 use crate::reconciler::provider::PROVIDER_CLASS_NAME;
@@ -452,10 +456,36 @@ fn template_source_for(ami_id: &str) -> ImageSource {
     }
 }
 
+/// The not-ready row for a `Url` source on a `Provider` that authenticates
+/// with a static access key, or `None` for any other `Provider`. The publish
+/// Job would need the key through `secretKeyRef`, which admission refuses for
+/// a provider's Job, so publishing is unsupported in this mode and only a
+/// `Template` source is served (ADR-0185 Decision 6). Pure.
+#[must_use]
+pub fn static_key_url_row(provider: &Provider) -> Option<ImagePerProviderStatus> {
+    if !is_static_key(&provider.spec.connection) {
+        return None;
+    }
+    Some(image_row(
+        provider,
+        false,
+        ami::reasons::STATIC_KEY_NO_PUBLISH,
+        Some(
+            "this Provider authenticates with a static access key (spec.connection.credentialsRef), \
+             which cannot publish images; use a Template source naming a hand-published AMI, or a \
+             Provider that authenticates by web identity (spec.connection.ec2.roleArn)"
+                .to_string(),
+        ),
+    ))
+}
+
 /// A `Url` source's row for `provider`: read the AMI named like the `VMImage`,
 /// look at its publish Job, decide ([`decide_publish`]), carry the decision
 /// out, and report.
 async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePerProviderStatus {
+    if let Some(row) = static_key_url_row(provider) {
+        return row;
+    }
     let existing = existing_row(image, provider);
     let Some(config) = ctx.publish.as_ref() else {
         return holding_row(

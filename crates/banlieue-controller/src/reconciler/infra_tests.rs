@@ -2766,7 +2766,7 @@ mod tests {
         p.spec.connection.endpoint = "https://ec2.ca-central-1.amazonaws.com".into();
         p.spec.connection.ec2 = Some(Ec2Connection {
             region: "ca-central-1".into(),
-            role_arn: "arn:aws:iam::111122223333:role/banlieue-provider".into(),
+            role_arn: Some("arn:aws:iam::111122223333:role/banlieue-provider".into()),
             kms_key_id: Some(EC2_KMS_ALIAS.into()),
             ..Ec2Connection::default()
         });

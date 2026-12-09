@@ -10,6 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-11-30 (Decision 3: a base role, the ceiling a cloud team approves, for Azure)
 - **Amended:** 2026-12-01 (Decision 4: EC2 ships no fallback; ADR-0174 as amended removed its access key mode)
+- **Amended:** 2026-12-08 (Decision 4: a deployment has shown federation unworkable for EC2, so ADR-0185 adds a per-`Provider` static access key fallback)
 - **Amended:** 2026-12-03 (Decision 3: Azure splits `setup/`, what the cloud team creates, from `runtime/`, what banlieue holds, as EC2 does)
 - **Related:** Roadmap 22 (public-cloud foundation), roadmap 23 (Azure).
   [ADR-0003](0003-provider-deployment-topology.md) (per-Provider workload and
@@ -142,6 +143,12 @@ EC2 ships no fallback (ADR-0174, amended 2026-12-01): no deployment has shown
 federation unworkable, so the EC2 provider has no static key mode at all. A
 cluster without a public issuer waits for ADR-0176's pattern to be extended
 to AWS, rather than storing a key.
+
+**Amended 2026-12-08:** a deployment now shows federation unworkable for EC2: a
+cluster with no public issuer, in an account whose organisation issues access
+keys. [ADR-0185](0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md)
+adds the EC2 fallback this decision allows, per `Provider`, documented as a
+fallback and never in an example. The text above is kept as it was decided.
 
 ### 5. Post-quantum: offer it first, record its absence
 

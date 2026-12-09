@@ -25,6 +25,12 @@
 //! # Or an operator session (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and
 //! # AWS_SESSION_TOKEN all set); `web_identity_exchange` still needs the
 //! # three variables above and fails without them.
+//!
+//! # A static key that assumes a role (ADR-0185 Decision 2):
+//! AWS_REGION=ca-central-1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+//! AWS_ASSUME_ROLE_ARN=arn:aws:iam::111122223333:role/banlieue-ec2 \
+//!   cargo test -p banlieue-aws --test live_ec2 assume_role_with_a_static_key \
+//!   -- --ignored
 //! ```
 //!
 //! `describe_image_reads_a_real_ami` needs `BANLIEUE_LIVE_AMI_ID`, the ID of
@@ -72,7 +78,8 @@ use banlieue_aws::tags::{OwnershipTags, ResourceTags, TAG_NAME, TAG_OWNER_UID};
 use banlieue_aws::types::InstanceState;
 use banlieue_aws::volume::VolumeState;
 use banlieue_aws::{
-    CredentialSource, Ec2Client, StaticSource, WebIdentityConfig, WebIdentitySource,
+    AssumeRoleConfig, AssumeRoleSource, CredentialSource, Ec2Client, StaticSource,
+    WebIdentityConfig, WebIdentitySource,
 };
 use banlieue_cloud::leftovers::{Leftover, ensure_none_left, still_held};
 
@@ -82,6 +89,8 @@ const ENV_TOKEN_FILE: &str = "AWS_WEB_IDENTITY_TOKEN_FILE";
 const ENV_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
 const ENV_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
 const ENV_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
+const ENV_ASSUME_ROLE_ARN: &str = "AWS_ASSUME_ROLE_ARN";
+const ENV_ASSUME_ROLE_EXTERNAL_ID: &str = "AWS_ASSUME_ROLE_EXTERNAL_ID";
 
 const DEFAULT_INSTANCE_TYPE: &str = "t3.small";
 const DEFAULT_ROOT_DEVICE: &str = "/dev/xvda";
@@ -173,15 +182,15 @@ fn credential_source() -> Arc<dyn CredentialSource> {
     if var(ENV_ROLE_ARN).is_some() && var(ENV_TOKEN_FILE).is_some() {
         return Arc::new(web_identity_source());
     }
-    let session_vars = [ENV_ACCESS_KEY_ID, ENV_SECRET_ACCESS_KEY, ENV_SESSION_TOKEN];
-    let missing: Vec<&str> = session_vars
-        .into_iter()
-        .filter(|n| var(n).is_none())
-        .collect();
+    // The session token is optional: a long-lived key (ADR-0185's static
+    // key fallback) has none.
+    let key_vars = [ENV_ACCESS_KEY_ID, ENV_SECRET_ACCESS_KEY];
+    let missing: Vec<&str> = key_vars.into_iter().filter(|n| var(n).is_none()).collect();
     assert!(
         missing.is_empty(),
-        "no credentials: set {ENV_ROLE_ARN} and {ENV_TOKEN_FILE}, or all of \
-         {ENV_ACCESS_KEY_ID}, {ENV_SECRET_ACCESS_KEY}, {ENV_SESSION_TOKEN} (missing: {})",
+        "no credentials: set {ENV_ROLE_ARN} and {ENV_TOKEN_FILE}, or both of \
+         {ENV_ACCESS_KEY_ID} and {ENV_SECRET_ACCESS_KEY} (plus {ENV_SESSION_TOKEN} \
+         for a temporary session) (missing: {})",
         missing.join(", ")
     );
     Arc::new(StaticSource::from_lookup(var).expect("static credentials"))
@@ -298,6 +307,54 @@ async fn web_identity_exchange() {
         .await
         .expect("signed with the session");
     assert!(!zones.is_empty());
+}
+
+/// A static key that calls `sts:AssumeRole` (ADR-0185 Decision 2): the key
+/// signs the STS call, the session signs one `DescribeAvailabilityZones`.
+/// Takes `AWS_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (no
+/// session token needed), `AWS_ASSUME_ROLE_ARN` and, if the role's trust
+/// policy has an `sts:ExternalId` condition, `AWS_ASSUME_ROLE_EXTERNAL_ID`.
+/// Prints that it worked and the zone names, nothing else.
+#[tokio::test]
+#[ignore = "talks to STS and EC2; see module docs"]
+async fn assume_role_with_a_static_key() {
+    install_provider();
+    let required = [
+        ENV_REGION,
+        ENV_ACCESS_KEY_ID,
+        ENV_SECRET_ACCESS_KEY,
+        ENV_ASSUME_ROLE_ARN,
+    ];
+    let missing: Vec<&str> = required.into_iter().filter(|n| var(n).is_none()).collect();
+    assert!(
+        missing.is_empty(),
+        "assume_role_with_a_static_key needs {}; see this file's module docs",
+        missing.join(", ")
+    );
+    let region = env(ENV_REGION);
+    let base = StaticSource::from_lookup(var).expect("static key");
+    let mut config = AssumeRoleConfig::new(
+        &region,
+        &env(ENV_ASSUME_ROLE_ARN),
+        DEFAULT_SESSION_NAME,
+        Arc::new(base),
+    );
+    config.external_id = var(ENV_ASSUME_ROLE_EXTERNAL_ID);
+    let source = Arc::new(AssumeRoleSource::new(config).expect("assume role source"));
+
+    let first = source.credentials().await.expect("AssumeRole");
+    assert!(first.session_token.is_some(), "a role session has a token");
+    let again = source.credentials().await.expect("cached");
+    assert_eq!(again.access_key_id, first.access_key_id, "cached session");
+
+    let client = Ec2Client::new(&region, source).expect("client");
+    let zones = client
+        .availability_zones()
+        .await
+        .expect("signed with the role session");
+    assert!(!zones.is_empty(), "the region has no zones");
+    let names: Vec<&str> = zones.iter().map(|z| z.name.as_str()).collect();
+    println!("assume role with a static key worked; zones {names:?}");
 }
 
 fn run_request(uid: &str) -> RunInstancesRequest {

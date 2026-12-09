@@ -53,7 +53,10 @@ The Kubernetes side, `rbac/clusterrole.yaml`, is unchanged by any of this:
 the provider's ClusterRole reads `Provider`s and owns their status, realises
 `EC2Machine`s (no create or delete), lists namespaces for a shared
 provider's selector, emits Events, reads `VMImage`s and writes their status
-rows. It grants no Secret and no Job. The publish Job's ServiceAccount, in
+rows. It grants no Secret and no Job. (A `Provider` that uses the static key
+fallback, [below](#when-federation-is-not-possible-a-static-access-key),
+reads its one Secret through a per-`Provider` `Role` the operator renders, not
+through this ClusterRole.) The publish Job's ServiceAccount, in
 `banlieue-imagebuild`, holds no Kubernetes RBAC and mounts no API server
 token.
 
@@ -379,7 +382,7 @@ provider role's come to under half of that.
 
 ## Credential
 
-The provider's only cloud credential is a projected ServiceAccount token,
+When it federates, the provider's only cloud credential is a projected ServiceAccount token,
 audience `sts.amazonaws.com`, `expirationSeconds: 600` (Kubernetes' floor;
 the kubelet refreshes it at 80 %), re-read on every exchange. The provider
 exchanges it with `AssumeRoleWithWebIdentity` for a session of
@@ -387,9 +390,11 @@ exchanges it with `AssumeRoleWithWebIdentity` for a session of
 `Provider.spec.connection.ec2`, and refreshes the session at ten minutes.
 Token and session live in memory only: never logged, never written to a
 file, an environment variable or a Kubernetes object. An `ec2` `Provider`
-sets no `credentialsRef`; admission refuses one, and so does the provider.
-There is no static access key mode, and no flag that turns one on (ADR-0174
-as amended 2026-12-01). The publish Job is the same: its own projected token,
+sets no `credentialsRef` when it federates, and no Secret is read. The
+static access key fallback, for a cluster where federation is unworkable, is a
+separate mode chosen by the `Provider` alone, described
+[below](#when-federation-is-not-possible-a-static-access-key); the binary has no
+flag or environment variable that turns it on. The publish Job is the same in every mode: its own projected token,
 exchanged for the publisher role, and nothing from a Secret. Run by hand,
 `banlieue provider ec2 image-publish` either assumes `--role-arn` with the
 token `AWS_WEB_IDENTITY_TOKEN_FILE` names, or, without `--role-arn`, uses the
@@ -423,6 +428,88 @@ ServiceAccount there instead. A statically installed provider runs as
 
 The publisher role trusts the publish Job's ServiceAccount in the
 imagebuild namespace (`banlieue-imagebuild`).
+
+## When federation is not possible: a static access key
+
+Federation (above) is the way to run this provider. Where it cannot work (no
+public ServiceAccount issuer, and an organisation that issues IAM access keys
+instead of allowing an OIDC provider or a trusting role), a `Provider` may use
+a static access key instead (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md)).
+
+- **Provider shape.** Set `spec.connection.credentialsRef` to a Secret in the
+  `Provider`'s namespace. Three modes, picked by `credentialsRef` and
+  `spec.connection.ec2.roleArn`:
+
+  | Mode | `credentialsRef` | `roleArn` | What happens |
+  | --- | --- | --- | --- |
+  | Web identity | unset | required | The projected token is exchanged for a session of the role |
+  | Key signs directly | set | unset | The key's identity signs requests; no STS call |
+  | Key assumes a role | set | set | The key calls `sts:AssumeRole` on `roleArn`; the session signs requests |
+
+  Neither set is refused at admission
+  (`deploy/admission/provider-connection.yaml`) and is `ConnectionInvalid`.
+  `publisher` is refused with `credentialsRef`.
+- **Assuming a role.** With `credentialsRef` and `roleArn`, these optional
+  `spec.connection.ec2` fields apply, and are refused otherwise:
+  `roleSessionName` (default `<namespace>.<name>` of the Provider; CloudTrail
+  records it), `externalId` (only if the role's trust policy has an
+  `sts:ExternalId` condition, and it must match; omit it otherwise),
+  `sessionDurationSeconds` (900 to 43200, default 900; the role's maximum
+  session duration applies too) and `stsEndpoint` (the region's STS name or a
+  VPC endpoint of it, pinned at admission). The role's trust policy must name
+  the key's IAM user as `Principal` for `sts:AssumeRole`.
+
+  ```yaml
+  connection:
+    credentialsRef:
+      name: ec2-access-key
+    ec2:
+      region: ca-central-1
+      roleArn: arn:aws:iam::111122223333:role/banlieue-provider
+      roleSessionName: banlieue-ec2-cc
+      externalId: banlieue-project-token
+      sessionDurationSeconds: 900
+  ```
+- **Secret keys.** `accessKeyId` and `secretAccessKey`, and an optional
+  `sessionToken` for a key issued as a session. Without `roleArn` the key
+  signs requests directly: no STS call.
+- **Create it without leaving the key behind.** Read each value with
+  `read -s` and pass it through process substitution, so it is never in a
+  file, in shell history or on a command line:
+
+  ```sh
+  read -rs -p 'access key ID: ' AWS_KEY_ID; echo
+  read -rs -p 'secret access key: ' AWS_KEY_SECRET; echo
+  kubectl -n banlieue-system create secret generic ec2-access-key \
+    --from-file=accessKeyId=<(printf '%s' "$AWS_KEY_ID") \
+    --from-file=secretAccessKey=<(printf '%s' "$AWS_KEY_SECRET")
+  unset AWS_KEY_ID AWS_KEY_SECRET
+  ```
+
+  Never commit it or put it in a GitOps repository; an external secrets
+  operator may create it instead. Enable etcd encryption at rest.
+- **Policy.** Without `roleArn` the key is the identity the cloud team issued,
+  and banlieue cannot narrow it. Its policy is the runtime policy in
+  `iam/runtime/` (and the bootstrap files for the site's resources), nothing
+  more. The permissions boundary and source binding apply only if the cloud
+  team attaches them to that identity. With `roleArn`, the runtime policy,
+  boundary and source binding go on the role, and the key's user needs only
+  `sts:AssumeRole` on it.
+- **Rotation.** The provider re-reads the Secret whenever it builds a client:
+  write the new key into the same Secret, no restart. A bad or revoked key is
+  `Unauthorized` with the AWS error code and no key material; so is an
+  `AssumeRole` AWS refuses (a trust policy that does not name the key's user,
+  an `externalId` that does not match). A session name or `externalId` that
+  breaks STS's rules is `ConnectionInvalid`. Revocation is deactivating the key
+  in IAM; the key has no expiry, and an assumed-role session lasts until it
+  ends (900 s by default).
+- **RBAC.** The operator renders a `Role` that reads only that one Secret
+  (`resourceNames`), so the `ec2` `ProviderClass` must not be
+  `deployment: External`. Setting `credentialsRef` needs `get` on the Secret
+  (`deploy/admission/provider-credentialsref-authorization.yaml`).
+- **Limits.** `Template` `VMImage`s only: a `Url` source reports
+  `StaticKeyPublishUnsupported`, because the publish Job would need the key.
+  The endpoint pins apply unchanged, so a signed request goes only to AWS.
 
 ## Source binding (on by default)
 

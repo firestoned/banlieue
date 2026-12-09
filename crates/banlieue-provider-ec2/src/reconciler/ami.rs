@@ -46,6 +46,10 @@ pub mod reasons {
     pub const RECONCILED: &str = "Reconciled";
     /// The `Provider` declares no `publisher`.
     pub const PUBLISHER_NOT_CONFIGURED: &str = "PublisherNotConfigured";
+    /// The `Provider` authenticates with a static access key
+    /// (`credentialsRef`), which a publish Job cannot be given (ADR-0185
+    /// Decision 6).
+    pub const STATIC_KEY_NO_PUBLISH: &str = "StaticKeyPublishUnsupported";
     /// The provider was started without a publish image.
     pub const PUBLISH_NOT_ENABLED: &str = "PublishNotEnabled";
     /// `status.buildArtifact` is missing, `Pending` or `Building`.

@@ -58,6 +58,14 @@ pub const REGIONAL_ARN_PATTERN: &str =
 /// provider agree on every engine.
 pub const TAG_CHARACTERS_PATTERN: &str = r"^[a-zA-Z0-9 +=._:/@-]*$";
 
+/// An STS role session name (`roleSessionName`): 2 to 64 of `[\w+=,.@-]`
+/// (STS's `\w` is ASCII letters, digits and `_`).
+pub const ROLE_SESSION_NAME_PATTERN: &str = r"^[A-Za-z0-9_+=,.@-]{2,64}$";
+/// The characters of an STS external ID, `[\w+=,.@:/-]`. The length (2 to
+/// 1224) is `minLength`/`maxLength` in the schema and a size check in CEL,
+/// since Go's and RE2's regular expressions refuse a repetition over 1000.
+pub const EXTERNAL_ID_PATTERN: &str = r"^[A-Za-z0-9_+=,.@:/-]+$";
+
 /// Digits in an AWS account ID.
 pub const ACCOUNT_ID_DIGITS: usize = 12;
 /// Hex digits in a short-form EC2 resource ID (`ami-12345678`).
@@ -75,6 +83,19 @@ pub const MIN_BUCKET_NAME_LEN: usize = 3;
 pub const MAX_BUCKET_NAME_LEN: usize = 63;
 /// Longest KMS alias after `alias/`.
 pub const MAX_KMS_ALIAS_LEN: usize = 250;
+/// Shortest STS role session name.
+pub const MIN_ROLE_SESSION_NAME_LEN: usize = 2;
+/// Longest STS role session name.
+pub const MAX_ROLE_SESSION_NAME_LEN: usize = 64;
+/// Shortest STS external ID.
+pub const MIN_EXTERNAL_ID_LEN: usize = 2;
+/// Longest STS external ID.
+pub const MAX_EXTERNAL_ID_LEN: usize = 1224;
+/// Shortest `AssumeRole` session, in seconds (STS's floor).
+pub const MIN_SESSION_DURATION_SECONDS: u32 = 900;
+/// Longest `AssumeRole` session, in seconds (STS's ceiling, 12 hours; the
+/// role's own maximum session duration applies below it).
+pub const MAX_SESSION_DURATION_SECONDS: u32 = 43_200;
 /// Longest EC2 tag key.
 pub const MAX_TAG_KEY_LEN: usize = 128;
 /// Longest EC2 tag value.
@@ -209,6 +230,21 @@ fn is_role_name_byte(b: u8) -> bool {
 #[must_use]
 pub fn is_iam_role_name(s: &str) -> bool {
     !s.is_empty() && s.len() <= MAX_ROLE_NAME_LEN && s.bytes().all(is_role_name_byte)
+}
+
+/// Whether `s` is an STS role session name ([`ROLE_SESSION_NAME_PATTERN`]).
+#[must_use]
+pub fn is_role_session_name(s: &str) -> bool {
+    (MIN_ROLE_SESSION_NAME_LEN..=MAX_ROLE_SESSION_NAME_LEN).contains(&s.len())
+        && s.bytes().all(is_role_name_byte)
+}
+
+/// Whether `s` is an STS external ID ([`EXTERNAL_ID_PATTERN`]).
+#[must_use]
+pub fn is_external_id(s: &str) -> bool {
+    (MIN_EXTERNAL_ID_LEN..=MAX_EXTERNAL_ID_LEN).contains(&s.len())
+        && s.bytes()
+            .all(|b| is_role_name_byte(b) || b == b':' || b == b'/')
 }
 
 /// The fields of `arn:<partition>:<service>:<region>:<account>:<resource>`,

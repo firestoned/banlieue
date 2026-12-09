@@ -39,10 +39,21 @@ VPCE = "vpce-0123456789abcdef0-abcd1234"
 ZERO = "00000000-0000-0000-0000-000000000000"
 
 
-def ec2(endpoint=EC2, region="ca-central-1", sts=None, block=True, creds=False, cls="ec2", quotas=None):
+def ec2(endpoint=EC2, region="ca-central-1", sts=None, block=True, creds=False, cls="ec2", quotas=None,
+        role=True, publisher=False, session=None):
     conn = {"endpoint": endpoint}
     if block:
-        conn["ec2"] = {"region": region, "roleArn": ROLE}
+        conn["ec2"] = {"region": region}
+        if role:
+            conn["ec2"]["roleArn"] = ROLE
+        if publisher:
+            conn["ec2"]["publisher"] = {
+                "roleArn": "arn:aws:iam::111122223333:role/banlieue-publisher",
+                "stagingBucket": "banlieue-image-staging",
+                "vmImportRoleName": "vmimport",
+            }
+        if session is not None:
+            conn["ec2"].update(session)
         if sts is not None:
             conn["ec2"]["stsEndpoint"] = sts
         if quotas is not None:
@@ -91,7 +102,38 @@ CASES = [
     ("ec2, regional endpoint", ec2(), True),
     ("ec2, regional endpoint with a trailing slash", ec2(endpoint=EC2 + "/"), True),
     ("ec2 without its block", ec2(block=False), False),
-    ("ec2 with a credentialsRef", ec2(creds=True), False),
+    ("ec2 AssumeRole: credentialsRef and roleArn", ec2(creds=True), True),
+    ("ec2 AssumeRole with every option",
+     ec2(creds=True, sts="https://sts.ca-central-1.amazonaws.com",
+         session={"roleSessionName": "ns.provider", "externalId": "org:ext-1", "sessionDurationSeconds": 3600}), True),
+    ("ec2 AssumeRole: stsEndpoint is still pinned", ec2(creds=True, sts="https://sts.bar.foo.io"), False),
+    ("ec2 AssumeRole: STS VPC endpoint", ec2(creds=True, sts=f"https://{VPCE}.sts.ca-central-1.vpce.amazonaws.com"), True),
+    ("ec2 AssumeRole with a publisher", ec2(creds=True, publisher=True), False),
+    ("ec2 AssumeRole: duration at the floor", ec2(creds=True, session={"sessionDurationSeconds": 900}), True),
+    ("ec2 AssumeRole: duration at the ceiling", ec2(creds=True, session={"sessionDurationSeconds": 43200}), True),
+    ("ec2 AssumeRole: duration below the floor", ec2(creds=True, session={"sessionDurationSeconds": 899}), False),
+    ("ec2 AssumeRole: duration above the ceiling", ec2(creds=True, session={"sessionDurationSeconds": 43201}), False),
+    ("ec2 AssumeRole: session name too short", ec2(creds=True, session={"roleSessionName": "a"}), False),
+    ("ec2 AssumeRole: session name too long", ec2(creds=True, session={"roleSessionName": "a" * 65}), False),
+    ("ec2 AssumeRole: session name with a space", ec2(creds=True, session={"roleSessionName": "a b"}), False),
+    ("ec2 AssumeRole: external id too short", ec2(creds=True, session={"externalId": "a"}), False),
+    ("ec2 AssumeRole: external id at the limit", ec2(creds=True, session={"externalId": "a" * 1224}), True),
+    ("ec2 AssumeRole: external id too long", ec2(creds=True, session={"externalId": "a" * 1225}), False),
+    ("ec2 AssumeRole: external id with a space", ec2(creds=True, session={"externalId": "a b"}), False),
+    ("ec2 web identity with a roleSessionName", ec2(session={"roleSessionName": "ab"}), False),
+    ("ec2 web identity with an externalId", ec2(session={"externalId": "ab"}), False),
+    ("ec2 web identity with a sessionDurationSeconds", ec2(session={"sessionDurationSeconds": 900}), False),
+    ("ec2 static key with a roleSessionName", ec2(role=False, creds=True, session={"roleSessionName": "ab"}), False),
+    ("ec2 static key with an externalId", ec2(role=False, creds=True, session={"externalId": "ab"}), False),
+    ("ec2 static key with a sessionDurationSeconds", ec2(role=False, creds=True, session={"sessionDurationSeconds": 900}), False),
+    ("ec2 with neither roleArn nor a credentialsRef", ec2(role=False), False),
+    ("ec2 static key: credentialsRef and no roleArn", ec2(role=False, creds=True), True),
+    ("ec2 static key: regional endpoint is still pinned", ec2(role=False, creds=True, endpoint="https://ec2.bar.foo.io"), False),
+    ("ec2 static key: quotas endpoint is still pinned", ec2(role=False, creds=True, quotas="https://servicequotas.bar.foo.io"), False),
+    ("ec2 static key with an stsEndpoint", ec2(role=False, creds=True, sts="https://sts.ca-central-1.amazonaws.com"), False),
+    ("ec2 static key with a publisher", ec2(role=False, creds=True, publisher=True), False),
+    ("ec2 federated with a publisher", ec2(publisher=True), True),
+    ("ec2 static key without its block", ec2(block=False, creds=True), False),
     ("an ec2 block on vsphere", vsphere(ec2_block=True), False),
     ("vsphere without an ec2 block", vsphere(), True),
     # ---- ec2: the session token's destination

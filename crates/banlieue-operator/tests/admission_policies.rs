@@ -33,6 +33,8 @@ const PROVIDER_CONNECTION: &str =
     include_str!("../../../deploy/admission/provider-connection.yaml");
 const VMIMAGE_CLOUD_INSTALL_MODE: &str =
     include_str!("../../../deploy/admission/vmimage-cloud-install-mode.yaml");
+const CREDENTIALSREF_AUTHORIZATION: &str =
+    include_str!("../../../deploy/admission/provider-credentialsref-authorization.yaml");
 const PROVIDER_JOBS: &str = include_str!("../../../deploy/admission/provider-jobs.yaml");
 const PROVIDER_EC2_GOVERNANCE: &str =
     include_str!("../../../deploy/admission/provider-ec2-governance.yaml");
@@ -428,6 +430,116 @@ fn azure_with_a_credentials_ref_is_refused() {
     assert!(!expression.contains("cloud-hypervisor"), "{expression}");
 }
 
+/// An ec2 Provider needs `ec2.roleArn` unless `credentialsRef` is set
+/// (ADR-0185 Decision 1), and the old "ec2 must not set `credentialsRef`" and
+/// "exactly one of" rules are gone.
+#[test]
+fn ec2_needs_role_arn_unless_credentials_ref_is_set() {
+    let policy = only_policy(PROVIDER_CONNECTION);
+    let expression = rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name != 'ec2'",
+            "|| has(object.spec.connection.ec2.roleArn)",
+            "|| has(object.spec.connection.credentialsRef)",
+        ],
+        "roleArn is required",
+    );
+    assert!(!expression.contains("cloud-hypervisor"), "{expression}");
+    for (expression, _) in validations(&policy) {
+        assert_ne!(
+            expression,
+            "object.spec.providerClassRef.name != 'ec2' || !has(object.spec.connection.credentialsRef)",
+            "ec2 may name a credentialsRef again (ADR-0185)"
+        );
+        assert!(
+            !expression.contains("has(object.spec.connection.ec2.roleArn) != has("),
+            "the exactly-one rule is replaced (ADR-0185 amended 2026-12-08)"
+        );
+    }
+}
+
+/// `ec2.stsEndpoint` is refused only with `credentialsRef` and no `roleArn`
+/// (no STS call), and `ec2.publisher` with any `credentialsRef` (ADR-0185
+/// Decisions 2 and 6).
+#[test]
+fn ec2_refuses_sts_endpoint_without_a_sts_call_and_publisher_with_a_key() {
+    let policy = only_policy(PROVIDER_CONNECTION);
+    rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name != 'ec2'",
+            "|| !has(object.spec.connection.credentialsRef)",
+            "|| has(object.spec.connection.ec2.roleArn)",
+            "|| !has(object.spec.connection.ec2.stsEndpoint)",
+        ],
+        "stsEndpoint",
+    );
+    rule_with(
+        &policy,
+        &[
+            "object.spec.providerClassRef.name != 'ec2'",
+            "|| !has(object.spec.connection.credentialsRef)",
+            "|| !has(object.spec.connection.ec2.publisher)",
+        ],
+        "publisher",
+    );
+}
+
+/// The AssumeRole options are accepted only with `credentialsRef` and
+/// `roleArn`, and carry STS's shapes (ADR-0185 Decision 2).
+#[test]
+fn ec2_assume_role_options_are_gated_and_shaped() {
+    let policy = only_policy(PROVIDER_CONNECTION);
+    for field in ["roleSessionName", "externalId", "sessionDurationSeconds"] {
+        rule_with(
+            &policy,
+            &[
+                "object.spec.providerClassRef.name != 'ec2'",
+                "(has(object.spec.connection.credentialsRef) && has(object.spec.connection.ec2.roleArn))",
+                &format!("|| !has(object.spec.connection.ec2.{field})"),
+            ],
+            field,
+        );
+    }
+    rule_with(
+        &policy,
+        &["roleSessionName.matches('^[A-Za-z0-9_+=,.@-]{2,64}$')"],
+        "roleSessionName",
+    );
+    rule_with(
+        &policy,
+        &[
+            "size(object.spec.connection.ec2.externalId) >= 2",
+            "size(object.spec.connection.ec2.externalId) <= 1224",
+            "externalId.matches('^[A-Za-z0-9_+=,.@:/-]+$')",
+        ],
+        "externalId",
+    );
+    rule_with(
+        &policy,
+        &[
+            "sessionDurationSeconds >= 900",
+            "sessionDurationSeconds <= 43200",
+        ],
+        "sessionDurationSeconds",
+    );
+}
+
+/// An ec2 Provider is not exempt from the Secret-read authorization: that
+/// policy is class-independent and fires on any `credentialsRef`.
+#[test]
+fn credentialsref_authorization_covers_ec2() {
+    let policy = only_policy(CREDENTIALSREF_AUTHORIZATION);
+    let text = serde_json::to_string(&policy).expect("json");
+    assert!(!text.contains("ec2"), "the policy must not scope by class");
+    rule_with(
+        &policy,
+        &["!has(object.spec.connection.credentialsRef)"],
+        "credentialsRef",
+    );
+}
+
 /// azure is one of the classes that must speak https, and plain http is
 /// refused for every class.
 #[test]
@@ -678,19 +790,6 @@ fn ec2_without_its_connection_block_is_refused() {
             "|| has(object.spec.connection.ec2)",
         ],
         "spec.connection.ec2",
-    );
-}
-
-/// ec2 with `credentialsRef` is refused: it reads no Secret (ADR-0159).
-#[test]
-fn ec2_with_a_credentials_ref_is_refused() {
-    rule_with(
-        &only_policy(PROVIDER_CONNECTION),
-        &[
-            "object.spec.providerClassRef.name != 'ec2'",
-            "!has(object.spec.connection.credentialsRef)",
-        ],
-        "credentialsRef",
     );
 }
 

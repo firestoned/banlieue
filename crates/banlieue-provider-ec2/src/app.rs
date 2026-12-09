@@ -9,12 +9,20 @@
 //! `VMImage` controllers through the SDK's instrumented [`run_controller`].
 //! All are watch-driven: nothing here polls.
 //!
-//! There is no credentials Secret (ADR-0159). The provider exchanges its
-//! projected ServiceAccount token, read from `--web-identity-token-file`
-//! (`AWS_WEB_IDENTITY_TOKEN_FILE`), at STS for a fifteen-minute session of
-//! the role each `Provider` names in `spec.connection.ec2` (ADR-0174
-//! Decision 6). There is no static access key mode and no flag that selects
-//! one (ADR-0174 as amended 2026-12-01).
+//! By default there is no credentials Secret (ADR-0159). The provider
+//! exchanges its projected ServiceAccount token, read from
+//! `--web-identity-token-file` (`AWS_WEB_IDENTITY_TOKEN_FILE`), at STS for a
+//! fifteen-minute session of the role each `Provider` names in
+//! `spec.connection.ec2.roleArn` (ADR-0174 Decision 6).
+//!
+//! A `Provider` that instead names `spec.connection.credentialsRef` (ADR-0185,
+//! the fallback for a cluster that cannot federate) has its one Secret read
+//! through the kube client, which is why the factory is given one: the
+//! operator renders a Role limited by `resourceNames` to that Secret, and the
+//! shared ClusterRole stays Secret-free. With no `roleArn` the key signs EC2
+//! requests directly; with one the key calls `sts:AssumeRole` and the session
+//! signs them (Decision 2). No flag and no environment variable selects the
+//! mode; only the `Provider` does.
 //!
 //! A third controller serves `VMImage`s with an `ec2` source: a `Template`
 //! (a hand-published AMI ID) is read with `DescribeImages` and becomes a row
@@ -185,8 +193,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         return crate::image_publish::run(args, &cli.log_format, cli.log_level.as_deref()).await;
     }
     let token_file = cli.web_identity_token_file.clone();
-    run_with_factory(cli, move |_client| {
-        Arc::new(HttpClientFactory::new(token_file))
+    run_with_factory(cli, move |client| {
+        Arc::new(HttpClientFactory::new(token_file, client))
     })
     .await
 }

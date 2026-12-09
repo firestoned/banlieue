@@ -33,9 +33,9 @@
 //!
 //! - [`auth`]: [`CredentialSource`], with [`WebIdentitySource`] (the
 //!   ServiceAccount token exchanged at STS for a fifteen-minute session,
-//!   cached and refreshed at ten minutes) and [`StaticSource`] (an
-//!   operator's own session, for the live tier). There is no access key
-//!   mode (ADR-0174 as amended 2026-12-01).
+//!   cached and refreshed at ten minutes), [`StaticSource`] (ADR-0185's
+//!   static key) and [`AssumeRoleSource`] (a static key that calls
+//!   `sts:AssumeRole`, ADR-0185 Decision 2).
 //! - [`client`]: [`Ec2Client`], [`Ec2Api`] over HTTPS: signed Query POSTs,
 //!   throttling retried with jittered back-off, `nextToken` followed; and
 //!   Service Quotas' JSON 1.1 calls through the same signer.
@@ -80,7 +80,10 @@ pub mod types;
 pub mod volume;
 
 pub use api::Ec2Api;
-pub use auth::{CredentialSource, StaticSource, WebIdentityConfig, WebIdentitySource};
+pub use auth::{
+    AssumeRoleConfig, AssumeRoleSource, CredentialSource, StaticSource, WebIdentityConfig,
+    WebIdentitySource,
+};
 pub use client::Ec2Client;
 pub use error::{AwsFault, Error, Result, classify};
 pub use fake::FakeEc2;
