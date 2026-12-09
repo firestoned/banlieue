@@ -27,6 +27,10 @@
 - **deny.toml review:** `[advisories] ignore` is already empty. The `hashbrown@0.16` skip is
   still needed (the duplicate warning returns without it); its comment now names the chains of
   today: 0.16 via `kube-runtime` 5.2, 0.17 via `indexmap` 2.14. `cargo deny check` passes.
+- `Makefile` (`set-version-test`): the offline `--locked` check passes `--filter-platform` with
+  the host triple. Unfiltered, `cargo metadata` needs every target's dependencies, and the Linux
+  test job never downloads Android-only `combine` (under `jni`), so the check failed on this PR
+  once its `Cargo.lock` change missed the CI cache. A broken lockfile is still refused.
 
 ### Why
 Prepares the v0.7.4 tag: #328 and #330 to #337 since v0.7.3, chiefly the Cloud Hypervisor
