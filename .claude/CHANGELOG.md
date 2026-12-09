@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-08 17:30] - kube 5.3
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `crates/banlieue-api/Cargo.toml`, `Cargo.lock`: kube `~5.2` to `~5.3` (kube,
+  kube-client, kube-core, kube-derive, kube-runtime 5.3.0). Fixes only: `delete_collection` forwards
+  every `ListParams` field, exec plugin env and args are kept out of `AuthExecRun` errors, store
+  readiness wakes every waiter and survives a shutdown before it is ready, idle client connections
+  close, scheduler items are released in FIFO order, object names are validated and encoded.
+  `banlieue-api` moves with the workspace, since `~5.2` admits no 5.3.
+- `make crds` regenerates `deploy/crds/` and `docs/src/reference/api.md` with no change: the
+  derive's new anyOf scalar hoisting does not reach any banlieue schema.
+
+### Why
+Keep kube current; every fix above touches code banlieue runs (the controller's stores and
+scheduler, the e2e `delete_collection`, kubeconfig exec plugins).
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (to pick up the runtime fixes)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-08 15:49] - Lambda MicroVMs: fixes from the first live run (roadmap 25 B, D to F)
 
 **Author:** Erick Bourgeois
