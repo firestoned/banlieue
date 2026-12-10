@@ -320,14 +320,15 @@ spec:
     # provider-credentialsref-authorization.yaml authorizes who may point the
     # Provider at the Secret, not where the key goes. So in both modes the
     # hosts are pinned to the region's own AWS names, the regional endpoint
-    # or the regional DNS name of an interface VPC endpoint for that service,
-    # with or without one trailing slash. The Rust check is
+    # or the regional or zonal DNS name of an interface VPC endpoint for that
+    # service (the zone is the region plus one lowercase letter), with or
+    # without one trailing slash. The Rust check is
     # Ec2Connection::validate (crates/banlieue-api/src/banlieue/provider.rs).
     - expression: >-
         !variables.isEc2
         || variables.endpoint.matches(
              '^https://(ec2[.]' + variables.region
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]ec2[.]' + variables.region + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.region + '[a-z])?[.]ec2[.]' + variables.region + '[.]vpce)[.]'
              + variables.awsSuffix + '/?$')
       messageExpression: >-
         'spec.connection.endpoint must be the EC2 endpoint of the region,
@@ -340,7 +341,7 @@ spec:
         || variables.sts == ''
         || variables.sts.matches(
              '^https://(sts[.]' + variables.region
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]sts[.]' + variables.region + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.region + '[a-z])?[.]sts[.]' + variables.region + '[.]vpce)[.]'
              + variables.awsSuffix + '/?$')
       messageExpression: >-
         'spec.connection.ec2.stsEndpoint must be unset, the STS
@@ -353,7 +354,7 @@ spec:
         || variables.quotas == ''
         || variables.quotas.matches(
              '^https://(servicequotas[.]' + variables.region
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]servicequotas[.]' + variables.region + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.region + '[a-z])?[.]servicequotas[.]' + variables.region + '[.]vpce)[.]'
              + variables.awsSuffix + '/?$')
       messageExpression: >-
         'spec.connection.ec2.serviceQuotasEndpoint must be unset, the Service
@@ -387,15 +388,15 @@ spec:
     # lambda-microvms token destinations: every request to the endpoint (the
     # Lambda endpoint) and the serviceQuotasEndpoint carries the STS session
     # token, and the stsEndpoint receives the projected ServiceAccount token.
-    # Pinned as ec2's are, to the region's own names or the regional DNS name
-    # of an interface VPC endpoint for that service. The Rust check is
+    # Pinned as ec2's are, to the region's own names or the regional or zonal
+    # DNS name of an interface VPC endpoint for that service. The Rust check is
     # LambdaMicrovmsConnection::validate
     # (crates/banlieue-api/src/banlieue/provider.rs).
     - expression: >-
         !variables.isLambdaMicrovms
         || variables.endpoint.matches(
              '^https://(lambda[.]' + variables.lmvmRegion
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]lambda[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.lmvmRegion + '[a-z])?[.]lambda[.]' + variables.lmvmRegion + '[.]vpce)[.]'
              + variables.lmvmSuffix + '/?$')
       messageExpression: >-
         'spec.connection.endpoint must be the Lambda endpoint of the region,
@@ -409,7 +410,7 @@ spec:
         || variables.lmvmSts == ''
         || variables.lmvmSts.matches(
              '^https://(sts[.]' + variables.lmvmRegion
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]sts[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.lmvmRegion + '[a-z])?[.]sts[.]' + variables.lmvmRegion + '[.]vpce)[.]'
              + variables.lmvmSuffix + '/?$')
       messageExpression: >-
         'spec.connection.lambdaMicrovms.stsEndpoint must be unset, the STS
@@ -422,7 +423,7 @@ spec:
         || variables.lmvmQuotas == ''
         || variables.lmvmQuotas.matches(
              '^https://(servicequotas[.]' + variables.lmvmRegion
-             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}[.]servicequotas[.]' + variables.lmvmRegion + '[.]vpce)[.]'
+             + '|vpce-[0-9a-f]{17}-[0-9a-z]{8}(-' + variables.lmvmRegion + '[a-z])?[.]servicequotas[.]' + variables.lmvmRegion + '[.]vpce)[.]'
              + variables.lmvmSuffix + '/?$')
       messageExpression: >-
         'spec.connection.lambdaMicrovms.serviceQuotasEndpoint must be unset, the

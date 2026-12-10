@@ -799,7 +799,9 @@ pub struct Ec2Connection {
     /// it (`credentialsRef` and `roleArn`). Unset: the
     /// region's own (`https://sts.<region>.amazonaws.com`). Set only to the
     /// DNS name of an interface VPC endpoint for STS in the same region
-    /// (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the
+    /// (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`, or its
+    /// zonal form `https://vpce-<id>-<suffix>-<zone>.sts.<region>.vpce.amazonaws.com`,
+    /// where `<zone>` is the region and one lowercase letter) or the
     /// regional name itself; admission refuses any other host, since this is
     /// where the token or signed request goes. Refused with `credentialsRef`
     /// and no `roleArn`: there is no STS call.
@@ -811,8 +813,10 @@ pub struct Ec2Connection {
     /// EC2. Unset: the region's own
     /// (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS
     /// name of an interface VPC endpoint for Service Quotas in the same
-    /// region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`)
-    /// or the regional name itself; admission refuses any other host, since
+    /// region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`,
+    /// or its zonal form with `-<zone>` after the suffix, the region and one
+    /// lowercase letter) or the regional name itself; admission refuses any
+    /// other host, since
     /// the session token goes there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_quotas_endpoint: Option<String>,

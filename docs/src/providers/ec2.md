@@ -262,6 +262,7 @@ spec:
       region: ca-central-1
       roleArn: arn:aws:iam::111122223333:role/banlieue-provider
       # stsEndpoint: https://vpce-0123456789abcdef0-abcd1234.sts.ca-central-1.vpce.amazonaws.com
+      #   (or a zonal name: https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.sts.ca-central-1.vpce.amazonaws.com)
       # kmsKeyId: arn:aws:kms:ca-central-1:111122223333:alias/banlieue-ebs
       # tags:
       #   cost-centre: "1234"
@@ -323,7 +324,11 @@ Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
 `roleSessionName`, `externalId` or `sessionDurationSeconds` without both
 `credentialsRef` and `roleArn`, or whose `endpoint` is not `https://ec2.<region>.amazonaws.com` (`.amazonaws.com.cn`
 in China) or an EC2 interface VPC endpoint in that region, and pins
-`stsEndpoint` the same way: these hosts receive the session, the
+`stsEndpoint` the same way (a VPC endpoint is accepted by its regional name,
+`vpce-<id>-<suffix>.<service>.<region>.vpce.amazonaws.com`, or its zonal name,
+`vpce-<id>-<suffix>-<region><letter>.<service>.<region>.vpce.amazonaws.com`, for
+example `...-ca-central-1a.sts.ca-central-1.vpce.amazonaws.com`; the zone must
+be the Provider's own region): these hosts receive the session, the
 ServiceAccount token or a request signed with the access key, so none is free
 text. It refuses `connection.ec2`
 on any other class, and `spec.attestation.ekTrustBundle` on an `ec2`

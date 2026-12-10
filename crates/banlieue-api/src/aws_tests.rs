@@ -283,6 +283,51 @@ mod tests {
                 false,
             ),
             ("https://user@ec2.ca-central-1.amazonaws.com", false),
+            // Zonal names: the Provider's own region plus one lowercase letter.
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                true,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1d.ec2.ca-central-1.vpce.amazonaws.com/",
+                true,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-us-east-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-11.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1ab.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1A.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a-x.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://x.vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.sts.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
         ] {
             assert_eq!(is_service_endpoint(url, "ec2", region), ok, "{url}");
         }

@@ -887,7 +887,7 @@ fn ec2_token_destinations_are_pinned_to_the_regions_names() {
         for part in [
             format!("'^https://({service}[.]' + variables.region"),
             format!(
-                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}[.]{service}[.]' + variables.region + '[.]vpce)[.]'"
+                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}(-' + variables.region + '[a-z])?[.]{service}[.]' + variables.region + '[.]vpce)[.]'"
             ),
             "+ variables.awsSuffix + '/?$')".to_string(),
         ] {
@@ -1254,7 +1254,7 @@ fn lambda_microvms_token_destinations_are_pinned_to_the_regions_names() {
         for part in [
             format!("'^https://({service}[.]' + variables.lmvmRegion"),
             format!(
-                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}[.]{service}[.]' + variables.lmvmRegion + '[.]vpce)[.]'"
+                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}(-' + variables.lmvmRegion + '[a-z])?[.]{service}[.]' + variables.lmvmRegion + '[.]vpce)[.]'"
             ),
             "+ variables.lmvmSuffix + '/?$')".to_string(),
         ] {
