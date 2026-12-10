@@ -621,6 +621,36 @@ mod tests {
     }
 
     #[test]
+    fn a_microvm_with_null_connectors_and_strings_reads_as_empty() {
+        // Measured 2026-12-09 on a pool member just launched: GetMicrovm
+        // answered "egressNetworkConnectors":null (column 31), and the
+        // provider retried every 30 s for ten minutes on the decode error.
+        let vm = parse_microvm(
+            r#"{"egressNetworkConnectors":null,"ingressNetworkConnectors":null,
+                "microvmId":"microvm-2ec68ba7-bfc5-34e0-98b9-50164a63039d","state":"PENDING",
+                "endpoint":null,"imageArn":null,"imageVersion":null,
+                "maximumDurationInSeconds":null,"startedAt":null,"stateReason":null}"#,
+        )
+        .unwrap();
+        assert!(vm.egress_network_connectors.is_empty());
+        assert!(vm.ingress_network_connectors.is_empty());
+        assert!(vm.endpoint.is_empty());
+        assert!(vm.image_arn.is_empty());
+        assert!(vm.image_version.is_empty());
+        assert_eq!(vm.maximum_duration_seconds, 0);
+        assert_eq!(vm.expires_at(), None);
+
+        let page = parse_microvm_page(
+            r#"{"items":[{"microvmId":"microvm-2ec68ba7-bfc5-34e0-98b9-50164a63039d",
+                "state":"PENDING","imageArn":null,"imageVersion":null,"startedAt":null}],
+                "nextToken":null}"#,
+        )
+        .unwrap();
+        assert!(page.items[0].image_arn.is_empty());
+        assert!(page.items[0].image_version.is_empty());
+    }
+
+    #[test]
     fn managed_base_versions_and_tags_are_read() {
         let page = parse_managed_image_version_page(
             r#"{"items":[{"imageArn":"arn:aws:lambda:ca-central-1:aws:microvm-image:al2023-1",

@@ -248,4 +248,47 @@ mod tests {
             CreateFailureClass::Refused
         );
     }
+
+    /// The shape of an Entra ID `error_description`: the per-request
+    /// identifiers follow the text, on their own lines.
+    fn entra_refusal(trace: &str, correlation: &str, at: &str) -> Error {
+        Error::TokenExchange {
+            code: "AADSTS700213".into(),
+            message: format!(
+                "AADSTS700213: No matching federated identity record found for presented assertion subject.\r\nTrace ID: {trace}\r\nCorrelation ID: {correlation}\r\nTimestamp: {at}"
+            ),
+        }
+    }
+
+    #[test]
+    fn display_keeps_the_entra_identifiers_for_logs() {
+        let e = entra_refusal("t-1", "c-1", "2026-12-10 10:00:00Z");
+        assert!(e.to_string().contains("Trace ID: t-1"));
+    }
+
+    #[test]
+    fn status_message_leaves_out_the_entra_identifiers() {
+        let message = entra_refusal("t-1", "c-1", "2026-12-10 10:00:00Z").status_message();
+        assert_eq!(
+            message,
+            "token exchange refused (AADSTS700213): AADSTS700213: No matching federated identity record found for presented assertion subject."
+        );
+    }
+
+    #[test]
+    fn the_same_refusal_twice_has_the_same_status_message() {
+        assert_eq!(
+            entra_refusal("t-1", "c-1", "2026-12-10 10:00:00Z").status_message(),
+            entra_refusal("t-2", "c-2", "2026-12-10 10:00:05Z").status_message()
+        );
+    }
+
+    #[test]
+    fn status_message_of_an_arm_error_is_the_display_text() {
+        let e = Error::Forbidden {
+            code: "AuthorizationFailed".into(),
+            message: "The client does not have authorization to perform action.".into(),
+        };
+        assert_eq!(e.status_message(), e.to_string());
+    }
 }

@@ -91,12 +91,12 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
 
     match outcome {
         Ok(status) => {
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             Ok(requeue_default())
         }
         Err(e) => {
             let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             Ok(requeue_on_error())
         }
     }
@@ -359,12 +359,23 @@ pub async fn compute_status(
     })
 }
 
+/// Applies `status` to the `Provider`, keeping the transition time of each
+/// condition whose status `prior` already had
+/// ([`banlieue_provider_sdk::status::keep_transition_times`]), so the same
+/// outcome twice is one write and wakes no watcher.
 async fn patch_status(
     ctx: &Context,
     name: &str,
     namespace: &str,
-    status: ProviderStatus,
+    prior: Option<&ProviderStatus>,
+    mut status: ProviderStatus,
 ) -> Result<()> {
+    if let Some(prior) = prior {
+        banlieue_provider_sdk::status::keep_transition_times(
+            &mut status.conditions,
+            &prior.conditions,
+        );
+    }
     let api: Api<Provider> = Api::namespaced(ctx.client.clone(), namespace);
     apply_status(&api, name, FIELD_MANAGER_PROVIDER_PROXMOX, &status, true).await?;
     Ok(())

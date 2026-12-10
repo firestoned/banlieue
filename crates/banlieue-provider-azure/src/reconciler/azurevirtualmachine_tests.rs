@@ -1431,4 +1431,51 @@ mod tests {
         assert_eq!(p.status.create_failures, 0);
         assert!(listed(&arm.inner).await.is_empty());
     }
+
+    /// The same Entra ID refusal on two passes publishes the same `Ready`
+    /// message: Entra ID stamps each refusal with a new trace and
+    /// correlation ID, and a status that carried them would change on every
+    /// pass, wake the machine's own watch at once and turn the error
+    /// requeue into a hot loop.
+    #[test]
+    fn a_repeated_entra_refusal_publishes_the_same_message() {
+        let refused = |trace: &str| banlieue_azure::Error::TokenExchange {
+            code: "AADSTS700213".into(),
+            message: format!(
+                "AADSTS700213: no matching federated identity record.\r\nTrace ID: {trace}"
+            ),
+        };
+
+        let first = arm_error(
+            AzureVirtualMachineStatus::default(),
+            &refused("t-1"),
+            None,
+            1,
+        );
+        let second = arm_error(first.status.clone(), &refused("t-2"), None, 1);
+
+        let message = |pass: &Pass| {
+            find_condition(&pass.status.conditions, condition_types::READY)
+                .expect("Ready")
+                .message
+                .clone()
+        };
+        assert!(!message(&first).contains("t-1"));
+        assert_eq!(message(&first), message(&second));
+        assert_eq!(first.status, second.status);
+    }
+
+    /// A refusal that is not retried is recorded as the create's failure,
+    /// without Entra ID's per-request identifiers.
+    #[test]
+    fn a_create_refusal_leaves_out_the_entra_identifiers() {
+        let refused = banlieue_azure::Error::TokenExchange {
+            code: "AADSTS700213".into(),
+            message: "AADSTS700213: no matching record.\r\nTrace ID: t-1".into(),
+        };
+        let Created::Refused { message, .. } = refused_or_error(refused) else {
+            panic!("a token-exchange refusal is not retried");
+        };
+        assert!(!message.contains("t-1"));
+    }
 }

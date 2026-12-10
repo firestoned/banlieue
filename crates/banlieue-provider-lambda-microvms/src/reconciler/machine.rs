@@ -565,7 +565,7 @@ fn aws_error(
     not_ready(
         &mut status,
         reasons::AWS_ERROR,
-        error.to_string(),
+        error.status_message(),
         generation,
     );
     Pass {
@@ -695,7 +695,7 @@ async fn launch(
             return failed_launch(
                 status,
                 reasons::CREATE_REFUSED,
-                &e.to_string(),
+                &e.status_message(),
                 generation,
                 now,
             );
@@ -719,7 +719,7 @@ async fn launch(
         Ok(vm) => vm,
         Err(e) => {
             return match create_failure_reason(&e) {
-                Some(reason) => failed_launch(status, reason, &e.to_string(), generation, now),
+                Some(reason) => failed_launch(status, reason, &e.status_message(), generation, now),
                 None => aws_error(status, &e, None, generation),
             };
         }

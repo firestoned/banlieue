@@ -152,6 +152,14 @@ edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCre
 expect_fail "a NotResource other than the tag-on-create one"
 
 fresh
+edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .NotResource) = "arn:*:*:*:*:*"'
+expect_fail "a NotResource with a wildcard service, which IAM refuses at CreatePolicy"
+
+fresh
+edit runtime-base.json '(.Statement[] | select(.Sid == "TagBanlieueImagesOnCreate") | .NotResource) = "arn:*:*:*:*:*"'
+expect_fail "the boundary's tag-on-create with a wildcard service, which IAM refuses at CreatePolicy"
+
+fresh
 edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .Action) = ["lambda:TagResource", "lambda:UntagResource"]'
 expect_fail "a NotResource statement allowing more than TagResource"
 

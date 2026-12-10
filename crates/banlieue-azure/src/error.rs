@@ -37,6 +37,10 @@ const ALLOCATION_FAILED_CODES: [&str; 4] = [
     "OverconstrainedZonalAllocationRequest",
 ];
 const QUOTA_EXCEEDED_CODE: &str = "QuotaExceeded";
+/// The labels Entra ID (and some ARM resource providers) put before the
+/// per-request identifiers that end an error description: everything from
+/// the first of them on is different on every call.
+const PER_REQUEST_MARKERS: [&str; 2] = ["Trace ID:", "Correlation ID:"];
 
 /// Everything that can go wrong talking to Azure.
 #[derive(Debug, thiserror::Error)]
@@ -262,6 +266,29 @@ impl Error {
             source = cause.source();
         }
         Self::Transport(message)
+    }
+
+    /// This error as a status condition message: the `Display` text up to
+    /// the per-request identifiers Entra ID appends (`Trace ID:`,
+    /// `Correlation ID:`, `Timestamp:`).
+    ///
+    /// Those identifiers are new on every call, so a message that carries
+    /// them changes on every failed call even when the failure is the same.
+    /// Written into a status, that change is a watch event that wakes the
+    /// reconciler at once, and a persistent failure is retried in a hot loop
+    /// instead of on the error requeue. Logs keep them (`Display`); every
+    /// status message takes this instead.
+    #[must_use]
+    pub fn status_message(&self) -> String {
+        let full = self.to_string();
+        let Some(cut) = PER_REQUEST_MARKERS
+            .iter()
+            .filter_map(|m| full.find(m))
+            .min()
+        else {
+            return full;
+        };
+        full[..cut].trim_end().to_string()
     }
 
     /// Whether the same call may succeed if repeated later, unchanged.

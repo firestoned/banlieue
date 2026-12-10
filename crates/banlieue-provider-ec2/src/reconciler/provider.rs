@@ -576,7 +576,7 @@ pub async fn read_region(
         Err(e) if e.is_throttled() => return Err(e),
         Err(e) => {
             warn!(error = %e, "vCPU quota not read; no capacity published");
-            (BTreeMap::new(), Some(e.to_string()))
+            (BTreeMap::new(), Some(e.status_message()))
         }
     };
     Ok(RegionView {
@@ -673,8 +673,9 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     let api = match ctx.ec2.build(&provider).await {
         Ok(api) => api,
         Err(e) => {
-            let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
-            patch_status(&ctx, &name, &namespace, status).await?;
+            let status =
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     };
@@ -685,20 +686,20 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     match probed {
         Ok(mut status) => {
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
         }
         Err(Error::Aws(e)) if e.is_throttled() => {
             let mut status = throttled_status(provider.status.as_ref(), generation);
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(Action::requeue(THROTTLED_REQUEUE));
         }
         Err(e) => {
             warn!(error = %e, "ec2 Provider probe failed");
             let mut status =
-                unreachable_provider_status(generation, failure_reason(&e), e.to_string());
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     }
@@ -787,12 +788,23 @@ async fn run_sweep(ctx: &Context, api: &dyn Ec2Api, home: &str, key: &str) {
     }
 }
 
+/// Applies `status` to the `Provider`, keeping the transition time of each
+/// condition whose status `prior` already had
+/// ([`banlieue_provider_sdk::status::keep_transition_times`]), so the same
+/// outcome twice is one write and wakes no watcher.
 async fn patch_status(
     ctx: &Context,
     name: &str,
     namespace: &str,
-    status: ProviderStatus,
+    prior: Option<&ProviderStatus>,
+    mut status: ProviderStatus,
 ) -> Result<()> {
+    if let Some(prior) = prior {
+        banlieue_provider_sdk::status::keep_transition_times(
+            &mut status.conditions,
+            &prior.conditions,
+        );
+    }
     let api: Api<Provider> = Api::namespaced(ctx.client.clone(), namespace);
     apply_status(&api, name, FIELD_MANAGER_PROVIDER_EC2, &status, true).await?;
     Ok(())

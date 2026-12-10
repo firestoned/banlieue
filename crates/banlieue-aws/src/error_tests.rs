@@ -232,4 +232,44 @@ mod tests {
         );
         assert!(Error::Conflict(fault(409, "x")).fault().is_some());
     }
+
+    fn denied(request_id: &str) -> Error {
+        classify(AwsFault::new(
+            403,
+            "AccessDeniedException",
+            "User is not authorized to perform: lambda:ListMicrovms",
+            request_id,
+        ))
+    }
+
+    #[test]
+    fn display_keeps_the_request_id_for_logs() {
+        assert!(denied("req-1").to_string().ends_with(" (request req-1)"));
+    }
+
+    #[test]
+    fn status_message_leaves_out_the_request_id() {
+        let message = denied("req-1").status_message();
+        assert_eq!(
+            message,
+            "forbidden: HTTP 403 AccessDeniedException: User is not authorized to perform: lambda:ListMicrovms"
+        );
+        assert!(!message.contains("req-1"));
+    }
+
+    #[test]
+    fn the_same_failure_twice_has_the_same_status_message() {
+        assert_eq!(
+            denied("6f1c-first").status_message(),
+            denied("9b2e-second").status_message()
+        );
+    }
+
+    #[test]
+    fn status_message_without_a_request_id_is_the_display_text() {
+        let e = denied("");
+        assert_eq!(e.status_message(), e.to_string());
+        let e = Error::Transport("connection refused".into());
+        assert_eq!(e.status_message(), e.to_string());
+    }
 }

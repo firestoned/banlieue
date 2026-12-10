@@ -7,30 +7,37 @@ SPDX-License-Identifier: Apache-2.0
 !!! warning "New and alpha"
     The `lambda-microvms` provider class is new (roadmap 25) and **alpha**:
     its API and behaviour may still change between releases, without a
-    deprecation period. It has run live in `ca-central-1` (December 2026),
-    under the IAM documents below: a machine's launch, suspend, resume and
-    delete (`e2e_machine`), a sandbox pool's warm, claim, refill and recycle
-    (`e2e_pool_claim`), and publishing a `BuildContext` source fetched by
-    `https://` URL (a new version, and reuse of an existing one). That run
-    used a test topology: a kind cluster with the controller and the
-    provider as local processes, not a `Provider` rendered by the operator,
-    and the publish ran as the Job's command by hand, not as the provider's
-    own Job. Pruning old image versions and deleting a `VMImage`'s images
-    were rewritten after that run and have not run live since.
+    deprecation period. It has run live in `ca-central-1` (December 2026,
+    the v0.7.4 release) in the production topology: a `Provider` rendered
+    by the operator on its own ServiceAccount, each role assumed by web
+    identity under the IAM documents below, the source binding attached to
+    both. What ran:
+
+    - a machine's launch, suspend, resume and delete, once with the
+      `idlePolicy`'s `autoResume` and once without (`e2e_machine`);
+    - a sandbox pool's warm, claim, refill and recycle (`e2e_pool_claim`);
+    - the provider's own publish Job publishing a `BuildContext` source
+      fetched by `https://` URL, then a new version of it;
+    - deleting the `VMImage`, which deleted the images it created and left a
+      hand-built `Template` image untouched;
+    - revoking the provider role's sessions with the incident document
+      (section 2): the provider was refused for a few minutes, then assumed
+      the role again by itself;
+    - the AWS client's run, suspend, resume and terminate through a site
+      egress connector, and the [comparison](comparison.md)'s measurements.
+
+    The run found bugs that are fixed in the next release: the Lambda IAM
+    documents as shipped in v0.7.4 are refused by IAM (section 2); a
+    just-launched MicroVM's status could not be read for about ten minutes;
+    pruning superseded image versions never ran when the base is pinned to a
+    major version; and a `Provider` whose role is refused reconciled in a
+    tight loop.
 
     **Leaves alpha when** (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)):
-
-    - the source binding and session-revocation IAM documents (section 2)
-      are applied to the live roles, and the threat model cites them (the
-      documents are written and checked in CI; applying them live is open);
-    - both e2e suites pass again with a `Provider` rendered by the operator,
-      on a release that carries the fixes from the first run, and in the
-      same run the provider's own publish Job publishes, prunes a superseded
-      version and, when the `VMImage` is deleted, deletes the images it
-      created while leaving a hand-built image untouched;
-    - the AWS client's live run test (run, suspend, resume, terminate)
-      passes through a site egress connector;
-    - the [comparison](comparison.md) carries this class's measured numbers.
+    `e2e_pool_claim` passes again on the release that carries those fixes,
+    and in the same run the provider's publish Job publishes, prunes a
+    superseded version (prune has not run live yet) and, when the `VMImage`
+    is deleted, deletes the images it created.
 
     **Known limitations** (off the default path, and allowed to remain
     after the class leaves alpha):
@@ -174,6 +181,15 @@ validate each with `aws accessanalyzer validate-policy`, then create the
 roles. The README lists every placeholder, and what a live run measured
 about how IAM checks these actions.
 
+!!! note "If you rendered the v0.7.4 files"
+    `runtime-base.json` and `runtime/publisher-images.json` as shipped in
+    v0.7.4 carry `NotResource: arn:*:*:*:*:*`. `validate-policy` passes it,
+    but IAM refuses it when the policy is created ("Resource vendor must be
+    fully qualified"). The next release grants `arn:<partition>:lambda:*:*:*`
+    instead, and `make lambda-microvms-iam-check` refuses the wildcard form.
+    Render both files again from that release and create or update the
+    policies with them.
+
 **Bind both roles to your site.** `runtime/source-binding.json`, attached to
 the provider role and the publisher role, refuses any request that comes
 neither from your egress addresses (`SITE_EGRESS_CIDR`) nor through your VPC
@@ -298,9 +314,17 @@ published by AWS, so it is provider configuration:
 
 Without a quota code the `Provider` publishes no capacity (the scheduler
 treats it as unbounded) and says why in its `ProviderReachable` message.
-The operator does not pass the quota codes to the workloads it renders yet,
-so an operator-rendered `Provider` publishes no capacity today; the service
-still refuses a launch over quota (`QuotaExceeded`, below).
+The service still refuses a launch over quota (`QuotaExceeded`, below).
+
+For a `Provider` the operator renders, give the codes to the **operator**,
+which forwards them to every `lambda-microvms` provider workload it renders
+as `--arm64-memory-quota-code` and `--amd64-memory-quota-code` (a blank
+code is not forwarded):
+
+| Operator flag | Environment |
+| --- | --- |
+| `--lambda-microvms-arm64-memory-quota-code` | `BANLIEUE_LAMBDA_MICROVMS_ARM64_MEMORY_QUOTA_CODE` |
+| `--lambda-microvms-amd64-memory-quota-code` | `BANLIEUE_LAMBDA_MICROVMS_AMD64_MEMORY_QUOTA_CODE` |
 
 ## 4. Networks
 
@@ -334,7 +358,8 @@ launch (`CreateRefused`).
 A Lambda MicroVM image is a **build context**, not a disk: a zip with a
 `Dockerfile` at its root and its content, built by the service on a managed
 base (`al2023-1`). banlieue's Kairos builds, pre-laying, guest layers and
-sealing do not apply. The guest serves its runtime hooks on one `port`:
+sealing do not apply. The guest serves its runtime hooks on one `port`,
+each called as a `POST` to `/aws/lambda-microvms/runtime/v1/<hook>`:
 
 - `/ready`: answered during the build; the snapshot is taken after it;
 - `/run`: called once per MicroVM with the `VirtualMachine`'s `userData`
@@ -342,16 +367,29 @@ sealing do not apply. The guest serves its runtime hooks on one `port`:
   The MicroVM is `RUNNING`, and so `GuestReady`, only after it answers 200;
 - `/suspend`, `/resume`, `/terminate`: optional, around those transitions.
 
+The hook port is not where requests to the MicroVM's endpoint go: the
+service's proxy sends those to port 8080 unless a request names another
+with the `X-aws-proxy-port` header. Keep the hooks on a port of their own.
+
+**A sample to start from:**
+[`examples/lambda-microvms-context/`](https://github.com/firestoned/banlieue/tree/main/examples/lambda-microvms-context)
+is a `Dockerfile` and a Python standard-library server (the application on
+8080, the hooks on 9000) that answers `/run` with 200 for any payload.
+`make lambda-microvms-context-zip` zips it reproducibly and prints the
+`sha256` for the `checksum` below; its README says how to host it.
+
 Since the size is fixed when the image is built, banlieue publishes **one
 image per `VMImage` and mapped size**. Each is billed for storage with a
 one-week minimum, so map only the sizes you use.
 
 ### `VMImage` with a `BuildContext` source
 
-The context is pinned: an OCI artifact by digest, or an `https://` URL with
-its `checksum`. Tags are refused. The publish Job fetches `https://`
-contexts only for now: an OCI context is accepted by admission and then
-reported as `OciContextUnsupported`, with no Job started.
+The context is pinned: an `https://` URL with its `checksum`, or an OCI
+artifact by digest. Tags are refused. The publish Job fetches the URL with
+a plain `GET` and no credentials of its own, follows redirects only to
+`https://`, and takes at most 512 MiB. It fetches `https://` contexts only
+for now: an OCI context is accepted by admission and then reported as
+`OciContextUnsupported`, with no Job started.
 
 ```yaml
 apiVersion: banlieue.io/v1alpha1
@@ -367,13 +405,14 @@ spec:
   sources:
     - providerClass: lambda-microvms
       kind: BuildContext
-      ref: registry.internal:5000/sandbox/context@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      # or: ref: https://artifacts.example.com/sandbox/context.zip
-      #     checksum: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      ref: https://artifacts.example.com/banlieue/lambda-microvms-context.zip
+      checksum: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      # or, not fetched yet (OciContextUnsupported):
+      # ref: registry.internal:5000/sandbox/context@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       microvm:
         baseImage: al2023-1
-        baseImageVersion: "2026.11.0"   # pinned; never latest
-        port: 8080
+        baseImageVersion: "4"   # a major version the region lists; never latest
+        port: 9000                      # the hooks; the application is on 8080
         hooks:
           run: true
           suspend: true
@@ -384,12 +423,12 @@ spec:
 | `microvm` field | Required | What it is |
 | --- | --- | --- |
 | `baseImage` | yes | The managed base image name, such as `al2023-1` |
-| `baseImageVersion` | yes | The base image version, pinned. A value must carry a digit, so `latest` is refused |
+| `baseImageVersion` | yes | The base image version, pinned: a major version the region lists for the base (`ListManagedMicrovmImageVersions`, for example `4`). The row records the full version the image was built on (`4.2`). A value must carry a digit, so `latest` is refused |
 | `port` | yes | The port the hooks listen on (1 to 65535) |
 | `hooks` | no | Which of `run`, `suspend`, `resume`, `terminate` the guest serves |
 | `readyTimeoutSeconds` | no | How long the build waits for `/ready`. Unset: the service's default |
 
-**What publishing does** (roadmap 25 phase E, being built). For every
+**What publishing does** (roadmap 25 phase E). For every
 `lambda-microvms` `Provider` with a `publisher` that serves the `VMImage`,
 the provider starts a publish Job in the build namespace, under the
 publisher role. The Job fetches the context, **checks its digest before any
@@ -413,7 +452,7 @@ status:
             imageArn: arn:aws:lambda:ca-central-1:111122223333:microvm-image:sandbox-microvm-1024
             version: "1"
             sourceDigest: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-            baseVersion: "2026.11.0"
+            baseVersion: "4.2"
 ```
 
 A rebuilt context (a new digest) becomes a **new version** of the same
@@ -581,6 +620,11 @@ the request through the resume), and banlieue leaves such a MicroVM alone:
 a MicroVM the idle policy suspended counts as `PoweredOn`. Without
 `autoResume`, banlieue resumes it.
 
+So with `autoResume: true`, **`PoweredOn` does not wake a suspended
+MicroVM**: it stays suspended, and `GuestReady`, until its first request
+reaches it. Without `autoResume`, `PoweredOn` calls `ResumeMicrovm`. Both
+paths ran live (`e2e_machine`, one run each).
+
 ### Delete
 
 Deleting the `VirtualMachine` deletes the machine; its finalizer calls
@@ -736,7 +780,9 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 | --- | --- |
 | `Provider` `Ready=False`, `Unauthorized` on `AssumeRoleWithWebIdentity` | The role's trust does not match the token: the subject is not the provider's ServiceAccount (`kubectl -n banlieue-system get sa -l banlieue.io/provider=lambda-cc`), the audience is not `sts.amazonaws.com`, or the IAM OIDC provider is not the token's issuer |
 | `Provider` `Ready=False`, `Unauthorized` naming a Lambda action | The provider role lacks the grant (`runtime/provider-microvms.json`), or the permissions boundary is missing it |
-| `Provider` publishes no capacity | No quota code for its architecture (`--arm64-memory-quota-code` / `--amd64-memory-quota-code`), or the quota read failed; `ProviderReachable`'s message says which |
+| `Provider` `Ready=True`, but `ProviderReachable` says no capacity was published, and machines do not progress | The provider role is being refused (`AccessDeniedException` in the provider's log) (a source binding that does not match the provider's egress, a revocation document still attached, a missing grant). `Ready` reports the `Provider`'s mappings, not its role, so read `ProviderReachable` and the machines' conditions; the role works again as soon as the refusal is lifted, with no restart |
+| `CreatePolicy` refuses `runtime-base.json` or `publisher-images.json` with "Resource vendor must be fully qualified" | The files were rendered from v0.7.4; render them from a later release (section 2) |
+| `Provider` publishes no capacity | No quota code for its architecture (`--arm64-memory-quota-code` / `--amd64-memory-quota-code` on the provider, or `--lambda-microvms-arm64-memory-quota-code` / `--lambda-microvms-amd64-memory-quota-code` on the operator that renders it), or the quota read failed; `ProviderReachable`'s message says which |
 | `Provider` `Ready=False`, `CapabilitiesIncomplete` | A mapped class's `cpus` or `memoryMiB` exceed its size's peak (map a larger size), a mapped `VMClass` does not exist, or a network class names no `networkConnectorArn` |
 | Admission refuses the `Provider` | A `credentialsRef`, an endpoint that is not the region's own, `maxIdleSeconds` under 60, a reserved or invalid extra tag, the same role used twice, or a size not in the list |
 | `Scheduled=False`, `LambdaMicrovmsRefused` | Read the message: it names the field (section 9) |
@@ -746,6 +792,7 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 | `terminationReason: RunHookFailed` | The `/run` hook did not answer 200: read your guest's logs. A payload the hook cannot parse is the usual cause |
 | `terminationReason: Expired` on a pool member | Normal: the member reached 8 hours. The pool refills |
 | `VMImage` `BaseImageDeprecated` or `BaseImageUnavailable` | The pinned base is being retired. Bump `baseImageVersion` and let the image rebuild |
+| `VMImage` `BaseImageUnavailable` on a new image | `baseImageVersion` is not a version the region lists for the base; pin a listed major, such as `4` |
 
 ## Security notes
 
@@ -770,8 +817,11 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 
 ## How it performs
 
-Measured by hand against the service in `ca-central-1` before banlieue
-drove it (512 MiB, `arm64`), not through banlieue's harness:
+Through banlieue's harness (`make provider-bench`, 2026-12-10, a 1 vCPU,
+1 GiB class on size 512, no SSH), a `VirtualMachine` reached `GuestReady`
+in a median 4.1 s and was gone 5.8 s after its delete; the
+[comparison](comparison.md) has every row. Measured by hand against the
+service in `ca-central-1` before banlieue drove it (512 MiB, `arm64`):
 
 | Step | Time |
 | --- | --- |

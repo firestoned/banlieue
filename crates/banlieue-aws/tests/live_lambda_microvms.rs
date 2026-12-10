@@ -334,10 +334,21 @@ async fn exercise(
     let expires = running.expires_at().ok_or("no startedAt")?;
     println!("expires at {expires}");
 
-    match client.resume_microvm(id).await {
-        Err(e) if e.is_conflict() => println!("resume while RUNNING: conflict (the fake's rule)"),
-        other => return Err(format!("resume while RUNNING answered {other:?}")),
+    // Measured 2026-12-09: a resume of a RUNNING MicroVM succeeds and
+    // changes nothing; the fake answers the same.
+    client
+        .resume_microvm(id)
+        .await
+        .map_err(|e| format!("resume while RUNNING: {e}"))?;
+    let after = client
+        .get_microvm(id)
+        .await
+        .map_err(|e| format!("GetMicrovm after the resume: {e}"))?
+        .ok_or("vanished after the resume")?;
+    if after.state != MicrovmState::Running {
+        return Err(format!("resume while RUNNING left it {}", after.state));
     }
+    println!("resume while RUNNING: accepted, still RUNNING");
 
     client
         .suspend_microvm(id)
@@ -347,12 +358,21 @@ async fn exercise(
         *s == MicrovmState::Suspended
     })
     .await?;
-    match client.suspend_microvm(id).await {
-        Err(e) if e.is_conflict() => {
-            println!("suspend while SUSPENDED: conflict (the fake's rule)")
-        }
-        other => return Err(format!("suspend while SUSPENDED answered {other:?}")),
+    // Measured 2026-12-09: a suspend of a SUSPENDED MicroVM succeeds and
+    // changes nothing; the fake answers the same.
+    client
+        .suspend_microvm(id)
+        .await
+        .map_err(|e| format!("suspend while SUSPENDED: {e}"))?;
+    let after = client
+        .get_microvm(id)
+        .await
+        .map_err(|e| format!("GetMicrovm after the suspend: {e}"))?
+        .ok_or("vanished after the suspend")?;
+    if after.state != MicrovmState::Suspended {
+        return Err(format!("suspend while SUSPENDED left it {}", after.state));
     }
+    println!("suspend while SUSPENDED: accepted, still SUSPENDED");
 
     client
         .resume_microvm(id)

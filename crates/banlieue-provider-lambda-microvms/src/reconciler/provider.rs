@@ -474,7 +474,7 @@ pub async fn read_quota(
         Err(e) if e.is_throttled() => Err(e),
         Err(e) => {
             warn!(error = %e, "baseline-memory quota not read; no capacity published");
-            Ok((None, used, Some(e.to_string())))
+            Ok((None, used, Some(e.status_message())))
         }
     }
 }
@@ -516,8 +516,9 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     let api = match ctx.lambda.build(&provider).await {
         Ok(api) => api,
         Err(e) => {
-            let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
-            patch_status(&ctx, &name, &namespace, status).await?;
+            let status =
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     };
@@ -538,21 +539,21 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
             };
             let mut status = compute_status(&provider, &view, generation);
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
         }
         Err(e) if e.is_throttled() => {
             let mut status = throttled_status(provider.status.as_ref(), generation);
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(Action::requeue(THROTTLED_REQUEUE));
         }
         Err(e) => {
             warn!(error = %e, "lambda-microvms Provider probe failed");
             let e = Error::Aws(e);
             let mut status =
-                unreachable_provider_status(generation, failure_reason(&e), e.to_string());
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
             set_throttling_condition(&mut status.conditions, sustained, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     }
@@ -637,12 +638,23 @@ async fn run_sweep(ctx: &Context, api: &dyn LambdaMicrovmsApi, home: &str, key: 
     }
 }
 
+/// Applies `status` to the `Provider`, keeping the transition time of each
+/// condition whose status `prior` already had
+/// ([`banlieue_provider_sdk::status::keep_transition_times`]), so the same
+/// outcome twice is one write and wakes no watcher.
 async fn patch_status(
     ctx: &Context,
     name: &str,
     namespace: &str,
-    status: ProviderStatus,
+    prior: Option<&ProviderStatus>,
+    mut status: ProviderStatus,
 ) -> Result<()> {
+    if let Some(prior) = prior {
+        banlieue_provider_sdk::status::keep_transition_times(
+            &mut status.conditions,
+            &prior.conditions,
+        );
+    }
     let api: Api<Provider> = Api::namespaced(ctx.client.clone(), namespace);
     apply_status(
         &api,

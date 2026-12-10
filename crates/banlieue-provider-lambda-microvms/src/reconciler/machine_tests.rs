@@ -739,4 +739,38 @@ mod tests {
         assert_eq!(observed_power(&MicrovmState::Pending), None);
         assert_eq!(observed_power(&MicrovmState::Terminated), None);
     }
+
+    /// The same AWS refusal on two passes publishes the same `Ready`
+    /// message: AWS gives each response a new request ID, and a status
+    /// that carried it would change on every pass, wake the machine's own
+    /// watch at once and turn the error requeue into a hot loop.
+    #[test]
+    fn a_repeated_aws_refusal_publishes_the_same_message() {
+        let refused = |request_id: &str| {
+            banlieue_aws::classify(banlieue_aws::AwsFault::new(
+                403,
+                "AccessDeniedException",
+                "not authorized",
+                request_id,
+            ))
+        };
+
+        let first = aws_error(
+            LambdaMicrovmMachineStatus::default(),
+            &refused("req-1"),
+            None,
+            1,
+        );
+        let second = aws_error(first.status.clone(), &refused("req-2"), None, 1);
+
+        let message = |pass: &Pass| {
+            find_condition(&pass.status.conditions, condition_types::READY)
+                .expect("Ready")
+                .message
+                .clone()
+        };
+        assert!(!message(&first).contains("req-1"));
+        assert_eq!(message(&first), message(&second));
+        assert_eq!(first.status, second.status);
+    }
 }

@@ -3,11 +3,6 @@
 #
 # A sandbox VirtualMachine on AWS Lambda MicroVMs (ADR-0168, ADR-0169).
 #
-# API TYPES ONLY (roadmap 25 phase A): the Provider, VMImage, VMClass and
-# VirtualMachine below are accepted by the CRDs and the admission policies,
-# but no lambda-microvms provider or controller support exists yet, so
-# nothing reconciles them.
-#
 # A Lambda MicroVM is a Firecracker microVM AWS operates: every one restores a
 # snapshot of a MicroVM image the service built from a Dockerfile, runs the
 # image's /run hook with this VM's userData as the payload, and serves HTTP
@@ -16,7 +11,13 @@
 # eight hours, has no vTPM and no disk of its own beyond its size's.
 #
 # Every identifier below is a placeholder: 111122223333 stands for your
-# account, and the connector, image and registry names for your own.
+# account, and the connector, image, bucket and URL names for your own.
+#
+# The VMImage builds examples/lambda-microvms-context/ (a Dockerfile and a
+# Python standard-library server: the application on 8080, the hooks on
+# 9000). Zip it with `make lambda-microvms-context-zip`, host the zip on an
+# https:// URL, and put the URL and the printed sha256 in ref and checksum
+# below (examples/lambda-microvms-context/README.md).
 #
 # Prepare AWS first:
 #
@@ -89,10 +90,12 @@ spec:
       - vmClass: microvm-small
         size: "1024"
 ---
-# A BuildContext source: a zip with a Dockerfile at its root, pinned by
-# digest (or an https:// URL with checksum: sha256:<hex>; never a tag). The
+# A BuildContext source: a zip with a Dockerfile at its root, here the sample
+# in examples/lambda-microvms-context/, fetched from an https:// URL and
+# checked against its sha256 before anything is staged (or an OCI artifact
+# by digest, which the publish Job does not fetch yet; never a tag). The
 # guest serves its runtime hooks on `port`. Per-instance identity, keys and
-# entropy belong in the /run hook, never in the image: every MicroVM restores
+# entropy belong in the run hook, never in the image: every MicroVM restores
 # the same snapshot.
 apiVersion: banlieue.io/v1alpha1
 kind: VMImage
@@ -107,16 +110,21 @@ spec:
   sources:
     - providerClass: lambda-microvms
       kind: BuildContext
-      ref: registry.internal:5000/sandbox/context@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      # Or by URL, with its digest:
-      # ref: https://artifacts.example.com/sandbox/context.zip
-      # checksum: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      # Where you host the zip `make lambda-microvms-context-zip` writes.
+      ref: https://artifacts.example.com/banlieue/lambda-microvms-context.zip
+      # Placeholder: the sha256 that target prints for your zip.
+      checksum: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       microvm:
         baseImage: al2023-1
-        # Pinned. A base the service deprecates sets BaseImageDeprecated on
-        # this VMImage; one recalled or gone sets BaseImageUnavailable.
-        baseImageVersion: "2026.11.0"
-        port: 8080
+        # Pinned to a major version the region lists for the base
+        # (ListManagedMicrovmImageVersions); the row records the full
+        # version built on, such as 4.2. A base the service deprecates sets
+        # BaseImageDeprecated on this VMImage; one recalled, gone or not
+        # listed sets BaseImageUnavailable.
+        baseImageVersion: "4"
+        # The hook port. The application listens on 8080, where the
+        # service's proxy sends requests.
+        port: 9000
         hooks:
           run: true
           suspend: true
@@ -150,7 +158,8 @@ metadata:
   name: microvm-01-run-payload
   namespace: banlieue-system
 data:
-  # Delivered to the guest's /run hook; at most 4096 characters once resolved.
+  # Delivered to the guest's run hook; at most 4096 characters once
+  # resolved. The sample context answers 200 to any payload.
   user-data: |
     {"task": "build", "repository": "https://git.example.com/app.git"}
 ---

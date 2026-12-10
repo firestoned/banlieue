@@ -517,7 +517,7 @@ fn arm_error(
     not_ready(
         &mut status,
         reasons::ARM_ERROR,
-        error.to_string(),
+        error.status_message(),
         generation,
     );
     Pass {
@@ -576,7 +576,7 @@ fn refused_or_error(error: banlieue_azure::Error) -> Created {
     }
     Created::Refused {
         reason: create_failure_reason(&error),
-        message: error.to_string(),
+        message: error.status_message(),
     }
 }
 

@@ -43,8 +43,10 @@
 //!   `SUSPENDED`, a resumed `SUSPENDED` to `RUNNING`, `TERMINATING` to
 //!   `TERMINATED`). A resume leaves it `SUSPENDED` until it settles (the
 //!   service stays `SUSPENDED` while `/resume` runs).
-//! - **Suspend** of a MicroVM that is not `RUNNING`, and **resume** of one
-//!   that is not `SUSPENDED`: `ConflictException` (409).
+//! - **Suspend** of a MicroVM that is neither `RUNNING` nor `SUSPENDED`, and
+//!   **resume** of one that is neither `SUSPENDED` nor `RUNNING`:
+//!   `ConflictException` (409). A suspend of a `SUSPENDED` one and a resume
+//!   of a `RUNNING` one succeed and change nothing (measured 2026-12-09).
 //! - **Terminate** is idempotent: an ending or ended MicroVM answers
 //!   success; one the service no longer knows is `ResourceNotFoundException`
 //!   (404), which [`LambdaMicrovmsApi::terminate_microvm`] reads as success.
@@ -896,6 +898,9 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
     async fn suspend_microvm(&self, microvm_id: &str) -> Result<()> {
         lambda_microvms::suspend_microvm(microvm_id)?;
         self.microvm_call(microvm_id, |vm| {
+            if vm.view.state == MicrovmState::Suspended {
+                return Ok(());
+            }
             if vm.view.state != MicrovmState::Running {
                 return Err(conflict(&format!(
                     "MicroVM is {}, not RUNNING",
@@ -910,6 +915,9 @@ impl LambdaMicrovmsApi for FakeLambdaMicrovms {
     async fn resume_microvm(&self, microvm_id: &str) -> Result<()> {
         lambda_microvms::resume_microvm(microvm_id)?;
         self.microvm_call(microvm_id, |vm| {
+            if vm.view.state == MicrovmState::Running {
+                return Ok(());
+            }
             if vm.view.state != MicrovmState::Suspended {
                 return Err(conflict(&format!(
                     "MicroVM is {}, not SUSPENDED",

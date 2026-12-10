@@ -29,7 +29,7 @@
       "Sid": "TagOnlyOnCreate",
       "Effect": "Allow",
       "Action": "lambda:TagResource",
-      "NotResource": "arn:*:*:*:*:*",
+      "NotResource": "arn:PARTITION:lambda:*:*:*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"

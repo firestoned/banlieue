@@ -252,7 +252,8 @@ pub fn base_check(
 }
 
 /// The sizes among `sizes` whose recorded entry is missing, or was built
-/// from another digest or base version. Pure.
+/// from another digest or from a base version `base_version` does not cover
+/// (a major pin, `4`, covers the `4.2` the service records). Pure.
 #[must_use]
 pub fn stale_sizes(
     recorded: Option<&LambdaMicrovmImages>,
@@ -266,7 +267,9 @@ pub fn stale_sizes(
         .filter(|size| {
             !recorded.and_then(|r| r.image_for(*size)).is_some_and(|e| {
                 e.source_digest.as_deref() == Some(digest)
-                    && e.base_version.as_deref() == Some(base_version)
+                    && e.base_version
+                        .as_deref()
+                        .is_some_and(|recorded| base_version_covers(base_version, recorded))
             })
         })
         .collect()

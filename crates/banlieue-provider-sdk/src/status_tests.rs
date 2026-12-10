@@ -234,4 +234,64 @@ mod tests {
         assert!(status.conditions.is_empty());
         assert!(status.first_boot_sealing.is_none());
     }
+
+    fn at(seconds: i64) -> Time {
+        Time(k8s_openapi::jiff::Timestamp::from_second(seconds).expect("a valid timestamp"))
+    }
+
+    /// A probe that fails the same way twice publishes the same status
+    /// twice once the prior transition times are kept: the second apply
+    /// changes nothing and wakes no watcher.
+    #[test]
+    fn a_repeated_failure_keeps_the_first_transition_time() {
+        let mut prior = unreachable_provider_status(GENERATION, REASON, "no route".to_string());
+        for c in &mut prior.conditions {
+            c.last_transition_time = at(1_000);
+        }
+
+        let mut again = unreachable_provider_status(GENERATION, REASON, "no route".to_string());
+        keep_transition_times(&mut again.conditions, &prior.conditions);
+
+        assert_eq!(again, prior);
+    }
+
+    /// A Provider that was Ready flips to False now: the transition is new.
+    #[test]
+    fn a_new_failure_after_ready_keeps_its_new_transition_time() {
+        let mut prior = vec![cond(
+            provider_condition_types::READY,
+            condition_status::TRUE,
+        )];
+        prior[0].last_transition_time = at(1_000);
+
+        let mut failed = unreachable_provider_status(GENERATION, REASON, "no route".to_string());
+        keep_transition_times(&mut failed.conditions, &prior);
+
+        let ready =
+            find_condition(&failed.conditions, provider_condition_types::READY).expect("Ready");
+        assert_ne!(ready.last_transition_time, at(1_000));
+    }
+
+    #[test]
+    fn keep_transition_times_copies_only_where_type_and_status_match() {
+        let mut prior = vec![
+            cond("A", condition_status::TRUE),
+            cond("B", condition_status::TRUE),
+        ];
+        prior[0].last_transition_time = at(1_000);
+        prior[1].last_transition_time = at(2_000);
+        let mut now = vec![
+            cond("A", condition_status::TRUE),
+            cond("B", condition_status::FALSE),
+            cond("C", condition_status::TRUE),
+        ];
+        let b_now = now[1].last_transition_time.clone();
+        let c_now = now[2].last_transition_time.clone();
+
+        keep_transition_times(&mut now, &prior);
+
+        assert_eq!(now[0].last_transition_time, at(1_000));
+        assert_eq!(now[1].last_transition_time, b_now);
+        assert_eq!(now[2].last_transition_time, c_now);
+    }
 }

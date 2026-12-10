@@ -305,7 +305,10 @@ pub async fn template_row(
                         provider,
                         false,
                         reasons::AMI_UNVERIFIED,
-                        Some(format!("{ami} could not be read yet: {e}")),
+                        Some(format!(
+                            "{ami} could not be read yet: {}",
+                            e.status_message()
+                        )),
                     )
                 }),
                 transient: true,
@@ -316,7 +319,10 @@ pub async fn template_row(
                 provider,
                 false,
                 reasons::AMI_DESCRIBE_FAILED,
-                Some(format!("DescribeImages for {ami} was refused: {e}")),
+                Some(format!(
+                    "DescribeImages for {ami} was refused: {}",
+                    e.status_message()
+                )),
             ),
             transient: false,
         },
@@ -386,7 +392,10 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
                             provider,
                             false,
                             reasons::AMI_UNVERIFIED,
-                            Some(format!("the AMI could not be read yet: {e}")),
+                            Some(format!(
+                                "the AMI could not be read yet: {}",
+                                e.status_message()
+                            )),
                         )
                     }),
                     transient: true,
@@ -526,7 +535,7 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
                 provider,
                 existing,
                 ami::reasons::LOOKUP_FAILED,
-                e.to_string(),
+                e.status_message(),
             );
         }
     };
@@ -538,7 +547,7 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
                 provider,
                 existing,
                 ami::reasons::LOOKUP_FAILED,
-                format!("reading the AMI named {name}: {e}"),
+                format!("reading the AMI named {name}: {}", e.status_message()),
             );
         }
     };

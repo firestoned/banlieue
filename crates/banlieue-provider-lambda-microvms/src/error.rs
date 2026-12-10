@@ -46,6 +46,24 @@ impl banlieue_provider_sdk::metrics::ErrorKind for Error {
     }
 }
 
+impl Error {
+    /// This error as a status condition message: `Display` without
+    /// the AWS request ID ([`banlieue_aws::Error::status_message`]).
+    ///
+    /// Every status a reconciler writes from an error takes this, so the
+    /// same failure twice is the same status: a message that changed on each
+    /// call would wake the reconciler through its own watch and retry a
+    /// persistent failure in a hot loop. Logs keep `Display`.
+    #[must_use]
+    pub fn status_message(&self) -> String {
+        let full = self.to_string();
+        let Self::Aws(inner) = self else {
+            return full;
+        };
+        full.replacen(&inner.to_string(), &inner.status_message(), 1)
+    }
+}
+
 /// Convenient alias.
 pub type Result<T> = std::result::Result<T, Error>;
 
