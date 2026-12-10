@@ -4,49 +4,62 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # Amazon EC2 Provider
 
-!!! warning "New and alpha: verified live"
-    The `ec2` provider class is new (roadmap 24) and **alpha**: its API and
-    behaviour may still change between releases. What has run against a real
-    account, in the production topology (an operator-rendered `Provider` and
-    an in-cluster publish Job, each on its own ServiceAccount under the
-    shipped roles, policies and permissions boundary), on 2026-11-30:
+!!! info "Status: first-class from the release after 0.7.4, verified live"
+    The `ec2` provider class (roadmap 24) is first-class from the release
+    after 0.7.4: from then on its API is stable within `v1alpha1`, so a
+    field is deprecated before it is removed (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)).
+    What has run against a real account, in the production topology (an
+    operator-rendered `Provider` and an in-cluster publish Job, each on its
+    own ServiceAccount under the shipped roles, policies and permissions
+    boundary):
 
     - the `Provider` becoming Ready through web identity, with its zones,
-      instance-type offerings, vCPU headroom and TPM classes;
+      instance-type offerings, vCPU headroom and TPM classes (2026-11-30);
     - publishing a `Url` `VMImage` as an AMI in-cluster (see
       [Publishing an AMI](#7-publishing-an-ami-from-a-url-source)),
-      including a `TpmSupport=v2.0` AMI for a `firstBootSealing` image;
+      including a `TpmSupport=v2.0` AMI for a `firstBootSealing` image
+      (2026-11-30);
     - the instance lifecycle through `banlieue provider ec2` and
       `banlieue-controller` (`make ec2-e2e`: create, user data, `GuestReady`,
       private address, IMDS off, stop, start, delete with nothing left), and
       the orphan check (`make ec2-orphan-e2e`: a provider restarted right
-      after its first launch adopts the instance, with no duplicate);
+      after its first launch adopts the instance, with no duplicate)
+      (2026-11-30);
     - warm pools (`make ec2-pool-e2e`: two members across two zones, claim,
       refill, release) and sealed pools on NitroTPM
-      (`make ec2-sealed-pool-e2e`: a distinct EK per member).
+      (`make ec2-sealed-pool-e2e`: a distinct EK per member) (2026-11-30);
+    - the sealing isolation test (a sealed member's volume, copied into an
+      instance with another NitroTPM, does not unlock: section 8), a
+      customer managed KMS key on every volume and on the imported snapshot
+      (section 5), and both NetworkPolicies on a cluster that enforces them
+      (2026-12-02).
 
-    **Fixed 2026-12-01:** in that day's runs, 2 of about 20 first boots of
-    banlieue-published Kairos AMIs failed in the guest (one stayed in the
-    recovery system, one looped on Kairos's "Encrypt on boot: configured
-    partition not found"). The cause is upstream: on a raw image's first
-    recovery boot, Kairos's layout step can lose the new `COS_STATE` and
-    `COS_PERSISTENT` partitions to a udev race before they are formatted
-    (kairos-io/kairos#6239, mudler/yip#364; not released in Kairos v4.8.0).
-    banlieue now publishes EC2 images pre-laid only (`spec.prelay` is
-    required, section 7), so no instance runs that step: after the change
-    all four suites passed again and 20 of 20 first boots reached
-    `GuestReady`, faster than before (pool warm-up 50 to 110 s, refill 35
-    to 80 s).
+    banlieue publishes EC2 images pre-laid only (`spec.prelay` is required,
+    section 7). Before that change, 2 of about 20 first boots of
+    banlieue-published Kairos AMIs failed in the guest on an upstream udev
+    race in Kairos's first-boot layout step (kairos-io/kairos#6239,
+    mudler/yip#364; not released in Kairos v4.8.0). A pre-laid image never
+    runs that step: since the change all four suites passed again and 20 of
+    20 first boots reached `GuestReady`, faster than before (pool warm-up 50
+    to 110 s, refill 35 to 80 s).
 
-    **Run live 2026-12-02:** the sealing isolation test (a sealed member's
-    volume, copied into an instance with another NitroTPM, does not unlock:
-    section 8), a customer managed KMS key on every volume and on the
-    imported snapshot (section 5), and both NetworkPolicies on a cluster
-    that enforces them.
+    **Known limitations:**
 
-    The zone retry on `InsufficientInstanceCapacity` is verified against
-    banlieue's EC2 fake only: EC2 cannot be made to refuse capacity on
-    demand.
+    - The [static access key fallback](#when-federation-is-not-possible) has
+      not run live through a `Provider`: a key assuming a role ran live
+      from the AWS client's test tier, and the provider's path that reads
+      the key `Secret` is covered by unit tests only. It is off the default
+      path: federation is the default, and the fallback is used only when
+      `credentialsRef` is set.
+    - Graviton (`arm64`): `make ec2-e2e` and `make ec2-sealed-pool-e2e`
+      passed on `t4g.small` with `arm64` images (2026-12-03), run by hand
+      with the cluster's own steps rather than by an operator-rendered
+      `Provider` and publish Job; the in-cluster run waits for a release
+      that ships the `aarch64` guest bundle. It is off the default path: a
+      site maps a Graviton instance type and publishes an `arm64` image.
+    - The zone retry on `InsufficientInstanceCapacity` is verified against
+      banlieue's EC2 fake only: EC2 cannot be made to refuse capacity on
+      demand.
 
     Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
     profiles, data disks, a second network interface, `installMode: Deferred`

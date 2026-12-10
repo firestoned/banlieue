@@ -33,6 +33,7 @@ This directory holds the roadmap docs for building banlieue.
 | 24 | `24-ec2-provider.md` | EC2 instances: `EC2Machine`, AMIs, IMDSv2, NitroTPM and its EK public key | After 22 (recommended before 23); read ADR-0045, 0049, 0088 first |
 | 25 | `25-lambda-microvms-provider.md` | Lambda MicroVMs as a managed sandbox backend; go/no-go first | After 20 and 22; read ADR-0052, 0097, 0108 first |
 | 26 | `26-post-quantum-cryptography.md` | Post-quantum cryptography everywhere: ML-DSA signatures, aws-lc-rs as the only crypto library, a CI gate | Any time; read ADR-0170, ADR-0143 and `.claude/rules/post-quantum-crypto.md` first |
+| 27 | `27-nitro-enclaves.md` | AWS Nitro Enclaves as a capability of the `ec2` class: enclave-capable instance types in scheduling, CPUs and memory carved from the parent, a digest-pinned enclave image with published PCRs | After 24; read ADR-0167, 0174, 0175, 0097 and 0181 first |
 
 Status for every row above lives in [`ROADMAPS.md`](../../ROADMAPS.md) at the
 repo root — this table is the reading order, that one is the status board.
@@ -86,10 +87,11 @@ Phase 1A (controller + SDK)  ✅
 
    21 (PCI passthrough)      ✅   after 1F; ADR-0136 implemented, run live
 
-   22 (public-cloud base)    ⛔   provider shape, federation, cloud image publishing
-         ├─→ 24 (EC2)        ⛔   recommended first
-         ├─→ 23 (Azure)      ⛔
-         └─→ 25 (Lambda MicroVMs) ⛔   also after 20; go/no-go first
+   22 (public-cloud base)    🔶   provider shape, federation, cloud image publishing; AWS and Azure halves live
+         ├─→ 24 (EC2)        ✅   run live; first-class from the release after v0.7.4 (ADR-0186)
+         │     └─→ 27 (Nitro Enclaves) ⛔   a capability of the ec2 class (ADR-0187)
+         ├─→ 23 (Azure)      🔶   alpha; sealed pool, zone move and governed live run left
+         └─→ 25 (Lambda MicroVMs) 🔶   go (ADR-0168); run live, alpha until ADR-0186's L1 to L4
 
    26 (post-quantum crypto)  🔶   phase 0 done (ADR-0181); key exchange already done (ADR-0170)
 ```

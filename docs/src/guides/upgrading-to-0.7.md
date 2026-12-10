@@ -403,6 +403,28 @@ VMM pin stays at v55.0.
 - **For developers:** `banlieue-api` 0.7.4 is the same API as 0.7.3. Pin
   `banlieue-api = "=0.7.4"`.
 
+## After 0.7.4: EC2 is first-class
+
+From the release after 0.7.4, the `ec2` provider class is no longer alpha.
+Nothing changes in a running cluster, and no step is required. What
+changes is the promise: its fields stay within `v1alpha1`, and a field of
+the class is deprecated, and said so in the release notes and in this
+guide, before a later release removes or retypes it. The
+[guide](../providers/ec2.md) lists its known limitations: the static
+access key fallback has not yet run live through a `Provider` (federation
+stays the default), and Graviton has run live only by hand with the
+cluster's steps.
+
+The `lambda-microvms` and `azure` classes stay alpha. For Lambda MicroVMs,
+the [guide](../providers/lambda-microvms.md) says what it needs to leave
+alpha. Its IAM documents now include a source binding
+(`iam/runtime/source-binding.json`) and a session-revocation document
+(`iam/incident/revoke-sessions.json`) under
+`deploy/provider-lambda-microvms/`, as the EC2 provider's do. Attaching the
+source binding to the provider and publisher roles is recommended; the
+guide's IAM section says how, and how to use the revocation document in an
+incident.
+
 ## For developers
 
 `banlieue-api` 0.7.0 adds the EC2 types and the fields above, and makes two

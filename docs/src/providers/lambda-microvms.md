@@ -6,13 +6,42 @@ SPDX-License-Identifier: Apache-2.0
 
 !!! warning "New and alpha"
     The `lambda-microvms` provider class is new (roadmap 25) and **alpha**:
-    its API and behaviour may still change between releases. It has run
-    live in `ca-central-1` (December 2026): a machine's launch, suspend,
-    resume and delete, a sandbox pool's warm, claim, refill and recycle,
-    and publishing a `BuildContext` source (a new version, reuse), all
-    under the IAM documents below. Not yet run live: pruning and deleting
-    published images after the fixes that run prompted, a customer managed
-    KMS key, and OCI build contexts (refused for now). Current state:
+    its API and behaviour may still change between releases, without a
+    deprecation period. It has run live in `ca-central-1` (December 2026),
+    under the IAM documents below: a machine's launch, suspend, resume and
+    delete (`e2e_machine`), a sandbox pool's warm, claim, refill and recycle
+    (`e2e_pool_claim`), and publishing a `BuildContext` source fetched by
+    `https://` URL (a new version, and reuse of an existing one). That run
+    used a test topology: a kind cluster with the controller and the
+    provider as local processes, not a `Provider` rendered by the operator,
+    and the publish ran as the Job's command by hand, not as the provider's
+    own Job. Pruning old image versions and deleting a `VMImage`'s images
+    were rewritten after that run and have not run live since.
+
+    **Leaves alpha when** (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)):
+
+    - the source binding and session-revocation IAM documents (section 2)
+      are applied to the live roles, and the threat model cites them (the
+      documents are written and checked in CI; applying them live is open);
+    - both e2e suites pass again with a `Provider` rendered by the operator,
+      on a release that carries the fixes from the first run, and in the
+      same run the provider's own publish Job publishes, prunes a superseded
+      version and, when the `VMImage` is deleted, deletes the images it
+      created while leaving a hand-built image untouched;
+    - the AWS client's live run test (run, suspend, resume, terminate)
+      passes through a site egress connector;
+    - the [comparison](comparison.md) carries this class's measured numbers.
+
+    **Known limitations** (off the default path, and allowed to remain
+    after the class leaves alpha):
+
+    - A `Provider` with `kmsKeyArn` (a customer managed KMS key) has not
+      run live. Leave it unset to use the service's own key.
+    - A `BuildContext` pinned as an OCI artifact is refused with
+      `OciContextUnsupported`: the publish Job fetches `https://` contexts
+      only.
+
+    Current state:
     [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md),
     row 25.
 
@@ -131,7 +160,10 @@ The files, from
   and `provider-kms.json` and `publisher-kms.json` (only with a customer
   managed key);
 - **runtime** (banlieue's grants on what it creates and operates):
-  `provider-microvms.json` and `publisher-images.json`;
+  `provider-microvms.json` and `publisher-images.json`, and
+  `source-binding.json` for both roles (below);
+- **incident**: `revoke-sessions.json`, attached only to end a role's
+  sessions (below);
 - **the boundary**: `runtime-base.json` and `bootstrap-base.json`, meant to
   be attached together as the permissions boundary of both roles.
 
@@ -141,6 +173,29 @@ directory; rendering both bases also writes them as one `boundary.json`),
 validate each with `aws accessanalyzer validate-policy`, then create the
 roles. The README lists every placeholder, and what a live run measured
 about how IAM checks these actions.
+
+**Bind both roles to your site.** `runtime/source-binding.json`, attached to
+the provider role and the publisher role, refuses any request that comes
+neither from your egress addresses (`SITE_EGRESS_CIDR`) nor through your VPC
+endpoint (`SITE_VPCE_ID`), so a copied session is useless anywhere else. It
+exempts the calls Lambda makes to KMS on the role's behalf with a customer
+managed key (`aws:ViaAWSService`), which carry no VPC endpoint. Delete the
+endpoint condition if you use no VPC endpoint, or the address condition if
+you reach every service through one: the provider calls Lambda, STS and
+Service Quotas (`connection.endpoint`, `stsEndpoint`,
+`serviceQuotasEndpoint`), the publish Job Lambda, STS and S3. Never attach
+it to the build role or the execution role: the service assumes those and
+calls from AWS's network. A site that cannot name its egress leaves it off
+and records why.
+
+**Revoke in an incident.** An STS session cannot be revoked on its own.
+Render `incident/revoke-sessions.json` with `REVOKE_BEFORE` set to the
+current UTC time and attach it to the role: every session issued before
+that moment is refused, and banlieue simply assumes the role again. Run it
+once more after the stolen ServiceAccount token would have expired (ten
+minutes for the provider's, an hour for the publish Job's), or rotate the
+cluster's signing key. The README has the commands and the details of
+both documents.
 
 **Tag hand-built images.** The provider role may act only on MicroVMs of
 images tagged `banlieue-provider` with the `Provider`'s
@@ -294,7 +349,9 @@ one-week minimum, so map only the sizes you use.
 ### `VMImage` with a `BuildContext` source
 
 The context is pinned: an OCI artifact by digest, or an `https://` URL with
-its `checksum`. Tags are refused.
+its `checksum`. Tags are refused. The publish Job fetches `https://`
+contexts only for now: an OCI context is accepted by admission and then
+reported as `OciContextUnsupported`, with no Job started.
 
 ```yaml
 apiVersion: banlieue.io/v1alpha1

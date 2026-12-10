@@ -29,7 +29,8 @@
 `Deployment` or `Service` — one Kubernetes Custom Resource — and have it
 scheduled onto whatever hypervisor or VM platform you run: **Cloud
 Hypervisor** on your own KVM hosts (the reference backend), **vSphere**,
-**libvirt** and **Proxmox VE**, with more added through the same CRD contract. The user's
+**libvirt**, **Proxmox VE**, **Amazon EC2** and **AWS Lambda MicroVMs**
+(alpha, for sandbox pools), with more added through the same CRD contract. The user's
 manifest never changes when the backend does.
 
 ```yaml
@@ -279,7 +280,7 @@ make docs
 
 ## Project status
 
-banlieue is **early, and runs real VMs on all four backends**:
+banlieue is **early, and runs real VMs on every backend below**:
 
 | Provider | State |
 | --- | --- |
@@ -287,6 +288,8 @@ banlieue is **early, and runs real VMs on all four backends**:
 | vSphere | Complete: validated end to end against real vCenter and ESXi |
 | libvirt | Complete: VM lifecycle, NoCloud cloud-init, vTPM, pools |
 | Proxmox VE | Implemented end to end and tested against a real node; the cluster end-to-end test is the last item |
+| Amazon EC2 | Complete: instance lifecycle, AMI publishing, pools and NitroTPM sealed pools verified live (Graviton by hand, not yet in-cluster), with no cloud key in the cluster by default |
+| AWS Lambda MicroVMs | Alpha: a sandbox pool backend; machines, pools and image publishing verified live in a test topology; what it needs to leave alpha is in its [guide](https://firestoned.github.io/banlieue/providers/lambda-microvms/) |
 
 The controller, `banlieue-operator`, `banlieue-imagebuilder`, warm pools and
 claims are in place. Snapshots are not started, and live migration has only
