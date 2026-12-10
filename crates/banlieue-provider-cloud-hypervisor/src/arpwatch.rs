@@ -187,7 +187,7 @@ impl Watchers {
                 }
                 // Paced like the wake, so a guest rotating addresses cannot
                 // flood the provider's log either.
-                if !last_wake.is_none_or(|at| at.elapsed() >= wake_interval) {
+                if last_wake.is_some_and(|at| at.elapsed() < wake_interval) {
                     debug!(tap = %name, %ip, "guest named another address in its ARP");
                     continue;
                 }

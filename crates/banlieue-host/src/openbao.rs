@@ -324,8 +324,10 @@ fn bundle_from(reply: &serde_json::Value) -> Result<String, Error> {
             .into_iter()
             .collect(),
     };
+    // `ca_chain` may start with the signed certificate itself: keep it once.
     let mut out = String::new();
-    for part in std::iter::once(certificate).chain(chain) {
+    let rest = chain.into_iter().filter(|c| c.trim() != certificate.trim());
+    for part in std::iter::once(certificate.clone()).chain(rest) {
         out.push_str(&part);
         if !part.ends_with('\n') {
             out.push('\n');

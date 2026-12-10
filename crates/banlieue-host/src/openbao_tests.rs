@@ -201,6 +201,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_ca_chain_that_starts_with_the_signed_certificate_does_not_repeat_it() {
+        // OpenBao's sign-intermediate can return `ca_chain` with the signed
+        // certificate first; the bundle must hold it once, or the importer
+        // rejects "a certificate is not issued by the one after it".
+        let body = serde_json::json!({"data": {
+            "certificate": CERT,
+            "issuing_ca": ISSUER,
+            "ca_chain": [CERT, ISSUER, ROOT],
+        }});
+        let (addr, _) = serve(vec![login_ok(), (200, body.to_string()), revoke_ok()]).await;
+        let c = jwt();
+        let bundle = client(&addr).sign_intermediate(&request(&c)).await.unwrap();
+        assert_eq!(bundle, format!("{CERT}{ISSUER}{ROOT}"));
+    }
+
+    #[tokio::test]
     async fn a_refused_login_is_an_error_that_names_the_status_and_not_the_body() {
         let (addr, seen) = serve(vec![(403, r#"{"errors":["BODY-ECHOES-jwt"]}"#.into())]).await;
         let c = jwt();
