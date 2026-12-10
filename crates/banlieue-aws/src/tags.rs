@@ -20,19 +20,22 @@
 
 use std::collections::BTreeMap;
 
+use banlieue_cloud::tags::{
+    BANLIEUE_SET_TAG_KEYS, TagRules, is_banlieue_set_key, starts_with_ignore_ascii_case,
+};
 pub use banlieue_cloud::tags::{
     OWNERSHIP_TAG_COUNT, OwnershipTags, RESERVED_TAG_PREFIX, TAG_OWNER_KIND, TAG_OWNER_NAMESPACE,
     TAG_OWNER_UID, TAG_PROVIDER, owned_by,
 };
-use banlieue_cloud::tags::{TagRules, is_reserved_key, starts_with_ignore_ascii_case};
 
 use crate::error::{Error, Result};
 
 /// The SHA-256 (lowercase hex) of the raw disk an image was published from
-/// (ADR-0162 Decision 6). NOT SET AS A TAG for now: the account's tag policy
-/// allows no key beyond the ownership tags and `Name`, so the digest travels
-/// in the description ([`description_with_digest`]). TODO(ccoe-tags): move it
-/// back to a tag once the policy allows this key.
+/// (ADR-0162 Decision 6). The digest always travels in the description
+/// ([`description_with_digest`]), which adoption reads. It is also set as this
+/// tag only when the `Provider` sets `tagSourceDigest` (ADR-0186 Decision 2),
+/// because an account's tag policy may list no key beyond the ownership tags
+/// and `Name`.
 pub const TAG_SOURCE_SHA256: &str = banlieue_cloud::tags::TAG_SOURCE_SHA256;
 /// EC2's display name tag, shown in the console's Name column.
 pub const TAG_NAME: &str = "Name";
@@ -46,8 +49,10 @@ pub const MAX_TAGS_PER_RESOURCE: usize = 50;
 /// The key prefix AWS reserves for itself, refused in any case.
 pub const AWS_RESERVED_TAG_PREFIX: &str = "aws:";
 /// The most tags banlieue sets itself on one resource: the four ownership
-/// tags and [`TAG_NAME`] ([`TAG_SOURCE_SHA256`] is not set, see its docs).
-pub const BANLIEUE_TAG_COUNT: usize = OWNERSHIP_TAG_COUNT + 1;
+/// tags, [`TAG_NAME`] and, when the `Provider` sets `tagSourceDigest`,
+/// [`TAG_SOURCE_SHA256`] (ADR-0186 Decision 2). [`MAX_EXTRA_TAGS`] leaves room
+/// for all of them, so the setting needs no second count.
+pub const BANLIEUE_TAG_COUNT: usize = OWNERSHIP_TAG_COUNT + 2;
 /// What precedes the digest in a description.
 pub const DIGEST_DESCRIPTION_MARKER: &str = "banlieue-source-sha256-";
 /// A SHA-256 in lowercase hex, in characters.
@@ -88,7 +93,7 @@ pub trait ResourceTags {
     /// Every tag for a resource banlieue creates: the ownership tags, the
     /// [`TAG_NAME`] tag when `name` is given, and the `Provider`'s
     /// configured `extra` tags. banlieue's own tags always win: `extra` may
-    /// not use [`RESERVED_TAG_PREFIX`] nor set [`TAG_NAME`].
+    /// not use a key in [`BANLIEUE_SET_TAG_KEYS`] nor set [`TAG_NAME`].
     ///
     /// # Errors
     /// [`Error::Invalid`] when [`validate_extra_tags`] refuses `extra`, or
@@ -212,9 +217,10 @@ pub fn validate_tags(tags: &BTreeMap<String, String>) -> Result<()> {
 }
 
 /// Validates tags configured on a `Provider` (ADR-0172 Decision 1, applied
-/// to EC2): each key and value as EC2 requires, no key in
-/// [`RESERVED_TAG_PREFIX`] (in any case, so a configured tag can never pose
-/// as an ownership tag), not [`TAG_NAME`] (banlieue sets it), and at most
+/// to EC2): each key and value as EC2 requires, no key banlieue sets
+/// ([`BANLIEUE_SET_TAG_KEYS`], in any case, so a configured tag can never
+/// pose as an ownership tag; ADR-0186 Decision 1), any other `banlieue-` key
+/// allowed, not [`TAG_NAME`] (banlieue sets it), and at most
 /// [`MAX_EXTRA_TAGS`] so every resource fits beside banlieue's own.
 ///
 /// # Errors
@@ -229,9 +235,10 @@ pub fn validate_extra_tags(extra: &BTreeMap<String, String>) -> Result<()> {
     for (key, value) in extra {
         validate_tag_key(key)?;
         validate_tag_value(value)?;
-        if is_reserved_key(key) {
+        if is_banlieue_set_key(key) {
             return Err(Error::Invalid(format!(
-                "{key} is in banlieue's own {RESERVED_TAG_PREFIX} tag namespace and cannot be set from configuration"
+                "{key} is a tag banlieue sets itself ({}) and cannot be set from configuration",
+                BANLIEUE_SET_TAG_KEYS.join(", ")
             )));
         }
         if key == TAG_NAME {

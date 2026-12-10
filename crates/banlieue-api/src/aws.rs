@@ -101,12 +101,25 @@ pub const MAX_TAG_KEY_LEN: usize = 128;
 /// Longest EC2 tag value.
 pub const MAX_TAG_VALUE_LEN: usize = 256;
 /// Most extra tags on one `Provider`: EC2 allows 50 per resource, and
-/// banlieue keeps six for its own (`Name` and the ownership and source
-/// digest tags of ADR-0158 and ADR-0162).
+/// banlieue keeps six for its own (`Name`, the four ownership tags of
+/// ADR-0158 and the optional source digest tag of ADR-0186).
 pub const MAX_EXTRA_TAGS: usize = 44;
 
-/// Prefix of every tag banlieue writes itself, refused in any case.
+/// Prefix of every tag banlieue writes itself; Lambda MicroVMs still refuses
+/// all of it ([`validate_lambda_extra_tags`]).
 const BANLIEUE_TAG_PREFIX: &str = "banlieue-";
+/// The tag keys banlieue writes itself, refused in any case (ADR-0186
+/// Decision 1). A mirror of `banlieue_cloud::tags::BANLIEUE_SET_TAG_KEYS`
+/// (this crate does not depend on it); a test in `banlieue-aws` keeps the two
+/// equal, and the CEL rule in `deploy/admission/provider-ec2-governance.yaml`
+/// spells the same set.
+pub const BANLIEUE_SET_TAG_KEYS: [&str; 5] = [
+    "banlieue-owner-uid",
+    "banlieue-owner-kind",
+    "banlieue-owner-namespace",
+    "banlieue-provider",
+    "banlieue-source-sha256",
+];
 /// Prefix AWS reserves for its own tags, refused in any case.
 const AWS_TAG_PREFIX: &str = "aws:";
 /// The tag banlieue sets to the machine's name (ADR-0174 Decision 3).
@@ -483,12 +496,42 @@ pub fn is_tag_character(c: char) -> bool {
 
 /// Checks a `Provider`'s extra tags (ADR-0172's settings, for EC2): at most
 /// [`MAX_EXTRA_TAGS`]; keys 1 to 128 characters and values up to 256, of
-/// [`TAG_CHARACTERS_PATTERN`]'s characters; no key starting `banlieue-` or
-/// `aws:` in any case; no `Name`, which banlieue sets itself.
+/// [`TAG_CHARACTERS_PATTERN`]'s characters; no key banlieue sets
+/// ([`BANLIEUE_SET_TAG_KEYS`], in any case; other `banlieue-` keys are
+/// allowed) and none starting `aws:` in any case; no `Name`, which banlieue sets itself.
 ///
 /// # Errors
 /// A human-readable reason for the first rule broken.
 pub fn validate_extra_tags(tags: &BTreeMap<String, String>) -> Result<(), String> {
+    validate_tags_with(tags, |lower| {
+        BANLIEUE_SET_TAG_KEYS.contains(&lower).then(|| {
+            format!(
+                "is a tag banlieue sets itself (in any case): {}",
+                BANLIEUE_SET_TAG_KEYS.join(", ")
+            )
+        })
+    })
+}
+
+/// [`validate_extra_tags`] for a Lambda MicroVMs `Provider`, which keeps the
+/// whole `banlieue-` prefix refused (ADR-0186 narrows the rule for EC2 only).
+///
+/// # Errors
+/// A human-readable reason for the first rule broken.
+pub fn validate_lambda_extra_tags(tags: &BTreeMap<String, String>) -> Result<(), String> {
+    validate_tags_with(tags, |lower| {
+        lower
+            .starts_with(BANLIEUE_TAG_PREFIX)
+            .then(|| "starts with banlieue- (in any case), banlieue's own tags".to_string())
+    })
+}
+
+/// The shared rules; `banlieue_refusal` gets the lowercased key and returns
+/// why it is banlieue's own, if it is.
+fn validate_tags_with(
+    tags: &BTreeMap<String, String>,
+    banlieue_refusal: impl Fn(&str) -> Option<String>,
+) -> Result<(), String> {
     if tags.len() > MAX_EXTRA_TAGS {
         return Err(format!(
             "tags: at most {MAX_EXTRA_TAGS} extra tags fit beside banlieue's own (got {})",
@@ -497,10 +540,8 @@ pub fn validate_extra_tags(tags: &BTreeMap<String, String>) -> Result<(), String
     }
     for (key, value) in tags {
         let lower = key.to_ascii_lowercase();
-        if lower.starts_with(BANLIEUE_TAG_PREFIX) {
-            return Err(format!(
-                "tags: {key:?} starts with banlieue- (in any case), banlieue's own tags"
-            ));
+        if let Some(why) = banlieue_refusal(&lower) {
+            return Err(format!("tags: {key:?} {why}"));
         }
         if lower.starts_with(AWS_TAG_PREFIX) {
             return Err(format!("tags: {key:?} starts with aws:, reserved by AWS"));

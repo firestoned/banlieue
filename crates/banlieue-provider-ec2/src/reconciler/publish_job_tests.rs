@@ -234,6 +234,41 @@ mod tests {
         assert_eq!(arg(&args, "--owner-uid"), Some(IMAGE_UID));
     }
 
+    /// ADR-0186 Decision 2: the digest tag is the Provider's choice, off by
+    /// default, and only a publish tags anything.
+    #[test]
+    fn the_digest_tag_flag_follows_the_providers_setting_and_only_on_a_publish() {
+        let mut f = fixture();
+        let publish = |f: &Fixture| {
+            job_args(&inputs(
+                Mode::Publish,
+                &f.image,
+                &f.provider,
+                &f.ec2,
+                &f.publisher,
+                Some(&f.artifact),
+            ))
+        };
+        assert!(
+            !publish(&f).contains(&"--tag-source-digest".to_string()),
+            "off unless the Provider turns it on"
+        );
+        f.ec2.tag_source_digest = true;
+        assert!(publish(&f).contains(&"--tag-source-digest".to_string()));
+        let delete = job_args(&inputs(
+            Mode::Delete,
+            &f.image,
+            &f.provider,
+            &f.ec2,
+            &f.publisher,
+            None,
+        ));
+        assert!(
+            !delete.contains(&"--tag-source-digest".to_string()),
+            "a delete tags nothing"
+        );
+    }
+
     // ----- the manifest -------------------------------------------------------------
 
     fn container(job: &Value) -> &Value {

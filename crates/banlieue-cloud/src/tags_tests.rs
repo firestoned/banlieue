@@ -181,6 +181,57 @@ mod tests {
         assert!(!is_reserved_key("b"));
     }
 
+    // ---- ADR-0186 Decision 1: the exact keys banlieue sets ----
+
+    /// Every `TAG_*` key banlieue writes is in the set: a key added later and
+    /// left out would be configurable, and so forgeable, from a `Provider`.
+    #[test]
+    fn the_set_keys_are_every_tag_constant_banlieue_writes() {
+        let mut have: Vec<&str> = BANLIEUE_SET_TAG_KEYS.to_vec();
+        have.sort_unstable();
+        let mut want = vec![
+            TAG_OWNER_KIND,
+            TAG_OWNER_NAMESPACE,
+            TAG_OWNER_UID,
+            TAG_PROVIDER,
+            TAG_SOURCE_SHA256,
+        ];
+        want.sort_unstable();
+        assert_eq!(have, want);
+    }
+
+    #[test]
+    fn a_key_banlieue_sets_is_recognised_in_any_case() {
+        for key in BANLIEUE_SET_TAG_KEYS {
+            assert!(is_banlieue_set_key(key), "{key}");
+            assert!(is_banlieue_set_key(&key.to_ascii_uppercase()), "{key}");
+            assert!(is_banlieue_set_key(&format!("B{}", &key[1..])), "{key}");
+        }
+    }
+
+    #[test]
+    fn another_banlieue_key_is_not_one_banlieue_sets() {
+        for key in [
+            "banlieue-purpose",
+            "banlieue-",
+            "banlieue",
+            "banlieue-owner-uid-2",
+            "banlieue-provider-extra",
+            "xbanlieue-provider",
+            "cost-centre",
+            "",
+        ] {
+            assert!(!is_banlieue_set_key(key), "{key:?}");
+        }
+    }
+
+    /// The prefix check Azure still uses is unchanged by the exact-key set.
+    #[test]
+    fn the_prefix_check_is_unchanged_for_azure() {
+        assert!(is_reserved_key("banlieue-purpose"));
+        assert!(!is_banlieue_set_key("banlieue-purpose"));
+    }
+
     #[test]
     fn ascii_prefix_matching_ignores_case_and_never_splits_a_character() {
         assert!(starts_with_ignore_ascii_case("AWS:thing", "aws:"));

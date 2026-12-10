@@ -195,6 +195,9 @@ pub fn job_args(inputs: &JobInputs<'_>) -> Vec<String> {
     if inputs.mode == Mode::Publish && inputs.tpm {
         args.push("--tpm".to_string());
     }
+    if inputs.mode == Mode::Publish && inputs.ec2.tag_source_digest {
+        args.push("--tag-source-digest".to_string());
+    }
     args
 }
 

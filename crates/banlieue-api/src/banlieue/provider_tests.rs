@@ -2217,7 +2217,61 @@ attestation:
         assert_eq!(conn.validate(EC2_ENDPOINT), Ok(()));
         conn.tags
             .insert("Banlieue-Owner-Uid".to_string(), "x".to_string());
-        ec2_refused(&conn, EC2_ENDPOINT, "banlieue-");
+        // The refusal names the keys banlieue sets (ADR-0186 Decision 1).
+        ec2_refused(&conn, EC2_ENDPOINT, "banlieue-owner-uid");
+    }
+
+    /// ADR-0186 Decision 1: a `banlieue-` key banlieue does not set is
+    /// configurable, for an account whose policy keys on its own tag.
+    #[test]
+    fn ec2_tags_may_use_a_banlieue_key_banlieue_does_not_set() {
+        let mut conn = ec2_connection();
+        conn.tags
+            .insert("banlieue-purpose".to_string(), "banlieue".to_string());
+        assert_eq!(conn.validate(EC2_ENDPOINT), Ok(()));
+        // The same holds in static key mode.
+        let mut keyed = static_key_ec2();
+        keyed
+            .tags
+            .insert("banlieue-purpose".to_string(), "banlieue".to_string());
+        assert_eq!(keyed.validate(EC2_ENDPOINT), Ok(()));
+    }
+
+    /// ADR-0186 Decision 2: `tagSourceDigest` is off unless set, and an unset
+    /// field is not serialized, so existing Providers are unchanged.
+    #[test]
+    fn ec2_tag_source_digest_defaults_to_false_and_is_omitted() {
+        let conn = ec2_connection();
+        assert!(!conn.tag_source_digest);
+        let json = serde_json::to_value(&conn).unwrap();
+        assert!(json.get("tagSourceDigest").is_none(), "{json}");
+        let parsed: Ec2Connection = serde_json::from_value(serde_json::json!({
+            "region": "ca-central-1",
+            "roleArn": ec2_role("banlieue-provider"),
+        }))
+        .unwrap();
+        assert!(!parsed.tag_source_digest);
+    }
+
+    #[test]
+    fn ec2_tag_source_digest_round_trips_in_camel_case_and_validates() {
+        let json = serde_json::json!({
+            "region": "ca-central-1",
+            "roleArn": ec2_role("banlieue-provider"),
+            "tagSourceDigest": true,
+        });
+        let conn: Ec2Connection = serde_json::from_value(json.clone()).unwrap();
+        assert!(conn.tag_source_digest);
+        assert_eq!(serde_json::to_value(&conn).unwrap(), json);
+        assert_eq!(conn.validate(EC2_ENDPOINT), Ok(()));
+    }
+
+    /// The CRD says it is a boolean that defaults to false.
+    #[test]
+    fn ec2_tag_source_digest_is_a_boolean_in_the_schema() {
+        let ec2 = connection_schema();
+        let field = &ec2["properties"]["tagSourceDigest"];
+        assert_eq!(field["type"], "boolean", "{field}");
     }
 
     #[test]

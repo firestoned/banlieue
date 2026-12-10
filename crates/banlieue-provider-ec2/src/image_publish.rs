@@ -26,7 +26,7 @@ use banlieue_aws::auth::{CredentialSource, WebIdentityConfig, WebIdentitySource}
 use banlieue_aws::publish::{ImageArchitecture, check_ami_name};
 use banlieue_aws::s3::S3Client;
 use banlieue_aws::sts::role_session_name;
-use banlieue_aws::tags::{OwnershipTags, ResourceTags};
+use banlieue_aws::tags::{OwnershipTags, ResourceTags, TAG_SOURCE_SHA256, validate_tags};
 use banlieue_aws::{Ec2Client, StaticSource};
 use banlieue_provider_sdk::bootstrap::init_tracing;
 use clap::{Args, Subcommand, ValueEnum};
@@ -140,6 +140,11 @@ pub struct PublishArgs {
     /// `spec.connection.ec2.tags`). banlieue's own tags always win.
     #[arg(long)]
     pub tags: Option<String>,
+    /// Also tag the import task, snapshot and AMI `banlieue-source-sha256`
+    /// with the disk's digest (the `Provider`'s `tagSourceDigest`). The
+    /// description carries the digest either way.
+    #[arg(long)]
+    pub tag_source_digest: bool,
     /// Multipart part size in MiB.
     #[arg(long, default_value_t = DEFAULT_PART_MIB)]
     pub part_mib: usize,
@@ -163,7 +168,8 @@ pub fn normalize_checksum(checksum: &str) -> Result<String> {
 }
 
 /// The publish plan `args` describe, for the disk with `checksum_hex`: the
-/// resources carry the ownership tags, `Name`, and the digest.
+/// resources carry the ownership tags, `Name`, and, with
+/// `--tag-source-digest`, the digest tag (ADR-0186 Decision 2).
 ///
 /// # Errors
 /// An error for a name EC2 would refuse or tags it would refuse.
@@ -182,6 +188,11 @@ pub fn plan_from_args(args: &PublishArgs, checksum_hex: &str) -> Result<PublishP
         &args.provider_name,
     )
     .resource_tags(Some(&args.name), &extra)?;
+    let mut tags = tags;
+    if args.tag_source_digest {
+        tags.insert(TAG_SOURCE_SHA256.to_string(), checksum_hex.to_string());
+        validate_tags(&tags)?;
+    }
     Ok(PublishPlan {
         ami_name: args.name.clone(),
         description: format!("banlieue image {}", args.name),

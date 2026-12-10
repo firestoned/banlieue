@@ -27,9 +27,22 @@ pub const TAG_OWNER_NAMESPACE: &str = "banlieue-owner-namespace";
 /// On a published image: the SHA-256 (lowercase hex) of the raw disk it was
 /// published from (ADR-0162 Decision 6).
 pub const TAG_SOURCE_SHA256: &str = "banlieue-source-sha256";
-/// The prefix of every tag banlieue sets itself. Configured extra tags may
-/// not use it, in any case (ADR-0172 Decision 1).
+/// The prefix of every tag banlieue sets itself. Azure refuses configured
+/// extra tags with it, in any case (ADR-0172 Decision 1); EC2 refuses only
+/// [`BANLIEUE_SET_TAG_KEYS`] (ADR-0186 Decision 1).
 pub const RESERVED_TAG_PREFIX: &str = "banlieue-";
+/// Every key banlieue writes and reads back, the exact set EC2 refuses in
+/// configured extra tags (ADR-0186 Decision 1). A key banlieue starts to set
+/// later MUST be added here in the same change; a test fails if a `TAG_*`
+/// constant is missing. Mirrored by `banlieue-api` (`aws::validate_extra_tags`)
+/// and the CEL rule in `deploy/admission/provider-ec2-governance.yaml`.
+pub const BANLIEUE_SET_TAG_KEYS: [&str; 5] = [
+    TAG_OWNER_UID,
+    TAG_OWNER_KIND,
+    TAG_OWNER_NAMESPACE,
+    TAG_PROVIDER,
+    TAG_SOURCE_SHA256,
+];
 /// The most ownership tags one resource carries: UID, kind, provider and
 /// owner namespace.
 pub const OWNERSHIP_TAG_COUNT: usize = 4;
@@ -215,6 +228,15 @@ pub fn starts_with_ignore_ascii_case(text: &str, prefix: &str) -> bool {
 #[must_use]
 pub fn is_reserved_key(key: &str) -> bool {
     starts_with_ignore_ascii_case(key, RESERVED_TAG_PREFIX)
+}
+
+/// Whether `key` is one of the keys banlieue sets itself
+/// ([`BANLIEUE_SET_TAG_KEYS`]), in any case.
+#[must_use]
+pub fn is_banlieue_set_key(key: &str) -> bool {
+    BANLIEUE_SET_TAG_KEYS
+        .iter()
+        .any(|set| set.eq_ignore_ascii_case(key))
 }
 
 #[cfg(test)]
