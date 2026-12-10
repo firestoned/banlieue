@@ -281,7 +281,7 @@ pub async fn template_row(
                 existing,
                 transient,
                 reasons::LOOKUP_FAILED,
-                format!("{what}: {e}"),
+                format!("{what}: {}", e.status_message()),
             ),
             base: BaseCheck::Unknown,
             transient,
@@ -491,7 +491,7 @@ async fn build_row(
         Err(e) => {
             return RowOutcome {
                 transient: true,
-                ..held(true, reasons::LOOKUP_FAILED, e.to_string())
+                ..held(true, reasons::LOOKUP_FAILED, e.status_message())
             };
         }
     };
@@ -801,7 +801,7 @@ async fn provider_row(
                     existing,
                     true,
                     reasons::LOOKUP_FAILED,
-                    e.to_string(),
+                    e.status_message(),
                 ))
             },
         },

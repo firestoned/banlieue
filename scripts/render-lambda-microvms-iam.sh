@@ -42,7 +42,7 @@
 # every other Lambda action on an ARN; the only managed network connectors
 # granted are HTTP_INGRESS and INTERNET_EGRESS (the latter never to the
 # provider); the only NotResource is the tag-on-create grant (TagResource on
-# "arn:*:*:*:*:*", so on "*" and no existing ARN); runtime/source-binding.json
+# "arn:PARTITION:lambda:*:*:*", so on "*" and no existing ARN); runtime/source-binding.json
 # is a Deny of every action off the site's egress and VPC endpoint that
 # exempts calls an AWS service makes on the role's behalf
 # (aws:ViaAWSService), and incident/revoke-sessions.json a Deny of every
@@ -293,9 +293,12 @@ PASSABLE_MANAGED = re.compile(
     r"^arn:[^:]+:lambda:[^:]*:aws:network-connector:aws-network-connector:(HTTP_INGRESS|INTERNET_EGRESS)$"
 )
 # Measured live: a create with tags is authorized as TagResource on "*".
-# The only NotResource allowed is this one, which matches "*" and no ARN,
-# so the grant cannot tag an image (or anything else) that exists.
-TAG_ON_CREATE_NOT_RESOURCE = "arn:*:*:*:*:*"
+# The only NotResource allowed is this one, which matches "*" and no Lambda
+# ARN, so the grant cannot tag an image (or anything else) that exists.
+# lambda:TagResource acts on Lambda ARNs only, so naming the service loses
+# nothing; IAM refuses "arn:*:*:*:*:*" at CreatePolicy ("Resource vendor must
+# be fully qualified"), measured 2026-12-09, though validate-policy passes it.
+TAG_ON_CREATE_NOT_RESOURCE = "arn:PARTITION:lambda:*:*:*"
 failed = False
 
 

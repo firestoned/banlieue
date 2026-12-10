@@ -535,7 +535,7 @@ fn aws_error(
     not_ready(
         &mut status,
         reasons::AWS_ERROR,
-        error.to_string(),
+        error.status_message(),
         generation,
     );
     Pass {
@@ -747,7 +747,7 @@ async fn create(
             record_create_failure(
                 &mut status,
                 reasons::CREATE_REFUSED,
-                &e.to_string(),
+                &e.status_message(),
                 generation,
                 now,
             );
@@ -791,7 +791,7 @@ async fn create(
         }
         Err(e) => match create_failure_reason(&e) {
             Some(reason) => {
-                record_create_failure(&mut status, reason, &e.to_string(), generation, now);
+                record_create_failure(&mut status, reason, &e.status_message(), generation, now);
                 let requeue = create_backoff(status.create_failures);
                 Pass {
                     status,

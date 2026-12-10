@@ -10,6 +10,10 @@
 //! `expiresAt`, which the `VirtualMachine` mirrors. `desiredPowerState:
 //! Suspended` suspends that same MicroVM (still `GuestReady`) and
 //! `PoweredOn` resumes it. Deleting the `VirtualMachine` terminates it.
+//! When the `Provider`'s `idlePolicy` has `autoResume`, a suspended MicroVM
+//! is already at `PoweredOn` (its first request resumes it), so the suite
+//! instead checks that `PoweredOn` leaves it suspended and `GuestReady` for
+//! a hold of several requeues: run it once with each setting to cover both.
 //!
 //! Everything in the account is checked from outside the provider by a
 //! read-only observer: `GetMicrovm` by the recorded ID and `ListMicrovms` by
@@ -97,6 +101,10 @@ const POWER_TIMEOUT: Duration = Duration::from_secs(3 * 60);
 /// Terminate and the finalizer.
 const DELETE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const POLL: Duration = Duration::from_secs(3);
+/// With `autoResume`, how long `PoweredOn` must leave a suspended MicroVM
+/// alone: several of the provider's requeues, so a stray `ResumeMicrovm`
+/// would show.
+const AUTO_RESUME_HOLD: Duration = Duration::from_secs(45);
 const SUITE: &str = "e2e_machine";
 /// Every object this suite creates is named `e2e-lmvm-vm-...`.
 const RUN_NAME_PREFIX: &str = "e2e-lmvm-vm";
@@ -145,6 +153,26 @@ where
         );
         tokio::time::sleep(POLL).await;
     }
+}
+
+/// Check `check` every [`POLL`] for `period`, and panic naming `what` the
+/// first time it returns `None`: the state must hold, not merely be reached.
+async fn hold<F, Fut>(what: &str, period: Duration, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<()>>,
+{
+    let start = Instant::now();
+    eprintln!("  ... holding for {}s: {what}", period.as_secs());
+    while start.elapsed() < period {
+        assert!(
+            check().await.is_some(),
+            "did not hold after {}s: {what}",
+            start.elapsed().as_secs()
+        );
+        tokio::time::sleep(POLL).await;
+    }
+    eprintln!("  ok held {what}");
 }
 
 struct Fixture {
@@ -232,6 +260,19 @@ impl Fixture {
             .as_ref()
             .map(|c| c.region.clone())
             .unwrap_or_default()
+    }
+
+    /// Whether the `Provider`'s idle policy resumes a suspended MicroVM on
+    /// its first request, which makes a suspended MicroVM count as
+    /// `PoweredOn`.
+    fn auto_resume(&self) -> bool {
+        self.provider
+            .spec
+            .connection
+            .lambda_microvms
+            .as_ref()
+            .and_then(|c| c.idle_policy.as_ref())
+            .is_some_and(|p| p.auto_resume)
     }
 
     /// Placement on this `Provider`'s one failure domain, the region, by
@@ -442,10 +483,27 @@ async fn run(fx: &Fixture, name: &str, launched: &mut Option<String>) {
     );
 
     // --- suspend, then resume the same MicroVM ------------------------------
-    for (desired, state) in [
-        (PowerState::Suspended, MicrovmState::Suspended),
-        (PowerState::PoweredOn, MicrovmState::Running),
-    ] {
+    // With the `Provider`'s `autoResume`, a suspended MicroVM is already at
+    // `PoweredOn`: banlieue leaves it for its first request to resume, so
+    // the account and both statuses stay suspended (and still `GuestReady`)
+    // for the whole hold. Without it, banlieue calls `ResumeMicrovm`.
+    let auto_resume = fx.auto_resume();
+    if auto_resume {
+        eprintln!("  (the Provider's idlePolicy has autoResume: PoweredOn leaves it suspended)");
+    }
+    let resumed = if auto_resume {
+        (PowerState::Suspended, MicrovmState::Suspended)
+    } else {
+        (PowerState::PoweredOn, MicrovmState::Running)
+    };
+    let steps = [
+        (
+            PowerState::Suspended,
+            (PowerState::Suspended, MicrovmState::Suspended),
+        ),
+        (PowerState::PoweredOn, resumed),
+    ];
+    for (step, (desired, (observed, state))) in steps.into_iter().enumerate() {
         let value = serde_json::to_value(&desired).expect("power state");
         vms.patch(
             name,
@@ -454,28 +512,33 @@ async fn run(fx: &Fixture, name: &str, launched: &mut Option<String>) {
         )
         .await
         .unwrap_or_else(|e| panic!("setting desiredPowerState {desired:?}: {e}"));
-        let what = format!("{desired:?} on the machine, the VirtualMachine and in the account");
+        let what = format!(
+            "desired {desired:?}: {observed:?} on the machine and the VirtualMachine, {state:?} in the account"
+        );
         let vms = &vms;
-        wait_for(&what, POWER_TIMEOUT, || {
-            let desired = desired.clone();
+        let at_step = || {
+            let observed = observed.clone();
             let state = state.clone();
             let id = id.clone();
             async move {
                 let m = fx.machine_of(name).await?.status?;
-                if m.observed_power_state != Some(desired.clone())
+                if m.observed_power_state != Some(observed.clone())
                     || !condition_true(&m.conditions, condition_types::GUEST_READY)
                 {
                     return None;
                 }
                 let v = vms.get(name).await.ok()?.status?;
-                if v.observed_power_state != Some(desired) {
+                if v.observed_power_state != Some(observed) {
                     return None;
                 }
                 let vm = fx.observer.get_microvm(&id).await.ok()??;
                 (vm.state == state).then_some(())
             }
-        })
-        .await;
+        };
+        wait_for(&what, POWER_TIMEOUT, at_step).await;
+        if step > 0 && auto_resume {
+            hold(&what, AUTO_RESUME_HOLD, at_step).await;
+        }
     }
 
     // --- delete: terminated, the machine gone --------------------------------

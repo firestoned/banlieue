@@ -33,10 +33,17 @@ separate per ADR-0159 Decision 3. Their names are the cloud team's choice.
 
 The Kubernetes side, `rbac/clusterrole.yaml`, reads `Provider`s and owns
 their status, reads `VMClass`es by name (to refuse a size mapping whose
-class does not fit), realises `LambdaMicrovmMachine`s (no create or
-delete), lists namespaces for a shared provider's selector and emits
-Events. It grants no Secret, no Job and no `VMImage` access yet (publishing
-is phase E).
+class does not fit), reads `VMImage`s and patches their status (its own
+row of `status.perProvider` and the base image conditions) and its own
+finalizer (`banlieue.io/vmimage-lambda-microvms`), realises
+`LambdaMicrovmMachine`s (no create or delete), lists namespaces for a
+shared provider's selector and emits Events. It grants no Secret and no
+Job: the publish, prune and delete Jobs are granted by a Role in the build
+namespace only, `rbac/build-role.yaml` (`jobs`, and `list` on `pods` to read
+a finished Job's termination message), the same rules the operator renders
+for a `lambda-microvms` `Provider`. The Jobs run as
+`banlieue-lambda-microvms-publisher`, which holds no RBAC and mounts no API
+server token.
 
 ## What is different from EC2
 
@@ -98,7 +105,7 @@ key management and no Service Quotas increase.
 
 | File | Grants |
 | --- | --- |
-| `iam/runtime/publisher-images.json` | `CreateMicrovmImage` only with this `Provider`'s tags on the request and only banlieue's tag keys; the `TagResource` a create with tags is authorised as, on `"*"` only (`NotResource` `arn:*:*:*:*:*`), so it can never tag an image or anything else that exists; `TagResource` and `UntagResource` of the digest and size tags only on its own published images (never the ownership tags); update, delete, and read versions of images tagged as this `Provider`'s **and** carrying a `banlieue-owner-uid`; `PassNetworkConnector` of the AWS-managed `INTERNET_EGRESS` only, which every build passes implicitly; `GetMicrovmImage` and `ListTags` on every image of the account, so the Job tells an absent image from a foreign one and refuses the foreign one (`NotOwned`) instead of failing on `AccessDenied`; `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovmImages`. Denies both token actions. |
+| `iam/runtime/publisher-images.json` | `CreateMicrovmImage` only with this `Provider`'s tags on the request and only banlieue's tag keys; the `TagResource` a create with tags is authorised as, on `"*"` only (`NotResource` `arn:PARTITION:lambda:*:*:*`), so it can never tag an image or anything else that exists; `TagResource` and `UntagResource` of the digest and size tags only on its own published images (never the ownership tags); update, delete, and read versions of images tagged as this `Provider`'s **and** carrying a `banlieue-owner-uid`; `PassNetworkConnector` of the AWS-managed `INTERNET_EGRESS` only, which every build passes implicitly; `GetMicrovmImage` and `ListTags` on every image of the account, so the Job tells an absent image from a foreign one and refuses the foreign one (`NotOwned`) instead of failing on `AccessDenied`; `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovmImages`. Denies both token actions. |
 | `iam/runtime/source-binding.json` | The same document as the provider role's: refuses any request not from the site's egress or the site's VPC endpoint. On by default. |
 | `iam/bootstrap/publisher-s3.json` | Under `STAGING_BUCKET/PROVIDER_NAME/` only: `GetObject` (also what `HeadObject` needs), `PutObject` (every multipart step but the abort), `AbortMultipartUpload`, and `DeleteObject` (the Job deletes the staged context once the build is done, so nothing stays in the bucket after a publish); on the bucket, `ListBucket` (so a missing context reads as 404, not 403) and `ListBucketMultipartUploads` (to adopt an upload a restarted Job left). Only in this account (`s3:ResourceAccount`). The bucket's one-day lifecycle is the backstop for a context a failed Job left. |
 | `iam/bootstrap/publisher-iam.json` | `iam:PassRole` of the build role, to `lambda.amazonaws.com` only. `CreateMicrovmImage` and `UpdateMicrovmImage` both pass it. |
@@ -156,7 +163,7 @@ The files carry placeholders, never real values:
 | `PARTITION` | `aws` (the default when rendering). |
 | `ACCOUNT_ID` | The 12-digit account the `Provider` runs in (the docs use `111122223333`). |
 | `REGION` | The `Provider`'s region, e.g. `ca-central-1`. Also inside `lambda.REGION.amazonaws.com`. |
-| `PROVIDER_TAG_VALUE` | The `Provider`'s `banlieue-provider` tag value, `<namespace>.<name>`, e.g. `banlieue-system.lmvm-cc`. |
+| `PROVIDER_TAG_VALUE` | The `Provider`'s `banlieue-provider` tag value, `<namespace>.<name>`, e.g. `banlieue-system.lambda-cc`. |
 | `PROVIDER_NAME` | The `Provider`'s name: the Job stages under `<bucket>/<name>/`. |
 | `NETWORK_CONNECTOR_ID` | Each mapped VPC egress connector's ID (one `Resource` entry each). |
 | `EXECUTION_ROLE_NAME` | The execution role's name, with its path if any. Unset, rendering drops it from `bootstrap-base.json`. |
@@ -178,9 +185,9 @@ AWS::S3::Bucket` for the bucket policy) before creating anything:
 
 ```sh
 PARTITION=aws ACCOUNT_ID=111122223333 REGION=ca-central-1 \
-PROVIDER_NAME=lmvm-cc PROVIDER_TAG_VALUE=banlieue-system.lmvm-cc \
-STAGING_BUCKET=banlieue-lmvm-staging BUILD_ROLE_NAME=banlieue-lmvm-build \
-PUBLISHER_ROLE_NAME=banlieue-lmvm-publisher NETWORK_CONNECTOR_ID=... \
+PROVIDER_NAME=lambda-cc PROVIDER_TAG_VALUE=banlieue-system.lambda-cc \
+STAGING_BUCKET=banlieue-microvm-staging BUILD_ROLE_NAME=banlieue-microvm-build \
+PUBLISHER_ROLE_NAME=banlieue-lambda-publisher NETWORK_CONNECTOR_ID=... \
 ISSUER_HOST_PATH=bar.foo.io SERVICEACCOUNT_NAMESPACE=banlieue-system SERVICEACCOUNT_NAME=... \
 SITE_EGRESS_CIDR=203.0.113.0/24 SITE_VPCE_ID=vpce-0123456789abcdef0 \
   make lambda-microvms-iam-render LAMBDA_MICROVMS_IAM_OUT=/tmp/banlieue-lmvm-iam
@@ -273,7 +280,7 @@ for a session whose `aws:TokenIssueTime` is earlier), as the console's
 ```sh
 REVOKE_BEFORE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
   scripts/render-lambda-microvms-iam.sh /tmp/banlieue-lmvm-iam incident/revoke-sessions.json
-ROLE_NAME=banlieue-lmvm-provider   # the provider role's name, without its path
+ROLE_NAME=banlieue-provider-lambda   # the provider role's name, without its path
 aws iam put-role-policy --role-name "$ROLE_NAME" \
   --policy-name revoke-older-sessions \
   --policy-document file:///tmp/banlieue-lmvm-iam/incident/revoke-sessions.json
@@ -355,8 +362,9 @@ call as the provider or publisher role under these files):
    (a launch names a site connector or fails), the publisher is granted it
    for builds.
 2. **A create with tags is authorised as `TagResource` on `"*"`**, not on
-   the image's ARN. The grant matches `"*"` and no ARN (`NotResource`
-   `arn:*:*:*:*:*`), so it cannot be used to tag an image that exists, an
+   the image's ARN. The grant matches `"*"` and no Lambda ARN (`NotResource`
+   `arn:PARTITION:lambda:*:*:*`; IAM refuses a wildcard service there at
+   `CreatePolicy`), so it cannot be used to tag an image that exists, an
    untagged one included.
 3. **The build role's trust** with `aws:SourceAccount`: yes, builds reach
    `SUCCESSFUL`.
@@ -395,7 +403,11 @@ Give it to the provider per architecture
 `aws service-quotas list-service-quotas --service-code lambda`. Without it
 the `Provider` publishes no capacity (the scheduler treats it as
 unbounded) and says so in `ProviderReachable`. The quota is taken to be in
-GB (`--quota-unit-mib`, default 1024).
+GB (`--quota-unit-mib`, default 1024). For a `Provider` the operator
+renders, give the codes to the operator instead
+(`--lambda-microvms-arm64-memory-quota-code` /
+`--lambda-microvms-amd64-memory-quota-code`, same environment variables):
+it forwards them to every `lambda-microvms` provider workload it renders.
 
 `--launches-per-second` (default 5, the account's `RunMicrovm` rate) paces
 this process's launches; lower it when several `Provider`s share one

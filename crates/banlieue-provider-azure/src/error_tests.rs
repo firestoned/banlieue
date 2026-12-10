@@ -28,4 +28,32 @@ mod tests {
             "Sdk"
         );
     }
+
+    fn refused(trace: &str) -> Error {
+        Error::Azure(banlieue_azure::Error::TokenExchange {
+            code: "AADSTS700213".into(),
+            message: format!(
+                "AADSTS700213: no matching federated identity record.\r\nTrace ID: {trace}"
+            ),
+        })
+    }
+
+    #[test]
+    fn status_message_leaves_out_the_entra_trace_id() {
+        assert!(refused("t-1").to_string().contains("t-1"));
+        assert_eq!(
+            refused("t-1").status_message(),
+            "azure: token exchange refused (AADSTS700213): AADSTS700213: no matching federated identity record."
+        );
+        assert_eq!(
+            refused("t-1").status_message(),
+            refused("t-2").status_message()
+        );
+    }
+
+    #[test]
+    fn status_message_of_a_non_azure_error_is_the_display_text() {
+        let e = Error::Missing("metadata.uid");
+        assert_eq!(e.status_message(), e.to_string());
+    }
 }

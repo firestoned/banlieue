@@ -425,6 +425,30 @@ source binding to the provider and publisher roles is recommended; the
 guide's IAM section says how, and how to use the revocation document in an
 incident.
 
+### Lambda MicroVMs in the release after 0.7.4
+
+- **Re-render and re-apply the Lambda MicroVMs IAM.** In 0.7.4,
+  `deploy/provider-lambda-microvms/iam/runtime-base.json` and
+  `iam/runtime/publisher-images.json` grant tag-on-create with
+  `NotResource: arn:*:*:*:*:*`. `aws accessanalyzer validate-policy` passes
+  it, but IAM refuses it when the policy is created ("Resource vendor must
+  be fully qualified"). The new files use `arn:<partition>:lambda:*:*:*`,
+  and `make lambda-microvms-iam-check` refuses the wildcard form. Render
+  both files again with `make lambda-microvms-iam-render` and create or
+  update the publisher role's policy and the permissions boundary with
+  them. Nothing else in the Lambda MicroVMs IAM changed.
+- **Pin a base version the region lists.** `baseImageVersion` takes a
+  major version the service lists for the base, such as `"4"`; the
+  `VMImage` row records the full version it was built on (`4.2`). A value
+  the region does not list sets `BaseImageUnavailable`. The example in
+  `examples/38-virtualmachine-lambda-microvms.yaml` now uses `"4"`.
+- **No action** for the other fixes: the provider now reads a
+  just-launched MicroVM whose status still has empty fields (it retried
+  for about ten minutes before), prunes superseded image versions when the
+  base is pinned to a major version (it never did), and a `Provider`
+  whose role is refused no longer reconciles in a tight loop. They take
+  effect when the provider image is upgraded.
+
 ## For developers
 
 `banlieue-api` 0.7.0 adds the EC2 types and the fields above, and makes two

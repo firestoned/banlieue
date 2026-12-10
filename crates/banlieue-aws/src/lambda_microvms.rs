@@ -768,13 +768,13 @@ pub struct Microvm {
     #[serde(default)]
     pub state_reason: Option<String>,
     /// Its HTTPS endpoint host, without a scheme (measured).
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub endpoint: String,
     /// The image's ARN.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_arn: String,
     /// The image version it restored.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_version: String,
     /// The role passed to the guest.
     #[serde(default)]
@@ -783,7 +783,11 @@ pub struct Microvm {
     #[serde(default)]
     pub idle_policy: Option<IdlePolicy>,
     /// Seconds it may live.
-    #[serde(default, rename = "maximumDurationInSeconds")]
+    #[serde(
+        default,
+        rename = "maximumDurationInSeconds",
+        deserialize_with = "null_as_default"
+    )]
     pub maximum_duration_seconds: u32,
     /// When it started.
     #[serde(default, deserialize_with = "epoch_seconds")]
@@ -795,10 +799,10 @@ pub struct Microvm {
     #[serde(default)]
     pub kms_key_identifier: Option<String>,
     /// Ingress network connector ARNs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub ingress_network_connectors: Vec<String>,
     /// Egress network connector ARNs.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub egress_network_connectors: Vec<String>,
 }
 
@@ -839,10 +843,10 @@ pub struct MicrovmItem {
     /// Its state.
     pub state: MicrovmState,
     /// The image's ARN.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_arn: String,
     /// The image version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_as_default")]
     pub image_version: String,
     /// When it started.
     #[serde(default, deserialize_with = "epoch_seconds")]

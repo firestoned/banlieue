@@ -132,10 +132,16 @@ impl std::fmt::Display for AwsFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "HTTP {} {}: {}", self.status, self.code, self.message)?;
         if !self.request_id.is_empty() {
-            write!(f, " (request {})", self.request_id)?;
+            f.write_str(&request_suffix(&self.request_id))?;
         }
         Ok(())
     }
+}
+
+/// What [`AwsFault`]'s `Display` appends for a fault that carries a request
+/// ID, and what [`Error::status_message`] takes off again.
+fn request_suffix(request_id: &str) -> String {
+    format!(" (request {request_id})")
 }
 
 /// Everything that can go wrong talking to AWS.
@@ -224,6 +230,28 @@ impl Error {
     #[must_use]
     pub fn retry_after(&self) -> Option<Duration> {
         self.fault().and_then(|f| f.retry_after)
+    }
+
+    /// This error as a status condition message: the `Display` text without
+    /// the AWS request ID.
+    ///
+    /// AWS gives every response a new request ID, so a message that carries
+    /// it changes on every failed call even when the failure is the same.
+    /// Written into a status, that change is a watch event that wakes the
+    /// reconciler at once, and a persistent failure is retried in a hot loop
+    /// instead of on the error requeue. Logs keep the ID (`Display`); every
+    /// status message takes this instead, so the same failure twice is the
+    /// same status and the second apply changes nothing.
+    #[must_use]
+    pub fn status_message(&self) -> String {
+        let full = self.to_string();
+        let Some(fault) = self.fault().filter(|f| !f.request_id.is_empty()) else {
+            return full;
+        };
+        match full.strip_suffix(&request_suffix(&fault.request_id)) {
+            Some(without) => without.to_string(),
+            None => full,
+        }
     }
 
     /// The AWS fault, when AWS answered.

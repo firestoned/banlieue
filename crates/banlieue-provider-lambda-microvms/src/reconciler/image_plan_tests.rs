@@ -180,6 +180,17 @@ mod tests {
     }
 
     #[test]
+    fn a_size_built_from_a_major_pin_is_not_stale() {
+        // Measured 2026-12-09 on core: a source pinned to base "4" records
+        // the resolved "4.2". Compared exactly, the row never settled, so
+        // the superseded version was never pruned.
+        let recorded = images(vec![entry(2048, ARN_2G, "2.0", Some(DIGEST))]);
+        assert!(stale_sizes(Some(&recorded), &[2048], DIGEST, "4").is_empty());
+        assert_eq!(stale_sizes(Some(&recorded), &[2048], DIGEST, "5"), [2048]);
+        assert_eq!(stale_sizes(Some(&recorded), &[2048], DIGEST, "4.1"), [2048]);
+    }
+
+    #[test]
     fn merging_a_new_version_supersedes_the_old_one() {
         let recorded = images(vec![
             entry(2048, ARN_2G, "1.0", Some(DIGEST)),

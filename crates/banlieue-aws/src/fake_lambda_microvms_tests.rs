@@ -203,7 +203,7 @@ mod tests {
     // ----- lifecycle ------------------------------------------------------------
 
     #[tokio::test]
-    async fn suspend_needs_running_and_resume_needs_suspended() {
+    async fn suspend_needs_running_and_resume_of_a_running_one_is_a_no_op() {
         let (fake, arn) = fake_with_image();
         let id = fake
             .run_microvm(&run(&arn, "t-1"))
@@ -212,14 +212,24 @@ mod tests {
             .microvm_id;
         let err = fake.suspend_microvm(&id).await.unwrap_err();
         assert!(err.is_conflict(), "pending: {err}");
-        fake.settle(&id);
         let err = fake.resume_microvm(&id).await.unwrap_err();
-        assert!(err.is_conflict(), "running: {err}");
+        assert!(err.is_conflict(), "pending: {err}");
+        fake.settle(&id);
+        // Measured 2026-12-09: ResumeMicrovm on a RUNNING MicroVM succeeds
+        // and changes nothing.
+        fake.resume_microvm(&id).await.unwrap();
+        assert_eq!(fake.peek_state(&id), Some(MicrovmState::Running));
+        fake.settle(&id);
+        assert_eq!(fake.peek_state(&id), Some(MicrovmState::Running));
 
         fake.suspend_microvm(&id).await.unwrap();
         assert_eq!(fake.peek_state(&id), Some(MicrovmState::Suspending));
         assert!(fake.suspend_microvm(&id).await.unwrap_err().is_conflict());
         fake.settle(&id);
+        assert_eq!(fake.peek_state(&id), Some(MicrovmState::Suspended));
+        // Measured 2026-12-09: SuspendMicrovm on a SUSPENDED MicroVM
+        // succeeds and changes nothing.
+        fake.suspend_microvm(&id).await.unwrap();
         assert_eq!(fake.peek_state(&id), Some(MicrovmState::Suspended));
 
         fake.resume_microvm(&id).await.unwrap();

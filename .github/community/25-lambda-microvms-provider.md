@@ -29,17 +29,23 @@
 > shared (boot ID, build-time keys) with the kernel random source reseeded.
 > Roadmap 22 phase C (the shared crate) is in. Phases A to G next.
 >
-> **Stays alpha (ADR-0186, 2026-12-09): exits when L1 to L4 hold** (see
-> [Exit from alpha](#exit-from-alpha-adr-0186) below). Both e2e suites and a
-> publish passed live 2026-12-07, but against kind with the controller and
-> provider as local binaries and the publish run by hand, not in the
-> production topology; prune and delete were rewritten after that run and
-> have not run live since. L1 is partly done: the source binding and
-> session-revocation documents are written and checked by
-> `make lambda-microvms-iam-check` in CI; applying them live and the
-> threat-model pass that closes A-40 and A-41 are open. Known limitations it
-> may keep after graduation: a `Provider` with `kmsKeyArn` not run live, and
-> OCI build contexts (refused as `OciContextUnsupported`).
+> **Stays alpha (ADR-0186, amended 2026-12-10): L1 and L3 met, L4
+> measured, L2 open** (see [Exit from alpha](#exit-from-alpha-adr-0186)
+> below). The production-topology run of 2026-12-09/10 on v0.7.4 (an
+> operator-rendered `Provider`, the shipped IAM with the source binding,
+> web identity, publish and delete as the provider's own Jobs) passed both
+> e2e suites, publish, a new version, delete and the client's run test, and
+> exercised session revocation. It found four bugs, fixed on the branch
+> with tests first: the IAM `NotResource` refused at `CreatePolicy`, the
+> client's decode of a just-launched MicroVM's `null` fields, prune never
+> running with a major-pinned base, and the `Provider` reconciler looping
+> while its role was refused. L2 waits on `e2e_pool_claim` and publish,
+> new version, prune and delete on the release that carries them. Known
+> limitations it may keep after graduation: a `Provider` with `kmsKeyArn`
+> not run live, and OCI build contexts (refused as `OciContextUnsupported`).
+>
+> *Was (2026-12-09): both e2e suites and a publish passed live 2026-12-07
+> against kind with local binaries and a hand-run publish; L1 partly done.*
 >
 > *Was (2026-11-19): not started. Depends on roadmap 22 phases 0 to C.*
 
@@ -132,11 +138,15 @@ Publishing is roadmap 22's ADR-0162; this roadmap adds the MicroVM kind:
       the staged context deleted after.*
 - [x] A rebuilt context is a new image version, never an update in place;
       versions banlieue created are deleted when no member uses them.
-      *New version live; prune and delete rewritten after the live run
-      (wait between deletes, last version goes with the image, owner UID
-      required), not yet re-run live.*
+      *New version live; prune and delete rewritten after the 2026-12-07
+      run (wait between deletes, last version goes with the image, owner
+      UID required). Delete ran live in-cluster 2026-12-10 (the image and
+      both versions gone, the `VMImage` in 18 s). Prune did not run: a base
+      pinned to a major (`4`, recorded `4.2`) never settled the row; fixed
+      (`stale_sizes` uses `base_version_covers`), live re-run open.*
 - [x] A hand-built MicroVM image by ARN works as `Template`. *Live, and
-      never changed or deleted by banlieue (owner UID check, IAM).*
+      never changed or deleted by banlieue (owner UID check, IAM); left
+      untouched by a `VMImage` delete, live 2026-12-10.*
 - [ ] Whether a Kairos-built root filesystem could be the Dockerfile's
       content (one image definition for roadmap 20 and this roadmap) is a
       question for an early experiment, expected to be no: the service owns the base.
@@ -171,33 +181,46 @@ Publishing is roadmap 22's ADR-0162; this roadmap adds the MicroVM kind:
 | --- | --- | --- |
 | 0 | Above; ADR-0168 | ✅ 2026-12-05: go; ADR-0169 designs phases A to F |
 | A | ADR-0169: the InfraMachine (kind name, `providerID` from the MicroVM ARN, endpoint as `ExternalDNS`, `GuestReady` from the service's running state after the run hook succeeds, `Suspended` mapped both ways, expiry as a terminal reason), with what the class refuses at admission (`tpmEnabled`, `trustedBoot`, `firstBootSealing`, disk images, network classes, a payload over the limit) | ✅ 2026-12-05: `LambdaMicrovmMachine` (`lmvm`) and its template, `terminationReason`, `expiresAt`, power states both ways; single-object refusals in three admission policies (`lambdamicrovmmachine-spec`, `provider-lambda-microvms-governance`, `vmimage-lambda-microvms`) with a CEL test (`make lambda-microvms-policy-test`). Cross-object refusals (a `VMClass` with `tpmEnabled` or extra disks, a class over its size's peak, a resolved `userData` over the limit, static addresses, a move, an architecture mismatch) are the controller's, phase D |
-| B | Client behind a trait, with a fake that **rejects** what the service rejects (resume of a terminated MicroVM, launch from an expired base), per `rules/testing.md` rule 1; live protocol tier (`#[ignore]`, fails loudly without an account) | 🔶 2026-12-05: `LambdaMicrovmsApi` with 17 operations (wire shapes from the official SDK's model), `LambdaMicrovmsClient` sharing the EC2 signer and retry loop, the strict fake `FakeLambdaMicrovms`, live tier `tests/live_lambda_microvms.rs`. 2026-12-07: the reads and the quota ran live; `run_suspend_resume_terminate` now takes the site's egress connector (`BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN`; without one a run passes `INTERNET_EGRESS`, which the provider is refused by design). The fake now refuses what the live run measured (the last version's delete, a delete or update while the image settles). Open: re-run `run_suspend_resume_terminate` with a connector |
+| B | Client behind a trait, with a fake that **rejects** what the service rejects (resume of a terminated MicroVM, launch from an expired base), per `rules/testing.md` rule 1; live protocol tier (`#[ignore]`, fails loudly without an account) | ✅ 2026-12-10 (🔶 from 2026-12-05): `LambdaMicrovmsApi` with 17 operations (wire shapes from the official SDK's model), `LambdaMicrovmsClient` sharing the EC2 signer and retry loop, the strict fake `FakeLambdaMicrovms`, live tier `tests/live_lambda_microvms.rs`. 2026-12-07: the reads and the quota ran live; `run_suspend_resume_terminate` now takes the site's egress connector (`BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN`; without one a run passes `INTERNET_EGRESS`, which the provider is refused by design). The fake now refuses what the live run measured (the last version's delete, a delete or update while the image settles). ✅ 2026-12-10: `run_suspend_resume_terminate` and the other two live tests pass (3 of 3) as the provider role by web identity from the site egress with a connector (each transition about 1.07 s). The run found that the service accepts a resume of a `RUNNING` and a suspend of a `SUSPENDED` MicroVM as no-ops, and that `GetMicrovm` answers `null` for lists on a just-launched MicroVM: the fake now accepts the no-ops and the client reads `null` as empty |
 | C | API, CRDs, `lambda-microvms` provider class, `spec.userData` carried as the run-hook payload, `regen-crds`, examples | ✅ 2026-12-05: `connection.lambdaMicrovms`, the `BuildContext` source and its `microvm` block, the per-size image entries on `VMImage`, `VirtualMachine.status.expiresAt`, `VirtualMachinePool.spec.minRemainingLifetimeSeconds`, CRDs and examples 38 to 40. the controller carries `spec.userData` as the run-hook payload (phase D) |
-| D | Provider: launch, observe, suspend, resume, terminate, adopt by tag, orphan sweep (roadmap 22), launch-rate quota respected | 🔶 2026-12-05: `banlieue-provider-lambda-microvms` (launch with a client token from the machine UID, launch pacing, polling, suspend and resume, expiry and termination reasons, terminate on delete, the orphan sweep by own image, baseline-memory capacity on the region), the controller's dispatch, rendering, scheduler fit and refusals, `expiresAt` mirrored; operator, CLI, NetworkPolicy and RBAC wiring; IAM in `deploy/provider-lambda-microvms/iam/` with the token calls denied. ✅ 2026-12-07: `tests/e2e_machine.rs` passes live in `ca-central-1` (24.7 s: recorded 3 s, `GuestReady` 3 s, suspend and resume 6 s each, gone 6 s) through a site egress connector, under the shipped IAM. The run found that `PassNetworkConnector` is checked on the version-qualified connector ARN and that every run passes the managed `HTTP_INGRESS`: `provider-network.json` grants both. A base version listed as `4` and recorded as `4.2` is now one base |
-| E | VMImage integration above | 🔶 2026-12-06: `banlieue provider lambda-microvms publish-image` (publish, prune, delete): fetches a pinned HTTPS context, verifies its sha256, stages it under the `Provider`'s prefix, builds one image per mapped size (a new digest is a new version), adopts its own builds after a restart, deletes only images tagged with its `Provider`. The provider's `VMImage` reconciler starts it per `Provider`, records the `lambdaMicrovms` row, sets `BaseImageDeprecated` and `BaseImageUnavailable`, prunes versions no machine runs and deletes the images behind the finalizer; `Template` images are recorded, never deleted. Publisher ServiceAccount, Job RBAC, admission, NetworkPolicy and publisher IAM. 2026-12-07: publish, reuse and a new version ran live (about 2 min each). The run found and fixed: tag-on-create is authorised on `"*"` (granted on `"*"` and no ARN, so the publisher cannot claim an existing image), builds pass the managed `INTERNET_EGRESS`, `"tags": null` while a version builds, prune and delete not waiting between deletes or deleting the last version, delete not checking the `VMImage` UID, an update refused while the image settles. Open: a live re-run of prune and delete, and OCI build contexts (refused as `OciContextUnsupported`) |
-| F | Pools: expiry treated as reaping, suspended warm members if ADR-0168 chose them, a claim's member identity published for the broker; e2e warm, claim, release, refill | 🔶 2026-12-06: an `Expired` member is reaped and refilled outside the failure path; an unclaimed member with less life left than `minRemainingLifetimeSeconds` is recycled replacement first, with a guard against endless churn; a claim binds only a member that outlives its TTL, else waits with `NoMemberAvailable`; suspended members with `GuestReady` count available; `banlieue_pool_member_removals_total{reason,cause}`; the claim carries the endpoint as `ExternalDNS` (the MicroVM ID is not mirrored). ✅ 2026-12-07: `tests/e2e_pool_claim.rs` passes live, both cases (160.6 s: warm in 9 s, a claim binds in 3 s, refill, recycle before expiry) |
+| D | Provider: launch, observe, suspend, resume, terminate, adopt by tag, orphan sweep (roadmap 22), launch-rate quota respected | 🔶 2026-12-05: `banlieue-provider-lambda-microvms` (launch with a client token from the machine UID, launch pacing, polling, suspend and resume, expiry and termination reasons, terminate on delete, the orphan sweep by own image, baseline-memory capacity on the region), the controller's dispatch, rendering, scheduler fit and refusals, `expiresAt` mirrored; operator, CLI, NetworkPolicy and RBAC wiring; IAM in `deploy/provider-lambda-microvms/iam/` with the token calls denied. ✅ 2026-12-07: `tests/e2e_machine.rs` passes live in `ca-central-1` (24.7 s: recorded 3 s, `GuestReady` 3 s, suspend and resume 6 s each, gone 6 s) through a site egress connector, under the shipped IAM. The run found that `PassNetworkConnector` is checked on the version-qualified connector ARN and that every run passes the managed `HTTP_INGRESS`: `provider-network.json` grants both. A base version listed as `4` and recorded as `4.2` is now one base. 2026-12-10, production topology on v0.7.4: `e2e_machine` passed once per power path (with `autoResume` 64.5 s, `PoweredOn` leaving a suspended MicroVM suspended through a 45 s hold; without it 24.7 s) |
+| E | VMImage integration above | 🔶 2026-12-06: `banlieue provider lambda-microvms publish-image` (publish, prune, delete): fetches a pinned HTTPS context, verifies its sha256, stages it under the `Provider`'s prefix, builds one image per mapped size (a new digest is a new version), adopts its own builds after a restart, deletes only images tagged with its `Provider`. The provider's `VMImage` reconciler starts it per `Provider`, records the `lambdaMicrovms` row, sets `BaseImageDeprecated` and `BaseImageUnavailable`, prunes versions no machine runs and deletes the images behind the finalizer; `Template` images are recorded, never deleted. Publisher ServiceAccount, Job RBAC, admission, NetworkPolicy and publisher IAM. 2026-12-07: publish, reuse and a new version ran live (about 2 min each). The run found and fixed: tag-on-create is authorised on `"*"` (granted on `"*"` and no ARN, so the publisher cannot claim an existing image), builds pass the managed `INTERNET_EGRESS`, `"tags": null` while a version builds, prune and delete not waiting between deletes or deleting the last version, delete not checking the `VMImage` UID, an update refused while the image settles. 2026-12-10, in-cluster on v0.7.4: publish 2m7s, a new version 2m6s, delete removed the image and both versions (`VMImage` gone in 18 s) and left a `Template` image untouched; prune did not run (major-pinned base, fixed). The IAM `NotResource` `arn:*:*:*:*:*` shipped in v0.7.4 is refused at `CreatePolicy`: now `arn:PARTITION:lambda:*:*:*`, and the check refuses the wildcard. Open: prune live on the next release, and OCI build contexts (refused as `OciContextUnsupported`) |
+| F | Pools: expiry treated as reaping, suspended warm members if ADR-0168 chose them, a claim's member identity published for the broker; e2e warm, claim, release, refill | 🔶 2026-12-06: an `Expired` member is reaped and refilled outside the failure path; an unclaimed member with less life left than `minRemainingLifetimeSeconds` is recycled replacement first, with a guard against endless churn; a claim binds only a member that outlives its TTL, else waits with `NoMemberAvailable`; suspended members with `GuestReady` count available; `banlieue_pool_member_removals_total{reason,cause}`; the claim carries the endpoint as `ExternalDNS` (the MicroVM ID is not mirrored). ✅ 2026-12-07: `tests/e2e_pool_claim.rs` passes live, both cases (160.6 s: warm in 9 s, a claim binds in 3 s, refill, recycle before expiry). 2026-12-10, production topology on v0.7.4: both cases again (826.8 s; claim: warm 9 s, `NoMemberAvailable` 3 s, bind 3 s, refill, warm 3 s, member gone 6 s; recycle 777 s, slowed by the decode bug, fixed). To re-run on the next release (L2) |
 | G | Docs and threat model: guide, provider comparison column, threat-model full pass for ADR-0168 and ADR-0169 (shared snapshot state recorded as an accepted risk with its *Revisit when*, not as a control banlieue has) | ✅ 2026-12-06: provider guide, comparison column, pool lifetime section, CALM (`banlieue-cloud` used by this provider, the publisher's relationships), threat-model full pass for ADR-0168 and ADR-0169 (TB-28, A-40 to A-43, eight §8 risks including the shared snapshot state) |
 
 ## Exit from alpha (ADR-0186)
 
 The class leaves alpha by an amendment to ADR-0186 once all of these hold:
 
-- [ ] **L1.** `iam/runtime/source-binding.json` and
+- [x] **L1.** `iam/runtime/source-binding.json` and
       `iam/incident/revoke-sessions.json` exist and `make
       lambda-microvms-iam-check` (and its test) covers them in CI
       *(done 2026-12-09)*; they are applied to the live roles; a
       threat-model pass closes the §8 entry for A-40 and A-41 by citing
-      them.
+      them. *Done 2026-12-10: the source binding on the provider and
+      publisher roles for every run (address condition only, no VPC
+      endpoint at the site); revocation exercised on the provider role (the
+      provider refused about 3 min, then re-assumed with no restart; a
+      session issued 2 s before the cutoff refused within 16 s, one after
+      it unaffected); off-site refusal by the IAM policy simulator; the
+      threat-model pass of 2026-12-10 cites both.*
 - [ ] **L2.** `e2e_machine` and `e2e_pool_claim` pass with the `Provider`
       rendered by the operator (its own ServiceAccount, Role and the
       shipped `ClusterRole`), on v0.7.4 or later, and in the same run the
       provider's own publish Job publishes a `BuildContext` source, prunes a
       superseded version and, on `VMImage` delete, deletes the images it
       created while leaving a hand-built `Template` image untouched.
-- [ ] **L3.** `live_lambda_microvms.rs` `run_suspend_resume_terminate`
-      passes with a site egress connector.
-- [ ] **L4.** The comparison column carries the class's measured numbers
-      and drops ⏳.
+      *2026-12-10 on v0.7.4: both suites, publish, a new version and delete
+      passed in this topology; prune did not run (fixed). Remaining:
+      `e2e_pool_claim` and publish, new version, prune and delete on the
+      release that carries the fixes.*
+- [x] **L3.** `live_lambda_microvms.rs` `run_suspend_resume_terminate`
+      passes with a site egress connector. *Done 2026-12-10: 3 of 3, as the
+      provider role by web identity from the site egress.*
+- [x] **L4.** The comparison column carries the class's measured numbers
+      and drops ⏳. *Done 2026-12-10: `make provider-bench`, no SSH, class
+      `lmvm-small` (1 vCPU, 1 GiB, size 512, not the standard shape),
+      4 of 5 runs: `GuestReady` 4.1 s, delete 5.8 s.*
 
 ## Out of scope
 

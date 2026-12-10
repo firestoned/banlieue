@@ -456,23 +456,27 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     let api = match ctx.arm.build(&provider.spec.connection).await {
         Ok(api) => api,
         Err(e) => {
-            let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
-            patch_status(&ctx, &name, &namespace, status).await?;
+            let status =
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     };
 
     match probe(api.as_ref(), &provider, generation).await {
-        Ok(status) => patch_status(&ctx, &name, &namespace, status).await?,
+        Ok(status) => {
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?
+        }
         Err(Error::Azure(banlieue_azure::Error::Throttled { retry_after })) => {
             let status = throttled_status(provider.status.as_ref(), retry_after, generation);
-            patch_status(&ctx, &name, &namespace, status).await?;
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(Action::requeue(retry_after));
         }
         Err(e) => {
             warn!(error = %e, "azure Provider probe failed");
-            let status = unreachable_provider_status(generation, failure_reason(&e), e.to_string());
-            patch_status(&ctx, &name, &namespace, status).await?;
+            let status =
+                unreachable_provider_status(generation, failure_reason(&e), e.status_message());
+            patch_status(&ctx, &name, &namespace, provider.status.as_ref(), status).await?;
             return Ok(requeue_on_error());
         }
     }
@@ -555,12 +559,23 @@ async fn run_sweep(ctx: &Context, api: &dyn ArmApi, provider: &Provider, key: &s
     }
 }
 
+/// Applies `status` to the `Provider`, keeping the transition time of each
+/// condition whose status `prior` already had
+/// ([`banlieue_provider_sdk::status::keep_transition_times`]), so the same
+/// outcome twice is one write and wakes no watcher.
 async fn patch_status(
     ctx: &Context,
     name: &str,
     namespace: &str,
-    status: ProviderStatus,
+    prior: Option<&ProviderStatus>,
+    mut status: ProviderStatus,
 ) -> Result<()> {
+    if let Some(prior) = prior {
+        banlieue_provider_sdk::status::keep_transition_times(
+            &mut status.conditions,
+            &prior.conditions,
+        );
+    }
     let api: Api<Provider> = Api::namespaced(ctx.client.clone(), namespace);
     apply_status(&api, name, FIELD_MANAGER_PROVIDER_AZURE, &status, true).await?;
     Ok(())

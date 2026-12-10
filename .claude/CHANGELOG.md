@@ -1,5 +1,157 @@
 # Changelog
 
+## [2026-12-10 18:00] - fix(lambda-microvms): fixes from the production-topology graduation run; L1 and L3 met, L4 measured (ADR-0186, roadmap 25)
+
+**Author:** Erick Bourgeois
+
+### Live run (2026-12-09/10, `ca-central-1`, v0.7.4 images)
+Production topology: an operator-rendered `Provider` on its own ServiceAccount, the IAM rendered from
+this branch, every role assumed by web identity, publish and delete as the provider's in-cluster Jobs.
+- **L1 met.** `iam/runtime/source-binding.json` on the provider and publisher roles for every run (site
+  address only; the `aws:SourceVpce` block dropped, the site uses no VPC endpoint, as the README allows).
+  `iam/incident/revoke-sessions.json` with `REVOKE_BEFORE=now` on the provider role: the running
+  provider's earlier session refused (`AccessDeniedException`) for about 3 minutes, then it re-assumed by
+  itself with no restart; a CLI session issued 2 s before the cutoff refused within 16 s, one issued after
+  kept working; detached once every earlier session had expired. Off-site refusal by the IAM policy
+  simulator (both roles `explicitDeny` from a non-site address, allowed with `aws:ViaAWSService=true`).
+  A `Provider` with `kmsKeyArn` was not run (stays a known limitation).
+- **L2 open.** `e2e_machine` passed once per power path: with `autoResume` (64.5 s; `PoweredOn` leaves a
+  suspended MicroVM suspended and `GuestReady` through a 45 s hold) and without (24.7 s: recorded 3 s,
+  `GuestReady` 3 s, `Suspended` 6 s, `Running` 6 s, gone 6 s). `e2e_pool_claim` passed both cases
+  (826.8 s; claim: warm 9 s, `NoMemberAvailable` 3 s, bind 3 s, refill, warm 3 s, member gone 6 s;
+  recycle 777 s, slowed by the decode bug below). In-cluster publish 2m7s, a new version 2m6s; deleting
+  the `VMImage` removed its image with both versions in 18 s; deleting the `Template` `VMImage` left the
+  hand-built image untouched. Prune did not run (bug 3). Needs `e2e_pool_claim` and publish, new
+  version, prune and delete on the release carrying these fixes.
+- **L3 met.** `crates/banlieue-aws/tests/live_lambda_microvms.rs` 3 of 3, as the provider role by web
+  identity from the site egress with the egress connector (each transition about 1.07 s; same client
+  token same MicroVM; other parameters `ValidationException`).
+- **L4 measured.** `make provider-bench`, `BANLIEUE_BENCH_GUEST=none`, class `lmvm-small` (1 vCPU,
+  1 GiB, size 512: not the standard shape), 4 of 5 runs (run 1 timed out on bug 2): `GuestReady`
+  4.1 s (1.6 to 4.6), delete to gone 5.8 s (5.6 to 6.1).
+- The operator forwarded the quota code (`BANLIEUE_LAMBDA_MICROVMS_ARM64_MEMORY_QUOTA_CODE`); the
+  `Provider` read 8192 MiB of headroom.
+
+### Fixed (tests first)
+1. **IAM refused at `CreatePolicy`.** `NotResource: arn:*:*:*:*:*` (shipped in v0.7.4) is refused by IAM
+   ("Resource vendor must be fully qualified") though Access Analyzer `validate-policy` passes it; now
+   `arn:PARTITION:lambda:*:*:*`, and the check refuses the wildcard form.
+   - `deploy/provider-lambda-microvms/iam/runtime-base.json`, `iam/runtime/publisher-images.json`
+   - `scripts/render-lambda-microvms-iam.sh`, `scripts/render-lambda-microvms-iam-test.sh`
+   - `deploy/provider-lambda-microvms/README.md`, and the TB-28 row in `docs/src/security/threat-model.md`
+2. **A just-launched MicroVM could not be decoded.** `GetMicrovm` answers `"egressNetworkConnectors":null`
+   (and other nulls); the machine retried every 30 s for about 10 minutes. `null` now reads as empty
+   (`null_as_default` on `Microvm` and `MicrovmItem`).
+   - `crates/banlieue-aws/src/lambda_microvms.rs`, `crates/banlieue-aws/src/lambda_microvms_tests.rs`
+3. **Prune never ran with a major-pinned base** (`4` pinned, `4.2` recorded): the row never settled.
+   `stale_sizes` now uses `base_version_covers`.
+   - `crates/banlieue-provider-lambda-microvms/src/reconciler/image_plan.rs`, `image_plan_tests.rs`
+4. **The fake was stricter than the service.** `ResumeMicrovm` on a `RUNNING` and `SuspendMicrovm` on a
+   `SUSPENDED` MicroVM succeed as no-ops (measured); the fake and the live test now match.
+   - `crates/banlieue-aws/src/fake_lambda_microvms.rs`, `fake_lambda_microvms_tests.rs`,
+     `crates/banlieue-aws/tests/live_lambda_microvms.rs`
+   - `crates/banlieue-provider-lambda-microvms/tests/e2e_machine.rs`: the `autoResume` path
+     (`AUTO_RESUME_HOLD`), checking `PoweredOn` leaves a suspended MicroVM suspended and `GuestReady`.
+5. **The Provider probe no longer re-triggers itself on a repeated failure.** While its role was denied,
+   the `Provider` reconciler made about 25 AWS calls a second, because its status message carried the
+   AWS request ID, so every failure was a new status and a new watch event.
+   The same loop existed in `ec2` (AWS request IDs) and `azure` (Entra ID `Trace ID`/`Correlation ID`
+   in token-exchange refusals), on Provider, machine and VMImage status; `libvirt` and `proxmox` had no
+   request IDs but rebuilt `lastTransitionTime` on every pass, one extra reconcile per second tick.
+   - `crates/banlieue-aws/src/error.rs`, `crates/banlieue-azure/src/error.rs` (and `_tests.rs`):
+     `Error::status_message()`, the `Display` text without the per-request identifiers (logs keep them).
+   - `crates/banlieue-provider-{lambda-microvms,ec2,azure}/src/error.rs` (and `_tests.rs`):
+     `status_message()` on each provider error.
+   - `crates/banlieue-provider-sdk/src/status.rs` (and `_tests.rs`): `keep_transition_times`, which
+     keeps the prior `lastTransitionTime` where type and status match.
+   - `crates/banlieue-provider-{lambda-microvms,ec2,azure}/src/reconciler/{provider,image}.rs`,
+     `lambda-microvms` `machine.rs`, `ec2` `ec2machine.rs`, `azure` `azurevirtualmachine.rs` (and their
+     `_tests.rs`), `crates/banlieue-provider-{libvirt,proxmox}/src/reconciler/provider.rs`: status writes
+     use `status_message()`; each Provider `patch_status` keeps transition times. No generation predicate:
+     the operator and the machine reconcilers also write Provider status.
+
+### Changed (docs)
+- `docs/adr/0186-provider-class-graduation-criteria.md`: amended 2026-12-10; Decision 6's
+  `lambda-microvms` row and L1 to L4 carry the run's results (L1 and L3 met, L4 measured, L2 open; the
+  class stays alpha); a Consequences note.
+- `.github/community/25-lambda-microvms-provider.md`: status, phases B (done), D, E and F, the VMImage
+  checkboxes, L1, L3 and L4 ticked with dated evidence, L2 left open with what remains. `ROADMAPS.md`
+  row 25 likewise.
+- `docs/src/providers/comparison.md`: the `lambda-microvms` performance column, its environment line
+  (the non-standard shape), a reading note; status mark ✅; the capabilities column's status, image
+  delivery and warm-pool rows; last updated 2026-12-10.
+- `docs/src/providers/lambda-microvms.md`: the alpha banner (what ran in the production topology, the
+  fixed bugs, what remains); a note for anyone who rendered v0.7.4's IAM; `baseImageVersion` pinned to a
+  listed major (`"4"`); `PoweredOn` with `autoResume` leaves a suspended MicroVM suspended; troubleshooting
+  rows (`Ready=True` while the role is refused, the `CreatePolicy` refusal, an unlisted base version);
+  the harness numbers.
+- `examples/38-virtualmachine-lambda-microvms.yaml`, `examples/lambda-microvms-context/README.md`:
+  `baseImageVersion: "4"` (the service lists majors; `2026.11.0` was never a real form).
+- `docs/src/guides/upgrading-to-0.7.md`: Lambda MicroVMs notes for the release after 0.7.4 (re-render
+  and re-apply the IAM; pin a listed major; the client and prune fixes need no action).
+- `docs/architecture/calm/architecture.json`: the Lambda MicroVMs provider, publisher, MicroVM and
+  `LambdaMicrovmMachine` nodes describe what ran live and what remains; the provider's ClusterRole
+  description corrected (it reads `VMImage`s). `make calm-validate` passes.
+- `docs/src/security/threat-model.md`: full pass, last full pass 2026-12-10 to ADR-0187. Trigger
+  questions: no new binary, CRD, credential, identity, namespace, boundary or external dependency; the
+  pass updates what ran live. §2 and TB-4 Lambda MicroVMs: the production-topology run, the fake's
+  measured no-ops, the stolen-session row now measured (binding on both roles, revocation exercised),
+  and a new availability row for the refused-role hot loop with its control (no per-request ID in a
+  status message, transition times kept). TB-28: the in-cluster publish and delete, the `NotResource`
+  fix. §7.40: render from a release after v0.7.4. §8: the source-binding row narrowed to what stays
+  unmeasured (off-site refusal by simulator only, the `kmsKeyArn` exemption, the build and execution
+  roles); the production-topology row replaced by "prune has not run live, the fixes are not in a
+  release"; the KMS row dated. No unremediated finding recorded. §3 to §5 (the diagram included) and
+  §9 unchanged.
+
+### Why
+ADR-0186 graduates `lambda-microvms` on L1 to L4; the production-topology run settles three of them and
+found five bugs the earlier test-topology run did not.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (re-render the Lambda MicroVMs IAM from the next release)
+- [ ] Documentation only
+
+## [2026-12-09 23:00] - docs(lambda-microvms): sample build context, live-test targets, stale docs fixed (roadmap 25)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `examples/lambda-microvms-context/` (`Dockerfile`, `server.py`, `README.md`): the smallest build
+  context a `lambda-microvms` `VMImage` can publish. `FROM public.ecr.aws/lambda/microvms:al2023-minimal`,
+  `python3` from the Amazon Linux repository, a standard-library server with the application on
+  8080 and the hooks on 9000 (`ready` 200 once up; `run` 200 for any body and makes the per-instance
+  key there; the rest 200). The shape of the phase 0 probe that built and ran live.
+  Runs as `nobody` (`USER 65534:65534`, numeric so the minimal base needs no `useradd`), so the
+  last `USER` is not root (Semgrep `dockerfile.security.missing-user`).
+- `Makefile`: `lambda-microvms-context-zip` (reproducible zip: fixed modes and mtimes, fixed order,
+  `zip -X -D`; prints the `sha256`), and `lambda-microvms-e2e`, `lambda-microvms-pool-e2e`,
+  `lambda-microvms-live-test` (LOCAL ONLY, never CI), mirroring EC2's.
+
+### Changed
+- `examples/38-virtualmachine-lambda-microvms.yaml`: dropped the stale "API types only" header; the
+  `BuildContext` is the sample context by `https://` URL with a `checksum` placeholder, `port: 9000`.
+- `docs/src/providers/lambda-microvms.md`: the operator forwards the baseline-memory quota codes
+  (`--lambda-microvms-{arm64,amd64}-memory-quota-code`, since v0.7.4), replacing "does not pass them
+  yet"; the hook path and the hook port versus the proxy's port 8080; the sample context; the
+  `VMImage` example by `https://` URL first.
+- `deploy/provider-lambda-microvms/README.md`: the RBAC paragraph described the ClusterRole before
+  publishing (no `VMImage`, "phase E"); it now matches `rbac/clusterrole.yaml` and
+  `rbac/build-role.yaml`. Example names aligned with the guide (`lambda-cc`). The operator's quota
+  code flags.
+
+### Why
+Preparing the live graduation run of `lambda-microvms` (ADR-0186 L1 to L4): the run needs a context
+to publish and one command per suite, and the docs it follows must be true.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus Makefile targets and an example)
+
 ## [2026-12-09 12:00] - docs(providers): EC2 first-class, provider graduation criteria (ADR-0186), Nitro Enclaves proposed (ADR-0187)
 
 **Author:** Erick Bourgeois

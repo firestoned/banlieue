@@ -33,7 +33,7 @@
       "Sid": "TagBanlieueImagesOnCreate",
       "Effect": "Allow",
       "Action": "lambda:TagResource",
-      "NotResource": "arn:*:*:*:*:*",
+      "NotResource": "arn:PARTITION:lambda:*:*:*",
       "Condition": {
         "Null": {
           "aws:RequestTag/banlieue-provider": "false"

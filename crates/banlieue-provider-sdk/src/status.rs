@@ -72,6 +72,28 @@ pub fn set_condition(
     conditions.sort_by(|a, b| a.type_.cmp(&b.type_));
 }
 
+/// Gives each condition in `conditions` the `lastTransitionTime` of the
+/// condition in `prior` with the same `type` **and** `status`; a condition
+/// whose status changed, or that is new, keeps its own.
+///
+/// For a status built from scratch each pass ([`unreachable_provider_status`],
+/// a provider's computed status): without it, every pass stamps a new
+/// transition time, so a status that is otherwise the same as the last one
+/// is still a change, a watch event and an immediate reconcile. With it, the
+/// same outcome twice is the same status, and the second apply changes
+/// nothing (the API server does not bump `resourceVersion` for an apply that
+/// changes nothing, so no watcher wakes).
+pub fn keep_transition_times(conditions: &mut [Condition], prior: &[Condition]) {
+    for c in conditions.iter_mut() {
+        if let Some(p) = prior
+            .iter()
+            .find(|p| p.type_ == c.type_ && p.status == c.status)
+        {
+            c.last_transition_time = p.last_transition_time.clone();
+        }
+    }
+}
+
 /// Returns `true` iff a condition with `type_` exists and its status is
 /// `"True"`.
 pub fn is_condition_true(conditions: &[Condition], type_: &str) -> bool {
@@ -122,6 +144,11 @@ pub mod provider_condition_types {
 /// it to place VMs, and advertising domains nobody could verify would be
 /// worse than advertising none. `workload` stays unset because it belongs to
 /// banlieue-operator's field manager (ADR-0012).
+///
+/// The conditions carry this pass's clock as their transition time; the
+/// caller applies [`keep_transition_times`] against the prior status before
+/// writing, and keeps the backend's per-request identifiers out of
+/// `message`, so a failure that repeats is one write, not one per pass.
 #[must_use]
 pub fn unreachable_provider_status(
     generation: i64,

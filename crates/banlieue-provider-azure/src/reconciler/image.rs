@@ -373,7 +373,7 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
                 provider,
                 existing,
                 gallery::reasons::LOOKUP_FAILED,
-                e.to_string(),
+                e.status_message(),
             );
         }
     };
@@ -395,7 +395,10 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
                 provider,
                 existing,
                 gallery::reasons::LOOKUP_FAILED,
-                format!("reading gallery image version {definition}/{version}: {e}"),
+                format!(
+                    "reading gallery image version {definition}/{version}: {}",
+                    e.status_message()
+                ),
             );
         }
     };

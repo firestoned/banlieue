@@ -10,16 +10,14 @@ SPDX-License-Identifier: Apache-2.0
 > libvirt ✅ · Proxmox ⏳ (implemented; its column is roadmap 06's last
 > item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ✅ (roadmap 24;
 > control plane and `GuestReady` only, no guest rows) · AWS Lambda
-> MicroVMs ⏳ (alpha, roadmap 25). Last updated
-> **2026-12-09**.
+> MicroVMs ✅ (alpha, roadmap 25; control plane and `GuestReady` only, on
+> a smaller shape than the others). Last updated
+> **2026-12-10**.
 > The open columns are tracked as tasks in roadmaps 05 (vSphere), 06
 > (Proxmox), 23 (Azure), 24 (Amazon EC2) and 25 (AWS Lambda MicroVMs).
 > To add or refresh a column, see [Adding a column](#adding-a-column).
 > Firecracker (roadmap 20) has no column yet: nothing runs a guest there
 > today ([Firecracker](firecracker.md)).
-> AWS Lambda MicroVMs (roadmap 25) has a capabilities column and no
-> performance column yet: it has not run through the harness. Its phase 0
-> measurements are below ([Lambda MicroVMs](lambda-microvms.md)).
 
 banlieue runs the same `VirtualMachine` on any backend. This page answers
 two questions for someone choosing one: *what does each backend support*,
@@ -31,7 +29,7 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 
 | | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 | AWS Lambda MicroVMs (alpha) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | Implemented (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02, Graviton by hand 2026-12-03; the static access key fallback not yet run live | **Alpha** (roadmap 25): machines, pools and image publishing verified live 2026-12-07 in a test topology (local controller and provider, publish run by hand); not yet: an operator-rendered `Provider`, prune and delete re-run after fixes, the client run test with a connector, a customer managed KMS key; OCI build contexts refused |
+| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | Implemented (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02, Graviton by hand 2026-12-03; the static access key fallback not yet run live | **Alpha** (roadmap 25): machines, pools, image publishing and deletion verified live 2026-12-10 with an operator-rendered `Provider` on v0.7.4, the client run test through a connector, session revocation; not yet: the pool suite and pruning on the release with the run's fixes, a customer managed KMS key; OCI build contexts refused |
 | Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider |
 | Talks to | The local VMM's REST API on a Unix socket | vCenter VI JSON API via `vim_rs` | Remote `libvirtd`, native RPC over mutual TLS | Proxmox VE REST API with an API token | Azure Resource Manager REST, first-party client `banlieue-azure` | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 | Lambda MicroVMs REST-JSON API, STS and Service Quotas, first-party client `banlieue-aws` with its own SigV4 |
 | Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** | As Amazon EC2: a projected ServiceAccount token exchanged at STS for a 900 s session; **no Secret**, and no grant to mint a MicroVM access token |
@@ -39,7 +37,7 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 | One VM is | A systemd unit (`banlieue-ch@<uid>`) running one VMM process | A vSphere VM | A libvirt domain | A Proxmox VM, a full clone of a template | An Azure VM with its NIC and OS disk, deleted with it | An EC2 instance with its root EBS volume, deleted with it | A MicroVM restored from its image's memory and disk snapshot; ends at most 8 hours after it starts |
 | Failure domain | The host | A `(datacenter, cluster)` pair | The host | The node | An availability zone the subscription can use for the mapped sizes | An availability zone offering a mapped instance type; zone ID published beside the name | The region (the service has no zones) |
 | Guest isolation on the host | **Own uid and private group per guest**, systemd sandbox, seccomp and Landlock in the VMM | ESXi | Host-configured: `libvirt-qemu` user, per-domain AppArmor/SELinux (sVirt) | Not recorded yet | Azure's | AWS's (Nitro) | AWS's (Firecracker). Every MicroVM of one image version shares the snapshot's pre-launch state |
-| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** | Per-zone ISO import, templates | Admin-placed pool volume, or import Job into each pool | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet | Hand-published AMI by ID (`Template`), or a `Url` source published as an AMI by a Job through VM Import | A MicroVM image per size, built by the service from a Dockerfile build context (publishing by banlieue in progress), or an existing image by ARN (`Template`) |
+| Image delivery | Admin-placed file in the host cache, or **OCI registry pull by digest** | Per-zone ISO import, templates | Admin-placed pool volume, or import Job into each pool | Template VM (`Template` source) | Hand-published Compute Gallery image version, by resource ID (`Template`); publishing by banlieue not yet | Hand-published AMI by ID (`Template`), or a `Url` source published as an AMI by a Job through VM Import | A MicroVM image per size, built by the service from a Dockerfile build context (published by banlieue's Job), or an existing image by ARN (`Template`) |
 | `Immediate` install (clone) | Reflink, or sparse copy | Template clone | Backing-volume overlay | Full clone | VM created from the gallery image version | Instance launched from the AMI | Snapshot restore |
 | `Deferred` install | Installer as a read-only virtio disk, hot-unplugged when installed | Installer CD-ROM | Installer CD-ROM, ejected when installed | Not recorded yet | Not supported: no install media in a cloud | Not supported: no install media in a cloud | Not supported: no install media |
 | vTPM | swtpm per guest | vTPM, needs a KMS | swtpm via libvirt | Not recorded yet | Trusted Launch vTPM | NitroTPM 2.0, on a UEFI `TpmSupport=v2.0` AMI and a type that supports it | None (`tpmEnabled` refused) |
@@ -48,7 +46,7 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 | UEFI Secure Boot | **No**: no persistent UEFI variables | Yes | Yes (OVMF secboot, SMM) | Not recorded yet | Yes, with Trusted Launch | No (`trustedBoot` refused) | No (`trustedBoot` refused) |
 | Live migration | No: a move between hosts of one zone has its API, no controller yet (roadmap 14) | No | No | No | No | No | No (a move is refused) |
 | Snapshots | No (roadmap 10 not started) | No | No | Not recorded yet | No | No | No (the image snapshot is the service's, not a VM snapshot) |
-| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) | Yes, verified live 2026-11-30, sealed pools included (roadmap 24 phase F) | Designed for them; warm members may sleep suspended (lifetime rules in progress, roadmap 25 phase F) |
+| Warm pools | Yes | Yes | Yes | Not yet (roadmap 17 phase E) | Not yet (roadmap 23 phase F) | Yes, verified live 2026-11-30, sealed pools included (roadmap 24 phase F) | Yes, verified live 2026-12-10 (roadmap 25 phase F); warm members may sleep suspended, and members are recycled before their 8 hours end |
 
 ## Performance through banlieue
 
@@ -60,31 +58,32 @@ one fixed workload as root, delete it. Each cell is the median, with the
 min–max range, over the runs. Times are from `VirtualMachine` creation.
 
 <!-- provider-bench:begin (scripts/provider-bench-table.py output) -->
-| Metric | `cloud-hypervisor` | `libvirt` | `cloud-hypervisor-kairos` | `ec2` |
-| --- | --- | --- | --- | --- |
-| VirtualMachine created → scheduled (s, lower is better) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.5) |
-| → infrastructure provisioned (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.6–7.2) |
-| → `Ready` (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.7–7.2) |
-| → first address (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | 7.2 (6.7–7.2) |
-| → `GuestReady` (the guest reports, no SSH) (s, lower is better) | n/a | n/a | n/a | 42.8 (41.8–79.6) |
-| → sshd answers (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | n/a |
-| → SSH login (s, lower is better) | 35.3 (34.9–35.3) | 32.7 (32.6–32.8) | 65.9 (65.8–71.5) | n/a |
-| → settled (boot stable 60 s, systemd up) (s, lower is better) | 35.0 (35.0–35.0) | 33.0 (33.0–33.0) | 151 (148–159) | n/a |
-| Boots before settled (count, lower is better) | 1 (1–1) | 1 (1–1) | 2 (2–2) | n/a |
-| delete → VirtualMachine gone (s, lower is better) | 5.7 (5.7–7.9) | 6.6 (1.1–8.1) | 6.8 (6.6–7.2) | 24.0 (23.5–26.0) |
-| CPU: sha256 of 4 GiB (s, lower is better) | 14.1 (14.1–14.2) | 12.3 (11.5–13.2) | 14.4 (14.0–14.5) | n/a |
-| CPU: shell loop, 300k (s, lower is better) | 0.5 (0.5–0.5) | 0.4 (0.4–0.4) | 0.5 (0.5–0.5) | n/a |
-| Memory: copy 32 GiB (MB/s, higher is better) | 16100 (15600–16200) | 22300 (22200–22300) | 16200 (15900–16400) | n/a |
-| Disk: sequential write, 1 GiB, direct (MB/s, higher is better) | 541 (530–643) | 969 (901–1100) | 259 (188–420) | n/a |
-| Disk: sequential read, 1 GiB, direct (MB/s, higher is better) | 1400 (1300–2100) | 2200 (2000–3400) | 1500 (1200–1700) | n/a |
-| Disk: 4 KiB writes, 64 MiB, direct (MB/s, higher is better) | 8.2 (7.6–15.0) | 53.7 (26.4–70.9) | 50.2 (14.2–56.3) | n/a |
-| Disk: 4 KiB reads, 64 MiB, direct (MB/s, higher is better) | 101 (96–124) | 35.7 (7.7–93.0) | 87.1 (78.4–92.0) | n/a |
-| Runs | 3 | 3 | 3 | 3 |
+| Metric | `cloud-hypervisor` | `libvirt` | `cloud-hypervisor-kairos` | `ec2` | `lambda-microvms` |
+| --- | --- | --- | --- | --- | --- |
+| VirtualMachine created → scheduled (s, lower is better) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.6) | 0.5 (0.5–0.5) | 0.5 (0.5–0.5) |
+| → infrastructure provisioned (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.6–7.2) | 4.1 (1.5–4.6) |
+| → `Ready` (s, lower is better) | 4.7 (4.1–4.7) | 2.1 (2.1–2.1) | 5.2 (4.6–5.7) | 7.2 (6.7–7.2) | 4.1 (1.5–4.6) |
+| → first address (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | 7.2 (6.7–7.2) | 4.1 (1.6–4.6) |
+| → `GuestReady` (the guest reports, no SSH) (s, lower is better) | n/a | n/a | n/a | 42.8 (41.8–79.6) | 4.1 (1.6–4.6) |
+| → sshd answers (s, lower is better) | 34.7 (34.4–34.8) | 32.3 (32.1–32.3) | 65.2 (65.0–66.5) | n/a | n/a |
+| → SSH login (s, lower is better) | 35.3 (34.9–35.3) | 32.7 (32.6–32.8) | 65.9 (65.8–71.5) | n/a | n/a |
+| → settled (boot stable 60 s, systemd up) (s, lower is better) | 35.0 (35.0–35.0) | 33.0 (33.0–33.0) | 151 (148–159) | n/a | n/a |
+| Boots before settled (count, lower is better) | 1 (1–1) | 1 (1–1) | 2 (2–2) | n/a | n/a |
+| delete → VirtualMachine gone (s, lower is better) | 5.7 (5.7–7.9) | 6.6 (1.1–8.1) | 6.8 (6.6–7.2) | 24.0 (23.5–26.0) | 5.8 (5.6–6.1) |
+| CPU: sha256 of 4 GiB (s, lower is better) | 14.1 (14.1–14.2) | 12.3 (11.5–13.2) | 14.4 (14.0–14.5) | n/a | n/a |
+| CPU: shell loop, 300k (s, lower is better) | 0.5 (0.5–0.5) | 0.4 (0.4–0.4) | 0.5 (0.5–0.5) | n/a | n/a |
+| Memory: copy 32 GiB (MB/s, higher is better) | 16100 (15600–16200) | 22300 (22200–22300) | 16200 (15900–16400) | n/a | n/a |
+| Disk: sequential write, 1 GiB, direct (MB/s, higher is better) | 541 (530–643) | 969 (901–1100) | 259 (188–420) | n/a | n/a |
+| Disk: sequential read, 1 GiB, direct (MB/s, higher is better) | 1400 (1300–2100) | 2200 (2000–3400) | 1500 (1200–1700) | n/a | n/a |
+| Disk: 4 KiB writes, 64 MiB, direct (MB/s, higher is better) | 8.2 (7.6–15.0) | 53.7 (26.4–70.9) | 50.2 (14.2–56.3) | n/a | n/a |
+| Disk: 4 KiB reads, 64 MiB, direct (MB/s, higher is better) | 101 (96–124) | 35.7 (7.7–93.0) | 87.1 (78.4–92.0) | n/a | n/a |
+| Runs | 3 | 3 | 3 | 3 | 4 |
 
 - `cloud-hypervisor`: guest CPU Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz; class ch-small; measured 2026-09-27.
 - `libvirt`: guest CPU Intel(R) Core(TM) i5-9400 CPU @ 2.90GHz; class bench-small; measured 2026-09-27.
 - `cloud-hypervisor-kairos`: guest CPU Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz; class ch-small; measured 2026-09-27.
 - `ec2`: no SSH (`BANLIEUE_BENCH_GUEST=none`), so no guest rows; class ec2-small; measured 2026-12-02.
+- `lambda-microvms`: no SSH (`BANLIEUE_BENCH_GUEST=none`), so no guest rows; guest CPU unknown; class lmvm-small; 4 of 5 runs (one timed out on a client bug since fixed); measured 2026-12-10.
 <!-- provider-bench:end -->
 
 **Environment.**
@@ -108,6 +107,15 @@ min–max range, over the runs. Times are from `VirtualMachine` creation.
   them, so the run used `BANLIEUE_BENCH_GUEST=none`: no login, no settle,
   no workload, and its timings stop at `GuestReady`, the guest's own report
   that its user data applied.
+- `lambda-microvms`: `ca-central-1`, a `Provider` rendered by the operator
+  in the cluster, a MicroVM image built by banlieue from the sample build
+  context. **Not the standard shape:** class `lmvm-small` is 1 vCPU and
+  1 GiB on the service's size 512, the size the image was built for. A
+  MicroVM has no SSH, so the run used `BANLIEUE_BENCH_GUEST=none` and its
+  timings stop at `GuestReady`, the service's `RUNNING` after the image's
+  `/run` hook answered. Five runs, four counted: the first timed out on a
+  client bug (the status of a just-launched MicroVM could not be read),
+  fixed in the next release.
 
 **Reading it.** *Ready* is when the provider reports the machine running;
 *first address* and *login* are what a user waits for. CPU and memory rows
@@ -163,6 +171,13 @@ the harness, with the trial's guest layer: **144 to 156 s** for the first
 unsealed images' first boot, **49.9 s** for a sealed image from a pre-laid
 8 GiB template that grows on first boot, and **40 s** for a restart. They do
 not compare row for row with the column above.
+
+**Reading the Lambda MicroVMs column.** A MicroVM restores a snapshot,
+so there is no boot: the address (the endpoint) arrives with `Ready`, and
+`GuestReady` with it, about 4 s after creation. Deletion takes about 6 s,
+until the provider sees the MicroVM `TERMINATED`. The shape is smaller than
+the other columns' (1 vCPU, 1 GiB), so the rows compare control planes,
+not guests of the same size.
 
 **AWS Lambda MicroVMs: phase 0 measurement.** Measured by hand against the
 service in `ca-central-1` before banlieue drove it (512 MiB, `arm64`), not

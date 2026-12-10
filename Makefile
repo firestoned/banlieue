@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test lambda-microvms-policy-test ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -893,6 +893,68 @@ ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new
 	  --ignored --nocapture --test-threads=1
 
 ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+
+# ----- Lambda MicroVMs live tests (roadmap 25) -------------------------------
+# Against a real AWS account (and, for the e2e suites, a real cluster running
+# banlieue); LOCAL ONLY, never CI. As on EC2, the suites check the account
+# from outside the provider with a read-only observer whose credentials you
+# supply (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, or
+# AWS_ROLE_ARN with AWS_WEB_IDENTITY_TOKEN_FILE): lambda:GetMicrovm and
+# lambda:ListMicrovms. Every setting is in the tests' module docs
+# (crates/banlieue-provider-lambda-microvms/tests/e2e_*.rs,
+# crates/banlieue-aws/tests/live_lambda_microvms.rs).
+#
+# $(call LAMBDA_MICROVMS_E2E_HELP,<target>,<test file>)
+LAMBDA_MICROVMS_E2E_HELP = \
+  echo "Set BANLIEUE_E2E_PROVIDER, BANLIEUE_E2E_IMAGE, BANLIEUE_E2E_CLASS and"; \
+  echo "BANLIEUE_E2E_IMAGE_ARN, plus the observer's AWS credentials. Example:"; \
+  echo "  export KUBECONFIG=~/.kube/<cluster>.yaml"; \
+  echo "  BANLIEUE_E2E_PROVIDER=lambda-cc BANLIEUE_E2E_IMAGE=sandbox-microvm BANLIEUE_E2E_CLASS=microvm-small"; \
+  echo "  BANLIEUE_E2E_IMAGE_ARN=arn:aws:lambda:ca-central-1:111122223333:microvm-image:<image>"; \
+  echo "  AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=..."; \
+  echo "    make $(1)"; \
+  echo "See crates/banlieue-provider-lambda-microvms/tests/$(2).rs for the rest."; \
+  exit 1
+
+lambda-microvms-e2e: ## Lambda MicroVMs: VM -> one MicroVM, GuestReady, endpoint address, suspend/resume -> delete terminates it (roadmap 25; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_IMAGE_ARN" || { \
+	  $(call LAMBDA_MICROVMS_E2E_HELP,lambda-microvms-e2e,e2e_machine); }
+	cargo test -p banlieue-provider-lambda-microvms --test e2e_machine -- \
+	  --ignored --nocapture
+
+lambda-microvms-pool-e2e: ## Lambda MicroVMs: GuestReady pool warms -> claim binds -> refill -> release; warm members recycled before they expire (roadmap 25 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_IMAGE_ARN" || { \
+	  $(call LAMBDA_MICROVMS_E2E_HELP,lambda-microvms-pool-e2e,e2e_pool_claim); }
+	cargo test -p banlieue-provider-lambda-microvms --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+lambda-microvms-live-test: ## Lambda MicroVMs: banlieue-aws's client against the real service (images, quota, run/suspend/resume/terminate of one MicroVM); no cluster (roadmap 25 phase B; LOCAL ONLY, never CI)
+	@test -n "$$AWS_REGION" -a -n "$$BANLIEUE_LIVE_MICROVM_IMAGE_ARN" || { \
+	  echo "Set AWS_REGION, BANLIEUE_LIVE_MICROVM_IMAGE_ARN and credentials; see"; \
+	  echo "crates/banlieue-aws/tests/live_lambda_microvms.rs for the rest."; \
+	  exit 1; }
+	cargo test -p banlieue-aws --test live_lambda_microvms -- \
+	  --ignored --test-threads=1
+
+# The sample build context, zipped reproducibly: fixed modes and mtimes, a
+# fixed file order, no extra fields. Prints the sha256 a VMImage's
+# BuildContext checksum names.
+LAMBDA_MICROVMS_CONTEXT_DIR ?= examples/lambda-microvms-context
+LAMBDA_MICROVMS_CONTEXT_FILES ?= Dockerfile server.py
+LAMBDA_MICROVMS_CONTEXT_ZIP ?= $(CURDIR)/target/lambda-microvms-context.zip
+
+lambda-microvms-context-zip: ## Zip the sample Lambda MicroVMs build context reproducibly into LAMBDA_MICROVMS_CONTEXT_ZIP and print its sha256 (examples/lambda-microvms-context/README.md)
+	@set -eu; \
+	  work=$$(mktemp -d); trap 'rm -rf "$$work"' EXIT; \
+	  for f in $(LAMBDA_MICROVMS_CONTEXT_FILES); do cp "$(LAMBDA_MICROVMS_CONTEXT_DIR)/$$f" "$$work/$$f"; done; \
+	  mkdir -p "$$(dirname "$(LAMBDA_MICROVMS_CONTEXT_ZIP)")"; rm -f "$(LAMBDA_MICROVMS_CONTEXT_ZIP)"; \
+	  cd "$$work"; chmod 0644 $(LAMBDA_MICROVMS_CONTEXT_FILES); \
+	  TZ=UTC touch -t 198001010000.00 $(LAMBDA_MICROVMS_CONTEXT_FILES); \
+	  TZ=UTC zip -X -D -q "$(LAMBDA_MICROVMS_CONTEXT_ZIP)" $(LAMBDA_MICROVMS_CONTEXT_FILES); \
+	  if command -v sha256sum >/dev/null 2>&1; then sum=$$(sha256sum "$(LAMBDA_MICROVMS_CONTEXT_ZIP)"); \
+	  else sum=$$(shasum -a 256 "$(LAMBDA_MICROVMS_CONTEXT_ZIP)"); fi; \
+	  echo "$(LAMBDA_MICROVMS_CONTEXT_ZIP)"; \
+	  echo "checksum: sha256:$${sum%% *}"
 
 provider-connection-policy-test: ## Evaluate the Provider connection admission policy's ec2 and azure token-destination rules offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-provider-connection-policy.py
