@@ -1,5 +1,28 @@
 # Changelog
 
+## [2026-12-08 21:45] - set-version-test fetches before its offline lockfile check
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `Makefile` (`set-version-test`): runs `cargo fetch --locked` before `cargo metadata --locked
+  --offline`. The offline check needs every locked crate in the registry cache for every target, and
+  a Linux build never downloads an Android-only one: after the kube 5.3 merge moved `combine` (via
+  `jni`, `rustls-platform-verifier`) from 4.6.9 to 4.6.10, main's Build failed with "failed to
+  download `combine v4.6.10`" because the restored CI cache held only 4.6.9. The check itself stays
+  offline, so only the rewritten lockfile can fail it.
+
+### Why
+A lock bump of any target-specific crate turned main red without anything being wrong with the
+lockfile. Reproduced with an empty `CARGO_HOME` (old check fails, fixed target passes from an empty
+and a warm cache).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-08 17:30] - kube 5.3
 
 **Author:** Erick Bourgeois

@@ -1591,6 +1591,8 @@ set-version-test: ## Prove set-version moves the workspace version, and only it,
 	  if [ "$$lockn" != "$$ws" ]; then echo "set-version changed $$lockn lines of Cargo.lock, expected $$ws (one per workspace crate)"; exit 1; fi; \
 	  if printf '%s\n' "$$lock" | grep -v '^> version = "0.0.0-set-version-test"$$' | grep -q .; then echo "set-version changed a Cargo.lock line other than a workspace crate version:"; printf '%s\n' "$$lock" | grep -v 'set-version-test'; exit 1; fi; \
 	  if ! command -v cargo >/dev/null; then echo "set-version-test: cargo not found, cannot check the lockfile with --locked"; exit 1; fi; \
+	  : 'cargo metadata --offline needs every locked crate in the registry cache, for every target, and a Linux build never downloads an Android-only one such as combine (via jni). Fetch first, so the check below stays offline and only the rewritten lockfile can fail it.'; \
+	  cargo fetch --locked --quiet || { echo "set-version-test: cargo fetch failed, cannot fill the registry cache for every target"; exit 1; }; \
 	  cargo metadata --locked --offline --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
 	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
 	  echo "set-version-test: ok ($$ws workspace crates)"
