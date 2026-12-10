@@ -159,6 +159,50 @@ fresh
 edit runtime/publisher-images.json '(.Statement[] | select(.Sid == "TagOnlyOnCreate") | .Condition) |= del(.StringEquals)'
 expect_fail "tag-on-create without the banlieue-provider request tag"
 
+readonly BINDING='runtime/source-binding.json'
+readonly BOUND='.Statement[] | select(.Sid == "DenyUnlessFromTheSiteEgressOrTheSiteVpcEndpoint")'
+readonly REVOKE='incident/revoke-sessions.json'
+
+fresh
+rm "$WORK/iam/$BINDING"
+expect_fail "no source binding"
+
+fresh
+edit "$BINDING" "($BOUND | .Condition) |= del(.Bool)"
+expect_fail "a source binding that refuses calls an AWS service makes for the role (no aws:ViaAWSService)"
+
+fresh
+edit "$BINDING" "($BOUND | .Condition) |= del(.StringNotEqualsIfExists)"
+expect_fail "a source binding without the VPC endpoint condition"
+
+fresh
+edit "$BINDING" "($BOUND | .Condition) |= del(.NotIpAddress)"
+expect_fail "a source binding without the egress condition"
+
+fresh
+edit "$BINDING" "($BOUND | .Action) = \"lambda:*\""
+expect_fail "a source binding over Lambda only, not every action"
+
+fresh
+edit "$BINDING" '.Statement |= map(select(.Sid != "NeverMintAMicrovmToken"))'
+expect_fail "a source binding without the MicroVM token deny"
+
+fresh
+edit "$BINDING" ".Statement += [$(allow X lambda:ListMicrovms '*')]"
+expect_fail "a source binding that allows something"
+
+fresh
+rm "$WORK/iam/$REVOKE"
+expect_fail "no session-revocation document"
+
+fresh
+edit "$REVOKE" '.Statement[0].Condition = {"DateGreaterThan": {"aws:TokenIssueTime": "REVOKE_BEFORE"}}'
+expect_fail "a revocation that refuses sessions issued after the incident"
+
+fresh
+edit "$REVOKE" '.Statement[0].Effect = "Allow"'
+expect_fail "a revocation that allows instead of denying"
+
 fresh
 printf '{"Version": ' >"$WORK/iam/runtime/broken.json"
 expect_fail "a template that does not parse"

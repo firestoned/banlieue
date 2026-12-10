@@ -20,7 +20,10 @@ so a cloud team (a CCoE) can review, approve and attach each part on its own:
   execution role and the build role (to `lambda.amazonaws.com` only),
   reading and writing the staging bucket, using the KMS key through Lambda.
 - **Runtime** (`iam/runtime/`): banlieue's grants on what it **creates and
-  operates**: MicroVMs, and MicroVM images and their versions.
+  operates**: MicroVMs, and MicroVM images and their versions, plus the
+  source-binding deny.
+
+`iam/incident/` holds the one policy attached only during an incident.
 
 Bootstrap and runtime are attached to banlieue's two roles: the
 **provider** role (`banlieue provider lambda-microvms`, its ARN is
@@ -86,6 +89,7 @@ key management and no Service Quotas increase.
 | File | Grants |
 | --- | --- |
 | `iam/runtime/provider-microvms.json` | Run, get, suspend, resume and terminate MicroVMs of images tagged as this `Provider`'s; read those images and list their versions; `ListTags` and `GetMicrovmImageVersion` on every image of the account (to find its own images by tag for the orphan sweep, and to size every live MicroVM for the capacity count); `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovms` and `ListMicrovmImages` (no resource type); `servicequotas:GetServiceQuota` on Lambda's quotas. Denies both token actions. |
+| `iam/runtime/source-binding.json` | Refuses any request not from the site's egress or the site's VPC endpoint ([below](#source-binding-on-by-default)). On by default. Denies both token actions too. |
 | `iam/bootstrap/provider-network.json` | `lambda:PassNetworkConnector` on the mapped VPC egress connectors only, by ARN and by version (`nc-<id>` and `nc-<id>:*`: IAM checks the version-qualified ARN the provider passes). One pair of `Resource` entries per connector a network class maps. Also the AWS-managed `HTTP_INGRESS`, which every run passes implicitly. |
 | `iam/bootstrap/provider-iam.json` | Only when `executionRoleArn` is set: `iam:PassRole` of that role, to `lambda.amazonaws.com` only. Leave it out otherwise: a MicroVM then has no AWS credentials at all. |
 | `iam/bootstrap/provider-kms.json` | Only with `kmsKeyArn`: what `RunMicrovm` needs of the key to encrypt the run hook payload (`DescribeKey`; `GenerateDataKeyWithoutPlaintext`, `ReEncryptFrom`, `ReEncryptTo`, `Decrypt` for this account's images only), through Lambda only. |
@@ -95,6 +99,7 @@ key management and no Service Quotas increase.
 | File | Grants |
 | --- | --- |
 | `iam/runtime/publisher-images.json` | `CreateMicrovmImage` only with this `Provider`'s tags on the request and only banlieue's tag keys; the `TagResource` a create with tags is authorised as, on `"*"` only (`NotResource` `arn:*:*:*:*:*`), so it can never tag an image or anything else that exists; `TagResource` and `UntagResource` of the digest and size tags only on its own published images (never the ownership tags); update, delete, and read versions of images tagged as this `Provider`'s **and** carrying a `banlieue-owner-uid`; `PassNetworkConnector` of the AWS-managed `INTERNET_EGRESS` only, which every build passes implicitly; `GetMicrovmImage` and `ListTags` on every image of the account, so the Job tells an absent image from a foreign one and refuses the foreign one (`NotOwned`) instead of failing on `AccessDenied`; `ListManagedMicrovmImageVersions` on the managed base images; `ListMicrovmImages`. Denies both token actions. |
+| `iam/runtime/source-binding.json` | The same document as the provider role's: refuses any request not from the site's egress or the site's VPC endpoint. On by default. |
 | `iam/bootstrap/publisher-s3.json` | Under `STAGING_BUCKET/PROVIDER_NAME/` only: `GetObject` (also what `HeadObject` needs), `PutObject` (every multipart step but the abort), `AbortMultipartUpload`, and `DeleteObject` (the Job deletes the staged context once the build is done, so nothing stays in the bucket after a publish); on the bucket, `ListBucket` (so a missing context reads as 404, not 403) and `ListBucketMultipartUploads` (to adopt an upload a restarted Job left). Only in this account (`s3:ResourceAccount`). The bucket's one-day lifecycle is the backstop for a context a failed Job left. |
 | `iam/bootstrap/publisher-iam.json` | `iam:PassRole` of the build role, to `lambda.amazonaws.com` only. `CreateMicrovmImage` and `UpdateMicrovmImage` both pass it. |
 | `iam/bootstrap/publisher-kms.json` | Only with `kmsKeyArn`: what creating and updating an image needs of the key (`DescribeKey`; `GenerateDataKey`, `Decrypt` for this account's images only), through Lambda only. |
@@ -117,6 +122,17 @@ the retag). **They must be exactly the keys of the `Provider`'s
 here makes every create and retag fail with `AccessDenied`. A key AWS
 reserves (`aws:`), one of banlieue's (`banlieue-`) or one with a wildcard is
 refused by the render.
+
+Attach `source-binding.json` to the provider and publisher roles only,
+**never** to the build role or the execution role: the Lambda service
+assumes those and calls AWS from its own network, so the binding would
+refuse every build and every workload call.
+
+### Incident
+
+| File | What it is |
+| --- | --- |
+| `iam/incident/revoke-sessions.json` | Ends every session of a role issued before a given moment ([below](#revocation-incident-step)). |
 
 ### Setup: what the cloud team creates
 
@@ -149,6 +165,9 @@ The files carry placeholders, never real values:
 | `STAGING_BUCKET` | The publisher's staging bucket. |
 | `KMS_KEY_ID` | Only with a customer managed key: its key ID. Otherwise leave out both `*-kms.json` files and `setup/kms-key-policy-lambda.json`. |
 | `ISSUER_HOST_PATH` | The cluster's ServiceAccount issuer URL without `https://`. |
+| `SITE_EGRESS_CIDR` | The site's public egress address(es), as CIDRs (the docs use `203.0.113.0/24`). Add entries to the list for more than one. |
+| `SITE_VPCE_ID` | The site's VPC endpoint ID (`vpce-...`), when calls go through one. Add an entry per endpoint (Lambda, STS, Service Quotas, S3). |
+| `REVOKE_BEFORE` | ISO 8601 UTC time of revocation, e.g. `2026-12-09T12:00:00Z`. Only for `incident/revoke-sessions.json`. |
 | `EXTRA_TAG_KEYS` | Not a placeholder but a render parameter: the `Provider`'s `extraTags` keys, comma-separated (see the publisher role above). |
 | `SERVICEACCOUNT_NAMESPACE`, `SERVICEACCOUNT_NAME` | The ServiceAccount a role trusts: `banlieue-system` / `banlieue-provider-lambda-microvms-<Provider name>` for the provider role, `banlieue-imagebuild` / `banlieue-lambda-microvms-publisher` for the publisher role. |
 
@@ -163,16 +182,117 @@ PROVIDER_NAME=lmvm-cc PROVIDER_TAG_VALUE=banlieue-system.lmvm-cc \
 STAGING_BUCKET=banlieue-lmvm-staging BUILD_ROLE_NAME=banlieue-lmvm-build \
 PUBLISHER_ROLE_NAME=banlieue-lmvm-publisher NETWORK_CONNECTOR_ID=... \
 ISSUER_HOST_PATH=bar.foo.io SERVICEACCOUNT_NAMESPACE=banlieue-system SERVICEACCOUNT_NAME=... \
+SITE_EGRESS_CIDR=203.0.113.0/24 SITE_VPCE_ID=vpce-0123456789abcdef0 \
   make lambda-microvms-iam-render LAMBDA_MICROVMS_IAM_OUT=/tmp/banlieue-lmvm-iam
 ```
+
+Rendering every file needs every placeholder, `REVOKE_BEFORE` included; at
+setup, name the files instead and leave `incident/revoke-sessions.json` for
+an incident ([below](#revocation-incident-step)).
 
 `LAMBDA_MICROVMS_IAM_FILES` renders only the files named (paths under
 `iam/`). `make lambda-microvms-iam-check` proves every template parses, uses
 only these placeholders, takes `EXTRA_TAG_KEYS` into every runtime
 `aws:TagKeys` list and nowhere else, keeps runtime and bootstrap split by owner and
-inside their bases, never grants a MicroVM token, and uses the resource
-shapes IAM defines (below); `make lambda-microvms-iam-check-test` tests
+inside their bases, never grants a MicroVM token, uses the resource
+shapes IAM defines (below), and keeps `runtime/source-binding.json` and
+`incident/revoke-sessions.json` in the shape described below (deny only, the
+`aws:ViaAWSService` exemption in place); `make lambda-microvms-iam-check-test` tests
 that check against broken copies.
+
+## Source binding (on by default)
+
+`runtime/source-binding.json` has EC2's shape
+([`../provider-ec2/README.md`](../provider-ec2/README.md#source-binding-on-by-default)):
+one `Deny` of every action whose three conditions are ANDed, so a request
+is refused only when all three hold:
+
+1. `NotIpAddress aws:SourceIp SITE_EGRESS_CIDR`: the caller's address is
+   not the site's egress. `aws:SourceIp` is absent on a request made through
+   a VPC endpoint, and a negated operator over an absent key is true, so
+   this alone would refuse every endpoint request.
+2. `StringNotEqualsIfExists aws:SourceVpce SITE_VPCE_ID`: the request did
+   not come through the site's VPC endpoint. On an internet request the key
+   is absent and `IfExists` makes this true, leaving condition 1 to decide.
+3. `Bool aws:ViaAWSService false`: the role itself made the request, not an
+   AWS service on its behalf. With a customer managed key, Lambda calls KMS
+   with the role's identity when it creates or updates an image
+   (`GenerateDataKey`, `Decrypt`) and when it runs a MicroVM with an
+   encrypted run hook payload (`GenerateDataKeyWithoutPlaintext`,
+   `ReEncrypt*`, `Decrypt`): the `kms:ViaService` grants of the `*-kms.json`
+   files. Such a forwarded call carries no `aws:SourceVpce`, so without this
+   exemption a site on a VPC endpoint would have every create and every
+   encrypted run refused.
+
+So a call from the site's egress passes, a call through the site's endpoint
+passes, and anything else, including a copied session used from anywhere
+else, is denied, since an explicit deny overrides every allow. The passes
+`RunMicrovm`, `CreateMicrovmImage` and `UpdateMicrovmImage` authorise
+(`iam:PassRole`, `lambda:PassNetworkConnector`, the tag on create) are
+checked in the context of that same request, so they are bound with it.
+
+The document also carries the `NeverMintAMicrovmToken` deny, as every
+runtime file does: `make lambda-microvms-iam-check` requires it, and it
+costs nothing here.
+
+What each role calls, and where to bind it:
+
+| Role | Calls | With a VPC endpoint |
+| --- | --- | --- |
+| provider | STS (`AssumeRoleWithWebIdentity`, governed by the trust policy, not the binding), Lambda, Service Quotas | `connection.endpoint`, `stsEndpoint` and `serviceQuotasEndpoint` name the endpoints; list the Lambda and Service Quotas endpoint IDs in `aws:SourceVpce` |
+| publisher (the publish Job) | STS, Lambda, S3 (the staging bucket) | the Job is given only `stsEndpoint`; it reaches Lambda and S3 at their regional names, which go through an endpoint only when the VPC routes them there (private DNS on a Lambda interface endpoint, an S3 gateway endpoint on the route table). List those endpoint IDs too, or reach the services from the egress |
+
+Both workloads run in the cluster, so their requests leave from the same
+egress (or endpoints) as the EC2 provider's. Variants, by deletion, as on
+EC2:
+
+- **Egress addresses only** (no VPC endpoint): delete the
+  `StringNotEqualsIfExists` block. Every endpoint request is then refused.
+- **VPC endpoint only**: delete the `NotIpAddress` block. Every internet
+  request is then refused, so every service the role calls (above) must be
+  reached through an endpoint listed in `aws:SourceVpce`.
+
+**Never attach it to the build role or the execution role.** The service
+assumes them and calls S3, CloudWatch Logs and the workload's own services
+from AWS's network, not the site's.
+
+**Removing it** is a deliberate act: a site that cannot name its egress
+(dynamic addresses, a shared NAT it does not control) leaves
+`source-binding.json` off both roles and records why, with the date, in its
+own change record. A copied session is then usable from anywhere for up to
+fifteen minutes.
+
+## Revocation (incident step)
+
+An STS session cannot be revoked on its own. To end every session of a role
+issued before now, set `REVOKE_BEFORE` to the current UTC time and attach
+`iam/incident/revoke-sessions.json` to the role (a `Deny` of every action
+for a session whose `aws:TokenIssueTime` is earlier), as the console's
+"Revoke active sessions" does:
+
+```sh
+REVOKE_BEFORE="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  scripts/render-lambda-microvms-iam.sh /tmp/banlieue-lmvm-iam incident/revoke-sessions.json
+ROLE_NAME=banlieue-lmvm-provider   # the provider role's name, without its path
+aws iam put-role-policy --role-name "$ROLE_NAME" \
+  --policy-name revoke-older-sessions \
+  --policy-document file:///tmp/banlieue-lmvm-iam/incident/revoke-sessions.json
+```
+
+Do the same for the publisher role when its session may be the one stolen. Every session issued before that moment is refused
+from then on. The provider assumes the role again on its next call, and a
+running publish Job on its next refresh; only stolen sessions stay dead. A
+publish Job refused mid-publish fails, and the provider recreates it ten
+minutes later. A stolen ServiceAccount token can still mint sessions until it
+expires (ten minutes for the provider's, an hour for the publish Job's):
+once that has passed, run it again with the new time, which ends any
+session such a token minted in between, or rotate the cluster's
+ServiceAccount signing key. Leave the policy attached: a later revocation
+just moves the date.
+
+The build role needs no revocation of its own: only the Lambda service can
+assume it (`setup/build-role-trust.json`), and nothing banlieue holds is a
+session of it.
 
 ## What IAM defines, and what a live run measured
 

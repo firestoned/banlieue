@@ -37,8 +37,8 @@ day-two lifecycle of a `Provider` (upgrades, liveness, deletion) are in
 | `proxmox` | Implemented | In the cluster | Proxmox API token (Secret) | [Proxmox VE](proxmox.md) |
 | `firecracker` | **In progress** (roadmap 20): API only, nothing runs a guest yet | On the host (`External`) | n/a yet | [Firecracker](firecracker.md) |
 | `azure` | **New, alpha** (roadmap 23) | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at Entra ID; no Secret | [Azure](azure.md) |
-| `ec2` | **New, alpha** (roadmap 24): lifecycle not yet verified live | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
-| `lambda-microvms` | **New, alpha** (roadmap 25): a sandbox pool backend; machines, pools and publishing verified live 2026-12-07 | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
+| `ec2` | Implemented (roadmap 24), first-class from the release after 0.7.4: instance lifecycle, AMI publishing, pools and NitroTPM sealed pools verified live in-cluster on `x86_64`; Graviton verified live by hand with the cluster's steps, not yet in-cluster | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
+| `lambda-microvms` | **New, alpha** (roadmap 25): a sandbox pool backend; machines, pools and image publishing verified live 2026-12-07 in a test topology; what it needs to leave alpha is on its page | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
 
 The [Provider Comparison](comparison.md) sets the classes side by side,
 capability by capability, with performance measured through banlieue's own
@@ -61,12 +61,12 @@ API.
 - **You want VMs in a public cloud with no cloud key in the cluster:**
   Azure (alpha). One `Provider` per subscription and region; its
   availability zones are the failure domains.
-  Amazon EC2 (alpha) is the same shape: one `Provider` per account and
+  Amazon EC2 is the same shape: one `Provider` per account and
   region, a role assumed by web identity, NitroTPM for `tpmEnabled`.
 - **You want many small, identical, short-lived sandboxes:** Firecracker
   is being built for that; until it runs guests, use Cloud Hypervisor pools.
-  To burst sandbox pools into AWS with nothing to rack, AWS Lambda MicroVMs
-  (alpha): members ready in about two seconds, at most eight hours each, and
+  To burst sandbox pools into AWS with nothing to rack, AWS Lambda
+  MicroVMs (alpha): members ready in about two seconds, at most eight hours each, and
   every member restores one image snapshot, so per-instance keys must be made
   at launch.
 

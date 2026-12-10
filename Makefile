@@ -347,7 +347,7 @@ ec2-iam-render: ## Fill deploy/provider-ec2/iam/ with a site's values (ACCOUNT_I
 	@test -n "$(EC2_IAM_OUT)" || { echo "set EC2_IAM_OUT=<dir outside the repository>" >&2; exit 2; }
 	@scripts/render-ec2-iam.sh "$(EC2_IAM_OUT)" $(EC2_IAM_FILES)
 
-lambda-microvms-iam-check: ## Check deploy/provider-lambda-microvms/iam/: templates parse with known placeholders; runtime/bootstrap split by owner, each covered by its base; no MicroVM token granted; resource shapes as IAM defines them
+lambda-microvms-iam-check: ## Check deploy/provider-lambda-microvms/iam/: templates parse with known placeholders; runtime/bootstrap split by owner, each covered by its base; no MicroVM token granted; resource shapes as IAM defines them; source binding and revocation in shape
 	@scripts/render-lambda-microvms-iam.sh --check
 
 lambda-microvms-iam-check-test: ## Test scripts/render-lambda-microvms-iam.sh against broken copies of deploy/provider-lambda-microvms/iam/ (needs jq)

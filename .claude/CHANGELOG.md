@@ -1,5 +1,63 @@
 # Changelog
 
+## [2026-12-09 12:00] - docs(providers): EC2 first-class, provider graduation criteria (ADR-0186), Nitro Enclaves proposed (ADR-0187)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0186-provider-class-graduation-criteria.md` (Accepted): a provider class is alpha
+  or first-class. First-class needs C1 live e2e of every documented path in the production
+  topology, C2 strict fakes, C3 least-privilege IAM with source binding and revocation checked
+  in CI, C4 a threat-model pass with no §8 entry waiting on "leaving alpha", C5 guide, comparison
+  and CALM complete, and C6 a stability promise within `v1alpha1` (deprecate before removal).
+  Known limitations are allowed only off the default path and recorded in §8. Decision 6 applies
+  it: `ec2` is first-class from the release after v0.7.4 (known limitations: the static access
+  key fallback, not run live through a `Provider` and outside the promise; zone retry verified
+  only against the fake; Graviton run by hand, not in-cluster). `lambda-microvms` stays alpha
+  until L1 (IAM binding and revocation applied live), L2 (operator-rendered `e2e_machine`,
+  `e2e_pool_claim`, publish, prune and delete), L3 (the client run test with a connector) and
+  L4 (comparison numbers). Its 2026-12-07 live run used local binaries on kind, and prune and
+  delete were rewritten after it.
+- `docs/adr/0187-nitro-enclaves-on-ec2.md` (Proposed) and `.github/community/27-nitro-enclaves.md`:
+  Nitro Enclaves as a capability of the `ec2` class (`VMClass.spec.enclave`, `EnclaveOptions`,
+  a published `enclaveVmClasses` list, a digest-pinned EIF with PCRs on `VMImage.status`),
+  ten open questions, phases 0 and A to G, live tests in `ca-central-1` only. Nothing built.
+- `deploy/provider-lambda-microvms/iam/runtime/source-binding.json` and
+  `iam/incident/revoke-sessions.json`, modelled on EC2's: deny off the site egress or VPC endpoint
+  (with the `aws:ViaAWSService` exemption), and deny sessions issued before an incident time.
+  `scripts/render-lambda-microvms-iam.sh` checks their shape; 10 new cases in
+  `scripts/render-lambda-microvms-iam-test.sh`. Not applied to live roles yet.
+
+### Changed
+- `docs/src/providers/{index,comparison,ec2,lambda-microvms}.md`, `docs/mkdocs.yml`, `README.md`,
+  `docs/src/guides/upgrading-to-0.7.md`: EC2 is first-class from the release after 0.7.4, with a
+  Known limitations list; Lambda MicroVMs stays alpha with its exit conditions; stale statements
+  fixed (EC2 "lifecycle not yet verified live", Graviton status; Lambda OCI contexts are refused
+  with `OciContextUnsupported`). Azure is unchanged (alpha).
+- `deploy/provider-lambda-microvms/README.md`, `Makefile` help text: the two new IAM documents.
+- `.github/community/24`, `25`, `README.md` and `ROADMAPS.md` rows 24, 25 and a new row 27.
+- `docs/architecture/calm/architecture.json`: EC2 and Lambda MicroVMs node status; ADR-0185 and
+  ADR-0186 in `adrs`. `make calm-validate` passes; `make calm-diagrams` produced no diff.
+- Threat model full pass: `Last full pass` advanced to ADR-0187 (ADR-0187 is Proposed and not
+  modelled, per the Scope line). The §8 risk "Lambda MicroVMs roles ship no source binding and
+  no session-revocation document" (A-40, A-41) is closed into a residual row (shipped, not
+  applied live; the KMS path relies on `aws:ViaAWSService`). New §8 row for Lambda's missing
+  production-topology run (L2); the EC2 zone-retry row's Graviton text and the static-key row
+  updated; §1, §2, §3 A-40/A-41, §4, §5 diagram, §6 TB-4 Lambda (new STRIDE row) and TB-28,
+  §7.40 (c) and §10 updated. No new component, identity or boundary; TB-2/TB-25 unchanged
+  (ADR-0185 already covered).
+
+### Why
+Erick asked for AWS EC2, Lambda MicroVMs and Nitro to be first-class rather than alpha. "Alpha"
+was only a docs label, so ADR-0186 sets the bar first. EC2 meets it. Lambda MicroVMs does not
+yet, and Nitro Enclaves do not exist in banlieue yet, so they start with ADR-0187.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus IAM documents and their CI check)
+
 ## [2026-12-08 16:17] - chore(release): v0.7.4
 
 **Author:** Erick Bourgeois

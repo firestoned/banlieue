@@ -42,9 +42,14 @@
 # every other Lambda action on an ARN; the only managed network connectors
 # granted are HTTP_INGRESS and INTERNET_EGRESS (the latter never to the
 # provider); the only NotResource is the tag-on-create grant (TagResource on
-# "arn:*:*:*:*:*", so on "*" and no existing ARN); no template names a role
-# except through a placeholder. LAMBDA_MICROVMS_IAM_DIR points it at another copy of
-# the templates (`make lambda-microvms-iam-check-test`).
+# "arn:*:*:*:*:*", so on "*" and no existing ARN); runtime/source-binding.json
+# is a Deny of every action off the site's egress and VPC endpoint that
+# exempts calls an AWS service makes on the role's behalf
+# (aws:ViaAWSService), and incident/revoke-sessions.json a Deny of every
+# action by a session issued before REVOKE_BEFORE, neither allowing anything;
+# no template names a role except through a placeholder.
+# LAMBDA_MICROVMS_IAM_DIR points it at another copy of the templates
+# (`make lambda-microvms-iam-check-test`).
 #
 # The output is real infrastructure: keep it out of the repository
 # (rules/no-real-infrastructure.md).
@@ -72,10 +77,13 @@ readonly PLACEHOLDERS=(
   EXECUTION_ROLE_NAME
   PUBLISHER_ROLE_NAME
   PROVIDER_TAG_VALUE
+  SITE_EGRESS_CIDR
   ISSUER_HOST_PATH
   BUILD_ROLE_NAME
   STAGING_BUCKET
+  REVOKE_BEFORE
   PROVIDER_NAME
+  SITE_VPCE_ID
   ACCOUNT_ID
   KMS_KEY_ID
   PARTITION
@@ -211,7 +219,7 @@ check() {
   fi
   check_layout
   check_extra_render
-  echo "lambda-microvms IAM templates: all parse, every placeholder known, runtime and bootstrap split by owner, each covered by its base, no MicroVM token granted"
+  echo "lambda-microvms IAM templates: all parse, every placeholder known, runtime and bootstrap split by owner, each covered by its base, no MicroVM token granted, source binding and revocation in shape"
 }
 
 # check_extra_render: rendering with EXTRA_TAG_KEYS adds each key to every
@@ -394,6 +402,51 @@ for path in sorted(glob.glob(f"{iam_dir}/**/*.json", recursive=True)):
     doc = load(path)
     if "Statement" in doc:
         check_shapes(path[len(iam_dir) + 1:], doc)
+
+
+def deny_all(doc, sid):
+    """The statement `sid` if it is a Deny of every action on every resource."""
+    for s in doc["Statement"]:
+        if s.get("Sid") == sid and s["Effect"] == "Deny" and s.get("Action") == "*" and s.get("Resource") == "*":
+            return s
+    return None
+
+
+# The source binding: refuse a request unless it comes from the site's
+# egress or through the site's VPC endpoint, but never one an AWS service
+# makes on the role's behalf (the KMS calls Lambda makes for an image or a
+# run hook payload with a customer managed key): without the
+# aws:ViaAWSService exemption those carry no aws:SourceVpce and are refused.
+# The incident step: refuse every session issued before REVOKE_BEFORE.
+BINDINGS = {
+    "runtime/source-binding.json": (
+        "DenyUnlessFromTheSiteEgressOrTheSiteVpcEndpoint",
+        {
+            ("NotIpAddress", "aws:SourceIp"): ["SITE_EGRESS_CIDR"],
+            ("StringNotEqualsIfExists", "aws:SourceVpce"): ["SITE_VPCE_ID"],
+            ("Bool", "aws:ViaAWSService"): "false",
+        },
+    ),
+    "incident/revoke-sessions.json": (
+        "RevokeEverySessionIssuedBeforeTheIncident",
+        {("DateLessThan", "aws:TokenIssueTime"): "REVOKE_BEFORE"},
+    ),
+}
+for rel, (sid, want) in BINDINGS.items():
+    try:
+        doc = load(f"{iam_dir}/{rel}")
+    except FileNotFoundError:
+        fail(f"{rel} is missing")
+        continue
+    if allows(doc):
+        fail(f"{rel} allows something; it may only deny")
+    s = deny_all(doc, sid)
+    if s is None:
+        fail(f"{rel}: no {sid} Deny of every action on every resource")
+        continue
+    got = {(op, k): v for op, kv in s.get("Condition", {}).items() for k, v in kv.items()}
+    if got != want:
+        fail(f"{rel}: {sid} conditions are {sorted(got)}, expected exactly {sorted(want)}")
 
 sids = [s.get("Sid") for b in bases.values() for s in b["Statement"]]
 dups = sorted({x for x in sids if sids.count(x) > 1})

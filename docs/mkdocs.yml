@@ -216,7 +216,7 @@ nav:
       - Proxmox VE: providers/proxmox.md
       - Firecracker (in progress): providers/firecracker.md
       - Azure (alpha): providers/azure.md
-      - Amazon EC2 (alpha): providers/ec2.md
+      - Amazon EC2: providers/ec2.md
       - AWS Lambda MicroVMs (alpha): providers/lambda-microvms.md
 
   - Guides:
