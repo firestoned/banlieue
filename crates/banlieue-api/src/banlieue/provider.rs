@@ -607,7 +607,7 @@ impl LambdaMicrovmsConnection {
     /// to the region's own Lambda, STS and Service Quotas (or VPC endpoints
     /// of them), an execution role in the provider's account, a KMS key ARN,
     /// an idle policy the service accepts, the extra tags
-    /// ([`aws::validate_extra_tags`]), and a publisher in the same account
+    /// ([`aws::validate_lambda_extra_tags`]), and a publisher in the same account
     /// under separate roles.
     ///
     /// # Errors
@@ -654,7 +654,7 @@ impl LambdaMicrovmsConnection {
         if let Some(idle) = &self.idle_policy {
             idle.validate()?;
         }
-        aws::validate_extra_tags(&self.extra_tags)?;
+        aws::validate_lambda_extra_tags(&self.extra_tags)?;
         let Some(publisher) = &self.publisher else {
             return Ok(());
         };
@@ -835,15 +835,30 @@ pub struct Ec2Connection {
     /// control or tag policies require them (the EC2 counterpart of
     /// ADR-0172 Decision 1).
     ///
-    /// banlieue's own tags always win: a key starting with `banlieue-` or
-    /// `aws:` (in any case) is refused, as is `Name`, which banlieue sets to
-    /// the machine's name. At most 44 (EC2 allows 50 per resource); keys 1
-    /// to 128 and values up to 256 characters of ASCII letters, digits,
-    /// space and `+ - = . _ : / @`. Applies to resources created afterwards;
-    /// existing ones are not re-tagged.
+    /// banlieue's own tags always win: the five keys banlieue sets
+    /// (`banlieue-owner-uid`, `banlieue-owner-kind`, `banlieue-owner-namespace`,
+    /// `banlieue-provider`, `banlieue-source-sha256`) and any key starting
+    /// `aws:` (in any case) are refused, as is `Name`, which banlieue sets to
+    /// the machine's name. Any other `banlieue-` key is allowed, for an
+    /// account whose IAM policy conditions on its own tag. At most 44 (EC2
+    /// allows 50 per resource); keys 1 to 128 and values up to 256 characters
+    /// of ASCII letters, digits, space and `+ - = . _ : / @`. Applies to
+    /// resources created afterwards; existing ones are not re-tagged.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = aws::MAX_EXTRA_TAGS))]
     pub tags: BTreeMap<String, String>,
+
+    /// Also set the tag `banlieue-source-sha256=<digest>` (the SHA-256 of the
+    /// raw disk) on the import task, snapshot and AMI the image publisher
+    /// creates. Default false: the digest travels only in the resource
+    /// description, which suits an account whose tag policy lists no key
+    /// beyond banlieue's ownership tags and `Name`. Set it when the digest
+    /// should be searchable as a tag; an account whose policy does not allow
+    /// the key then fails publishes with `UnauthorizedOperation` on
+    /// `CreateTags`. The description always carries the digest, so changing
+    /// this never re-publishes an image.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tag_source_digest: bool,
 
     /// The image publisher's own identity and staging (ADR-0162 Decision 9,
     /// ADR-0159 Decision 3), separate from `roleArn`: the publish Job

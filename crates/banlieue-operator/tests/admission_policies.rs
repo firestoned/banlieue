@@ -941,7 +941,17 @@ fn the_ec2_governance_policy_checks_ec2_blocks_with_the_rust_limits() {
         )],
         "at most",
     );
-    rule_with(&policy, &["(?i)^banlieue-"], "banlieue-");
+    // ADR-0186 Decision 1: the keys banlieue sets are refused by name, not
+    // every key with the `banlieue-` prefix.
+    rule_with(
+        &policy,
+        &["(?i)^banlieue-(owner-uid|owner-kind|owner-namespace|provider|source-sha256)$"],
+        "banlieue-owner-uid",
+    );
+    assert!(
+        !PROVIDER_EC2_GOVERNANCE.contains("'(?i)^banlieue-'"),
+        "the whole banlieue- prefix is no longer refused"
+    );
     rule_with(&policy, &["(?i)^aws:"], "aws:");
     rule_with(&policy, &["'Name' in"], "Name");
     let characters = format!("matches('{}')", banlieue_api::aws::TAG_CHARACTERS_PATTERN);

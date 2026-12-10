@@ -422,6 +422,58 @@ mod tests {
         );
     }
 
+    /// ADR-0186 Decision 1: only the keys banlieue sets are reserved, not
+    /// every key that starts with `banlieue-`, so an account whose policy keys
+    /// on its own `banlieue-` tag can be configured.
+    #[test]
+    fn extra_tags_may_use_a_banlieue_key_banlieue_does_not_set() {
+        for key in [
+            "banlieue-purpose",
+            "Banlieue-Purpose",
+            "banlieue-owner-uid-2",
+            "banlieue-provider-extra",
+            "banlieue-source-sha256-copy",
+            "banlieue-",
+        ] {
+            assert_eq!(
+                validate_extra_tags(&tags(&[(key, "banlieue")])),
+                Ok(()),
+                "{key}"
+            );
+        }
+    }
+
+    /// ADR-0186 Decision 1: the five keys banlieue writes and reads back stay
+    /// refused, in any case, so a configured tag never poses as ownership.
+    #[test]
+    fn extra_tags_refuse_each_key_banlieue_sets_in_any_case() {
+        for key in [
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider",
+            "banlieue-source-sha256",
+        ] {
+            let capitalised = format!("B{}", &key[1..]);
+            for variant in [key.to_string(), key.to_ascii_uppercase(), capitalised] {
+                let err = validate_extra_tags(&tags(&[(&variant, "x")])).unwrap_err();
+                assert!(err.contains("banlieue"), "{variant}: {err}");
+            }
+        }
+    }
+
+    /// Lambda MicroVMs keeps the whole `banlieue-` prefix refused: ADR-0186
+    /// narrows the rule for EC2 only.
+    #[test]
+    fn lambda_extra_tags_still_refuse_the_whole_banlieue_prefix() {
+        assert!(validate_lambda_extra_tags(&tags(&[("banlieue-purpose", "x")])).is_err());
+        assert!(validate_lambda_extra_tags(&tags(&[("Banlieue-Owner-Uid", "x")])).is_err());
+        assert_eq!(
+            validate_lambda_extra_tags(&tags(&[("cost-centre", "x")])),
+            Ok(())
+        );
+    }
+
     /// The admission policy spells the tag character set as a regular
     /// expression; it is the same set as the Rust check.
     #[test]

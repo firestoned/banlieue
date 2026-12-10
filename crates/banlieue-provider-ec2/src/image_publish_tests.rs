@@ -298,4 +298,65 @@ mod tests {
             );
         }
     }
+
+    /// ADR-0186 Decision 1: a `banlieue-` key banlieue does not set is a
+    /// configured tag like any other.
+    #[test]
+    fn extra_tags_may_use_a_banlieue_key_banlieue_does_not_set() {
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.extend(["--tags", r#"{"banlieue-purpose":"banlieue"}"#]);
+        let plan = plan_from_args(&parse(&flags).unwrap(), DIGEST).unwrap();
+        assert_eq!(plan.tags["banlieue-purpose"], "banlieue");
+        assert_eq!(plan.tags[TAG_OWNER_UID], "uid-1");
+    }
+
+    /// ADR-0186 Decision 2: `--tag-source-digest` puts the digest on every
+    /// resource as a tag; without it the digest is only in the description.
+    #[test]
+    fn the_digest_is_a_tag_only_when_asked_to_be() {
+        let off = plan_from_args(&parse(&REQUIRED).unwrap(), DIGEST).unwrap();
+        assert!(!off.tags.contains_key(TAG_SOURCE_SHA256));
+
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.push("--tag-source-digest");
+        let args = parse(&flags).unwrap();
+        assert!(args.tag_source_digest);
+        let on = plan_from_args(&args, DIGEST).unwrap();
+        assert_eq!(on.tags[TAG_SOURCE_SHA256], DIGEST);
+        assert_eq!(on.tags[TAG_OWNER_UID], "uid-1", "ownership is unchanged");
+        assert_eq!(on.checksum_hex, DIGEST, "the description still carries it");
+    }
+
+    /// The most extra tags still fit EC2's 50 per resource beside the
+    /// ownership tags, `Name` and the digest tag (ADR-0186 Decision 2).
+    #[test]
+    fn the_most_extra_tags_and_the_digest_tag_fit_ec2s_limit() {
+        let most: BTreeMap<String, String> = (0..banlieue_api::aws::MAX_EXTRA_TAGS)
+            .map(|i| (format!("cost-{i}"), "x".to_string()))
+            .collect();
+        let json = serde_json::to_string(&most).unwrap();
+        let mut flags: Vec<&str> = REQUIRED.to_vec();
+        flags.extend(["--tags", &json, "--tag-source-digest"]);
+        let plan = plan_from_args(&parse(&flags).unwrap(), DIGEST).unwrap();
+        assert!(
+            plan.tags.len() <= banlieue_aws::tags::MAX_TAGS_PER_RESOURCE,
+            "{} tags",
+            plan.tags.len()
+        );
+    }
+
+    #[test]
+    fn the_digest_tag_defaults_off_in_the_flags() {
+        assert!(!parse(&REQUIRED).unwrap().tag_source_digest);
+    }
+
+    /// `banlieue-api` mirrors the set of keys banlieue sets (it does not
+    /// depend on `banlieue-cloud`); the two must never drift (ADR-0186).
+    #[test]
+    fn the_api_mirror_of_the_set_keys_matches_the_cloud_crate() {
+        assert_eq!(
+            banlieue_api::aws::BANLIEUE_SET_TAG_KEYS,
+            banlieue_cloud::tags::BANLIEUE_SET_TAG_KEYS
+        );
+    }
 }

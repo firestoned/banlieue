@@ -1,5 +1,56 @@
 # Changelog
 
+## [2026-12-09 23:30] - feat(ec2): configurable banlieue- extra tags and opt-in digest tag (ADR-0186)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-cloud/src/tags.rs`: `BANLIEUE_SET_TAG_KEYS` (the five keys banlieue sets) and `is_banlieue_set_key`; `is_reserved_key` and `RESERVED_TAG_PREFIX` stay for Azure.
+- `crates/banlieue-aws/src/tags.rs`: `validate_extra_tags` refuses exactly those keys (any case), `aws:` and `Name`; `BANLIEUE_TAG_COUNT` is now 6 (ownership, `Name`, digest tag) so `MAX_EXTRA_TAGS` is 44, equal to `banlieue-api`'s.
+- `crates/banlieue-api/src/aws.rs`: mirrored `BANLIEUE_SET_TAG_KEYS` and the same rule; `validate_lambda_extra_tags` keeps the whole `banlieue-` prefix refused for Lambda MicroVMs (not in the ADR's scope).
+- `crates/banlieue-api/src/banlieue/provider.rs`: `Ec2Connection.tag_source_digest` (`tagSourceDigest`, default false); `tags` docs. CRD and API reference regenerated (`make crds`).
+- `crates/banlieue-provider-ec2`: `--tag-source-digest` on `image-publish` (`plan_from_args` adds the tag after the merge and revalidates), the publish Job passes it only on a publish with the setting on; `publish.rs` docs and `TODO(ccoe-tags)` notes replaced. Ownership detection still reads the description.
+- `deploy/admission/provider-ec2-governance.yaml` and its README: the CEL rule names the five keys; `scripts/test-provider-ec2-governance-policy.py` passes 31/31.
+- `docs/src/providers/ec2.md`, `deploy/provider-ec2/README.md`, `examples/33-virtualmachine-ec2.yaml`: when to set a `banlieue-` tag and `tagSourceDigest`.
+- `docs/architecture/calm/architecture.json`: EC2 provider node records the tag rule; `make calm-validate` and `make calm-diagrams` pass.
+- `docs/src/security/threat-model.md`: extra-tags row (EC2) updated; last full pass advanced to ADR-0186. Pass conclusion: no new boundary or actor; the five exact keys stay refused so ownership stays unforgeable, and the role policy still bounds a Provider author.
+
+### Why
+An account whose IAM policy conditions on its own `banlieue-` tag could not launch or publish; another account's tag policy refuses the digest tag that a third allows.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (new optional field; the refused set only shrinks; CRD must be re-applied for `tagSourceDigest`)
+- [ ] Documentation only
+
+## [2026-12-09 22:40] - docs(adr): ADR-0186 EC2 extra tags and the opt-in digest tag, with failing tests
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0186-ec2-extra-tags-may-use-banlieue-keys-banlieue-does-not-set.md`: Decision 1, the
+  reserved set for `spec.connection.ec2.tags` becomes the five keys banlieue sets (exact, any case)
+  instead of the whole `banlieue-` prefix, so an account whose policy keys on its own `banlieue-`
+  tag can be configured; Azure keeps the prefix rule. Decision 2, `spec.connection.ec2.tagSourceDigest`
+  (default false) sets `banlieue-source-sha256` on the import task, snapshot and AMI; the digest
+  stays in the description in both modes.
+- Failing tests only, no implementation yet (red): `banlieue-cloud` (`BANLIEUE_SET_TAG_KEYS`,
+  `is_banlieue_set_key`), `banlieue-aws` and `banlieue-api` (`validate_extra_tags`),
+  `Ec2Connection.tag_source_digest` (round trip, default, schema), the `image-publish`
+  `--tag-source-digest` flag and the publish Job argument, the governance admission policy
+  (`admission_policies.rs`, `scripts/test-provider-ec2-governance-policy.py`).
+
+### Why
+One account's role policy needs a `banlieue-` tag banlieue cannot set today, and another account's
+tag policy refuses the digest tag that a third allows (`TODO(ccoe-tags)`).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (ADR and tests; implementation, CRD regeneration, CALM and threat-model pass follow)
+
 ## [2026-12-10 19:00] - feat(aws): the endpoint allowlist accepts zonal VPC endpoint names (ADR-0188)
 
 **Author:** Erick Bourgeois

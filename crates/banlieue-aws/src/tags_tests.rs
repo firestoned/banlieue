@@ -34,7 +34,9 @@ mod tests {
     #[test]
     fn the_name_tag_is_ec2s_own() {
         assert_eq!(TAG_NAME, "Name");
-        assert_eq!(BANLIEUE_TAG_COUNT, OWNERSHIP_TAG_COUNT + 1);
+        // Ownership, Name and the optional digest tag (ADR-0186 Decision 2).
+        assert_eq!(BANLIEUE_TAG_COUNT, OWNERSHIP_TAG_COUNT + 2);
+        assert_eq!(MAX_EXTRA_TAGS, 44, "the same ceiling as banlieue-api");
     }
 
     #[test]
@@ -124,16 +126,58 @@ mod tests {
 
     // ---- configured extra tags (ADR-0172 for EC2) ----
 
+    /// ADR-0186 Decision 1: the keys banlieue sets are refused in any case.
     #[test]
-    fn extra_tags_may_not_use_the_banlieue_prefix_in_any_case() {
+    fn extra_tags_may_not_use_a_key_banlieue_sets_in_any_case() {
         for key in [
-            "banlieue-owner-uid",
-            "Banlieue-Owner-Uid",
-            "BANLIEUE-anything",
+            TAG_OWNER_UID,
+            TAG_OWNER_KIND,
+            TAG_PROVIDER,
+            TAG_OWNER_NAMESPACE,
+            TAG_SOURCE_SHA256,
         ] {
-            assert_invalid(validate_extra_tags(&extra(&[(key, "x")])));
+            for variant in [key.to_string(), key.to_ascii_uppercase()] {
+                assert_invalid(validate_extra_tags(&extra(&[(&variant, "x")])));
+            }
         }
         assert!(validate_extra_tags(&extra(&[("banlieue", "x")])).is_ok());
+    }
+
+    /// ADR-0186 Decision 1: any other `banlieue-` key is configurable, so an
+    /// account whose policy keys on its own tag can be served.
+    #[test]
+    fn extra_tags_may_use_any_other_banlieue_key() {
+        for key in [
+            "banlieue-purpose",
+            "Banlieue-Purpose",
+            "banlieue-owner-uid-2",
+        ] {
+            assert!(
+                validate_extra_tags(&extra(&[(key, "banlieue")])).is_ok(),
+                "{key}"
+            );
+        }
+    }
+
+    /// The configured tag is on the resource, beside banlieue's own, and the
+    /// ownership tags still win and still decide ownership.
+    #[test]
+    fn resource_tags_carry_a_configured_banlieue_key_beside_ownership() {
+        let tags = ownership()
+            .resource_tags(Some("web-0"), &extra(&[("banlieue-purpose", "banlieue")]))
+            .unwrap();
+        assert_eq!(
+            tags.get("banlieue-purpose").map(String::as_str),
+            Some("banlieue")
+        );
+        assert_eq!(tags.get(TAG_OWNER_UID).map(String::as_str), Some(UID));
+        assert!(owned_by(&tags, UID));
+        assert!(
+            ownership()
+                .resource_tags(None, &extra(&[("BANLIEUE-OWNER-UID", "x")]))
+                .is_err(),
+            "a configured key cannot pose as ownership"
+        );
     }
 
     #[test]
@@ -159,7 +203,8 @@ mod tests {
             .with_owner_namespace("tenant-a")
             .resource_tags(Some("web-0"), &extra(&[("CostCentre", "42")]))
             .unwrap();
-        assert_eq!(tags.len(), BANLIEUE_TAG_COUNT + 1);
+        // Ownership (4), Name and the extra tag; the digest tag is not set here.
+        assert_eq!(tags.len(), BANLIEUE_TAG_COUNT);
         assert_eq!(tags.get(TAG_NAME).map(String::as_str), Some("web-0"));
         assert!(
             !tags.contains_key(TAG_SOURCE_SHA256),
@@ -178,7 +223,9 @@ mod tests {
             .with_owner_namespace("tenant-a")
             .resource_tags(Some("web-0"), &most)
             .unwrap();
-        assert_eq!(tags.len(), MAX_TAGS_PER_RESOURCE);
+        // The publisher adds the digest tag (`tagSourceDigest`) after the merge:
+        // that makes exactly 50.
+        assert_eq!(tags.len() + 1, MAX_TAGS_PER_RESOURCE);
     }
 
     #[test]

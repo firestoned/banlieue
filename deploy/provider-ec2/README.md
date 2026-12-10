@@ -272,6 +272,21 @@ on a launch (`aws:TagKeys`), so **append each extra tag's key** to the
 publisher lands. Without that, every launch is refused with
 `UnauthorizedOperation`.
 
+A key starting `banlieue-` is allowed as an extra tag unless banlieue sets
+it (`banlieue-owner-uid`, `banlieue-owner-kind`, `banlieue-owner-namespace`,
+`banlieue-provider`, `banlieue-source-sha256`). Use that when the cloud team
+bounds the role with its own tag, for example a `banlieue-purpose` key that
+`aws:RequestTag/banlieue-purpose` matches in the role's conditions: configure
+it in `tags` and it is on every create call. Extra tags still need their keys
+in `aws:TagKeys`.
+
+`Provider.spec.connection.ec2.tagSourceDigest` (default `false`) also sets
+`banlieue-source-sha256` on the publisher's import task, snapshot and AMI.
+`publisher-ami.json` allows that key. For an account whose tag policy lists
+only the ownership keys and `Name`, leave it off: the digest is in the
+description either way, and adoption reads the description. More details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-ec2-extra-tags-may-use-banlieue-keys-banlieue-does-not-set.md).
+
 ## Setup, step by step
 
 Each step names the file the cloud team needs. The commands are one way to

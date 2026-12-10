@@ -314,7 +314,8 @@ spec:
 | `stsEndpoint` | no | Where the ServiceAccount token is exchanged (or, with `credentialsRef` and `roleArn`, where `AssumeRole` is called). Unset: `https://sts.<region>.amazonaws.com`. Set only to an STS interface VPC endpoint in the same region. Refused with `credentialsRef` and no `roleArn` |
 | `roleSessionName`, `externalId`, `sessionDurationSeconds` | no | Only with `credentialsRef` and `roleArn`; see [When federation is not possible](#when-federation-is-not-possible) |
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
-| `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them |
+| `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
+| `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
@@ -338,13 +339,27 @@ rules again and sets `Ready=False`,
 reason `ConnectionInvalid`, if one is broken.
 
 `deploy/admission/provider-ec2-governance.yaml` checks `tags`: at most 44
-(EC2 allows 50 per resource); no key starting with `banlieue-` or `aws:` in
-any case, and no `Name` (banlieue sets it to the machine's name); keys of 1
+(EC2 allows 50 per resource); none of the five keys banlieue sets
+(`banlieue-owner-uid`, `banlieue-owner-kind`, `banlieue-owner-namespace`,
+`banlieue-provider`, `banlieue-source-sha256`) and no key starting with `aws:`,
+in any case, and no `Name` (banlieue sets it to the machine's name); any other
+`banlieue-` key, such as `banlieue-purpose`, is allowed; keys of 1
 to 128 and values of at most 256 characters of ASCII letters, digits, space
 and `+ - = . _ : / @`. banlieue's own tags always win. Each extra tag's key
 must also be appended to the launch policy's allowed tag keys, or every
 launch is refused (`deploy/provider-ec2/README.md`, *Extra tags on the
 `Provider`*).
+
+Set a tag with a `banlieue-` key when the cloud team's role policy allows
+actions only on requests that carry it (for example
+`aws:RequestTag/banlieue-purpose`): it is then on every instance, volume,
+import task, snapshot and AMI from the create call. It is only a label;
+banlieue never reads it. Set `tagSourceDigest: true` only when the account's
+tag policy lists `banlieue-source-sha256` (the shipped `publisher-ami.json`
+does): otherwise leave it off, or the publish fails with
+`UnauthorizedOperation` on `CreateTags`. Changing it never re-publishes an
+image. More details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-ec2-extra-tags-may-use-banlieue-keys-banlieue-does-not-set.md).
 
 ### Network classes, storage classes, instance types
 
@@ -697,7 +712,8 @@ For every `ec2` `Provider` that serves the `VMImage`, with a `Url` source:
    `ImportSnapshot` (encrypted, through the VM Import role), tags the
    snapshot, and registers the AMI with `BootMode=uefi`, `EnaSupport=true`,
    and `TpmSupport=v2.0` when the image declares `tpmEnabled` or
-   `firstBootSealing`. The digest is carried in the AMI's description, the
+   `firstBootSealing`. The digest is carried in the AMI's description (and as the
+   `banlieue-source-sha256` tag when the `Provider` sets `tagSourceDigest`), the
    ownership tags (with `banlieue-provider`) on the AMI and snapshot. The
    staging object is deleted once the AMI is registered (kept after a
    failure, so a retry does not upload again). Every step is
