@@ -1,5 +1,43 @@
 # Changelog
 
+## [2026-12-10 19:00] - feat(aws): the endpoint allowlist accepts zonal VPC endpoint names (ADR-0188)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0188-endpoint-allowlist-accepts-zonal-vpc-endpoint-names.md`: new. An interface VPC endpoint also has a
+  zonal DNS name (`vpce-<id>-<suffix>-<zone>.<service>.<region>.vpce.<dns suffix>`); a site that needs it could not set
+  `endpoint`, `ec2.stsEndpoint` or `ec2.serviceQuotasEndpoint` (nor the `lambdaMicrovms` equivalents).
+- `crates/banlieue-api/src/aws.rs`: `is_vpce_label` takes the region and accepts an optional `-<zone>` after the
+  8-character suffix, where `<zone>` is the region plus exactly one lowercase letter; new `is_zone_of`.
+  `is_service_endpoint` passes the region. Tests: `aws_tests.rs` (zonal admit cases; another region's zone, a digit,
+  two letters, uppercase, no letter, an extra label, a wrong service, a prefixed host refused).
+- `deploy/admission/provider-connection.yaml`: the six VPC endpoint expressions (ec2 `endpoint`, `stsEndpoint`,
+  `serviceQuotasEndpoint`; lambda-microvms the same three) take `(-<region>[a-z])?`. Tests:
+  `scripts/test-provider-connection-policy.py` (14 new cases, 105 of 105) and
+  `crates/banlieue-operator/tests/admission_policies.rs` (the expected expression fragments).
+- `crates/banlieue-api/src/banlieue/provider.rs`: field docs for `stsEndpoint` and `serviceQuotasEndpoint` name the
+  zonal form; `deploy/crds/banlieue.io_providers.yaml` and `docs/src/reference/api.md` regenerated.
+- `docs/src/providers/ec2.md`, `examples/33-virtualmachine-ec2.yaml`: the zonal form, with placeholders.
+- `docs/src/security/threat-model.md`: the endpoint-pinning control names the zonal form and its zone rule; `Last full
+  pass` advanced to ADR-0188.
+
+### Why
+A site that keeps cloud traffic in one zone, or whose resolver serves only the zonal name, could not point a `Provider`
+at its VPC endpoints (zonal STS and EC2 endpoints answered `AssumeRole` and `DescribeInstances` in a live account).
+
+### Threat model pass
+Full pass over sections 1 to 10 against ADR-0188: no new component, identity, credential, namespace, external call or
+boundary (the trigger questions all answer no). The pinning control in TB-1 (EC2) and the Lambda MicroVMs rows keep
+the same shape: a destination must be the region's AWS name or an AWS-issued `vpce.<suffix>` name for the same service
+and region; the zone cannot name another region. Section 8 and the section 5 diagram are unchanged.
+
+### Impact
+- [x] Requires cluster rollout (the admission policy `provider-connection.yaml` and the Providers CRD need re-applying
+  for the zonal form to be admitted; the provider binary carries the Rust check)
+- [x] Config change only (new accepted values, no new field)
+- [ ] Documentation only
+
 <<<<<<< HEAD
 ## [2026-12-10 18:00] - fix(lambda-microvms): fixes from the production-topology graduation run; L1 and L3 met, L4 measured (ADR-0186, roadmap 25)
 

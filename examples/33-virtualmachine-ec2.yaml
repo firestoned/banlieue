@@ -73,6 +73,8 @@ spec:
     # The region's EC2 endpoint, or the DNS name of an interface VPC endpoint
     # for EC2 in the same region:
     #   https://vpce-0123456789abcdef0-abcd1234.ec2.ca-central-1.vpce.amazonaws.com
+    # or its zonal name (the region and one lowercase letter after the suffix):
+    #   https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com
     endpoint: https://ec2.ca-central-1.amazonaws.com
     ec2:
       region: ca-central-1

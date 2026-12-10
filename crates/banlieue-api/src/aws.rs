@@ -421,26 +421,44 @@ pub fn regional_endpoint(service: &str, region: &str) -> String {
 }
 
 /// Whether `host` is `vpce-<17 hex>-<8 lowercase alphanumerics>`, the
-/// regional DNS label of an interface VPC endpoint.
-fn is_vpce_label(host: &str) -> bool {
+/// regional DNS label of an interface VPC endpoint, or the same followed by
+/// `-<az>` (its zonal label), where `<az>` is `region` and one lowercase
+/// letter (`ca-central-1a`): never another region's zone, a digit, a second
+/// letter or an uppercase one.
+fn is_vpce_label(host: &str, region: &str) -> bool {
     let Some(rest) = host.strip_prefix("vpce-") else {
         return false;
     };
-    let Some((id, suffix)) = rest.split_once('-') else {
+    let Some((id, tail)) = rest.split_once('-') else {
         return false;
     };
+    let Some(suffix) = tail.get(..VPCE_SUFFIX_LEN) else {
+        return false;
+    };
+    let zone = &tail[VPCE_SUFFIX_LEN..];
     id.len() == LONG_RESOURCE_ID_HEX
         && is_lower_hex(id)
-        && suffix.len() == VPCE_SUFFIX_LEN
         && suffix
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && (zone.is_empty() || is_zone_of(zone.strip_prefix('-').unwrap_or(""), region))
+}
+
+/// Whether `zone` is `region` followed by exactly one lowercase ASCII
+/// letter, an availability zone name of that region.
+fn is_zone_of(zone: &str, region: &str) -> bool {
+    let Some(letter) = zone.strip_prefix(region) else {
+        return false;
+    };
+    let mut chars = letter.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_lowercase())
 }
 
 /// Whether `url` is the regional endpoint of `service` in `region`
-/// (`https://ec2.ca-central-1.amazonaws.com`) or the regional DNS name of an
-/// interface VPC endpoint for it
-/// (`https://vpce-0123456789abcdef0-abcd1234.ec2.ca-central-1.vpce.amazonaws.com`),
+/// (`https://ec2.ca-central-1.amazonaws.com`) or the regional or zonal DNS
+/// name of an interface VPC endpoint for it
+/// (`https://vpce-0123456789abcdef0-abcd1234.ec2.ca-central-1.vpce.amazonaws.com`,
+/// `https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com`),
 /// with at most one trailing slash. Anything else is refused: these are the
 /// hosts a session token or a ServiceAccount token is sent to.
 #[must_use]
@@ -453,7 +471,8 @@ pub fn is_service_endpoint(url: &str, service: &str, region: &str) -> bool {
         return false;
     };
     let tail = format!(".{service}.{region}.vpce.{}", dns_suffix_of_region(region));
-    host.strip_suffix(&tail).is_some_and(is_vpce_label)
+    host.strip_suffix(&tail)
+        .is_some_and(|label| is_vpce_label(label, region))
 }
 
 /// Whether `c` is one [`TAG_CHARACTERS_PATTERN`] accepts.
