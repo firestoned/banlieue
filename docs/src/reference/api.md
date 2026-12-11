@@ -2448,6 +2448,7 @@ ADR-0010 and ADR-0020.
 | `prelaidDiskSizeGiB` | integer |  | The disk size, in GiB, the artifact was pre-laid for (ADR-0113), when `spec.prelay` was honoured: `file` is then the pre-laid image and `checksum` its digest, computed by the builder. Omitted otherwise. |
 | `pvcRef` | object |  | Reference to the PVC kairos-operator created holding the built artifact, once known. Populated no earlier than phase `Building`. |
 | `reason` | string |  | Short reason, mirroring the stable-string convention used elsewhere in this status (e.g. `ImagePerProviderStatus.reason`). |
+| `served` | object |  | A gzipped copy of the same artifact in the cluster's artifact store, served read-only to providers that run outside the cluster and fetch it by port-forward (ADR-0190). Written only by `banlieue-imagebuilder`. When present and `Ready`, a host-resident provider uses it and ignores `ociArtifact`. |
 
 ##### `.status.buildArtifact.ociArtifact`
 
@@ -2471,6 +2472,24 @@ once known. Populated no earlier than phase `Building`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | Yes |  |
+
+##### `.status.buildArtifact.served`
+
+A gzipped copy of the same artifact in the cluster's artifact store,
+served read-only to providers that run outside the cluster and fetch
+it by port-forward (ADR-0190). Written only by `banlieue-imagebuilder`.
+When present and `Ready`, a host-resident provider uses it and ignores
+`ociArtifact`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `compressedSha256` | string |  | SHA-256 of the gzipped file as stored, hex, once published. |
+| `compressedSize` | integer |  | Size of the gzipped file in bytes, once published. |
+| `file` | string |  | File name in the store, `<vmimage-name>-<rawSha256>.raw.gz`, once published. A plain name, never a path. |
+| `message` | string |  | Human-readable detail, e.g. why the publish failed. |
+| `phase` | string | Yes | Current publish phase. Allowed: `Publishing`, `Ready`, `Failed`. |
+| `rawSha256` | string |  | SHA-256 of the raw disk, hex, once published. |
+| `rawSize` | integer |  | Size of the raw disk in bytes, once published. |
 
 #### `.status.conditions[]`
 

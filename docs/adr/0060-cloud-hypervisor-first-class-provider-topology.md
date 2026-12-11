@@ -8,6 +8,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-09-27
 - **Proposed:** 2026-09-25
 - **Deciders:** Erick Bourgeois
+- **Amended by:** [ADR-0190](0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)
+  (2026-12-10): Decision 5's host credential gains `pods/portforward` and
+  `pods` get on one named pod in the build namespace; it still reads no
+  Secrets.
 - **Amends:** [ADR-0003](0003-provider-deployment-topology.md) (a `Provider`
   no longer always reconciles to a Deployment),
   [ADR-0012](0012-providerclass-crd-and-operator-role.md) (`ProviderClass`

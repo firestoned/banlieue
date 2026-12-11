@@ -63,7 +63,7 @@ pub use vmimage::{
     GuestAgent, ImagePerProviderStatus, ImageSource, ImageSourceKind, InstallMode, IsoOverlayFile,
     IsoOverlaySource, LAMBDA_MICROVMS_VM_IMAGE_FINALIZER, LambdaMicrovmImage, LambdaMicrovmImages,
     MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB, MicrovmBuildSpec, MicrovmHooks, NicAdapter,
-    OciArtifactPhase, OciArtifactStatus, OsFamily, PrelaySpec, TrustedBootSource, VMImage,
-    VMImageSpec, VMImageStatus, VMImageTemplate, VMImageTemplateDisk, VMImageTemplateNic,
-    ZoneImageStatus, vmimage_condition_types,
+    OciArtifactPhase, OciArtifactStatus, OsFamily, PrelaySpec, ServedArtifactPhase,
+    ServedArtifactStatus, TrustedBootSource, VMImage, VMImageSpec, VMImageStatus, VMImageTemplate,
+    VMImageTemplateDisk, VMImageTemplateNic, ZoneImageStatus, vmimage_condition_types,
 };

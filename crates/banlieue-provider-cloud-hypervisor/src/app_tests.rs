@@ -113,4 +113,28 @@ mod tests {
         };
         assert_eq!(args.file, "sha256-0.raw");
     }
+
+    /// The served form: the unit passes the target through its environment
+    /// file, but the same names work as flags.
+    #[test]
+    fn the_import_subcommand_takes_a_served_target() {
+        let cli = parse(&[
+            "import",
+            "--file",
+            "gw-0.raw",
+            "--served-file",
+            "gw-0.raw.gz",
+            "--vmimage-name",
+            "gw",
+            "--raw-size",
+            "4096",
+        ]);
+        let Some(ChCommand::Import(args)) = cli.command else {
+            panic!("expected import");
+        };
+        assert_eq!(args.served_file.as_deref(), Some("gw-0.raw.gz"));
+        assert_eq!(args.vmimage_name.as_deref(), Some("gw"));
+        assert_eq!(args.raw_size, Some(4096));
+        assert!(args.reference.is_none());
+    }
 }

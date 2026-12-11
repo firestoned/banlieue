@@ -282,6 +282,9 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             plain_http: r.plain_http,
             keep_unreferenced: r.keep_unreferenced,
         }),
+        // `[artifacts]` is written by hand (ADR-0190); a kept config carries it
+        // through `with_managed`, a regenerated one starts without it.
+        artifacts: None,
         storage_classes: s.storage.iter().cloned().collect(),
         network_classes: s
             .network

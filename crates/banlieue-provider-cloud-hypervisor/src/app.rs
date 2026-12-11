@@ -154,7 +154,7 @@ pub fn provider_scope(
 /// A client from the kubeconfig the host config names — never an ambient
 /// `KUBECONFIG` or `~/.kube/config`, so the identity this process acts as
 /// is exactly the one the bootstrap provisioned (ADR-0060 Decision 5).
-async fn build_client(config: &HostConfig) -> Result<Client> {
+pub(crate) async fn build_client(config: &HostConfig) -> Result<Client> {
     let path = &config.provider.kubeconfig;
     build_client_with(Some(path.as_os_str()))
         .await

@@ -17,6 +17,10 @@ banlieue-provider-sdk = { path = "../banlieue-provider-sdk" }
 # Pulling Url images by digest (ADR-0064).
 banlieue-oci = { path = "../banlieue-oci" }
 reqwest.workspace = true
+# Fetching a built disk from the cluster's artifact store (ADR-0190): gunzip the stream and
+# hash both sides. Both are already in the lockfile through banlieue-oci.
+flate2 = "1"
+sha2.workspace = true
 # The per-host attestation CA and guest certificate signer (ADR-0146).
 banlieue-attestation-ca = { path = "../banlieue-attestation-ca" }
 # `CancellationToken` stops a guest's signer when the guest stops.

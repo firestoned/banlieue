@@ -7,6 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-07-28
 - **Deciders:** Erick Bourgeois
+- **Amended by:** [ADR-0190](0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)
+  (2026-12-10): the deferred artifact server exists, in the cluster, serving a
+  compressed copy of a disk to a host-resident provider by port-forward.
 - **Related:** ADR-0002 (InfraCluster failure-domain aggregation); ADR-0004
   (single-binary subcommand dispatch); `VMImage` / `ImageSource`
   (`crates/banlieue-api/src/banlieue/vmimage.rs`); `banlieue-provider-vsphere`

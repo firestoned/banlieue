@@ -152,6 +152,7 @@ mod tests {
             message: None,
             checksum: Some(format!("sha256:{HEX}")),
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         }

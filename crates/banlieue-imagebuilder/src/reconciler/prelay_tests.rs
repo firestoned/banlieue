@@ -29,6 +29,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: true,
             prelaid_disk_size_gi_b: None,
         }
