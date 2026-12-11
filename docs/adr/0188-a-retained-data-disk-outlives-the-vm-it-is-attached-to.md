@@ -61,9 +61,12 @@ spec:
   sizeGiB: 100
   storageClass: gold              # abstract class the Provider maps to a datastore, as VMClass disks are
   provisioning: thin              # thin | thick | eagerZeroed
-  reclaimPolicy: Delete           # Delete | Retain: what happens to the backend when this object is deleted
+  reclaimPolicy: Delete           # required, no default: Delete | Retain (backend fate on object delete)
   placement:                      # optional; omitted, the disk is placed with the first VM that uses it
     providerSelector: { matchLabels: { env: dev } }
+  adopt:                          # optional; how a leftover Retain backend is picked up (Decision 5)
+    mode: Auto                    # Auto (default) | Never: insist on a fresh backend
+    backendId: "[datastore-01] banlieue-disks/team-a/data-0.vmdk"   # choose one backend explicitly
 status:
   phase: Bound                    # Pending | Available | Bound | Releasing | Lost
   provider: vcenter-dc1
@@ -82,7 +85,13 @@ spec:
 
 **Deleting a `VirtualMachine` never deletes a disk it refers to.** Only deleting the
 `VirtualMachineDisk` does, and `reclaimPolicy` decides whether the backend goes with it (`Delete`) or
-is kept with an ownership marker (ADR-0101) (`Retain`). `VMClass` disks keep today's meaning: they
+is kept with an ownership marker (ADR-0101) (`Retain`). `reclaimPolicy` has no default: neither choice
+is safe to make silently (`Delete` can destroy data, `Retain` leaves backends behind), so the author
+states it. The marker records the disk's **namespace and name**, not only the owner UID, which is gone
+once the object is, and a state: `current` or `superseded`. A namespace and name have at most one
+`current` backend, which is what lets a leftover be found without guessing (Decision 5). `placement` stays optional: the result is written to `status` when the first VM
+binds the disk, so a consumer need not know the topology and spread placement (ADR-0098) still
+applies. `VMClass` disks keep today's meaning: they
 belong to the VM and go with it. Whoever owns the `VirtualMachineDisk` decides the data's fate, so a
 consumer that gives it an `ownerReference` to a parent object loses the object (and, with `Retain`,
 leaves the backend behind) when the parent is deleted. A consumer that rebuilds VMs names its disks
@@ -110,20 +119,56 @@ retained disks detaches them before it removes the machine:
 | Provider | Attach | On machine delete |
 | --- | --- | --- |
 | vSphere | Reconfigure the VM to add a disk device backed by the existing VMDK, kept in a banlieue-owned folder | Remove the device **without** a file operation, then destroy the VM |
-| Cloud Hypervisor | Pass the file to the VMM as an extra disk | Remove the machine's files, never the retained disk's |
+| Cloud Hypervisor | Pass the file to the VMM as an extra disk, from the Provider's disk root | Remove the machine's files, never the disk root's |
 
 A provider that cannot detach first does not declare the capability.
 
-### 4. Rules enforced at admission, and lost disks are never replaced
+- **`attachedDisks` can change only while the VM is powered off.** On a running VM it is immutable:
+  hot-adding or removing a device is out of scope, because banlieue cannot tell whether the guest has
+  unmounted a disk and removing a mounted one corrupts it. A stopped guest has nothing mounted, so
+  with `desiredPowerState: PoweredOff` an edit is allowed and the provider reconfigures the VM
+  offline. That covers moving a disk to a replacement while the old VM stays around for debugging,
+  without a handshake with the guest. A disk returns to `Available` only after the provider confirms
+  the detach (`Releasing` until then), never because a field was edited. An added disk must still
+  agree with the VM's location (Decision 2), or the edit is refused. Detaching from a running VM
+  would need a handshake with the guest and is a later decision.
+- **Cloud Hypervisor keeps retained disks apart from the machine.** A machine's files live in one
+  directory that is removed with it, so retained disks live under a per-Provider disk root
+  (`<diskRoot>/<namespace>/<disk>.raw`) that machine deletion never touches. That root is the path
+  an operator must keep through a host reinstall (Decision 5).
+- **vSphere also attaches the extra `VMClass` disks.** Today the provider reads only
+  `spec.disks.first()` and drops the rest (Context). With the attach code in place, a class disk after
+  the first becomes a blank, VM-owned disk, deleted with the VM, as on libvirt and Proxmox. Refusing
+  it, as Cloud Hypervisor and EC2 do, would break every existing class with two or more disks that
+  schedules on vSphere, and implementing it changes no schema. The effect is that such a VM now comes
+  up with the disks its class always declared, and uses the datastore capacity for them. It applies
+  when a VM is created: a VM that already exists keeps the one disk it has. This goes in the CHANGELOG
+  and the upgrade notes.
+
+### 4. Rules enforced at admission, and a lost disk is only replaced on purpose
 
 - `sizeGiB` may grow, never shrink; `storageClass`, `provisioning` and `placement` are immutable once
   `Bound`.
 - A disk cannot be deleted while attached (a finalizer holds it).
 - `attachedDisks` is not allowed in a `VirtualMachinePool` template (members are single-use,
-  ADR-0046), and a `VirtualMachineMove` is refused for a VM with attached disks.
+  ADR-0046), and a `VirtualMachineMove` is refused for a VM with attached disks. `attachedDisks` is
+  immutable on a running VM and editable only while it is powered off (Decision 3).
+- `Lost` means the backend is **definitely absent**: the provider reached the datastore or host and
+  the disk is not there. A datastore that cannot be reached is not `Lost`; the disk reports
+  `BackendUnreachable` and its VMs wait. A `Lost` disk is still checked on every reconcile, and if its
+  backend reappears it returns to `Bound` by itself, so a false alarm needs no operator action.
 - If a bound disk's backend disappears, the disk goes `Lost` and its VMs wait with
   `AttachedDiskLost`. banlieue never creates an empty disk in its place: an empty disk where data was
   expected is the one failure a consumer must see.
+- **A lost disk is replaced only by an operator, on purpose.** For a replicated store the right
+  recovery is often a node with a blank disk that the cluster rebalances onto. The operator sets the
+  annotation `banlieue.io/replace-lost-disk` on a `Lost` disk, with the lost `backendId` as its value,
+  so a stale or mistaken annotation does nothing. Admission refuses it on a disk in any other phase,
+  and an admission policy can limit who may set it (ADR-0007). The controller first checks the backend
+  once more and refuses if it has reappeared. Otherwise it marks the old backend `superseded`
+  (before creating anything, so a crash leaves no `current` backend, never two), provisions an empty
+  backend in the same placement, returns the disk to `Available`, records the replaced `backendId` in status and an
+  event, and clears the annotation. banlieue never does this on its own.
 
 ### 5. A replacement finds its disk by the recorded binding; protection ends at banlieue's API
 
@@ -132,6 +177,13 @@ A provider that cannot detach first does not declare the capability.
   provider attaches the existing file. Nothing expires: the binding lives in the
   `VirtualMachineDisk`'s status, so the VM can be recreated after seconds or days. A zone that is down
   holds its VM waiting rather than moving it.
+- **Losing a host depends on the backend.** On vSphere the VMDK is on a datastore shared by the
+  cluster (the failure domain), so reinstalling or replacing an ESXi host leaves it alone and the VM
+  is recreated on another host in the cluster. On Cloud Hypervisor the disk is a file on one host:
+  reinstalling that host destroys it unless the disk root is on a volume the reinstall keeps, and
+  while the host is down the VM waits. A missing file is reported as `Lost`. So on a host-resident
+  backend a retained disk gives a **fast restart, not durability**: durability comes from the
+  application's own replication.
 - **Only banlieue's own deletion path is protected.** Destroying a VM outside banlieue, such as
   "Delete from Disk" in vCenter or removing a Cloud Hypervisor machine's files by hand, loses the
   disk. banlieue can only report it afterwards (`Lost`). Prevention is operational: restrict who may
@@ -140,8 +192,28 @@ A provider that cannot detach first does not declare the capability.
 - **The guest side is the consumer's job.** banlieue attaches a block device and does not format,
   label or mount it. A device's position (`/dev/sdb`) is not a stable identifier, so a consumer
   identifies its disk by filesystem label or UUID and checks a marker it wrote before starting
-  anything that depends on the data, treating a blank disk that should hold data as a failure.
-- **Adopting a leftover** `Retain` backend whose object is gone is not yet defined (open questions).
+  anything that depends on the data, treating a blank disk that should hold data as a failure. A
+  consumer that keeps state keyed to a node identity (an in-memory data grid with native persistence
+  is one) keeps that identity stable alongside the disk name, and sets any membership or rebalance
+  timeout above the worst-case rebuild time. Otherwise the cluster drops the node and moves its data
+  elsewhere, and the returning node finds data the cluster no longer counts as its own.
+- **A leftover `Retain` backend is picked up again by the same manifest.** When its object is gone (a
+  prune, a deleted namespace, a mistake), recreating a `VirtualMachineDisk` with the same namespace and
+  name finds it, with no field to know about. With `adopt.mode: Auto` (the default) a new disk adopts a
+  backend only if **exactly one** unclaimed `current` backend carries that namespace and name and the
+  spec fits it (size not smaller, same `storageClass` and `placement`). It reports `AdoptedLeftover`
+  and an event naming the old `backendId`. With no such backend it provisions a new one. `Never`
+  insists on a fresh backend and marks any existing `current` leftover `superseded`.
+- **It never guesses.** Because replacing or starting fresh marks the old backend `superseded`, a
+  namespace and name normally has at most one `current` backend. If more than one is found (a provider
+  fault, or files copied by hand), or the spec does not fit, nothing binds: the disk stays `Pending`
+  and its condition lists the candidates. An operator then names one in `spec.adopt.backendId`, which
+  is also the only way to take back a `superseded` backend.
+- **Never across namespaces.** A disk is never adopted, copied or moved into another namespace, because
+  the data may be sensitive to the one that wrote it; the marker's namespace check enforces it, and
+  `backendId` does not override it. Anyone who can edit the marker in the hypervisor can defeat it,
+  which is the same out-of-band limit as above. A provider lists unclaimed `Retain` backends in its
+  status so operators can find them.
 
 ### 6. Optional encryption: a key held in OpenBao
 
@@ -165,7 +237,8 @@ to a VM's vTPM, because a vTPM does not survive its VM (threat model A-6).
   failed revocation expires by itself and never blocks the next VM. If OpenBao is unreachable when a
   VM needs authorizing, it waits with `KeyEscrowUnavailable`.
 - **The key follows `reclaimPolicy`.** Kept with a `Retain` backend (a disk with no key is
-  unrecoverable), deleted with a `Delete` backend (which makes the data unreadable).
+  unrecoverable), deleted with a `Delete` backend (which makes the data unreadable). A disk replaced
+  after being lost (Decision 4) gets a new key, because the old one protected data that is gone.
 - **The controller's credential is the weak point.** It cannot read a key, but authorizing an
   identity is the same as giving it the key. It is bounded by one OpenBao namespace per tenant, a
   policy that limits it to that tenant's `disks/` entries, and an audit device.
@@ -186,20 +259,38 @@ to a VM's vTPM, because a vTPM does not survive its VM (threat model A-6).
   blocks the VM rather than moving it, because moving would lose the data.
 - New API: one namespaced kind, one field on `VirtualMachineSpec`, two capabilities, and a backend
   disk kind per provider; regenerated CRDs and admission policies.
+- **Compatibility.** The API change is additive: a new kind, optional fields (`attachedDisks`, the
+  `Provider` encryption settings) and capability strings in `spec.capabilities.features`, which is a
+  free list of strings. No existing object becomes invalid, so no conversion is needed. `attachedDisks`
+  must stay optional with a serde default, or every existing VM would fail validation. The one change
+  existing users can see is the vSphere second class disk (Decision 3). A CRD that lacks a field drops
+  it silently, so the upgrade notes apply the CRDs first, then the providers, then the controller; the
+  `retainedDisks` capability also keeps a VM with `attachedDisks` off a provider that is not ready.
 - Two providers change their deletion path. A regression there deletes data, so each needs a live
   test that deletes a VM and checks the disk file is still there. On vSphere the attach is new
-  provider code, and the silent drop of a second class disk should be decided with it: implement it
-  or refuse it as Cloud Hypervisor and EC2 do.
+  provider code, and it also stops the silent drop of a second class disk (Decision 3): a VM created
+  from a class with two or more disks now gets them, which is a visible change, so it is recorded in
+  the CHANGELOG and the upgrade notes.
 - Cloud backends sweep resources carrying `banlieue-owner-uid` that no live object owns (ADR-0158
   Decision 5). A retained cloud disk must be exempt, or the sweep deletes the data the policy
   keeps. This binds the later cloud ADRs.
-- Threat model: data left on a `Retain` backend after its object is gone; a disk reattached across
-  tenants (namespace scoping and the ownership marker); out-of-band destruction of a VM (accepted
+- A provider must be able to write the ownership marker's state (a custom attribute on vSphere, a
+  small file next to the disk on Cloud Hypervisor), and must write `superseded` before it creates a
+  replacement backend.
+- Threat model: data left on a `Retain` backend after its object is gone; stale data adopted into a
+  disk meant to be new (guarded by one `current` candidate, a fitting spec, a visible condition, and
+  `Never`); a disk reattached across tenants (namespace scoping and the ownership marker, whose
+  integrity is the hypervisor's); out-of-band destruction of a VM (accepted
   risk, snapshots as the revisit trigger); a `None` disk is as protected as its backend; with
   `KeyEscrow`, OpenBao becomes critical to the data (its backup is part of the disk's backup), the
   controller's OpenBao credential is a new high-value boundary, and anyone who may create a VM
   that refers to the disk is authorized for its key once it attaches.
 - Not in this ADR: backend-native disk encryption, the guest component that opens the volume,
-  re-encrypting a volume, snapshots (roadmap 10), moving a disk with its VM, shared disks, and the
-  libvirt, Proxmox and cloud implementations.
+  re-encrypting a volume, key rotation, a backend KMS mode, snapshots (roadmap 10), moving a disk
+  with its VM, shared disks, hot-adding or removing a disk on a running VM, and the libvirt, Proxmox
+  and cloud implementations. Formatting the volume and writing its LUKS header belong to the guest.
 
+## Open questions
+
+- **Detaching from a running VM.** Needs a handshake with the guest (Decision 3) before banlieue can
+  do it; until then a disk moves only while its VM is powered off.
