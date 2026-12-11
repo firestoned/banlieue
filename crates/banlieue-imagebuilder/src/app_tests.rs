@@ -399,4 +399,48 @@ mod tests {
             Some(PINNED_EC2_HELPER)
         );
     }
+
+    // ---- --build-storage-class (ADR-0189) ----
+
+    /// Unset by default, and blank counts as unset: the cluster's default
+    /// StorageClass then applies, as before ADR-0189.
+    #[test]
+    fn build_storage_class_is_unset_by_default() {
+        assert_eq!(build_storage_class(&parse(&[])), None);
+        assert_eq!(
+            build_storage_class(&parse(&["--build-storage-class", "  "])),
+            None
+        );
+    }
+
+    #[test]
+    fn build_storage_class_is_taken_trimmed() {
+        let cli = parse(&["--build-storage-class", " trident-shared-nas-no-snapshots "]);
+        assert_eq!(
+            build_storage_class(&cli).as_deref(),
+            Some("trident-shared-nas-no-snapshots")
+        );
+    }
+
+    // ---- --artifact-store-claim (ADR-0190) ----
+
+    /// Unset by default, and blank counts as unset: nothing is published to
+    /// a store and every install without one is unchanged.
+    #[test]
+    fn artifact_store_claim_is_unset_by_default() {
+        assert_eq!(artifact_store_claim(&parse(&[])), None);
+        assert_eq!(
+            artifact_store_claim(&parse(&["--artifact-store-claim", " "])),
+            None
+        );
+    }
+
+    #[test]
+    fn artifact_store_claim_is_taken_trimmed() {
+        let cli = parse(&["--artifact-store-claim", " banlieue-artifact-store "]);
+        assert_eq!(
+            artifact_store_claim(&cli).as_deref(),
+            Some("banlieue-artifact-store")
+        );
+    }
 }

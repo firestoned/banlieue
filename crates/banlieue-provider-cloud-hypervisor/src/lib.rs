@@ -46,6 +46,7 @@
 
 pub mod app;
 pub mod arpwatch;
+pub mod artifact_fetch;
 pub mod attestation;
 pub mod delta;
 pub mod devices;

@@ -937,4 +937,21 @@ mod tests {
         assert_eq!(g.address.as_deref(), Some("0000:01:00.0"));
         assert_eq!(g.group, Some(1));
     }
+
+    /// A cache file is `<VMImage name>-<64 hex>.raw` (ADR-0190 Decision 7)
+    /// and must fit the filesystem's 255-byte file name with its longest
+    /// temporary suffix: the name part is capped to exactly that.
+    #[test]
+    fn an_image_name_fits_the_filesystem_file_name_limit() {
+        assert_eq!(MAX_IMAGE_NAME, FILE_NAME_MAX);
+        assert_eq!(
+            MAX_CACHED_VMIMAGE_NAME + 1 + SHA256_HEX_DIGITS + ".raw".len() + ".partial".len(),
+            FILE_NAME_MAX
+        );
+        let at_limit = "a".repeat(MAX_IMAGE_NAME);
+        assert!(require_image_name(&at_limit).is_ok());
+        assert!(require_image_name(&format!("{at_limit}a")).is_err());
+        assert!(require_image_name("a/b.raw").is_err());
+        assert!(require_image_name(".hidden.raw").is_err());
+    }
 }

@@ -1,11 +1,14 @@
 # Copyright (c) 2026 Erick Bourgeois, banlieue
 # SPDX-License-Identifier: Apache-2.0
 #
-# Pulls one registry image by digest into every storage class's image cache
-# (ADR-0064 Decision 3). The instance is the VMImage's UID; the reference
-# and cache file come from an environment file the provider writes, and the
-# import re-checks both against the host config. Runs as the provider's
-# user, writing only the image caches.
+# Puts one image into every storage class's image cache: pulled from the
+# registry by digest (ADR-0064 Decision 3), or fetched from the cluster's
+# artifact store by port-forward (ADR-0190 Decision 6). The instance is the
+# VMImage's UID; the target (REFERENCE and FILE, or SERVED_FILE, FILE and the
+# hashes) comes from an environment file the provider writes, which the
+# import reads by name, and the import re-checks every value. Runs as the
+# provider's user, writing only the image caches. The served route also
+# reads the provider's kubeconfig and token, which the user already owns.
 
 [Unit]
 Description=banlieue image import (VMImage %i)
@@ -16,7 +19,7 @@ Type=oneshot
 User=@BANLIEUE_USER@
 Group=@BANLIEUE_USER@
 EnvironmentFile=@STATE_ROOT@/units/import-%i.env
-ExecStart=@PROVIDER_BINARY@ provider cloud-hypervisor --config @HOST_CONFIG@ import --reference ${REFERENCE} --file ${FILE}
+ExecStart=@PROVIDER_BINARY@ provider cloud-hypervisor --config @HOST_CONFIG@ import
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -522,6 +522,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -549,6 +550,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -574,6 +576,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -594,6 +597,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -644,6 +648,7 @@ mod tests {
                 message: None,
                 checksum: None,
                 oci_artifact: None,
+                served: None,
                 first_boot_sealing_layer: false,
                 prelaid_disk_size_gi_b: None,
             }),
@@ -1071,6 +1076,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -1134,6 +1140,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         };
@@ -1504,5 +1511,80 @@ mod tests {
             vmimage_condition_types::BASE_IMAGE_UNAVAILABLE,
             "BaseImageUnavailable"
         );
+    }
+
+    // ---- ServedArtifactStatus (ADR-0190) ----
+
+    const SERVED_FILE: &str = "debian13-gateway-0123456789abcdef.raw.gz";
+
+    fn served_ready() -> ServedArtifactStatus {
+        ServedArtifactStatus {
+            phase: ServedArtifactPhase::Ready,
+            file: Some(SERVED_FILE.to_string()),
+            raw_sha256: Some("a".repeat(64)),
+            raw_size: Some(2_086_666_240),
+            compressed_sha256: Some("b".repeat(64)),
+            compressed_size: Some(383_390_932),
+            message: None,
+        }
+    }
+
+    /// The field names are the contract a host reads (camelCase, hashes as
+    /// bare hex), and a pending publish carries only its phase.
+    #[test]
+    fn served_artifact_status_uses_camel_case_names() {
+        let json = serde_json::to_value(served_ready()).unwrap();
+        assert_eq!(json["phase"], "Ready");
+        assert_eq!(json["file"], SERVED_FILE);
+        assert_eq!(json["rawSha256"], "a".repeat(64));
+        assert_eq!(json["rawSize"], 2_086_666_240_u64);
+        assert_eq!(json["compressedSha256"], "b".repeat(64));
+        assert_eq!(json["compressedSize"], 383_390_932_u64);
+        assert!(json.get("message").is_none());
+
+        let publishing = ServedArtifactStatus {
+            phase: ServedArtifactPhase::Publishing,
+            file: None,
+            raw_sha256: None,
+            raw_size: None,
+            compressed_sha256: None,
+            compressed_size: None,
+            message: None,
+        };
+        assert_eq!(
+            serde_json::to_value(publishing).unwrap(),
+            serde_json::json!({ "phase": "Publishing" })
+        );
+    }
+
+    #[test]
+    fn served_artifact_status_round_trips() {
+        let json = serde_json::to_value(served_ready()).unwrap();
+        let back: ServedArtifactStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, served_ready());
+    }
+
+    /// `served` is omitted from a build artifact that has none, so a status
+    /// written before ADR-0190 reads back unchanged.
+    #[test]
+    fn build_artifact_status_without_served_omits_it() {
+        let s: BuildArtifactStatus = serde_json::from_value(serde_json::json!({
+            "kind": "cloudImage",
+            "phase": "Ready",
+            "osArtifactRef": "x-build",
+        }))
+        .unwrap();
+        assert!(s.served.is_none());
+        assert!(serde_json::to_value(&s).unwrap().get("served").is_none());
+    }
+
+    /// The generated CRD knows the field, so a status patch persists.
+    #[test]
+    fn crd_schema_carries_served_on_the_build_artifact() {
+        let crd = serde_json::to_value(VMImage::crd()).unwrap();
+        let text = crd.to_string();
+        for name in ["served", "rawSha256", "compressedSha256", "Publishing"] {
+            assert!(text.contains(name), "CRD lacks {name}");
+        }
     }
 }

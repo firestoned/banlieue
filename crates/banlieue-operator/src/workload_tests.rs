@@ -1893,4 +1893,189 @@ mod tests {
             assert!(verbs_on(&role, "", "pods").is_empty(), "{backend}");
         }
     }
+
+    // ----------------------------------------------------------------------
+    // The host's reach into the cluster for artifact bytes (ADR-0190 D5)
+    // ----------------------------------------------------------------------
+
+    fn external_backend_class(backend: &str) -> ProviderClassSpec {
+        ProviderClassSpec {
+            backend: backend.to_string(),
+            deployment: Some(banlieue_api::banlieue::ProviderDeployment::External),
+            image: None,
+            ..class_spec()
+        }
+    }
+
+    /// The whole grant, as a table: two rules, each naming exactly the one
+    /// serving pod, and nothing else.
+    #[test]
+    fn the_artifact_rules_are_exactly_one_pod() {
+        let rules = artifact_fetch_rules();
+        let table: Vec<(String, String, Vec<String>, Vec<String>)> = rules
+            .iter()
+            .map(|r| {
+                (
+                    r.api_groups.clone().unwrap_or_default().join(","),
+                    r.resources.clone().unwrap_or_default().join(","),
+                    r.verbs.clone(),
+                    r.resource_names.clone().unwrap_or_default(),
+                )
+            })
+            .collect();
+        let pod = vec![ARTIFACT_SERVE_POD.to_string()];
+        assert_eq!(
+            table,
+            vec![
+                (
+                    String::new(),
+                    "pods/portforward".to_string(),
+                    vec!["get".to_string(), "create".to_string()],
+                    pod.clone()
+                ),
+                (
+                    String::new(),
+                    "pods".to_string(),
+                    vec!["get".to_string()],
+                    pod
+                ),
+            ]
+        );
+        assert_eq!(ARTIFACT_SERVE_POD, "banlieue-artifact-serve-0");
+    }
+
+    /// No wildcard, no exec or attach, no Secret, no list or watch (which
+    /// resourceNames could not narrow anyway).
+    #[test]
+    fn the_artifact_rules_hold_no_wildcard_exec_or_secret() {
+        for rule in artifact_fetch_rules() {
+            let resources = rule.resources.clone().unwrap_or_default();
+            assert!(!resources.iter().any(|r| r == "*"), "{rule:?}");
+            for banned in [
+                "pods/exec",
+                "pods/attach",
+                "pods/log",
+                "secrets",
+                "pods/proxy",
+            ] {
+                assert!(!resources.iter().any(|r| r == banned), "{banned}");
+            }
+            assert!(!rule.verbs.iter().any(|v| v == "*"), "{rule:?}");
+            for banned in ["list", "watch", "update", "patch", "delete"] {
+                assert!(!rule.verbs.iter().any(|v| v == banned), "{banned}");
+            }
+            assert!(rule.resource_names.as_ref().is_some_and(|n| n.len() == 1));
+        }
+    }
+
+    /// A Cloud Hypervisor Provider is External, and only it gets the grant,
+    /// in the build namespace.
+    #[test]
+    fn an_external_cloud_hypervisor_provider_gets_the_artifact_role_in_the_build_namespace() {
+        let class = external_backend_class("cloud-hypervisor");
+        let mut i = inputs(&class);
+        i.class_name = "cloud-hypervisor";
+        i.provider_name = "bar.foo.io";
+        let set = build_workload(&i, "banlieue-imagebuild");
+        let role = set.artifact_role.expect("role");
+        let binding = set.artifact_role_binding.expect("binding");
+        assert_eq!(
+            role.metadata.namespace.as_deref(),
+            Some("banlieue-imagebuild")
+        );
+        assert_eq!(
+            binding.metadata.namespace.as_deref(),
+            Some("banlieue-imagebuild")
+        );
+        assert_eq!(role.rules.as_ref().unwrap(), &artifact_fetch_rules());
+        assert_eq!(binding.role_ref.kind, "Role");
+        assert_eq!(Some(binding.role_ref.name.clone()), role.metadata.name);
+        // The subject is the host's per-instance ServiceAccount, where it lives.
+        let subject = &binding.subjects.as_ref().unwrap()[0];
+        assert_eq!(subject.kind, "ServiceAccount");
+        assert_eq!(
+            subject.name,
+            workload_name("cloud-hypervisor", "bar.foo.io")
+        );
+        assert_eq!(subject.namespace.as_deref(), Some("banlieue-system"));
+    }
+
+    /// Unowned (its Provider lives in another namespace), found for cleanup
+    /// by the Provider's labels, and named apart from every other grant.
+    #[test]
+    fn the_artifact_role_is_unowned_labelled_and_named_apart() {
+        let class = external_backend_class("cloud-hypervisor");
+        let mut i = inputs(&class);
+        i.class_name = "cloud-hypervisor";
+        i.provider_name = "bar.foo.io";
+        i.provider_namespace = "tenant-a";
+        i.owner = Some(owner_reference("bar.foo.io", "uid-1"));
+        let set = build_workload(&i, "banlieue-imagebuild");
+        let role = set.artifact_role.unwrap();
+        let binding = set.artifact_role_binding.unwrap();
+        assert!(role.metadata.owner_references.is_none());
+        assert!(binding.metadata.owner_references.is_none());
+        let labels = role.metadata.labels.as_ref().unwrap();
+        assert_eq!(labels["banlieue.io/provider-namespace"], "tenant-a");
+        assert_eq!(binding.metadata.labels, role.metadata.labels);
+        let name = role.metadata.name.clone().unwrap();
+        assert_eq!(
+            name,
+            artifact_role_name("cloud-hypervisor", "tenant-a", "bar.foo.io")
+        );
+        assert_ne!(
+            name,
+            jobs_role_name("cloud-hypervisor", "tenant-a", "bar.foo.io")
+        );
+        assert_ne!(Some(name), build_role(&i).metadata.name);
+    }
+
+    /// Two Providers in different namespaces share the one build namespace,
+    /// so the name carries the Provider's namespace.
+    #[test]
+    fn artifact_role_names_do_not_collide_across_provider_namespaces() {
+        assert_ne!(
+            artifact_role_name("cloud-hypervisor", "tenant-a", "bar.foo.io"),
+            artifact_role_name("cloud-hypervisor", "tenant-b", "bar.foo.io")
+        );
+    }
+
+    /// Every other backend, and a Managed provider, gets none of it.
+    #[test]
+    fn no_other_backend_and_no_managed_provider_gets_the_artifact_role() {
+        for backend in [
+            "vsphere",
+            "libvirt",
+            "azure",
+            "ec2",
+            "proxmox",
+            "lambda-microvms",
+        ] {
+            let class = class_for(backend);
+            let set = build_workload(&inputs(&class), "banlieue-imagebuild");
+            assert!(
+                set.artifact_role.is_none() && set.artifact_role_binding.is_none(),
+                "{backend}"
+            );
+            let external = external_backend_class(backend);
+            let set = build_workload(&inputs(&external), "banlieue-imagebuild");
+            assert!(
+                set.artifact_role.is_none() && set.artifact_role_binding.is_none(),
+                "external {backend}"
+            );
+        }
+        let managed_ch = class_for("cloud-hypervisor");
+        let set = build_workload(&inputs(&managed_ch), "banlieue-imagebuild");
+        assert!(set.artifact_role.is_none());
+    }
+
+    /// The per-instance Role in the Provider's namespace never carries the
+    /// grant: the host reaches the pod only through the build namespace.
+    #[test]
+    fn the_per_instance_role_holds_no_port_forward() {
+        let class = external_backend_class("cloud-hypervisor");
+        let role = build_role(&inputs(&class));
+        assert!(verbs_on(&role, "", "pods/portforward").is_empty());
+        assert!(verbs_on(&role, "", "pods").is_empty());
+    }
 }

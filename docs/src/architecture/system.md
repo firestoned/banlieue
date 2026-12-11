@@ -59,6 +59,8 @@ flowchart LR
     service-cloud-hypervisor-vmm["Cloud Hypervisor VMM (one per guest)"]
     network-cloud-hypervisor-host["Cloud Hypervisor KVM Host"]
     service-oci-registry["OCI Registry (operator-provided, external)"]
+    data-asset-artifact-store["Artifact store (PVC banlieue-artifact-store)"]
+    service-artifact-serve["banlieue-artifact-serve-0 (artifact serving pod)"]
     service-swtpm["swtpm (one per tpmEnabled Cloud Hypervisor guest)"]
     service-banlieue-host-installer["banlieue host cloud-hypervisor (installer)"]
     service-vmm-release-source["Cloud Hypervisor release source (github.com or operator mirror, external)"]
@@ -210,6 +212,9 @@ flowchart LR
     end
     service-banlieue-imagebuilder -->|HTTPS| service-oci-registry
     service-provider-cloud-hypervisor -->|HTTPS| service-oci-registry
+    service-banlieue-imagebuilder --> data-asset-artifact-store
+    service-artifact-serve --> data-asset-artifact-store
+    service-provider-cloud-hypervisor -->|HTTP| service-artifact-serve
     service-cloud-hypervisor-vmm -->|TCP| service-swtpm
     service-cloud-hypervisor-vmm --> service-provider-cloud-hypervisor
     subgraph sg_network-cloud-hypervisor-host [Network Cloud Hypervisor Host]

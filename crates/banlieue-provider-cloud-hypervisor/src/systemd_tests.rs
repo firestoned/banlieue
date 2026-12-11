@@ -155,10 +155,10 @@ mod tests {
             "@STATE_ROOT@/units/swtpm-setup-%i.env"
         );
         let import = one(TEMPLATE_IMPORT, "ExecStart");
-        assert!(
-            import.contains("import --reference ${REFERENCE} --file ${FILE}"),
-            "{import}"
-        );
+        // The target (registry or served) comes from the environment file by
+        // name, so one template serves both routes (ADR-0190 Decision 6).
+        assert!(import.ends_with(" import"), "{import}");
+        assert!(!import.contains("--reference"), "{import}");
         assert_eq!(
             one(TEMPLATE_IMPORT, "EnvironmentFile"),
             "@STATE_ROOT@/units/import-%i.env"

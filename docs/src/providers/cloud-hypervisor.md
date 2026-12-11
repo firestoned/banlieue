@@ -14,8 +14,10 @@ What it gives you that the other backends do not:
   `banlieue-guests.slice`, capped by the limits you declare; the
   provider publishes what they may use, and the scheduler places a VM only
   where it fits.
-- **Images by digest.** A host pulls a disk image from an OCI registry by
-  digest and verifies it, or uses one you placed.
+- **Images from the cluster, verified.** A host fetches a built disk from
+  the cluster it was built in, checks two SHA-256 values and keeps it under
+  the image's name, or uses one you placed. A registry is still supported as a
+  fallback.
 - **A vTPM per guest, with its EK certificate read on the host** where it was
   minted.
 - **Fast warm pools.** Three `GuestReady` members reach `Warm` in about
@@ -802,6 +804,14 @@ process runs here. Three steps, in order.
     (`banlieue-system`): that is the only namespace where it may grant token
     renewal.
 
+    It also grants the host, in the build namespace only, a Role that lets it
+    open a port-forward to the one artifact-serving pod
+    (`banlieue-artifact-serve-0`) and read that pod, so a host can fetch a
+    built disk from the cluster. The Role names the pod and nothing else: no
+    `exec`, no logs, no other pod, no Secret. The operator must hold the same
+    two rules in the build namespace to grant them
+    (`deploy/operator/rbac/build-role.yaml`).
+
     To let one host serve VMs in tenant namespaces, set
     `spec.namespaceSelector` on its `Provider`. The
     operator then also binds the opt-in
@@ -902,7 +912,100 @@ Until the provider observes the guest (its ARP on its tap, or the host's
 neighbour table), a running static machine reports its declared address with
 `addressSource: Static`; the first observation replaces it.
 
+## Images from the cluster (`Url` sources)
+
+A `BackingFile` source names a file you copied into a storage class's
+`images/` directory yourself. A `Url` source is built in the cluster by
+banlieue-imagebuilder like any other. The host cannot mount the cluster's
+artifacts volume, so the imagebuilder also keeps a gzipped copy of each
+finished disk in an **artifact store** beside it, and the host fetches that
+copy through the Kubernetes API from one read-only serving pod. No registry
+is involved and the host holds no pull credential
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)).
+
+1. **In the cluster**, create the store and the serving pod, then point the
+   imagebuilder at the store. The store is a `ReadWriteMany` volume, so pick
+   a StorageClass that supports it, and size it for the compressed disks of
+   the images you keep (a disk is roughly a fifth of its raw size):
+
+    ```sh
+    # Set storageClassName in artifact-store.yaml first (for example shared-nas).
+    kubectl apply -f deploy/imagebuilder/artifact-store.yaml   # 50Gi PVC banlieue-artifact-store
+    kubectl apply -f deploy/imagebuilder/artifact-serve.yaml   # banlieue-artifact-serve-0, read-only
+    ```
+
+    In `banlieue-imagebuilder-config`, then restart the imagebuilder:
+
+    ```yaml
+    BANLIEUE_ARTIFACT_STORE_CLAIM: "banlieue-artifact-store"
+    ```
+
+    Once a `VMImage` with a `cloud-hypervisor` `Url` source finishes building,
+    a publish Job writes `<vmimage-name>-<raw sha256>.raw.gz` into the store
+    and `status.buildArtifact.served` names it and carries both hashes. With
+    the store configured the registry push is skipped; see
+    [using the imagebuilder](../guides/using-banlieue-imagebuilder.md#cloud-hypervisor-hosts-served-from-the-cluster).
+
+2. **On the host**, name the build namespace and the serving pod in the host
+   config. The installer does not write this section: add it by hand, and add
+   it again after any `install --only host --force`, which regenerates the
+   file from its flags.
+
+    ```toml
+    # /etc/banlieue/cloud-hypervisor.toml
+    [artifacts]
+    namespace = "banlieue-imagebuild"
+    pod = "banlieue-artifact-serve-0"
+    port = 8080                 # the default
+    keep_unreferenced = 1       # superseded images kept per name, for a rollback
+    ```
+
+    ```sh
+    sudo systemctl restart banlieue-provider-cloud-hypervisor
+    ```
+
+    **The host fetches only from that pod.** `VMImage` status is written in
+    the cluster; which pod a host trusts is the host owner's decision, so the
+    namespace and pod name come from this file and never from status. The
+    operator grants the host's ServiceAccount `get` and `create` on
+    `pods/portforward` and `get` on `pods`, each limited to that one pod name
+    in the build namespace, and nothing else there.
+
+The provider then starts `banlieue-ch-import-<vmimage uid>.service`, which
+opens a port-forward to the serving pod, requests the file with an HTTP
+`Range` (an interrupted transfer resumes where it stopped), checks the
+compressed file against `compressedSha256`, unpacks it sparse while hashing,
+and renames the result into place only when it matches `rawSha256`. A
+mismatch fails the unit and leaves nothing behind. The file is written as
+`images/<vmimage-name>-<raw sha256>.raw` with a small `.pulled` marker
+beside it, in one storage class, and reflinked (or sparse-copied) into the
+others. The row turns ready when every storage class holds it, and
+`resolvedRef` is the file name:
+
+```sh
+kubectl get vmimage <name> -o jsonpath='{.status.buildArtifact.served}'
+kubectl get vmimage <name> -o jsonpath='{.status.perProvider}'   # reason: Importing, then Reconciled
+systemctl status 'banlieue-ch-import-*'                           # while it runs
+```
+
+The `perProvider[].reason` values are those in the table in the next
+section, with the same meaning.
+
+**Cache housekeeping.** A file carries the `.pulled` marker only if banlieue
+fetched it, and **only a file with the marker is ever deleted**. After an
+import the host removes fetched images nothing uses any more (a rebuild's
+previous digest), keeping the newest `keep_unreferenced` per image name.
+Files you placed yourself for `BackingFile` sources have no marker and are
+never touched, whatever they are called. Files from older releases named
+`sha256-<digest>.raw` are still recognised as fetched. Two images with the
+same disk content get two names, and the second shares the first's blocks
+where the filesystem allows (a reflink), so the extra space is small.
+
 ## Images from a registry (`Url` sources)
+
+This is the fallback for sites without an artifact store. A `served` status
+takes precedence on a host that has an `[artifacts]` section, and the
+imagebuilder skips the push when its store is configured.
 
 A `BackingFile` source names a file you copied into a storage class's
 `images/` directory yourself. A `Url` source is built in the cluster by

@@ -55,8 +55,18 @@ pub const MAX_NICS: usize = 16;
 const MAC_LOCAL_UNICAST: u8 = 0x02;
 /// UID hex digits, after those the tap name uses, that seed a derived MAC.
 const MAC_UID_DIGITS: std::ops::Range<usize> = 10..18;
-/// Longest image name accepted.
-const MAX_IMAGE_NAME: usize = 128;
+/// Longest file name a Linux filesystem accepts (`NAME_MAX`), bytes.
+pub(crate) const FILE_NAME_MAX: usize = 255;
+/// Hex digits of a SHA-256 in a cache file name.
+pub(crate) const SHA256_HEX_DIGITS: usize = 64;
+/// Longest image name accepted: a file name, so the filesystem's own limit.
+pub(crate) const MAX_IMAGE_NAME: usize = FILE_NAME_MAX;
+/// Longest `VMImage` name a pulled cache file can carry (ADR-0190 Decision
+/// 7): the file is `<name>-<64 hex>.raw`, and its longest temporary
+/// suffix, `.partial`, must still fit in a file name. A longer `VMImage`
+/// name is refused with a reason, not left to fail at the first write.
+pub(crate) const MAX_CACHED_VMIMAGE_NAME: usize =
+    FILE_NAME_MAX - 1 - SHA256_HEX_DIGITS - ".raw".len() - ".partial".len();
 /// Octets in a MAC address.
 const MAC_OCTETS: usize = 6;
 /// Memory the VMM process itself needs beyond guest RAM, MiB: added to each

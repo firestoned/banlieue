@@ -47,6 +47,7 @@ all; the ones a fleet usually sets:
 | `BANLIEUE_HOST_ISOLATE_PORTS` | `--isolate-ports NAME`, comma-separated | yes |
 | `BANLIEUE_HOST_GUEST_UID_BASE`, `BANLIEUE_HOST_GUEST_UID_COUNT` | `--guest-uid-base`, `--guest-uid-count` | yes |
 | `BANLIEUE_HOST_REGISTRY_REPOSITORY`, `BANLIEUE_HOST_REGISTRY_PLAIN_HTTP`, `BANLIEUE_HOST_REGISTRY_KEEP_UNREFERENCED` | `--registry-*` | yes |
+| (none) | the `[artifacts]` section is written by hand, not by a flag | **no: add it again after `--force`** |
 | `BANLIEUE_HOST_GUEST_ACCOUNTS` | `--guest-accounts userdb\|files` | yes |
 | `BANLIEUE_HOST_ACCEPT_REDUCED_HARDENING` | `--accept-reduced-hardening` | yes |
 | `BANLIEUE_HOST_GUEST_CPUS`, `BANLIEUE_HOST_GUEST_CPU_WEIGHT`, `BANLIEUE_HOST_GUEST_CPU_QUOTA`, `BANLIEUE_HOST_GUEST_MEMORY_MAX`, `BANLIEUE_HOST_GUEST_TASKS_MAX` | `--guest-*`, the guests' slice budget | **no: give them on every run** |

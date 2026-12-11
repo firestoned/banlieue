@@ -27,7 +27,7 @@ thiserror.workspace = true
 anyhow.workspace = true
 
 # `macros` backs `tokio::select!`; `rt-multi-thread` backs `tokio::spawn`.
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util", "fs", "signal", "time"] }
 
 tracing.workspace = true
 
@@ -35,6 +35,12 @@ tracing.workspace = true
 # digest` (ADR-0010, amendment 2026-11-26). RustCrypto, already in the
 # workspace; ADR-0170 bans ring.
 sha2.workspace = true
+
+# gzip for the artifact-store copy (ADR-0190), the same pure-Rust crate the
+# registry push already uses through banlieue-oci (miniz_oxide backend, no
+# native library); `serde` for the publish Job's JSON result.
+flate2 = "1"
+serde.workspace = true
 
 clap.workspace = true
 

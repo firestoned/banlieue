@@ -604,4 +604,65 @@ default = "br-test"
     fn a_device_class_name_must_be_a_dns_label() {
         assert!(with_devices("GPU = [\"0000:01:00.0\"]\n").is_err());
     }
+
+    // ========================================================================
+    // [artifacts] (ADR-0190 Decision 5)
+    // ========================================================================
+
+    /// No `[artifacts]`: this host fetches nothing from the cluster's store.
+    #[test]
+    fn the_artifacts_section_is_optional() {
+        assert!(parsed().artifacts.is_none());
+    }
+
+    /// The host names the namespace and the one pod it port-forwards to, so
+    /// a name written into the cluster cannot point it elsewhere.
+    #[test]
+    fn an_artifacts_section_names_one_pod() {
+        let c = HostConfig::parse(&with_registry(
+            "[artifacts]\nnamespace = \"banlieue-imagebuild\"\npod = \"banlieue-artifact-serve-0\"\n",
+        ))
+        .unwrap();
+        let a = c.artifacts.unwrap();
+        assert_eq!(a.namespace, "banlieue-imagebuild");
+        assert_eq!(a.pod, "banlieue-artifact-serve-0");
+        assert_eq!(a.port, DEFAULT_ARTIFACTS_PORT);
+        assert_eq!(a.keep_unreferenced, DEFAULT_KEEP_UNREFERENCED);
+    }
+
+    #[test]
+    fn an_artifacts_section_may_set_port_and_keep() {
+        let c = HostConfig::parse(&with_registry(
+            "[artifacts]\nnamespace = \"ns\"\npod = \"p-0\"\nport = 9090\nkeep_unreferenced = 3\n",
+        ))
+        .unwrap();
+        let a = c.artifacts.unwrap();
+        assert_eq!((a.port, a.keep_unreferenced), (9090, 3));
+    }
+
+    #[test]
+    fn a_bad_artifacts_section_is_refused() {
+        for bad in [
+            "[artifacts]\nnamespace = \"ns\"\n",
+            "[artifacts]\npod = \"p-0\"\n",
+            "[artifacts]\nnamespace = \"\"\npod = \"p-0\"\n",
+            "[artifacts]\nnamespace = \"Bad_NS\"\npod = \"p-0\"\n",
+            "[artifacts]\nnamespace = \"ns\"\npod = \"has/slash\"\n",
+            "[artifacts]\nnamespace = \"ns\"\npod = \"p-0\"\nport = 0\n",
+            "[artifacts]\nnamespace = \"ns\"\npod = \"p-0\"\nmirror = true\n",
+        ] {
+            assert!(HostConfig::parse(&with_registry(bad)).is_err(), "{bad}");
+        }
+    }
+
+    /// A section written by the installer round-trips.
+    #[test]
+    fn an_artifacts_section_round_trips() {
+        let c = HostConfig::parse(&with_registry(
+            "[artifacts]\nnamespace = \"ns\"\npod = \"p-0\"\n",
+        ))
+        .unwrap();
+        let text = toml::to_string(&c).unwrap();
+        assert_eq!(HostConfig::parse(&text).unwrap(), c);
+    }
 }

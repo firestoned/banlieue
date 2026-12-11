@@ -76,9 +76,13 @@ const OPERATOR_SPAWNED_BACKENDS: [&str; 6] = [
 /// - `vsphere-import`: `crates/banlieue-provider-vsphere/src/reconciler/vmimage.rs`
 /// - `azure-publish`: `crates/banlieue-provider-azure/src/reconciler/publish_job.rs`
 /// - `ec2-publish`: `crates/banlieue-provider-ec2/src/reconciler/publish_job.rs`
+/// - `artifact-serve`: not a Job but a StatefulSet in `artifact-serve.yaml`
+///   (ADR-0190 Decision 4), which the `deployment.yaml` scan does not see; it
+///   takes no connection and makes none, so its policy allows no port.
 /// - `lambda-microvms-publish`:
 ///   `crates/banlieue-provider-lambda-microvms/src/reconciler/publish_job.rs`
-const JOB_COMPONENTS: [&str; 6] = [
+const JOB_COMPONENTS: [&str; 7] = [
+    "artifact-serve",
     "registry-push",
     "libvirt-import",
     "vsphere-import",
@@ -267,6 +271,9 @@ fn expected_egress() -> BTreeMap<String, BTreeSet<(String, u16)>> {
         ("controller".to_string(), with(&[])),
         ("operator".to_string(), with(&[])),
         ("imagebuilder".to_string(), with(&[])),
+        // The artifact serving pod reads a volume and answers the kubelet's
+        // port-forward: no DNS, no API server, no egress at all.
+        ("artifact-serve".to_string(), ports(&[])),
         (component("vsphere"), with(&[(TCP, HTTPS)])),
         (component("proxmox"), with(&[(TCP, PROXMOX_API)])),
         // Azure Resource Manager and Entra ID, both HTTPS (ADR-0164).

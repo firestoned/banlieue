@@ -991,6 +991,14 @@ pub struct BuildArtifactStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oci_artifact: Option<OciArtifactStatus>,
 
+    /// A gzipped copy of the same artifact in the cluster's artifact store,
+    /// served read-only to providers that run outside the cluster and fetch
+    /// it by port-forward (ADR-0190). Written only by `banlieue-imagebuilder`.
+    /// When present and `Ready`, a host-resident provider uses it and ignores
+    /// `ociArtifact`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served: Option<ServedArtifactStatus>,
+
     /// Whether this build carries the banlieue-generated first-boot sealing
     /// layer (ADR-0088): set when `spec.firstBootSealing` was honoured by the
     /// merged cloud-config this artifact was built from. Omitted when false.
@@ -1037,6 +1045,54 @@ pub enum OciArtifactPhase {
     /// Pushed; `reference` is set.
     Ready,
     /// The push failed, or no registry is configured.
+    Failed,
+}
+
+/// Progress of publishing the build artifact to the cluster's artifact store
+/// (ADR-0190 Decision 3). Written by `banlieue-imagebuilder` alongside the
+/// rest of [`BuildArtifactStatus`]. The hashes are bare lowercase hex; the
+/// host checks `compressedSha256` over what it receives and `rawSha256` over
+/// what it unpacks, and trusts neither the channel nor the file name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ServedArtifactStatus {
+    /// Current publish phase.
+    pub phase: ServedArtifactPhase,
+
+    /// File name in the store, `<vmimage-name>-<rawSha256>.raw.gz`, once
+    /// published. A plain name, never a path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+
+    /// SHA-256 of the raw disk, hex, once published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_sha256: Option<String>,
+
+    /// Size of the raw disk in bytes, once published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_size: Option<u64>,
+
+    /// SHA-256 of the gzipped file as stored, hex, once published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressed_sha256: Option<String>,
+
+    /// Size of the gzipped file in bytes, once published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressed_size: Option<u64>,
+
+    /// Human-readable detail, e.g. why the publish failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// Phase of a [`ServedArtifactStatus`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum ServedArtifactPhase {
+    /// The publish Job exists and has not finished.
+    Publishing,
+    /// Published; every other field is set.
+    Ready,
+    /// The publish failed, or the store is full or missing.
     Failed,
 }
 

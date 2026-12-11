@@ -25,12 +25,15 @@
 
 use crate::error::{Error, Result};
 use crate::host_config::HostConfig;
-use crate::plan::{IMAGES_DIR, require_image_name, require_uuid};
+use crate::plan::{
+    FILE_NAME_MAX, IMAGES_DIR, MAX_CACHED_VMIMAGE_NAME, SHA256_HEX_DIGITS, require_image_name,
+    require_uuid,
+};
 use crate::reconciler::{Context, is_ours};
 use crate::systemd::{EnvFile, UnitStart, UnitState};
 use banlieue_api::banlieue::{
     BuildArtifactStatus, ImagePerProviderStatus, ImageSource, ImageSourceKind, OciArtifactPhase,
-    VMImage,
+    ServedArtifactPhase, ServedArtifactStatus, VMImage,
 };
 use banlieue_oci::Reference;
 use banlieue_oci::reference::{SHA256_PREFIX, require_digest};
@@ -41,7 +44,7 @@ use kube::runtime::controller::Action;
 use kube::{Resource, ResourceExt};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 use tracing::info;
@@ -65,6 +68,14 @@ pub mod reasons {
     pub const AWAITING_ARTIFACT: &str = "AwaitingArtifact";
     /// The pushed reference is not a digest in this host's repository.
     pub const FOREIGN_REFERENCE: &str = "ForeignReference";
+    /// The imagebuilder could not publish the build to the artifact store
+    /// (ADR-0190).
+    pub const ARTIFACT_PUBLISH_FAILED: &str = "ArtifactPublishFailed";
+    /// A served artifact, and this host has no `[artifacts]` section.
+    pub const ARTIFACTS_NOT_CONFIGURED: &str = "ArtifactsNotConfigured";
+    /// The served artifact in status is malformed: a path, a wrong type or
+    /// a bad hash.
+    pub const INVALID_ARTIFACT: &str = "InvalidArtifact";
     /// The import unit is pulling or copying.
     pub const IMPORTING: &str = "Importing";
     /// The import unit failed.
@@ -78,8 +89,6 @@ pub mod reasons {
 
 /// Prefix and suffix of a pulled cache file: `sha256-<hex>.raw`.
 const PULLED_PREFIX: &str = "sha256-";
-/// Hex digits in a sha256 digest.
-const SHA256_HEX_LEN: usize = 64;
 
 /// Prefix of an import unit's name; the VMImage uid follows.
 const IMPORT_TEMPLATE: &str = "banlieue-ch-import";
@@ -181,11 +190,76 @@ fn status_row(
     }
 }
 
-/// The cache file for a digest: `sha256-<hex>.raw`. No `:` in a file name.
+/// Suffix of the sidecar that marks a file banlieue pulled (ADR-0190
+/// Decision 7): `<file>.pulled`.
+const MARKER_SUFFIX: &str = ".pulled";
+/// Extension of a served (gzipped) artifact in the cluster's store.
+const SERVED_EXTENSION: &str = ".raw.gz";
+/// The eviction group of every legacy `sha256-<hex>.raw` file: they have no
+/// image name, so they are kept as one group, as before ADR-0190.
+const LEGACY_GROUP: &str = "sha256";
+
+/// Whether `s` is a SHA-256 as bare lowercase hex.
+fn is_hex_sha256(s: &str) -> bool {
+    s.len() == SHA256_HEX_DIGITS
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// The cache file for an image: `<vmimage-name>-<raw sha256>.raw` (ADR-0190
+/// Decision 7). The name is a label for people; the hash is checked when the
+/// file is pulled, never trusted from here.
+///
+/// # Errors
+/// The hash is not bare lowercase hex, or the name is empty, too long for a
+/// file name once the suffixes are added, ambiguous with a legacy file
+/// (`sha256`), or not a plain file name.
+pub fn cached_image_name(
+    vmimage_name: &str,
+    raw_sha256: &str,
+) -> std::result::Result<String, String> {
+    if !is_hex_sha256(raw_sha256) {
+        return Err(format!("{raw_sha256:?} is not a lowercase hex SHA-256"));
+    }
+    if vmimage_name.is_empty()
+        || vmimage_name.len() > MAX_CACHED_VMIMAGE_NAME
+        || vmimage_name == LEGACY_GROUP
+    {
+        return Err(format!(
+            "VMImage name {vmimage_name:?} cannot name a cache file (1 to {MAX_CACHED_VMIMAGE_NAME} characters, not {LEGACY_GROUP:?})"
+        ));
+    }
+    require_image_name(vmimage_name).map_err(|e| e.to_string())?;
+    Ok(format!("{vmimage_name}-{raw_sha256}{RAW_EXTENSION}"))
+}
+
+/// The image name a cache file belongs to, for keeping the newest few per
+/// image: the part before `-<64 hex>.raw`. A legacy `sha256-<hex>.raw` file
+/// belongs to one shared group; anything else is its own.
+#[must_use]
+pub fn cache_group(file: &str) -> &str {
+    let Some(stem) = file.strip_suffix(RAW_EXTENSION) else {
+        return file;
+    };
+    let Some((name, hex)) = stem.rsplit_once('-') else {
+        return file;
+    };
+    if !is_hex_sha256(hex) {
+        return file;
+    }
+    if name == LEGACY_GROUP {
+        LEGACY_GROUP
+    } else {
+        name
+    }
+}
+
+/// The legacy cache file for a registry digest: `sha256-<hex>.raw`. No `:`
+/// in a file name.
 ///
 /// # Errors
 /// The digest is not `sha256:<64 hex>`.
-pub fn cached_image_name(digest: &str) -> std::result::Result<String, String> {
+pub fn registry_cache_name(digest: &str) -> std::result::Result<String, String> {
     require_digest(digest).map_err(|e| e.to_string())?;
     let hex = digest.trim_start_matches(SHA256_PREFIX);
     Ok(format!("sha256-{hex}{RAW_EXTENSION}"))
@@ -196,8 +270,162 @@ pub fn cached_image_name(digest: &str) -> std::result::Result<String, String> {
 pub struct PullTarget {
     /// `registry/repository@sha256:<hex>`.
     pub reference: String,
-    /// The cache file name, from [`cached_image_name`].
+    /// The cache file name, from [`registry_cache_name`].
     pub file: String,
+}
+
+/// What to fetch from the cluster's artifact store for a `Url` source whose
+/// build was published there (ADR-0190), and the file it lands in. Every
+/// field was validated from `VMImage` status, which anyone with write access
+/// to the cluster could have written: nothing here is a path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServedTarget {
+    /// The `VMImage` name the cache file is labelled with.
+    pub vmimage: String,
+    /// The cache file name, `<vmimage>-<raw sha256>.raw`.
+    pub file: String,
+    /// The file in the store, `<name>.raw.gz`.
+    pub served_file: String,
+    /// SHA-256 of the raw disk, hex.
+    pub raw_sha256: String,
+    /// SHA-256 of the gzipped file, hex.
+    pub compressed_sha256: String,
+    /// Raw disk size, bytes.
+    pub raw_size: u64,
+    /// Gzipped file size, bytes.
+    pub compressed_size: u64,
+}
+
+/// How a `Url` source's disk reaches this host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullPlan {
+    /// From the cluster's artifact store, by port-forward (ADR-0190).
+    Served(ServedTarget),
+    /// From the registry, by digest (ADR-0064).
+    Registry(PullTarget),
+}
+
+/// Whether `name` is a plain store file name ending `.raw.gz`.
+fn is_served_file_name(name: &str) -> bool {
+    let stem = name.strip_suffix(SERVED_EXTENSION).unwrap_or_default();
+    !stem.is_empty()
+        && name.len() <= FILE_NAME_MAX
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Validate a published artifact and name its cache file.
+///
+/// # Errors
+/// `(reason, message)` when `status` does not describe a safe fetch.
+pub fn served_target(
+    vmimage_name: &str,
+    status: &ServedArtifactStatus,
+) -> std::result::Result<ServedTarget, (&'static str, String)> {
+    let missing = |what: &str| {
+        (
+            reasons::INVALID_ARTIFACT,
+            format!("served artifact has no {what}"),
+        )
+    };
+    served_target_from_parts(
+        vmimage_name,
+        status.file.as_deref().ok_or_else(|| missing("file"))?,
+        status
+            .raw_sha256
+            .as_deref()
+            .ok_or_else(|| missing("rawSha256"))?,
+        status
+            .compressed_sha256
+            .as_deref()
+            .ok_or_else(|| missing("compressedSha256"))?,
+        status.raw_size.ok_or_else(|| missing("rawSize"))?,
+        status
+            .compressed_size
+            .ok_or_else(|| missing("compressedSize"))?,
+    )
+}
+
+/// The same checks on the parts, which the import unit re-runs on what it
+/// finds in its environment file rather than trusting the provider's copy.
+///
+/// # Errors
+/// `(reason, message)` for a name, hash or size that is not safe to use.
+pub fn served_target_from_parts(
+    vmimage_name: &str,
+    served_file: &str,
+    raw_sha256: &str,
+    compressed_sha256: &str,
+    raw_size: u64,
+    compressed_size: u64,
+) -> std::result::Result<ServedTarget, (&'static str, String)> {
+    let invalid = |why: String| (reasons::INVALID_ARTIFACT, why);
+    if !is_served_file_name(served_file) {
+        return Err(invalid(format!("{served_file:?} is not a store file name")));
+    }
+    if !is_hex_sha256(compressed_sha256) {
+        return Err(invalid(
+            "compressedSha256 is not a lowercase hex SHA-256".into(),
+        ));
+    }
+    let file = cached_image_name(vmimage_name, raw_sha256).map_err(invalid)?;
+    for (what, n) in [("rawSize", raw_size), ("compressedSize", compressed_size)] {
+        if n == 0 {
+            return Err((
+                reasons::INVALID_ARTIFACT,
+                format!("served artifact has no {what}"),
+            ));
+        }
+    }
+    Ok(ServedTarget {
+        vmimage: vmimage_name.to_string(),
+        file,
+        served_file: served_file.to_string(),
+        raw_sha256: raw_sha256.to_string(),
+        compressed_sha256: compressed_sha256.to_string(),
+        raw_size,
+        compressed_size,
+    })
+}
+
+/// Decide how this host gets the disk, or why nothing can be done yet:
+/// `(reason, message)`. A published artifact (`status.buildArtifact.served`)
+/// is used and the registry reference ignored; the registry route applies
+/// only when nothing was published (ADR-0190 Decision 8).
+///
+/// # Errors
+/// `(reason, message)` for the row when there is nothing to fetch.
+pub fn pull_plan(
+    config: &HostConfig,
+    vmimage_name: &str,
+    artifact: Option<&BuildArtifactStatus>,
+) -> std::result::Result<PullPlan, (&'static str, String)> {
+    let Some(served) = artifact.and_then(|a| a.served.as_ref()) else {
+        return pull_target(config, artifact).map(PullPlan::Registry);
+    };
+    if config.artifacts.is_none() {
+        return Err((
+            reasons::ARTIFACTS_NOT_CONFIGURED,
+            "a published build needs an [artifacts] section in this host's config (ADR-0190)"
+                .into(),
+        ));
+    }
+    match served.phase {
+        ServedArtifactPhase::Publishing => Err((
+            reasons::AWAITING_ARTIFACT,
+            "waiting for the build to be published to the artifact store".into(),
+        )),
+        ServedArtifactPhase::Failed => Err((
+            reasons::ARTIFACT_PUBLISH_FAILED,
+            served
+                .message
+                .clone()
+                .unwrap_or_else(|| "the build could not be published".into()),
+        )),
+        ServedArtifactPhase::Ready => served_target(vmimage_name, served).map(PullPlan::Served),
+    }
 }
 
 /// Decide what to pull, or why nothing can be yet: `(reason, message)`.
@@ -259,7 +487,7 @@ pub fn check_reference(
     if format!("{}/{}", r.registry, r.repository) != registry.repository {
         return Err(foreign("not in this host's registry repository"));
     }
-    let file = cached_image_name(digest).map_err(|e| foreign(&e))?;
+    let file = registry_cache_name(digest).map_err(|e| foreign(&e))?;
     Ok(PullTarget {
         reference: r.to_string(),
         file,
@@ -321,6 +549,74 @@ pub fn import_unit_name(vmimage_uid: &str) -> std::result::Result<String, String
     Ok(crate::plan::instance_unit(IMPORT_TEMPLATE, vmimage_uid))
 }
 
+/// This host's row for a served `Url` source, given the storage classes
+/// holding it. The registry reference never appears: the row says where the
+/// disk comes from in words, not as a path or an address.
+#[must_use]
+pub fn served_import_row(
+    config: &HostConfig,
+    target: &ServedTarget,
+    holding: &[String],
+    unit: &ImportUnit,
+) -> ImagePerProviderStatus {
+    if holding.len() == config.storage_classes.len() {
+        return status_row(
+            config,
+            true,
+            reasons::RECONCILED,
+            format!("held by storage classes: {}", holding.join(", ")),
+            Some(target.file.clone()),
+        );
+    }
+    match unit {
+        ImportUnit::Failed(why) => status_row(
+            config,
+            false,
+            reasons::IMPORT_FAILED,
+            format!("fetching {} from the artifact store: {why}", target.vmimage),
+            None,
+        ),
+        ImportUnit::Absent | ImportUnit::Running => status_row(
+            config,
+            false,
+            reasons::IMPORTING,
+            format!("fetching {} from the artifact store", target.vmimage),
+            None,
+        ),
+    }
+}
+
+/// The import unit for a served artifact: the same template instance, with
+/// the validated target in its environment file. The import re-checks every
+/// value (names and hashes) before using it.
+///
+/// # Errors
+/// An invalid `VMImage` uid.
+pub fn import_unit_served(
+    config: &HostConfig,
+    vmimage_uid: &str,
+    target: &ServedTarget,
+) -> std::result::Result<UnitStart, String> {
+    let name = import_unit_name(vmimage_uid)?;
+    Ok(UnitStart {
+        name,
+        memory_max: None,
+        environment: Some(EnvFile {
+            path: import_env_file(config, vmimage_uid),
+            vars: vec![
+                ("FILE".into(), target.file.clone()),
+                ("SERVED_FILE".into(), target.served_file.clone()),
+                ("VMIMAGE_NAME".into(), target.vmimage.clone()),
+                ("VMIMAGE_UID".into(), vmimage_uid.to_string()),
+                ("RAW_DIGEST".into(), target.raw_sha256.clone()),
+                ("COMPRESSED_DIGEST".into(), target.compressed_sha256.clone()),
+                ("RAW_SIZE".into(), target.raw_size.to_string()),
+                ("COMPRESSED_SIZE".into(), target.compressed_size.to_string()),
+            ],
+        }),
+    })
+}
+
 /// The import unit: an instance of `banlieue-ch-import@.service`, named by
 /// the `VMImage`'s UID, which runs this binary's `import` subcommand as the
 /// provider's own user, writing only the image caches. The reference and
@@ -378,19 +674,105 @@ pub fn image_dirs(config: &HostConfig) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Whether `name` is a file the import put in the cache (`sha256-<hex>.raw`),
-/// as opposed to one an admin placed for a `BackingFile` source. Only these
-/// are ever evicted.
+/// Whether `name` is a legacy pulled file (`sha256-<hex>.raw`, ADR-0064),
+/// which carries no marker. Files named `<vmimage>-<hex>.raw` are pulled only
+/// if [`is_pulled`] finds their marker.
 #[must_use]
 pub fn is_pulled_cache_name(name: &str) -> bool {
     name.strip_prefix(PULLED_PREFIX)
         .and_then(|rest| rest.strip_suffix(RAW_EXTENSION))
-        .is_some_and(|hex| {
-            hex.len() == SHA256_HEX_LEN
-                && hex
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+        .is_some_and(is_hex_sha256)
+}
+
+/// What a pull records beside its file (ADR-0190 Decision 7): proof, for
+/// eviction, that banlieue pulled it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PulledMarker {
+    /// UID of the `VMImage` the file was pulled for.
+    pub vmimage_uid: String,
+    /// SHA-256 of the raw disk, hex.
+    pub raw_sha256: String,
+    /// SHA-256 of the gzipped file it came from, hex.
+    pub compressed_sha256: String,
+}
+
+/// The marker's path for the cache file at `file`.
+#[must_use]
+pub fn marker_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(MARKER_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// Write the marker for `file` through a temporary name and a rename.
+///
+/// # Errors
+/// The I/O error.
+pub fn write_marker(file: &Path, marker: &PulledMarker) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let dest = marker_path(file);
+    let mut tmp = dest.as_os_str().to_owned();
+    tmp.push(".partial");
+    let tmp = PathBuf::from(tmp);
+    let text = serde_json::to_vec(marker).map_err(std::io::Error::other)?;
+    std::fs::write(&tmp, text)?;
+    std::fs::set_permissions(
+        &tmp,
+        std::fs::Permissions::from_mode(crate::import::CACHE_FILE_MODE),
+    )?;
+    std::fs::rename(&tmp, dest)
+}
+
+/// The marker beside `file`, if there is a readable one.
+#[must_use]
+pub fn read_marker(file: &Path) -> Option<PulledMarker> {
+    serde_json::from_slice(&std::fs::read(marker_path(file)).ok()?).ok()
+}
+
+/// Whether `name` in cache directory `dir` is a file banlieue pulled: it has
+/// a marker, or it is a legacy digest-named file. A file an admin placed for
+/// a `BackingFile` source has neither, however its name looks, and is never
+/// evicted.
+#[must_use]
+pub fn is_pulled(dir: &Path, name: &str) -> bool {
+    if name.ends_with(MARKER_SUFFIX) {
+        return false;
+    }
+    is_pulled_cache_name(name) || marker_path(&dir.join(name)).is_file()
+}
+
+/// A pulled file in the caches, for eviction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CacheEntry {
+    /// The file name.
+    pub name: String,
+    /// The newest modification time across classes.
+    pub modified: SystemTime,
+    /// Whether it carries a `.pulled` marker (a legacy file does not).
+    pub marked: bool,
+}
+
+/// A pulled file with the same raw hash under any image name, in the first
+/// cache directory that has one: a second `VMImage` of the same bytes is
+/// copied from it instead of fetched again.
+#[must_use]
+pub fn same_content_file(dirs: &[PathBuf], raw_sha256: &str) -> Option<PathBuf> {
+    let suffix = format!("-{raw_sha256}{RAW_EXTENSION}");
+    for dir in dirs {
+        let Ok(read) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        let mut names: Vec<String> = read
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(&suffix) && is_pulled(dir, n))
+            .collect();
+        names.sort();
+        if let Some(name) = names.into_iter().next() {
+            return Some(dir.join(name));
+        }
+    }
+    None
 }
 
 /// Cache files something on this host still needs: this host's
@@ -421,25 +803,31 @@ pub fn referenced_files<'a>(
     referenced
 }
 
-/// Pulled cache files to delete: unreferenced ones beyond the newest
-/// `keep`, oldest last. Admin-placed files and referenced ones are never
-/// candidates.
+/// Pulled cache files to delete: unreferenced ones beyond the newest `keep`
+/// **per image name**, oldest last. Files that are neither marked nor legacy,
+/// and referenced ones, are never candidates.
 #[must_use]
 pub fn eviction_candidates(
-    entries: &[(String, SystemTime)],
+    entries: &[CacheEntry],
     referenced: &BTreeSet<String>,
     keep: usize,
 ) -> Vec<String> {
-    let mut unreferenced: Vec<&(String, SystemTime)> = entries
+    let mut groups: BTreeMap<&str, Vec<&CacheEntry>> = BTreeMap::new();
+    for entry in entries
         .iter()
-        .filter(|(name, _)| is_pulled_cache_name(name) && !referenced.contains(name))
-        .collect();
-    unreferenced.sort_by_key(|entry| std::cmp::Reverse(entry.1));
-    unreferenced
-        .into_iter()
-        .skip(keep)
-        .map(|(name, _)| name.clone())
-        .collect()
+        .filter(|e| (e.marked || is_pulled_cache_name(&e.name)) && !referenced.contains(&e.name))
+    {
+        groups
+            .entry(cache_group(&entry.name))
+            .or_default()
+            .push(entry);
+    }
+    let mut evict = Vec::new();
+    for mut group in groups.into_values() {
+        group.sort_by_key(|e| std::cmp::Reverse(e.modified));
+        evict.extend(group.into_iter().skip(keep).map(|e| e.name.clone()));
+    }
+    evict
 }
 
 /// This host's row once it has let go of a `VMImage` being deleted.
@@ -448,36 +836,48 @@ pub fn release_row(config: &HostConfig, message: String) -> ImagePerProviderStat
     status_row(config, false, reasons::RELEASED, message, None)
 }
 
-/// Every pulled file in any storage class's cache, with its newest mtime.
-fn cache_entries(config: &HostConfig) -> Vec<(String, SystemTime)> {
-    let mut newest: BTreeMap<String, SystemTime> = BTreeMap::new();
+/// Every pulled file in any storage class's cache, with its newest mtime,
+/// by name. Admin-placed files are not listed, whatever they are called.
+fn cache_entries(config: &HostConfig) -> Vec<CacheEntry> {
+    let mut found: BTreeMap<String, (SystemTime, bool)> = BTreeMap::new();
     for dir in image_dirs(config) {
         let Ok(read) = std::fs::read_dir(&dir) else {
             continue;
         };
         for entry in read.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !is_pulled_cache_name(&name) {
+            if !is_pulled(&dir, &name) {
                 continue;
             }
             let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
                 continue;
             };
-            let slot = newest.entry(name).or_insert(modified);
-            *slot = (*slot).max(modified);
+            let marked = marker_path(&dir.join(&name)).is_file();
+            let slot = found.entry(name).or_insert((modified, marked));
+            *slot = (slot.0.max(modified), slot.1 || marked);
         }
     }
-    newest.into_iter().collect()
+    found
+        .into_iter()
+        .map(|(name, (modified, marked))| CacheEntry {
+            name,
+            modified,
+            marked,
+        })
+        .collect()
 }
 
-/// Remove `file` from every storage class's cache. A reflinked or copied
-/// OS disk is its own file, so running guests are unaffected.
+/// Remove `file` and its marker from every storage class's cache. A
+/// reflinked or copied OS disk is its own file, so running guests are
+/// unaffected.
 fn remove_from_caches(config: &HostConfig, file: &str) -> Result<()> {
     for dir in image_dirs(config) {
-        match std::fs::remove_file(dir.join(file)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(Error::Io(e)),
+        for name in [file.to_string(), format!("{file}{MARKER_SUFFIX}")] {
+            match std::fs::remove_file(dir.join(name)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(Error::Io(e)),
+            }
         }
     }
     Ok(())
@@ -501,11 +901,13 @@ async fn live_references(ctx: &Context) -> Result<BTreeSet<String>> {
 
 /// Delete unreferenced pulled images beyond the configured number to keep.
 async fn evict_unreferenced(ctx: &Context) -> Result<()> {
-    let Some(registry) = ctx.config.registry.as_ref() else {
-        return Ok(());
+    let keep = match (ctx.config.artifacts.as_ref(), ctx.config.registry.as_ref()) {
+        (Some(a), _) => a.keep_unreferenced,
+        (None, Some(r)) => r.keep_unreferenced,
+        (None, None) => return Ok(()),
     };
     let referenced = live_references(ctx).await?;
-    let keep = usize::try_from(registry.keep_unreferenced).unwrap_or(usize::MAX);
+    let keep = usize::try_from(keep).unwrap_or(usize::MAX);
     for file in eviction_candidates(&cache_entries(&ctx.config), &referenced, keep) {
         remove_from_caches(&ctx.config, &file)?;
         info!(%file, "evicted an unreferenced image from the cache");
@@ -540,8 +942,17 @@ async fn release(image: &VMImage, ctx: &Context) -> Result<ImagePerProviderStatu
         .status
         .as_ref()
         .and_then(|s| s.build_artifact.as_ref());
-    let file = ours.or_else(|| pull_target(config, artifact).ok().map(|t| t.file));
-    let Some(file) = file.filter(|f| is_pulled_cache_name(f)) else {
+    let planned = || {
+        pull_plan(config, &image.name_any(), artifact)
+            .ok()
+            .map(|p| match p {
+                PullPlan::Served(t) => t.file,
+                PullPlan::Registry(t) => t.file,
+            })
+    };
+    let file = ours.or_else(planned);
+    let pulled_here = |f: &str| image_dirs(config).iter().any(|d| is_pulled(d, f));
+    let Some(file) = file.filter(|f| pulled_here(f)) else {
         return Ok(release_row(config, "nothing cached on this host".into()));
     };
     if live_references(ctx).await?.contains(&file) {
@@ -605,11 +1016,15 @@ async fn url_row(image: &VMImage, ctx: &Context) -> Result<ImagePerProviderStatu
         .status
         .as_ref()
         .and_then(|s| s.build_artifact.as_ref());
-    let target = match pull_target(config, artifact) {
-        Ok(t) => t,
+    let plan = match pull_plan(config, &image.name_any(), artifact) {
+        Ok(p) => p,
         Err((reason, message)) => return Ok(status_row(config, false, reason, message, None)),
     };
-    let holding = classes_holding(config, &target.file);
+    let file = match &plan {
+        PullPlan::Served(t) => &t.file,
+        PullPlan::Registry(t) => &t.file,
+    };
+    let holding = classes_holding(config, file);
     let uid = image.uid().unwrap_or_default();
     let unit_name = import_unit_name(&uid).map_err(Error::Import)?;
 
@@ -632,11 +1047,18 @@ async fn url_row(image: &VMImage, ctx: &Context) -> Result<ImagePerProviderStatu
         remove_env_file(&import_env_file(config, &uid))?;
     }
     if unit == ImportUnit::Absent && !done {
-        let spec = import_unit(config, &uid, &target).map_err(Error::Import)?;
+        let spec = match &plan {
+            PullPlan::Served(t) => import_unit_served(config, &uid, t),
+            PullPlan::Registry(t) => import_unit(config, &uid, t),
+        }
+        .map_err(Error::Import)?;
         ctx.host.start_unit(&spec).await?;
-        info!(vmimage = %image.name_any(), unit = %unit_name, reference = %target.reference, "import started");
+        info!(vmimage = %image.name_any(), unit = %unit_name, file = %file, "import started");
     }
-    Ok(import_row(config, &target, &holding, &unit))
+    Ok(match &plan {
+        PullPlan::Served(t) => served_import_row(config, t, &holding, &unit),
+        PullPlan::Registry(t) => import_row(config, t, &holding, &unit),
+    })
 }
 
 async fn patch_row(ctx: &Context, name: &str, row: &ImagePerProviderStatus) -> Result<()> {

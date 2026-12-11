@@ -61,6 +61,11 @@ pub struct HostConfig {
     /// serves `BackingFile` images only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<RegistrySection>,
+    /// Where a built disk is fetched from inside the cluster, by port-forward
+    /// to one named pod (ADR-0190). Absent means this host fetches nothing
+    /// from the cluster's artifact store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<ArtifactsSection>,
     /// Storage class name to directory.
     pub storage_classes: BTreeMap<String, PathBuf>,
     /// Network class name to its bridge, and whether guest ports on it are
@@ -323,6 +328,51 @@ pub struct RegistrySection {
 /// Default for [`RegistrySection::keep_unreferenced`]: the previous build.
 pub const DEFAULT_KEEP_UNREFERENCED: u32 = 1;
 
+/// `[artifacts]`: the one pod this host port-forwards to for a built disk
+/// (ADR-0190 Decision 5). Host-local by design (ADR-0062 Decision 4): the
+/// namespace and pod come from here, never from the cluster, so whoever can
+/// write `VMImage` status cannot point this host at another pod.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactsSection {
+    /// The build namespace the serving pod runs in.
+    pub namespace: String,
+    /// The serving pod, by its fixed name (a StatefulSet's `-0` pod).
+    pub pod: String,
+    /// The port the pod serves on.
+    #[serde(default = "default_artifacts_port")]
+    pub port: u16,
+    /// Fetched images no `VMImage` or machine on this host uses any more
+    /// that are kept anyway, newest first, per image name (ADR-0190
+    /// Decision 7).
+    #[serde(default = "default_keep_unreferenced")]
+    pub keep_unreferenced: u32,
+}
+
+/// Default for [`ArtifactsSection::port`]: where `banlieue artifact-serve`
+/// listens.
+pub const DEFAULT_ARTIFACTS_PORT: u16 = 8080;
+
+/// Longest Kubernetes object name (a DNS subdomain).
+const MAX_OBJECT_NAME: usize = 253;
+
+fn default_artifacts_port() -> u16 {
+    DEFAULT_ARTIFACTS_PORT
+}
+
+/// Whether `name` is a DNS-1123 subdomain: lowercase alphanumerics, `-` and
+/// `.`, starting and ending alphanumeric.
+fn is_dns_subdomain(name: &str) -> bool {
+    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = name.as_bytes();
+    name.len() <= MAX_OBJECT_NAME
+        && edge(bytes.first())
+        && edge(bytes.last())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
 fn default_keep_unreferenced() -> u32 {
     DEFAULT_KEEP_UNREFERENCED
 }
@@ -447,6 +497,17 @@ impl HostConfig {
                 .map_err(|e| HostConfigError::Invalid(format!("registry.repository: {e}")))?;
             if repo.tag.is_some() || repo.digest.is_some() {
                 return invalid("registry.repository must not carry a tag or digest");
+            }
+        }
+        if let Some(a) = &self.artifacts {
+            if !is_dns_subdomain(&a.namespace) {
+                return invalid("artifacts.namespace is not a Kubernetes name");
+            }
+            if !is_dns_subdomain(&a.pod) {
+                return invalid("artifacts.pod is not a Kubernetes name");
+            }
+            if a.port == 0 {
+                return invalid("artifacts.port must not be 0");
             }
         }
         for (what, p) in paths {

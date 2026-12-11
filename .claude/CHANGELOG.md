@@ -1,5 +1,69 @@
 # Changelog
 
+## [2026-12-10 22:30] - feat(images): Cloud Hypervisor hosts fetch built disks from the cluster by port-forward, no registry (ADR-0190)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-api/src/banlieue/vmimage.rs`, `mod.rs`: `status.buildArtifact.served` (`ServedArtifactStatus`: `phase` Publishing, Ready or Failed; `file`, `rawSha256`, `rawSize`, `compressedSha256`, `compressedSize`, `message`) and `ServedArtifactPhase`. `deploy/crds/banlieue.io_vmimages.yaml` and `docs/src/reference/api.md` regenerated with `make crds`: **only the `vmimages` CRD changed**. `served: None` added to every `BuildArtifactStatus` literal in the tests of the controller, imagebuilder, azure, libvirt, vsphere and cloud-hypervisor crates.
+- `crates/banlieue-imagebuilder`: `--artifact-store-claim` / `BANLIEUE_ARTIFACT_STORE_CLAIM` (empty publishes nothing, so nothing changes); `reconciler/publish.rs` and `store_publish.rs` (a token-less publish Job: hashes the raw disk, checks it against `status.buildArtifact.checksum`, gzips to a temporary name, renames to `<vmimage-name>-<raw sha256>.raw.gz`, removes files no `VMImage` names after a grace period, reports through its termination message; the registry push is skipped when the claim is set); `artifact_serve.rs` (the `artifact-serve` subcommand: `GET` and `HEAD`, one `Range`, plain `*.raw.gz` names, no listing, no symlinks); `app.rs`, `context.rs`, `lib.rs`, `reconciler/mod.rs`, `reconciler/vmimage.rs` wiring.
+- `crates/banlieue-operator/src/workload.rs`, `reconciler/provider.rs`: for an External cloud-hypervisor Provider, a Role and RoleBinding in the build namespace granting `get` and `create` on `pods/portforward` and `get` on `pods`, all with `resourceNames: [banlieue-artifact-serve-0]` (kube-rs opens a WebSocket `GET`, kubectl a `POST`).
+- `crates/banlieue-provider-cloud-hypervisor` (`host_config.rs`, `plan.rs`, `vmimage.rs`, and the fetch in `import.rs`), `crates/banlieue-host/src/render.rs`: the `[artifacts]` host section (`namespace`, `pod`, `port`, `keep_unreferenced`; host-local, kept by a regenerating install but never written by it), `served` preferred over `ociArtifact`, the cache name `<vmimage-name>-<raw sha256>.raw` with a `.pulled` marker (only a marked file, or a legacy `sha256-<hex>.raw`, is evicted), the image-name limit raised to fit, and the port-forward fetch with `Range` resume and the two SHA-256 checks (new `artifact_fetch.rs`, `import.rs`, `app.rs`, `lib.rs`, and `deploy/provider-cloud-hypervisor/host/banlieue-ch-import@.service`). Listed from the diff when this entry was written; the crate's own tests and fork B's report are the authority for what passes.
+- `deploy/imagebuilder/artifact-store.yaml` (RWX 50Gi, placeholder class `shared-nas`), `deploy/imagebuilder/artifact-serve.yaml` (StatefulSet `banlieue-artifact-serve`, read-only store, no token, non-root), `deploy/network-policies/artifact-serve.yaml` and its README row, `deploy/operator/rbac/build-role.yaml`, `deploy/provider-cloud-hypervisor/rbac/build-role.yaml`.
+- `docs/adr/0190-*.md` (the decision) and amendment notes on ADR-0010, 0060 and 0064.
+- `docs/architecture/calm/architecture.json`: nodes `data-asset-artifact-store` and `service-artifact-serve`; relationships `rel-imagebuilder-publishes-artifact-store`, `rel-artifact-serve-reads-store` and `rel-provider-cloud-hypervisor-artifact-serve` with their controls; flow `flow-import-vmimage-cloud-hypervisor-from-cluster`; the registry relationships and flow marked as the fallback; ADR-0189 and ADR-0190 listed. `make calm-validate` passes and `make calm-diagrams` regenerated `docs/src/architecture/{system,flows}.md`.
+- `docs/src/providers/cloud-hypervisor.md`, `cloud-hypervisor-automation.md`, `docs/src/guides/using-banlieue-imagebuilder.md`: images from the cluster, the `[artifacts]` section (added again after `--force`), the store, sizing, store cleanup, the RWX requirement, file naming and the marker.
+- `docs/src/security/threat-model.md`: the pass below. `.github/community/09-phase-1f-cloud-hypervisor-provider.md` and `ROADMAPS.md`: ADR-0190 row and an **open** box (built, not run on a cluster); status stays done.
+
+### Dependencies
+- `flate2 = "1"` and `serde` (workspace) in `banlieue-imagebuilder`: the publish Job gzips the disk and reports JSON. `flate2` is the pure-Rust crate `banlieue-oci` already uses for the registry push (miniz_oxide backend, no native library); no new class of dependency.
+- `kube` gains the `ws` feature (workspace `Cargo.toml`, `Cargo.lock`): the host's port-forward client. It adds `tokio-tungstenite` and no TLS crate (the connection upgrades on the existing aws-lc-rs rustls channel). **`cargo tree --workspace --target all -e normal,build -i ring` prints nothing with the feature on** (2026-12-10).
+- `tokio` features `net`, `io-util`, `fs`, `signal` and `time` in `banlieue-imagebuilder` for the serving process; no new crate.
+
+### Why
+A built disk went cluster, registry, host: three hops and a second credential system, and a pull identity the registry rejected kept a healthy image unusable on one host. The disk is already in the cluster and the host already reaches the API server, so the host now fetches a compressed copy from one read-only pod. The registry path remains as the fallback until a later ADR retires it.
+
+### Threat model pass
+Full pass against ADR-0190 (all ten sections walked); `Last full pass` advanced to 2026-12-10 / ADR-0190. Changed: §2 (publish Job and serving pod rows; push Job marked fallback), §3 (A-3 store and cache name, A-11 and A-13), §4 (registry actor), §5 (index row, TB-3 note, the TB-10 diagram), §6 (TB-8 row; TB-10 rewritten into a store group and a registry-fallback group: transit tampering, publish integrity, status-writer choice, stolen host token reading every image, widened grant, reaching the serving pod, the server's own surface, API server load, garbage collection, shared-volume disclosure), §7.13 (store hardening), §8 (three new accepted risks with *Revisit when*: the API server carries bytes; port-forward throughput not measured; the shared RWX store; the provenance row widened). §1, §9 and §10 need no change. The port-forward verbs, `resourceNames` and `get` plus `create` are cited from `crates/banlieue-operator/src/workload.rs::artifact_fetch_rules` and `deploy/operator/rbac/build-role.yaml`.
+
+### Cluster rollout
+- **Re-apply the `vmimages` CRD** (`kubectl diff -f deploy/crds/banlieue.io_vmimages.yaml`, then apply): without it a `served` status patch returns 200 and does not persist.
+- Apply `artifact-store.yaml` (set `storageClassName` to a `ReadWriteMany` class first), `artifact-serve.yaml`, the NetworkPolicy and `deploy/operator/rbac/build-role.yaml`; set `BANLIEUE_ARTIFACT_STORE_CLAIM`; restart the imagebuilder, then the operator; add `[artifacts]` to each host's config and restart its provider.
+- **Retain classes** (for example Trident's shared classes) leave a released volume behind when an artifacts claim is deleted: remove the released PV yourself. Moving an existing image onto the store means rebuilding it.
+- **Not measured:** the first pull from a host is the evidence ADR-0190 Decision 10 asks for and is still to be recorded here.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (CRD re-apply, new manifests, imagebuilder and operator restart, a host config section)
+- [x] Config change only (`BANLIEUE_ARTIFACT_STORE_CLAIM` and `[artifacts]` are opt-in; unset keeps the registry path)
+- [x] Documentation (user guides, CALM, threat model, roadmap 09)
+
+## [2026-12-10 20:30] - feat(imagebuilder): --build-storage-class names the artifacts volume's StorageClass (ADR-0189)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-imagebuilder/src/app.rs`: `--build-storage-class` / `BANLIEUE_BUILD_STORAGE_CLASS` and `build_storage_class(&Cli)` (trimmed; blank is unset); logged at start.
+- `crates/banlieue-imagebuilder/src/context.rs`: `Context.build_storage_class`.
+- `crates/banlieue-imagebuilder/src/reconciler/vmimage.rs`: `with_storage_class` writes `spec.volume` (class, `ReadWriteOnce`, 10Gi) on the desired `OSArtifact`; deliberately not part of the staleness checks, so changing the setting rebuilds nothing.
+- `docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md`: the decision.
+- `deploy/imagebuilder/configmap.yaml`: commented `BANLIEUE_BUILD_STORAGE_CLASS` example.
+- `docs/src/guides/using-banlieue-imagebuilder.md`: "Choosing the StorageClass of the artifacts volume" (Retain cleanup, moving an existing image).
+- `docs/architecture/calm/architecture.json`: the `OSArtifact` node mentions `spec.volume.storageClassName`; `make calm-validate` passes, `make calm-diagrams` renders with no diagram change.
+- `docs/src/security/threat-model.md`: threat model pass (below).
+
+### Why
+Artifacts PVCs took the cluster default class (`local-path`, node-local). A site with shared network storage wants builds there without changing the default for every other claim.
+
+### Threat model pass
+Full pass against ADR-0189; `Last full pass` advanced to 2026-12-10 / ADR-0189 (its link pointed at a file that does not exist; now the real ADR-0189). No new boundary, binary, identity, RBAC grant or credential: the class is a field on an `OSArtifact` the imagebuilder already writes, set from its own configuration, never from a `VMImage`. A-3 notes the volume may be on shared network storage. New §8 accepted risk: on shared storage the builds (cloud-config, A-2, included) are readable by the storage system's administrators and by whoever its export policy admits, and a Retain class leaves released volumes behind; *Revisit when* per-VM secrets leave shared images or the site scopes the export to the build nodes. TB-10 and the §5 diagram are unchanged by this ADR.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (imagebuilder restart to read the setting; images move only when rebuilt)
+- [x] Config change only (`BANLIEUE_BUILD_STORAGE_CLASS`; unset keeps today's behaviour)
+- [ ] Documentation only
+
 ## [2026-12-09 23:30] - feat(ec2): configurable banlieue- extra tags and opt-in digest tag (ADR-0186)
 
 **Author:** Erick Bourgeois

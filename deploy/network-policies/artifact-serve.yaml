@@ -1,0 +1,23 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# The artifact serving pod (ADR-0190 Decision 4) takes no connection from any
+# pod and makes none: it reads a mounted volume and answers one client, the
+# kubelet's port-forward. That path is delivered into the pod's network
+# namespace by the container runtime and is not subject to ingress policy, so
+# denying every ingress and egress here does not stop it, and nothing else can
+# reach the pod. It needs no DNS and no API server (it has no token).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: banlieue-artifact-serve
+  labels:
+    app.kubernetes.io/name: banlieue
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: banlieue
+      app.kubernetes.io/component: artifact-serve
+  policyTypes:
+    - Ingress
+    - Egress

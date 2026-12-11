@@ -419,7 +419,7 @@
       "unique-id": "service-banlieue-imagebuilder",
       "node-type": "service",
       "name": "banlieue-imagebuilder",
-      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051.",
+      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051. With --artifact-store-claim set it also publishes a gzipped copy of a cloud-hypervisor image to the artifact store through a publish Job and records it on status.buildArtifact.served (ADR-0190); it never touches the bytes itself.",
       "interfaces": [
         {
           "unique-id": "banlieue-imagebuilder-health",
@@ -625,7 +625,7 @@
       "unique-id": "data-asset-osartifact-cr",
       "node-type": "data-asset",
       "name": "OSArtifact Custom Resource (external, kairos-operator)",
-      "description": "Namespaced CRD (build.kairos.io/v1alpha2) owned by kairos-operator, not banlieue. banlieue-imagebuilder server-side-applies one per Url-sourced VMImage (field manager banlieue.io/imagebuilder) requesting spec.artifacts.cloudImage=true (libvirt) or spec.artifacts.iso=true with a cloudConfigRef (vSphere; kairos runs `auroraboot build-iso --cloud-config`), and reads its status.phase / resulting artifacts PVC. banlieue never modifies kairos-operator's own reconciliation of this object."
+      "description": "Namespaced CRD (build.kairos.io/v1alpha2) owned by kairos-operator, not banlieue. banlieue-imagebuilder server-side-applies one per Url-sourced VMImage (field manager banlieue.io/imagebuilder) requesting spec.artifacts.cloudImage=true (libvirt) or spec.artifacts.iso=true with a cloudConfigRef (vSphere; kairos runs `auroraboot build-iso --cloud-config`), and reads its status.phase / resulting artifacts PVC. When the imagebuilder is given --build-storage-class it also sets spec.volume.storageClassName (ADR-0189); unset, the cluster default class applies. banlieue never modifies kairos-operator's own reconciliation of this object."
     },
     {
       "unique-id": "data-asset-infra-machine-cr",
@@ -847,7 +847,7 @@
       "unique-id": "service-oci-registry",
       "node-type": "service",
       "name": "OCI Registry (operator-provided, external)",
-      "description": "Any OCI distribution-spec registry the platform operator runs or rents (ADR-0064). Carries built VMImage artifacts from the imagebuild namespace to host-resident providers, which cannot mount the artifacts PVC. banlieue installs nothing here; the registry is needed only when a cloud-hypervisor Url source exists. Integrity comes from digest addressing, not from trusting the registry: a host pulls a manifest and a layer by digest and verifies both. Retention is the operator's; manifests carry io.banlieue.vmimage annotations so pushed artifacts trace back to their VMImage.",
+      "description": "Any OCI distribution-spec registry the platform operator runs or rents (ADR-0064). Carries built VMImage artifacts from the imagebuild namespace to host-resident providers, which cannot mount the artifacts PVC. banlieue installs nothing here; a host-resident provider no longer needs it once the artifact store is configured (ADR-0190), and it remains only as the fallback path; the registry is needed only when a cloud-hypervisor Url source exists. Integrity comes from digest addressing, not from trusting the registry: a host pulls a manifest and a layer by digest and verifies both. Retention is the operator's; manifests carry io.banlieue.vmimage annotations so pushed artifacts trace back to their VMImage.",
       "interfaces": [
         {
           "unique-id": "oci-distribution-https",
@@ -855,6 +855,28 @@
           "config": {
             "port": 443,
             "protocol": "HTTPS"
+          }
+        }
+      ]
+    },
+    {
+      "unique-id": "data-asset-artifact-store",
+      "node-type": "data-asset",
+      "name": "Artifact store (PVC banlieue-artifact-store)",
+      "description": "One ReadWriteMany PersistentVolumeClaim in the build namespace, deployed from deploy/imagebuilder/artifact-store.yaml with the site's StorageClass and a size of the site's choosing (50Gi in the shipped manifest). It holds one gzipped raw disk per built image, named <vmimage-name>-<raw sha256>.raw.gz, written by the publish Job and read only by the serving pod. Garbage-collected by the publish Job: a file no VMImage names in status.buildArtifact.served.file is removed after a grace period (ADR-0190 Decisions 2, 3 and 9). Code: crates/banlieue-imagebuilder/src/store_publish.rs, reconciler/publish.rs."
+    },
+    {
+      "unique-id": "service-artifact-serve",
+      "node-type": "service",
+      "name": "banlieue-artifact-serve-0 (artifact serving pod)",
+      "description": "The one pod of the StatefulSet banlieue-artifact-serve (a StatefulSet so its name is stable), deployed from deploy/imagebuilder/artifact-serve.yaml. It mounts the artifact store read-only and runs `banlieue imagebuilder artifact-serve`, a first-party HTTP/1.1 file server: GET and HEAD only, a single Range, only plain *.raw.gz names, no directory listing, no symlinks. It has no ServiceAccount token, runs non-root with a read-only root filesystem and every capability dropped, and a NetworkPolicy denies all ingress; it is reached only by a port-forward through the Kubernetes API server (ADR-0190 Decision 4). Code: crates/banlieue-imagebuilder/src/artifact_serve.rs; deploy/network-policies/artifact-serve.yaml.",
+      "interfaces": [
+        {
+          "unique-id": "artifact-serve-http",
+          "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/http-endpoint.json",
+          "config": {
+            "port": 8080,
+            "protocol": "HTTP"
           }
         }
       ]
@@ -2263,7 +2285,7 @@
     },
     {
       "unique-id": "rel-imagebuilder-push-registry",
-      "description": "When a VMImage has a cloud-hypervisor Url source and its build is Ready, banlieue-imagebuilder creates a push Job in the build namespace (ADR-0064 Decision 2). The Job mounts the artifacts PVC read-only and pushes the file as a single-layer gzip OCI artifact tagged with the OSArtifact uid, using the kubernetes.io/basic-auth Secret named by --registry-credentials-secret. It has no ServiceAccount token; its only output is the digest-pinned reference, written as its termination message, which the imagebuilder checks names the configured repository before recording it on status.buildArtifact.ociArtifact. A registry served by a private CA is reached with an operator-named CA bundle (ADR-0110): --registry-ca-bundle-config-map or --registry-ca-bundle-secret (and --registry-ca-bundle-key, default ca.crt) make the Job mount that one key read-only and pass it as --ca-bundle, and the client adds every certificate in it as a root alongside the public ones (an empty bundle is refused). Code: crates/banlieue-imagebuilder/src/reconciler/push.rs, oci_push.rs; crates/banlieue-oci/src/tls.rs.",
+      "description": "FALLBACK: skipped when --artifact-store-claim is set (ADR-0190 Decision 8). When a VMImage has a cloud-hypervisor Url source and its build is Ready, banlieue-imagebuilder creates a push Job in the build namespace (ADR-0064 Decision 2). The Job mounts the artifacts PVC read-only and pushes the file as a single-layer gzip OCI artifact tagged with the OSArtifact uid, using the kubernetes.io/basic-auth Secret named by --registry-credentials-secret. It has no ServiceAccount token; its only output is the digest-pinned reference, written as its termination message, which the imagebuilder checks names the configured repository before recording it on status.buildArtifact.ociArtifact. A registry served by a private CA is reached with an operator-named CA bundle (ADR-0110): --registry-ca-bundle-config-map or --registry-ca-bundle-secret (and --registry-ca-bundle-key, default ca.crt) make the Job mount that one key read-only and pass it as --ca-bundle, and the client adds every certificate in it as a root alongside the public ones (an empty bundle is refused). Code: crates/banlieue-imagebuilder/src/reconciler/push.rs, oci_push.rs; crates/banlieue-oci/src/tls.rs.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2307,7 +2329,7 @@
     },
     {
       "unique-id": "rel-provider-cloud-hypervisor-registry",
-      "description": "For a Url source, the host provider starts banlieue-ch-import@<vmimage uid>.service, which pulls the pushed artifact BY DIGEST into one storage class's image cache (sha256-<hex>.raw) and reflinks or sparse-copies it into the others (ADR-0064 Decision 3). The pull streams through gzip into holes, verifies the layer digest and renames into place only on a match. Registry credentials are files in the host config's credentials directory, never a cluster Secret. Code: crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs, import.rs; crates/banlieue-oci.",
+      "description": "FALLBACK, used only when status.buildArtifact.served is absent (ADR-0190 Decision 8). For a Url source, the host provider starts banlieue-ch-import@<vmimage uid>.service, which pulls the pushed artifact BY DIGEST into one storage class's image cache (sha256-<hex>.raw) and reflinks or sparse-copies it into the others (ADR-0064 Decision 3). The pull streams through gzip into holes, verifies the layer digest and renames into place only on a match. Registry credentials are files in the host config's credentials directory, never a cluster Secret. Code: crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs, import.rs; crates/banlieue-oci.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2343,6 +2365,130 @@
               "config": {
                 "framework": "NIST SP 800-53",
                 "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-imagebuilder-publishes-artifact-store",
+      "description": "When a VMImage has a cloud-hypervisor Url source, its build is Ready with a measured checksum and --artifact-store-claim is set, banlieue-imagebuilder creates a publish Job in the build namespace. The Job mounts the artifacts PVC read-only and the store read-write, hashes the raw disk, gzips it to a temporary name, checks the raw hash against status.buildArtifact.checksum, renames it to <vmimage-name>-<raw sha256>.raw.gz and reports the file name, both hashes and both sizes as its termination message, which the imagebuilder validates before writing status.buildArtifact.served. The same Job removes store files no VMImage names. With the claim set, the registry push is skipped. Code: crates/banlieue-imagebuilder/src/reconciler/publish.rs, store_publish.rs.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-banlieue-imagebuilder"
+          },
+          "destination": {
+            "node": "data-asset-artifact-store"
+          }
+        }
+      },
+      "controls": {
+        "publish-verifies-raw-hash-before-rename": {
+          "description": "The publish Job refuses a disk whose SHA-256 differs from status.buildArtifact.checksum and renames the gzip into place only after both hashes are computed, so a partial or mismatched file never carries a final name. crates/banlieue-imagebuilder/src/store_publish.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        },
+        "publish-job-has-no-service-account-token": {
+          "description": "The publish Job has no ServiceAccount token, runs non-root and drops every capability; its only output is a termination message the imagebuilder validates field by field. crates/banlieue-imagebuilder/src/reconciler/publish.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "AC-6 Least Privilege"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-artifact-serve-reads-store",
+      "description": "The serving pod mounts the artifact store read-only and streams a requested *.raw.gz file with Range support; it cannot write the store.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-artifact-serve"
+          },
+          "destination": {
+            "node": "data-asset-artifact-store"
+          }
+        }
+      },
+      "controls": {
+        "artifact-serve-read-only-names-only": {
+          "description": "The store is mounted read-only; the server answers GET and HEAD only, for plain *.raw.gz names matching ^[A-Za-z0-9._-]+\\.raw\\.gz$, refuses symlinks and directories, and never lists a directory. crates/banlieue-imagebuilder/src/artifact_serve.rs; deploy/imagebuilder/artifact-serve.yaml.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "CM-7 Least Functionality"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-cloud-hypervisor-artifact-serve",
+      "description": "For a Url source whose status.buildArtifact.served is Ready, the host provider starts banlieue-ch-import@<vmimage uid>.service, which opens a port-forward to banlieue-artifact-serve-0 through the Kubernetes API server (kube-rs Api<Pod>::portforward, a WebSocket GET; no kubectl), requests <vmimage-name>-<raw sha256>.raw.gz with HTTP Range and resumes after an interruption. It verifies compressedSha256 over the bytes received, gunzips into a sparse writer while hashing, and renames <vmimage-name>-<raw sha256>.raw into place only when rawSha256 matches, writing a .pulled marker beside it. The namespace and pod name come from the host's own [artifacts] config section, never from the cluster. No registry is involved (ADR-0190 Decisions 1, 5, 6 and 7). Code: crates/banlieue-provider-cloud-hypervisor/src/import.rs, vmimage.rs, host_config.rs.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-provider-cloud-hypervisor"
+          },
+          "destination": {
+            "node": "service-artifact-serve",
+            "interfaces": [
+              "artifact-serve-http"
+            ]
+          }
+        }
+      },
+      "protocol": "HTTP",
+      "controls": {
+        "host-port-forward-one-pod": {
+          "description": "The operator renders, for each External cloud-hypervisor Provider, a Role in the build namespace granting get and create on pods/portforward and get on pods, all with resourceNames [banlieue-artifact-serve-0], bound to that host's ServiceAccount. The host reaches no build pod, reads no Secret, and has no exec, log or proxy access. crates/banlieue-operator/src/workload.rs (artifact_fetch_rules); deploy/operator/rbac/build-role.yaml; deploy/provider-cloud-hypervisor/rbac/build-role.yaml.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "AC-6 Least Privilege"
+              }
+            }
+          ]
+        },
+        "served-file-verified-by-two-hashes": {
+          "description": "Integrity does not rest on the channel, the API server, a kubelet or the pod: the compressed file is checked against status.buildArtifact.served.compressedSha256 and the unpacked disk against rawSha256 (both written by the imagebuilder), and nothing is renamed into place on a mismatch (fail closed, SEC-004). The file name is a label only. crates/banlieue-provider-cloud-hypervisor/src/import.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        },
+        "pulled-marker-guards-eviction": {
+          "description": "Only a file with a .pulled marker (or a legacy sha256-<64 hex>.raw name) is ever evicted from the host image cache, so an admin-placed BackingFile is never deleted by a name that merely resembles a pulled one. crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "CM-5 Access Restrictions for Change"
               }
             }
           ]
@@ -6156,7 +6302,7 @@
     {
       "unique-id": "flow-import-vmimage-cloud-hypervisor",
       "name": "Deliver a built image to a Cloud Hypervisor host through a registry",
-      "description": "ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.",
+      "description": "FALLBACK path, used when status.buildArtifact.served is absent (ADR-0190 Decision 8). ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.",
       "transitions": [
         {
           "sequence-number": 1,
@@ -6199,6 +6345,49 @@
           "sequence-number": 8,
           "relationship-unique-id": "rel-controller-kube-api",
           "description": "banlieue-controller, which holds the banlieue.io/host-image-cache finalizer (ADR-0064 Decision 4), removes it once every existing Cloud Hypervisor Provider with a row reports Released."
+        }
+      ]
+    },
+    {
+      "unique-id": "flow-import-vmimage-cloud-hypervisor-from-cluster",
+      "name": "Deliver a built image to a Cloud Hypervisor host from the cluster",
+      "description": "ADR-0190: the disk is built in the cluster, compressed into an artifact store beside it and fetched by the host through a port-forward to one serving pod. No registry, no pull credential on the host; integrity is two SHA-256 values from VMImage status.",
+      "transitions": [
+        {
+          "sequence-number": 1,
+          "relationship-unique-id": "rel-imagebuilder-kube-api",
+          "description": "A VMImage with a cloud-hypervisor Url source reaches status.buildArtifact.phase=Ready with a measured checksum. banlieue-imagebuilder server-side-applies a publish Job in the build namespace."
+        },
+        {
+          "sequence-number": 2,
+          "relationship-unique-id": "rel-imagebuilder-publishes-artifact-store",
+          "description": "The publish Job hashes the raw disk, gzips it to a temporary name, checks the raw hash, renames it to <vmimage-name>-<raw sha256>.raw.gz in the artifact store, removes store files nothing names, and writes both hashes and sizes as its termination message."
+        },
+        {
+          "sequence-number": 3,
+          "relationship-unique-id": "rel-imagebuilder-kube-api",
+          "description": "The imagebuilder validates the termination message and records status.buildArtifact.served (phase Ready, file, rawSha256, rawSize, compressedSha256, compressedSize)."
+        },
+        {
+          "sequence-number": 4,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-kube-api",
+          "description": "The host provider's VMImage watch fires. It sees served is Ready, ignores ociArtifact, and starts the import unit over D-Bus.",
+          "direction": "destination-to-source"
+        },
+        {
+          "sequence-number": 5,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-artifact-serve",
+          "description": "The import unit opens a port-forward to banlieue-artifact-serve-0 through the API server, fetches the .raw.gz with Range and resume, verifies compressedSha256, gunzips into a sparse file while hashing, and renames <vmimage-name>-<raw sha256>.raw into place only when rawSha256 matches; it writes a .pulled marker and reflinks or sparse-copies into the other storage classes."
+        },
+        {
+          "sequence-number": 6,
+          "relationship-unique-id": "rel-artifact-serve-reads-store",
+          "description": "The serving pod streams the requested file from the read-only store."
+        },
+        {
+          "sequence-number": 7,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-kube-api",
+          "description": "Once every storage class holds the file, the provider publishes its perProvider row ready with resolvedRef <vmimage-name>-<raw sha256>.raw, which the controller copies into CloudHypervisorMachine.spec.bootSource.image."
         }
       ]
     },
@@ -7184,6 +7373,8 @@
     "docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md",
     "docs/adr/0186-provider-class-graduation-criteria.md",
     "docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md",
-    "docs/adr/0169-the-lambda-microvm-inframachine.md"
+    "docs/adr/0169-the-lambda-microvm-inframachine.md",
+    "docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md",
+    "docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md"
   ]
 }
