@@ -202,9 +202,9 @@ spec:
     # roleSessionName, externalId and sessionDurationSeconds belong to the
     # AssumeRole call and are accepted only in the last mode (the web identity
     # path derives its own session name). stsEndpoint is refused only in the
-    # direct-key mode. publisher is refused with any credentialsRef (Decision
-    # 6). The Rust check is ProviderConnection::validate_ec2; the shapes below
-    # mirror aws::ROLE_SESSION_NAME_PATTERN, EXTERNAL_ID_PATTERN (its length
+    # direct-key mode. publisher is refused with credentialsRef and no roleArn
+    # (ADR-0192: the key assumes the publisher role). The Rust check is
+    # ProviderConnection::validate_ec2; the shapes below mirror aws::ROLE_SESSION_NAME_PATTERN, EXTERNAL_ID_PATTERN (its length
     # is a size() check: RE2 refuses a repetition over 1000) and the
     # MIN/MAX_SESSION_DURATION_SECONDS bounds.
     - expression: >-
@@ -237,10 +237,12 @@ spec:
         object.spec.providerClassRef.name != 'ec2'
         || !has(object.spec.connection.credentialsRef)
         || !has(object.spec.connection.ec2)
+        || has(object.spec.connection.ec2.roleArn)
         || !has(object.spec.connection.ec2.publisher)
       message: >-
-        spec.connection.ec2.publisher must be unset with credentialsRef: image
-        publishing needs federation (ADR-0185 Decision 6).
+        spec.connection.ec2.publisher needs roleArn with credentialsRef: the
+        key assumes the publisher role, it never publishes as itself
+        (ADR-0192).
       reason: Invalid
     - expression: >-
         object.spec.providerClassRef.name != 'ec2'

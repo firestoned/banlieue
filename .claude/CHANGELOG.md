@@ -1,5 +1,38 @@
 # Changelog
 
+## [2026-12-10 21:00] - feat(ec2): a static-key Provider publishes a Url VMImage on a per-Job AssumeRole session (ADR-0192)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0192-ec2-image-publish-under-a-static-access-key.md`: new, Accepted (Option A; Option B, a per-Job Secret,
+  recorded as the follow-up). `docs/adr/0185-*.md` and `0186-*.md`: pointers to it.
+- `crates/banlieue-aws/src/{sts,auth}.rs`: `AssumeRole` takes an inline session `Policy` (blank or over 2048 characters
+  refused); `AssumeRoleConfig.policy`; `AssumeRoleSource::assume` mints one uncached session. Tests: `sts_tests.rs`,
+  `auth_tests.rs`.
+- `crates/banlieue-api/src/banlieue/provider.rs`: `Ec2Publisher.sessionDurationSeconds` (900 to 43200, default 3600,
+  `session_duration()`); `publisher` is refused with `credentialsRef` only when `roleArn` is unset. Tests:
+  `provider_tests.rs`. `deploy/crds/banlieue.io_providers.yaml` and `docs/src/reference/api.md` regenerated.
+- `deploy/admission/provider-connection.yaml`: the publisher rule now needs `roleArn` with `credentialsRef`. Tests:
+  `scripts/test-provider-connection-policy.py` (105 of 105, the AssumeRole-with-publisher case now admitted) and
+  `crates/banlieue-operator/tests/admission_policies.rs`.
+- `crates/banlieue-provider-ec2/src/client.rs`: `Ec2ClientFactory::publish_session` (default `None`),
+  `publish_session_config`, `publisher_session_policy`; `reconciler/{image,publish_job,ami}.rs`: the session is minted once
+  when a Job is created, goes into the Job's `env`, the token volume and `--role-arn` are dropped for it;
+  `static_key_url_row` and `StaticKeyPublishUnsupported` are removed. Tests: `client_tests.rs`, `publish_job_tests.rs`,
+  `image_tests.rs`.
+- `docs/src/providers/ec2.md`, `deploy/provider-ec2/README.md`, CALM (`service-provider-ec2`,
+  `service-ec2-image-publisher`), `docs/src/security/threat-model.md`.
+
+### Why
+Web identity is not possible at the maintainer's site; publishing must use `AssumeRole` as the runtime does. The key stays
+in the provider pod; the Job gets a one-hour session under an inline policy.
+
+### Impact
+- [x] Config change only (new optional CRD field; admission now admits `publisher` with `credentialsRef` and `roleArn`)
+- Threat model pass: new TB-25 row and a section 8 accepted risk (a session in the Job spec is readable by readers of
+  Jobs and Pods in the build namespace); `Last full pass` advanced to ADR-0192. VEX / deny.toml: no change.
+
 ## [2026-12-10 22:30] - feat(images): Cloud Hypervisor hosts fetch built disks from the cluster by port-forward, no registry (ADR-0190)
 
 **Author:** Erick Bourgeois

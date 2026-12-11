@@ -76,6 +76,30 @@ mod tests {
             checksum: None,
             tpm: true,
             tolerations: &[],
+            session: None,
+        }
+    }
+
+    fn session() -> banlieue_aws::sts::SessionCredentials {
+        banlieue_aws::sts::SessionCredentials {
+            credentials: banlieue_aws::sigv4::Credentials::new(
+                "ASIAEXAMPLEKEYID",
+                "example-secret-access-key",
+                Some("example-session-token".to_string()),
+            ),
+            expiration: jiff::Timestamp::now(),
+        }
+    }
+
+    fn with_session<'a>(
+        mode: Mode,
+        f: &'a Fixture,
+        session: &'a banlieue_aws::sts::SessionCredentials,
+    ) -> JobInputs<'a> {
+        let artifact = (mode == Mode::Publish).then_some(&f.artifact);
+        JobInputs {
+            session: Some(session),
+            ..inputs(mode, &f.image, &f.provider, &f.ec2, &f.publisher, artifact)
         }
     }
 
@@ -384,6 +408,100 @@ mod tests {
         );
         assert!(env_of(&job, "AWS_ACCESS_KEY_ID").is_none());
         assert!(env_of(&job, "AWS_SECRET_ACCESS_KEY").is_none());
+    }
+
+    // ----- a static key Provider's Job (ADR-0192) -------------------------------
+
+    /// The Job gets the session the provider minted, as literal env values,
+    /// and no token: there is nothing for it to exchange.
+    #[test]
+    fn a_session_job_carries_the_session_in_its_env_and_no_token() {
+        let f = fixture();
+        let s = session();
+        for mode in [Mode::Publish, Mode::Delete] {
+            let job = build_job(&with_session(mode, &f, &s));
+            assert_eq!(
+                env_of(&job, "AWS_ACCESS_KEY_ID").unwrap()["value"],
+                "ASIAEXAMPLEKEYID",
+                "{mode:?}"
+            );
+            assert_eq!(
+                env_of(&job, "AWS_SECRET_ACCESS_KEY").unwrap()["value"],
+                "example-secret-access-key"
+            );
+            assert_eq!(
+                env_of(&job, "AWS_SESSION_TOKEN").unwrap()["value"],
+                "example-session-token"
+            );
+            assert_eq!(
+                env_of(&job, "AWS_REGION").unwrap()["value"],
+                test_support::REGION
+            );
+            assert!(env_of(&job, "AWS_WEB_IDENTITY_TOKEN_FILE").is_none());
+            let volumes = job["spec"]["template"]["spec"]["volumes"]
+                .as_array()
+                .unwrap();
+            assert!(volumes.iter().all(|v| v["name"] != TOKEN_FILE), "{mode:?}");
+            let mounts = container(&job)["volumeMounts"].as_array().unwrap();
+            assert!(mounts.iter().all(|m| m["name"] != TOKEN_FILE), "{mode:?}");
+        }
+    }
+
+    /// Admission refuses `secretKeyRef` and Secret volumes for a provider's
+    /// Job, so the session is a plain `value`, and nothing else changes.
+    #[test]
+    fn a_session_job_reads_no_secret_and_stays_locked_down() {
+        let f = fixture();
+        let s = session();
+        let job = build_job(&with_session(Mode::Publish, &f, &s));
+        let env = container(&job)["env"].as_array().unwrap();
+        assert!(env.iter().all(|e| e.get("valueFrom").is_none()));
+        assert!(job["spec"]["template"]["spec"].get("envFrom").is_none());
+        assert_eq!(
+            job["spec"]["template"]["spec"]["serviceAccountName"],
+            DEFAULT_PUBLISHER_SERVICE_ACCOUNT
+        );
+        assert_eq!(
+            job["spec"]["template"]["spec"]["automountServiceAccountToken"],
+            false
+        );
+        assert_eq!(
+            container(&job)["securityContext"]["readOnlyRootFilesystem"],
+            true
+        );
+    }
+
+    /// With a session in the environment the command does not assume a role
+    /// by web identity: no `--role-arn`.
+    #[test]
+    fn a_session_job_passes_no_role_arn_and_a_web_identity_job_does() {
+        let f = fixture();
+        let s = session();
+        let args = job_args(&with_session(Mode::Publish, &f, &s));
+        assert!(!args.iter().any(|a| a == "--role-arn"), "{args:?}");
+        assert_eq!(arg(&args, "--bucket"), Some("staging-bucket"));
+        assert_eq!(arg(&args, "--role-name"), Some("vmimport"));
+        let web = job_args(&inputs(
+            Mode::Publish,
+            &f.image,
+            &f.provider,
+            &f.ec2,
+            &f.publisher,
+            Some(&f.artifact),
+        ));
+        assert!(arg(&web, "--role-arn").is_some());
+    }
+
+    #[test]
+    fn the_session_is_not_in_the_args_or_the_labels() {
+        let f = fixture();
+        let s = session();
+        let job = build_job(&with_session(Mode::Publish, &f, &s));
+        let args = serde_json::to_string(&container(&job)["args"]).unwrap();
+        let meta = serde_json::to_string(&job["metadata"]).unwrap();
+        for secret in ["example-secret-access-key", "example-session-token"] {
+            assert!(!args.contains(secret) && !meta.contains(secret));
+        }
     }
 
     #[test]

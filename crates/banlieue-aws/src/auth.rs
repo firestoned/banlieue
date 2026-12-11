@@ -295,6 +295,9 @@ pub struct AssumeRoleConfig {
     pub external_id: Option<String>,
     /// The session length asked for; [`SESSION_DURATION`] by default.
     pub session_duration: Duration,
+    /// An inline session policy sent with the call (ADR-0192), narrowing
+    /// the session below the role's own policy.
+    pub policy: Option<String>,
     /// Tests only: an STS endpoint other than the region's.
     pub sts_endpoint: Option<String>,
 }
@@ -326,6 +329,7 @@ impl AssumeRoleConfig {
             base,
             external_id: None,
             session_duration: SESSION_DURATION,
+            policy: None,
             sts_endpoint: None,
         }
     }
@@ -369,6 +373,7 @@ impl AssumeRoleSource {
             role_session_name: &config.role_session_name,
             external_id: config.external_id.as_deref(),
             duration: config.session_duration,
+            policy: config.policy.as_deref(),
         }
         .validate()?;
         let endpoint = match &config.sts_endpoint {
@@ -396,12 +401,23 @@ impl AssumeRoleSource {
         self.endpoint.as_str()
     }
 
+    /// One `AssumeRole` exchange, never cached: a fresh session and its
+    /// expiry (ADR-0192, one session per publish Job).
+    ///
+    /// # Errors
+    /// [`Error::Aws`] when STS refuses, [`Error::Transport`] when it cannot be
+    /// reached, or the errors of the base credentials.
+    pub async fn assume(&self) -> Result<SessionCredentials> {
+        self.exchange().await
+    }
+
     async fn exchange(&self) -> Result<SessionCredentials> {
         let body = AssumeRole {
             role_arn: &self.config.role_arn,
             role_session_name: &self.config.role_session_name,
             external_id: self.config.external_id.as_deref(),
             duration: self.config.session_duration,
+            policy: self.config.policy.as_deref(),
         }
         .form()?;
         let base = self.config.base.credentials().await?;

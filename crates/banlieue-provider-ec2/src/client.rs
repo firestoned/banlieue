@@ -48,9 +48,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use banlieue_api::banlieue::{Ec2Connection, Provider, ProviderConnection};
+use banlieue_api::aws;
+use banlieue_api::banlieue::{Ec2Connection, Ec2Publisher, Provider, ProviderConnection};
 use banlieue_aws::sigv4::Credentials;
-use banlieue_aws::sts::role_session_name;
+use banlieue_aws::sts::{SessionCredentials, role_session_name, validate_role_session_name};
 use banlieue_aws::{
     AssumeRoleConfig, AssumeRoleSource, CredentialSource, Ec2Api, Ec2Client, StaticSource,
     WebIdentityConfig, WebIdentitySource,
@@ -88,6 +89,105 @@ pub trait Ec2ClientFactory: Send + Sync {
     /// rule of [`checked_ec2_connection`]; [`Error::Aws`] when the client
     /// cannot be built.
     async fn build(&self, provider: &Provider) -> Result<Arc<dyn Ec2Api>>;
+
+    /// The short-lived session a publish or delete Job runs on, for a
+    /// `Provider` that authenticates with a static access key (ADR-0192):
+    /// one `sts:AssumeRole` of `publisher.roleArn`, signed by the key, with
+    /// an inline session policy ([`publisher_session_policy`]). The key stays
+    /// here; the Job receives only the session. `None` for a web identity
+    /// `Provider`, whose Job exchanges its own projected token.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] when the `Provider` has no `publisher` or its
+    /// connection breaks a rule of [`checked_ec2_connection`]; [`Error::Kube`]
+    /// when the Secret cannot be read; [`Error::Aws`] when STS refuses.
+    async fn publish_session(&self, provider: &Provider) -> Result<Option<SessionCredentials>> {
+        let _ = provider;
+        Ok(None)
+    }
+}
+
+/// Suffix of a publish session's name, after the runtime session's, so
+/// CloudTrail tells a publish from the runtime role's own calls.
+const PUBLISH_SESSION_SUFFIX: &str = "publish";
+
+/// The inline session policy of a publish session (ADR-0192): the actions the
+/// publish Job needs and nothing else, on the staging bucket, the VM Import
+/// role and (when `publisher.kmsKeyId` is set) KMS. A session policy can only
+/// narrow, so the role's own policy still bounds this from above; this bounds
+/// a stolen session below it. No S3 read, no sharing, no wildcard action.
+/// At most 2048 characters (STS's plain-text limit). Pure.
+#[must_use]
+pub fn publisher_session_policy(publisher: &Ec2Publisher, region: &str) -> String {
+    let partition = aws::partition_of_region(region);
+    let account = aws::account_of_role_arn(&publisher.role_arn).unwrap_or_default();
+    let bucket = format!("arn:{partition}:s3:::{}", publisher.staging_bucket);
+    let mut statements = vec![
+        serde_json::json!({
+            "Effect": "Allow",
+            "Action": ["s3:PutObject", "s3:AbortMultipartUpload", "s3:DeleteObject",
+                       "s3:ListMultipartUploadParts"],
+            "Resource": format!("{bucket}/*"),
+        }),
+        serde_json::json!({
+            "Effect": "Allow",
+            "Action": "s3:ListBucketMultipartUploads",
+            "Resource": bucket,
+        }),
+        serde_json::json!({
+            "Effect": "Allow",
+            "Action": ["ec2:ImportSnapshot", "ec2:DescribeImportSnapshotTasks",
+                       "ec2:DescribeSnapshots", "ec2:DescribeImages", "ec2:CreateTags",
+                       "ec2:RegisterImage", "ec2:DeregisterImage", "ec2:DeleteSnapshot"],
+            "Resource": "*",
+        }),
+        serde_json::json!({
+            "Effect": "Allow",
+            "Action": "iam:PassRole",
+            "Resource": format!(
+                "arn:{partition}:iam::{account}:role/{}", publisher.vm_import_role_name
+            ),
+        }),
+    ];
+    if publisher.kms_key_id.is_some() {
+        statements.push(serde_json::json!({
+            "Effect": "Allow",
+            "Action": ["kms:CreateGrant", "kms:Decrypt", "kms:DescribeKey",
+                       "kms:GenerateDataKeyWithoutPlaintext", "kms:ReEncryptFrom",
+                       "kms:ReEncryptTo"],
+            "Resource": "*",
+        }));
+    }
+    serde_json::json!({ "Version": "2012-10-17", "Statement": statements }).to_string()
+}
+
+/// The `AssumeRole` exchange that mints a publish session for `provider`
+/// (`credentialsRef`, `roleArn` and `publisher`, ADR-0192): the publisher's
+/// role, a session named `<runtime session>.publish`, the `Provider`'s
+/// external ID, the publisher's session length (default one hour), the pinned
+/// STS endpoint and [`publisher_session_policy`], signed by `base`. Pure: no
+/// request is made.
+///
+/// # Errors
+/// As [`checked_ec2_connection`]; [`Error::Invalid`] when the session name,
+/// with its suffix, breaks STS's rules.
+pub fn publish_session_config(
+    provider: &Provider,
+    publisher: &Ec2Publisher,
+    base: Arc<dyn CredentialSource>,
+) -> Result<AssumeRoleConfig> {
+    let ec2 = checked_ec2_connection(&provider.spec.connection)?;
+    let session = format!("{}.{PUBLISH_SESSION_SUFFIX}", session_name(provider, ec2)?);
+    validate_role_session_name(&session).map_err(|e| Error::Invalid {
+        what: CONNECTION_FIELD,
+        detail: format!("the publish session name {session:?}: {e}"),
+    })?;
+    let mut config = AssumeRoleConfig::new(&ec2.region, &publisher.role_arn, &session, base);
+    config.external_id.clone_from(&ec2.external_id);
+    config.session_duration = publisher.session_duration();
+    config.policy = Some(publisher_session_policy(publisher, &ec2.region));
+    config.sts_endpoint = Some(ec2.sts_endpoint_or_default());
+    Ok(config)
 }
 
 /// The `ec2` block of `connection`.
@@ -375,6 +475,24 @@ impl Ec2ClientFactory for HttpClientFactory {
         clients.insert(key, client.clone());
         Ok(client)
     }
+
+    async fn publish_session(&self, provider: &Provider) -> Result<Option<SessionCredentials>> {
+        if !is_static_key(&provider.spec.connection) {
+            return Ok(None);
+        }
+        let ec2 = checked_ec2_connection(&provider.spec.connection)?;
+        let Some(publisher) = ec2.publisher.as_ref() else {
+            return Err(Error::Invalid {
+                what: CONNECTION_FIELD,
+                detail: "has no publisher to mint a publish session for".to_string(),
+            });
+        };
+        let credentials = self.read_credentials(provider).await?;
+        let base: Arc<dyn CredentialSource> = Arc::new(StaticSource::new(credentials));
+        let config = publish_session_config(provider, publisher, base)?;
+        let session = AssumeRoleSource::new(config)?.assume().await?;
+        Ok(Some(session))
+    }
 }
 
 /// A factory that always returns the API it was given: for tests and for
@@ -383,12 +501,20 @@ impl Ec2ClientFactory for HttpClientFactory {
 #[derive(Clone)]
 pub struct StaticClientFactory {
     api: Arc<dyn Ec2Api>,
+    session: Option<SessionCredentials>,
 }
 
 impl StaticClientFactory {
     /// Wrap `api`.
     pub fn new(api: Arc<dyn Ec2Api>) -> Self {
-        Self { api }
+        Self { api, session: None }
+    }
+
+    /// The session a static key `Provider`'s publish Job is handed.
+    #[must_use]
+    pub fn with_publish_session(mut self, session: SessionCredentials) -> Self {
+        self.session = Some(session);
+        self
     }
 }
 
@@ -397,6 +523,14 @@ impl Ec2ClientFactory for StaticClientFactory {
     async fn build(&self, provider: &Provider) -> Result<Arc<dyn Ec2Api>> {
         checked_ec2_connection(&provider.spec.connection)?;
         Ok(self.api.clone())
+    }
+
+    async fn publish_session(&self, provider: &Provider) -> Result<Option<SessionCredentials>> {
+        checked_ec2_connection(&provider.spec.connection)?;
+        if !is_static_key(&provider.spec.connection) {
+            return Ok(None);
+        }
+        Ok(self.session.clone())
     }
 }
 

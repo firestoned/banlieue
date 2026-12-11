@@ -233,7 +233,7 @@ marked in `docs/src/providers/ec2.md` and recorded in §8):
   unit tested only, no e2e suite has run against a static-key `Provider`,
   and the mode is not in a release (it merged after v0.7.4). It is off the
   default path (only `spec.connection.credentialsRef` selects it) and
-  cannot publish (`StaticKeyPublishUnsupported`). Until `make ec2-e2e` and
+  publishes only on a per-Job `AssumeRole` session (ADR-0192, unit tested only). Until `make ec2-e2e` and
   `make ec2-orphan-e2e` pass against an operator-rendered static-key
   `Provider` (the assumed-role mode at least), `credentialsRef` on an `ec2`
   `Provider` and the fields `roleSessionName`, `externalId` and

@@ -872,6 +872,19 @@ spec:
                               images; it has no S3 read.
                             pattern: ^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/([!-~]{0,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$
                             type: string
+                          sessionDurationSeconds:
+                            description: |-
+                              `AssumeRole` mode only (`credentialsRef` and `roleArn` both set): how
+                              long the session minted for one publish or delete Job lasts, 900 to
+                              43200 seconds, and also bounded by the role's maximum session
+                              duration. The provider mints one session per Job from its access key
+                              and hands the Job only that session; the Job cannot refresh it, so it
+                              must outlast the upload and import. Unset: 3600. Ignored with web
+                              identity, where the Job exchanges its own token.
+                            maximum: 43200.0
+                            minimum: 900.0
+                            nullable: true
+                            type: integer
                           stagingBucket:
                             description: |-
                               The admin-owned S3 bucket the disk is staged in, in the `Provider`'s
@@ -919,7 +932,8 @@ spec:
                           - `credentialsRef` and `roleArn`: the key calls `sts:AssumeRole` on
                             this role and the session signs requests (`roleSessionName`,
                             `externalId`, `sessionDurationSeconds` and `stsEndpoint` apply);
-                            `publisher` is refused.
+                            `publisher` is allowed, and the key then assumes
+                            `publisher.roleArn` once per publish Job.
                         nullable: true
                         pattern: ^arn:aws(-cn|-us-gov)?:iam::[0-9]{12}:role/([!-~]{0,510}/)?[A-Za-z0-9+=,.@_-]{1,64}$
                         type: string

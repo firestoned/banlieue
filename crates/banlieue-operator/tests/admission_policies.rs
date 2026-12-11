@@ -460,8 +460,8 @@ fn ec2_needs_role_arn_unless_credentials_ref_is_set() {
 }
 
 /// `ec2.stsEndpoint` is refused only with `credentialsRef` and no `roleArn`
-/// (no STS call), and `ec2.publisher` with any `credentialsRef` (ADR-0185
-/// Decisions 2 and 6).
+/// (no STS call), and `ec2.publisher` with `credentialsRef` and no `roleArn`
+/// (ADR-0185 Decision 2, ADR-0192: the key assumes the publisher role).
 #[test]
 fn ec2_refuses_sts_endpoint_without_a_sts_call_and_publisher_with_a_key() {
     let policy = only_policy(PROVIDER_CONNECTION);
@@ -480,6 +480,7 @@ fn ec2_refuses_sts_endpoint_without_a_sts_call_and_publisher_with_a_key() {
         &[
             "object.spec.providerClassRef.name != 'ec2'",
             "|| !has(object.spec.connection.credentialsRef)",
+            "|| has(object.spec.connection.ec2.roleArn)",
             "|| !has(object.spec.connection.ec2.publisher)",
         ],
         "publisher",

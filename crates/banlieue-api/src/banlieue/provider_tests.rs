@@ -1770,6 +1770,7 @@ attestation:
             staging_bucket: "banlieue-image-staging".to_string(),
             vm_import_role_name: "vmimport".to_string(),
             kms_key_id: None,
+            session_duration_seconds: None,
         }
     }
 
@@ -1895,10 +1896,45 @@ attestation:
     }
 
     #[test]
-    fn ec2_assume_role_mode_still_refuses_a_publisher() {
+    fn ec2_assume_role_mode_accepts_a_publisher() {
         let mut ec2 = assume_role_ec2();
         ec2.publisher = Some(ec2_publisher());
-        assume_role_refused(ec2, "publisher");
+        let c = ec2_provider_connection(ec2, Some("aws-key"));
+        assert_eq!(c.validate_ec2(), Ok(()));
+    }
+
+    #[test]
+    fn ec2_assume_role_publisher_keeps_its_own_rules() {
+        let mut ec2 = assume_role_ec2();
+        let mut p = ec2_publisher();
+        p.role_arn = ec2.role_arn.clone().expect("roleArn");
+        ec2.publisher = Some(p);
+        assume_role_refused(ec2, "separate");
+    }
+
+    #[test]
+    fn ec2_publisher_session_duration_is_bounded() {
+        let mut conn = ec2_connection();
+        for ok in [900, 3600, 43_200] {
+            let mut p = ec2_publisher();
+            p.session_duration_seconds = Some(ok);
+            conn.publisher = Some(p);
+            assert_eq!(conn.validate(EC2_ENDPOINT), Ok(()), "{ok}");
+        }
+        for bad in [0, 899, 43_201] {
+            let mut p = ec2_publisher();
+            p.session_duration_seconds = Some(bad);
+            conn.publisher = Some(p);
+            ec2_refused(&conn, EC2_ENDPOINT, "publisher.sessionDurationSeconds");
+        }
+    }
+
+    #[test]
+    fn ec2_publisher_session_duration_defaults_to_an_hour() {
+        let mut p = ec2_publisher();
+        assert_eq!(p.session_duration(), std::time::Duration::from_secs(3600));
+        p.session_duration_seconds = Some(7200);
+        assert_eq!(p.session_duration(), std::time::Duration::from_secs(7200));
     }
 
     #[test]
