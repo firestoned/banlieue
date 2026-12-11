@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use banlieue_api::banlieue::{
     Architecture, BuildArtifactStatus, Ec2Connection, Ec2Publisher, Provider, VMImage,
 };
+use banlieue_aws::sts::SessionCredentials;
 use banlieue_provider_sdk::k8s_name::collision_safe_name;
 use banlieue_provider_sdk::status::condition_status;
 use k8s_openapi::api::batch::v1::Job;
@@ -136,6 +137,11 @@ pub struct JobInputs<'a> {
     pub tpm: bool,
     /// Taints the Job may tolerate (placement follows the artifacts volume).
     pub tolerations: &'a [Toleration],
+    /// The session the provider minted for this Job, for a `Provider` that
+    /// authenticates with a static access key (ADR-0192): it replaces the
+    /// projected token, and the Job does not assume a role itself. `None`
+    /// for web identity.
+    pub session: Option<&'a SessionCredentials>,
 }
 
 fn arch_flag(vmimage: &VMImage) -> &'static str {
@@ -166,7 +172,9 @@ pub fn job_args(inputs: &JobInputs<'_>) -> Vec<String> {
     flag("provider-name", &inputs.provider.name_any());
     flag("bucket", &inputs.publisher.staging_bucket);
     flag("role-name", &inputs.publisher.vm_import_role_name);
-    flag("role-arn", &inputs.publisher.role_arn);
+    if inputs.session.is_none() {
+        flag("role-arn", &inputs.publisher.role_arn);
+    }
     flag("arch", arch_flag(inputs.vmimage));
     let kms = inputs
         .publisher
@@ -232,10 +240,24 @@ fn owner_references(inputs: &JobInputs<'_>) -> Option<Value> {
     }]))
 }
 
-/// The container's environment: the region, and the projected token the
-/// Job exchanges at STS (ADR-0159). Nothing comes from a Secret: there is no
-/// access key mode (ADR-0174 as amended 2026-12-01).
+/// The container's environment. Web identity: the region and the projected
+/// token the Job exchanges at STS (ADR-0159). A static key `Provider`
+/// (ADR-0192): the region and the short-lived session the provider minted,
+/// as literal values, because admission refuses a Secret for a provider's
+/// Job; the access key itself is never here. Nothing comes from a Secret.
 fn env(inputs: &JobInputs<'_>) -> Vec<Value> {
+    if let Some(session) = inputs.session {
+        let credentials = &session.credentials;
+        let mut env = vec![
+            json!({ "name": "AWS_REGION", "value": inputs.ec2.region }),
+            json!({ "name": "AWS_ACCESS_KEY_ID", "value": credentials.access_key_id }),
+            json!({ "name": "AWS_SECRET_ACCESS_KEY", "value": credentials.secret_access_key }),
+        ];
+        if let Some(token) = &credentials.session_token {
+            env.push(json!({ "name": "AWS_SESSION_TOKEN", "value": token }));
+        }
+        return env;
+    }
     vec![
         json!({ "name": "AWS_REGION", "value": inputs.ec2.region }),
         json!({
@@ -259,16 +281,18 @@ fn token_volume() -> Value {
 
 /// Build the Job manifest. The pod runs non-root with no privilege, a
 /// read-only root filesystem and no API server token (it never calls the API
-/// server); a publish Job mounts the build volume read-only; every Job
-/// mounts a projected token and reads no Secret.
+/// server); a publish Job mounts the build volume read-only; a web identity
+/// Job mounts a projected token, a static key one carries its session in its
+/// environment (ADR-0192); no Job reads a Secret.
 #[must_use]
 pub fn build_job(inputs: &JobInputs<'_>) -> Value {
     let labels = labels(inputs);
-    let mut mounts = vec![
-        json!({ "name": "tmp", "mountPath": TMP_MOUNT_PATH }),
-        json!({ "name": TOKEN_FILE, "mountPath": TOKEN_MOUNT_PATH, "readOnly": true }),
-    ];
-    let mut volumes = vec![json!({ "name": "tmp", "emptyDir": {} }), token_volume()];
+    let mut mounts = vec![json!({ "name": "tmp", "mountPath": TMP_MOUNT_PATH })];
+    let mut volumes = vec![json!({ "name": "tmp", "emptyDir": {} })];
+    if inputs.session.is_none() {
+        mounts.push(json!({ "name": TOKEN_FILE, "mountPath": TOKEN_MOUNT_PATH, "readOnly": true }));
+        volumes.push(token_volume());
+    }
     if inputs.mode == Mode::Publish {
         let pvc = inputs
             .artifact

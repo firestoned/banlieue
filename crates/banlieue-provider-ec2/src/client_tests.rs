@@ -7,9 +7,10 @@ mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
+    use banlieue_api::banlieue::Ec2Publisher;
     use banlieue_api::common::LocalObjectReference;
     use banlieue_aws::sigv4::Credentials;
-    use banlieue_aws::sts::SESSION_DURATION;
+    use banlieue_aws::sts::{SESSION_DURATION, SessionCredentials};
     use banlieue_aws::{AssumeRoleConfig, FakeEc2, StaticSource};
     use k8s_openapi::ByteString;
     use k8s_openapi::api::core::v1::Secret;
@@ -459,5 +460,197 @@ mod tests {
     async fn the_fake_factory_accepts_a_static_key_provider() {
         let fake = StaticClientFactory::new(Arc::new(FakeEc2::ca_central_1()));
         fake.build(&static_provider()).await.expect("valid");
+    }
+
+    // ----- the publish session (ADR-0192) --------------------------------------
+
+    const PUBLISHER_ROLE: &str = "arn:aws:iam::111122223333:role/banlieue-publisher";
+
+    fn publisher() -> Ec2Publisher {
+        Ec2Publisher {
+            role_arn: PUBLISHER_ROLE.into(),
+            staging_bucket: "staging-bucket".into(),
+            vm_import_role_name: "vmimport".into(),
+            kms_key_id: None,
+            session_duration_seconds: None,
+        }
+    }
+
+    fn publishing_provider() -> Provider {
+        let mut p = assume_role_provider();
+        let mut ec2 = p.spec.connection.ec2.clone().expect("ec2");
+        ec2.publisher = Some(publisher());
+        p.spec.connection.ec2 = Some(ec2);
+        p
+    }
+
+    fn publish_config(p: &Provider) -> Result<AssumeRoleConfig> {
+        let ec2 = p.spec.connection.ec2.as_ref().expect("ec2");
+        publish_session_config(
+            p,
+            ec2.publisher.as_ref().expect("publisher"),
+            Arc::new(StaticSource::new(creds())),
+        )
+    }
+
+    #[test]
+    fn the_publish_session_assumes_the_publisher_role_not_the_runtime_role() {
+        let c = publish_config(&publishing_provider()).expect("config");
+        assert_eq!(c.role_arn, PUBLISHER_ROLE);
+        assert_eq!(c.region, REGION);
+        assert_eq!(
+            c.sts_endpoint.as_deref(),
+            Some("https://sts.ca-central-1.amazonaws.com")
+        );
+    }
+
+    #[test]
+    fn the_publish_session_is_named_for_the_provider_and_for_publishing() {
+        let c = publish_config(&publishing_provider()).expect("config");
+        assert_eq!(c.role_session_name, format!("{HOME}.{PROVIDER}.publish"));
+    }
+
+    #[test]
+    fn the_publish_session_lasts_an_hour_unless_the_publisher_says_otherwise() {
+        let c = publish_config(&publishing_provider()).expect("config");
+        assert_eq!(c.session_duration, std::time::Duration::from_secs(3600));
+        let mut p = publishing_provider();
+        let mut ec2 = p.spec.connection.ec2.clone().expect("ec2");
+        ec2.publisher
+            .as_mut()
+            .expect("publisher")
+            .session_duration_seconds = Some(7200);
+        p.spec.connection.ec2 = Some(ec2);
+        let c = publish_config(&p).expect("config");
+        assert_eq!(c.session_duration, std::time::Duration::from_secs(7200));
+    }
+
+    #[test]
+    fn the_publish_session_carries_the_external_id_and_an_inline_policy() {
+        let mut p = publishing_provider();
+        let mut ec2 = p.spec.connection.ec2.clone().expect("ec2");
+        ec2.external_id = Some("ext-id-EXAMPLE-0001".into());
+        p.spec.connection.ec2 = Some(ec2);
+        let c = publish_config(&p).expect("config");
+        assert_eq!(c.external_id.as_deref(), Some("ext-id-EXAMPLE-0001"));
+        let policy = c.policy.expect("an inline policy");
+        assert!(policy.len() <= banlieue_aws::sts::MAX_SESSION_POLICY_LEN);
+    }
+
+    #[test]
+    fn a_publish_session_name_over_the_sts_limit_is_connection_invalid() {
+        let mut p = publishing_provider();
+        // 62 characters pass for the runtime session, but ".publish" pushes
+        // the publish session's name over 64.
+        let mut ec2 = p.spec.connection.ec2.clone().expect("ec2");
+        ec2.role_session_name = Some("x".repeat(60));
+        p.spec.connection.ec2 = Some(ec2);
+        assume_config(&p).expect("the runtime session is fine");
+        let err = publish_config(&p).expect_err("too long");
+        assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
+    }
+
+    #[test]
+    fn the_session_policy_is_json_scoped_to_this_publisher_and_never_reads_s3() {
+        let policy = publisher_session_policy(&publisher(), REGION);
+        let doc: serde_json::Value = serde_json::from_str(&policy).expect("JSON");
+        assert_eq!(doc["Version"], "2012-10-17");
+        assert!(
+            policy.len() <= banlieue_aws::sts::MAX_SESSION_POLICY_LEN,
+            "{}",
+            policy.len()
+        );
+        assert!(policy.contains("arn:aws:s3:::staging-bucket"), "{policy}");
+        assert!(policy.contains("arn:aws:s3:::staging-bucket/*"), "{policy}");
+        assert!(
+            policy.contains("arn:aws:iam::111122223333:role/vmimport"),
+            "{policy}"
+        );
+        assert!(policy.contains("ec2:ImportSnapshot"), "{policy}");
+        assert!(policy.contains("ec2:RegisterImage"), "{policy}");
+        assert!(!policy.contains("s3:GetObject"), "{policy}");
+        assert!(!policy.contains("\"Action\":\"*\""), "{policy}");
+        assert!(
+            !policy.contains("ec2:*") && !policy.contains("s3:*"),
+            "{policy}"
+        );
+        assert!(!policy.contains("kms:"), "no key named, no kms statement");
+    }
+
+    #[test]
+    fn the_session_policy_names_the_partition_and_adds_kms_only_when_a_key_is_set() {
+        let mut p = publisher();
+        p.role_arn = "arn:aws-cn:iam::111122223333:role/banlieue-publisher".into();
+        p.kms_key_id = Some("alias/banlieue".into());
+        let policy = publisher_session_policy(&p, "cn-north-1");
+        assert!(
+            policy.contains("arn:aws-cn:s3:::staging-bucket"),
+            "{policy}"
+        );
+        assert!(
+            policy.contains("arn:aws-cn:iam::111122223333:role/vmimport"),
+            "{policy}"
+        );
+        assert!(policy.contains("kms:CreateGrant"), "{policy}");
+        assert!(
+            policy.len() <= banlieue_aws::sts::MAX_SESSION_POLICY_LEN,
+            "{}",
+            policy.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_web_identity_provider_gets_no_publish_session() {
+        install_default_crypto_provider();
+        let http = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        assert!(
+            http.publish_session(&provider())
+                .await
+                .expect("ok")
+                .is_none()
+        );
+        let fake = StaticClientFactory::new(Arc::new(FakeEc2::ca_central_1()));
+        assert!(
+            fake.publish_session(&provider())
+                .await
+                .expect("ok")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_http_factory_reads_the_secret_to_mint_a_publish_session() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        let Err(err) = factory.publish_session(&publishing_provider()).await else {
+            panic!("the Secret cannot be read with no API server");
+        };
+        assert!(matches!(err, Error::Kube(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn a_static_key_provider_without_a_publisher_cannot_mint_a_session() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        let Err(err) = factory.publish_session(&assume_role_provider()).await else {
+            panic!("no publisher");
+        };
+        assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
+    }
+
+    #[tokio::test]
+    async fn the_fake_factory_hands_a_static_key_provider_the_session_it_was_given() {
+        let session = SessionCredentials {
+            credentials: Credentials::new("ASIAEXAMPLE", "secret", Some("token".into())),
+            expiration: jiff::Timestamp::now(),
+        };
+        let fake = StaticClientFactory::new(Arc::new(FakeEc2::ca_central_1()))
+            .with_publish_session(session);
+        let got = fake
+            .publish_session(&publishing_provider())
+            .await
+            .expect("ok")
+            .expect("a session");
+        assert_eq!(got.credentials.access_key_id, "ASIAEXAMPLE");
     }
 }

@@ -762,7 +762,8 @@ pub struct Ec2Connection {
     /// - `credentialsRef` and `roleArn`: the key calls `sts:AssumeRole` on
     ///   this role and the session signs requests (`roleSessionName`,
     ///   `externalId`, `sessionDurationSeconds` and `stsEndpoint` apply);
-    ///   `publisher` is refused.
+    ///   `publisher` is allowed, and the key then assumes
+    ///   `publisher.roleArn` once per publish Job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
     pub role_arn: Option<String>,
@@ -870,8 +871,10 @@ pub struct Ec2Connection {
 }
 
 /// The identity and staging the EC2 image publish Job uses (ADR-0162
-/// Decision 9). The Job assumes `roleArn` by web identity as
-/// `system:serviceaccount:<imagebuild namespace>:banlieue-ec2-publisher`.
+/// Decision 9). With web identity the Job assumes `roleArn` as
+/// `system:serviceaccount:<imagebuild namespace>:banlieue-ec2-publisher`; with
+/// `credentialsRef` and `roleArn` the provider assumes it with the access key,
+/// once per Job, and the Job receives only that session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Ec2Publisher {
@@ -904,6 +907,17 @@ pub struct Ec2Publisher {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(aws::KMS_KEY_PATTERN))]
     pub kms_key_id: Option<String>,
+
+    /// `AssumeRole` mode only (`credentialsRef` and `roleArn` both set): how
+    /// long the session minted for one publish or delete Job lasts, 900 to
+    /// 43200 seconds, and also bounded by the role's maximum session
+    /// duration. The provider mints one session per Job from its access key
+    /// and hands the Job only that session; the Job cannot refresh it, so it
+    /// must outlast the upload and import. Unset: 3600. Ignored with web
+    /// identity, where the Job exchanges its own token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = aws::MIN_SESSION_DURATION_SECONDS, max = aws::MAX_SESSION_DURATION_SECONDS))]
+    pub session_duration_seconds: Option<u32>,
 }
 
 /// Service Quotas' endpoint name (`servicequotas.<region>.amazonaws.com`).
@@ -983,7 +997,7 @@ impl Ec2Connection {
         };
         let Some(role_arn) = &self.role_arn else {
             return Err(
-                "publisher needs roleArn: image publishing is not available with credentialsRef (ADR-0185 Decision 6)"
+                "publisher needs roleArn: with credentialsRef the key assumes the publisher role, it never publishes as itself (ADR-0192)"
                     .to_string(),
             );
         };
@@ -1070,9 +1084,34 @@ impl Ec2Publisher {
                 self.vm_import_role_name
             ));
         }
+        if let Some(seconds) = self.session_duration_seconds
+            && !(aws::MIN_SESSION_DURATION_SECONDS..=aws::MAX_SESSION_DURATION_SECONDS)
+                .contains(&seconds)
+        {
+            return Err(format!(
+                "publisher.sessionDurationSeconds {seconds} must be {} to {}",
+                aws::MIN_SESSION_DURATION_SECONDS,
+                aws::MAX_SESSION_DURATION_SECONDS
+            ));
+        }
         check_kms_key("publisher.kmsKeyId", self.kms_key_id.as_deref())
     }
+
+    /// The length of the session minted for one Job:
+    /// `sessionDurationSeconds`, or [`DEFAULT_PUBLISHER_SESSION_SECONDS`].
+    #[must_use]
+    pub fn session_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(
+            self.session_duration_seconds
+                .unwrap_or(DEFAULT_PUBLISHER_SESSION_SECONDS),
+        ))
+    }
 }
+
+/// The session a publish Job gets when the `Provider` sets no
+/// `publisher.sessionDurationSeconds`: an hour, long enough for the upload
+/// and the import of an 8 GiB disk.
+pub const DEFAULT_PUBLISHER_SESSION_SECONDS: u32 = 3600;
 
 /// `field` holds an IAM role ARN in `partition`.
 fn check_role_arn(field: &str, arn: &str, partition: &str) -> Result<(), String> {
@@ -1912,9 +1951,9 @@ impl ProviderConnection {
                     .to_string(),
             );
         }
-        if has_secret && ec2.publisher.is_some() {
+        if has_secret && ec2.role_arn.is_none() && ec2.publisher.is_some() {
             return Err(
-                "connection.ec2.publisher must be unset with credentialsRef: image publishing needs federation (ADR-0185 Decision 6)"
+                "connection.ec2.publisher needs roleArn with credentialsRef: the key assumes the publisher role, it never publishes as itself (ADR-0192)"
                     .to_string(),
             );
         }
