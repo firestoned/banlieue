@@ -264,14 +264,28 @@ mod tests {
         }
     }
 
+    /// Take one from a counter that is above zero, atomically; false when it
+    /// is already zero. A compare-exchange loop rather than `fetch_update`,
+    /// which newer toolchains deprecate in favour of `try_update`, so this
+    /// builds the same on every toolchain CI and a developer may have.
+    fn take_one(counter: &AtomicU32) -> bool {
+        let mut current = counter.load(Ordering::SeqCst);
+        loop {
+            if current == 0 {
+                return false;
+            }
+            match counter.compare_exchange(current, current - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+    }
+
     #[async_trait::async_trait]
     impl Forwarder for Pod {
         async fn connect(&self) -> std::io::Result<Connection> {
-            if self
-                .refuse_first
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                .is_ok()
-            {
+            if take_one(&self.refuse_first) {
                 return Err(std::io::Error::other("connection refused"));
             }
             let n = self.connections.fetch_add(1, Ordering::SeqCst);
