@@ -409,8 +409,9 @@ sets no `credentialsRef` when it federates, and no Secret is read. The
 static access key fallback, for a cluster where federation is unworkable, is a
 separate mode chosen by the `Provider` alone, described
 [below](#when-federation-is-not-possible-a-static-access-key); the binary has no
-flag or environment variable that turns it on. The publish Job is the same in every mode: its own projected token,
-exchanged for the publisher role, and nothing from a Secret. Run by hand,
+flag or environment variable that turns it on. The publish Job never reads a Secret: with web identity it has its own projected token,
+exchanged for the publisher role; with a static key (ADR-0192) it has a
+short-lived session the provider minted for it, and never the key. Run by hand,
 `banlieue provider ec2 image-publish` either assumes `--role-arn` with the
 token `AWS_WEB_IDENTITY_TOKEN_FILE` names, or, without `--role-arn`, uses the
 operator's own session from the environment as it is.
@@ -442,7 +443,8 @@ ServiceAccount there instead. A statically installed provider runs as
 `banlieue-provider-<class>` in the install namespace.
 
 The publisher role trusts the publish Job's ServiceAccount in the
-imagebuild namespace (`banlieue-imagebuild`).
+imagebuild namespace (`banlieue-imagebuild`); with a static access key it
+trusts the key's IAM user instead (below).
 
 ## When federation is not possible: a static access key
 
@@ -463,7 +465,7 @@ a static access key instead (more details [here](https://github.com/firestoned/b
 
   Neither set is refused at admission
   (`deploy/admission/provider-connection.yaml`) and is `ConnectionInvalid`.
-  `publisher` is refused with `credentialsRef`.
+  `publisher` is refused with `credentialsRef` and no `roleArn`.
 - **Assuming a role.** With `credentialsRef` and `roleArn`, these optional
   `spec.connection.ec2` fields apply, and are refused otherwise:
   `roleSessionName` (default `<namespace>.<name>` of the Provider; CloudTrail
@@ -522,9 +524,21 @@ a static access key instead (more details [here](https://github.com/firestoned/b
   (`resourceNames`), so the `ec2` `ProviderClass` must not be
   `deployment: External`. Setting `credentialsRef` needs `get` on the Secret
   (`deploy/admission/provider-credentialsref-authorization.yaml`).
-- **Limits.** `Template` `VMImage`s only: a `Url` source reports
-  `StaticKeyPublishUnsupported`, because the publish Job would need the key.
-  The endpoint pins apply unchanged, so a signed request goes only to AWS.
+- **Publishing** (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0192-ec2-image-publish-under-a-static-access-key.md)).
+  A `Url` `VMImage` publishes when the `Provider` sets `credentialsRef`,
+  `roleArn` and `publisher`. For each publish or delete Job the provider calls
+  `sts:AssumeRole` on `publisher.roleArn` with the key and an inline session
+  policy (the staging bucket, VM Import, image registration, tagging, the
+  `PassRole` of the VM Import role, KMS grants when `kmsKeyId` is set), for
+  `publisher.sessionDurationSeconds` (default 3600), and puts the session in
+  the Job's environment. The publisher role's trust policy names the key's IAM
+  user (and its `ExternalId` when set), not the Job's ServiceAccount, and its
+  maximum session duration must cover `sessionDurationSeconds`. A session in a
+  Job spec is readable by whoever can read Jobs or Pods in the imagebuild
+  namespace until it expires. With a key and no `roleArn`, `publisher` is
+  refused.
+- **Limits.** The endpoint pins apply unchanged, so a signed request goes only
+  to AWS.
 
 ## Source binding (on by default)
 

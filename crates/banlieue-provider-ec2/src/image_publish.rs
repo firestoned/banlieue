@@ -11,11 +11,12 @@
 //!
 //! The Job's credential is its own projected ServiceAccount token, exchanged
 //! at STS for the publisher role `--role-arn` names (ADR-0159 Decision 3).
-//! Run by hand without `--role-arn`, it uses the operator session in the
-//! environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-//! `AWS_SESSION_TOKEN`) as it is. There is no access key mode that assumes a
-//! role with a long-lived key (ADR-0174 as amended 2026-12-01). A key never
-//! appears in a flag.
+//! Without `--role-arn` it uses the session in the environment
+//! (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) as it
+//! is: an operator's, when run by hand, or, for a `Provider` that
+//! authenticates with a static access key, the short-lived session the
+//! provider minted for this Job (ADR-0192). The Job never assumes a role with
+//! a long-lived key, and a key never appears in a flag.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;

@@ -108,7 +108,7 @@ CASES = [
          session={"roleSessionName": "ns.provider", "externalId": "org:ext-1", "sessionDurationSeconds": 3600}), True),
     ("ec2 AssumeRole: stsEndpoint is still pinned", ec2(creds=True, sts="https://sts.bar.foo.io"), False),
     ("ec2 AssumeRole: STS VPC endpoint", ec2(creds=True, sts=f"https://{VPCE}.sts.ca-central-1.vpce.amazonaws.com"), True),
-    ("ec2 AssumeRole with a publisher", ec2(creds=True, publisher=True), False),
+    ("ec2 AssumeRole with a publisher", ec2(creds=True, publisher=True), True),
     ("ec2 AssumeRole: duration at the floor", ec2(creds=True, session={"sessionDurationSeconds": 900}), True),
     ("ec2 AssumeRole: duration at the ceiling", ec2(creds=True, session={"sessionDurationSeconds": 43200}), True),
     ("ec2 AssumeRole: duration below the floor", ec2(creds=True, session={"sessionDurationSeconds": 899}), False),

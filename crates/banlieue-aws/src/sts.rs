@@ -45,6 +45,9 @@ pub const MAX_ROLE_SESSION_NAME_LEN: usize = 64;
 pub const MIN_EXTERNAL_ID_LEN: usize = 2;
 /// STS's longest `ExternalId`.
 pub const MAX_EXTERNAL_ID_LEN: usize = 1224;
+/// The longest inline session policy STS accepts as plain text (2048
+/// characters; the packed-size limit is checked by STS itself).
+pub const MAX_SESSION_POLICY_LEN: usize = 2048;
 
 /// STS's shortest `WebIdentityToken`.
 const MIN_WEB_IDENTITY_TOKEN_LEN: usize = 4;
@@ -67,6 +70,7 @@ const P_ROLE_SESSION_NAME: &str = "RoleSessionName";
 const P_WEB_IDENTITY_TOKEN: &str = "WebIdentityToken";
 const P_DURATION_SECONDS: &str = "DurationSeconds";
 const P_EXTERNAL_ID: &str = "ExternalId";
+const P_POLICY: &str = "Policy";
 const REDACTED: &str = "<redacted>";
 
 /// The regional STS endpoint, `https://sts.<region>.amazonaws.com/`.
@@ -127,6 +131,18 @@ fn check_duration(duration: Duration) -> Result<()> {
             "session duration {}s is over STS's ceiling of {}s",
             duration.as_secs(),
             MAX_SESSION_DURATION.as_secs()
+        )));
+    }
+    Ok(())
+}
+
+/// An inline session policy STS would not refuse for its size: not blank and
+/// at most [`MAX_SESSION_POLICY_LEN`] characters.
+fn check_session_policy(policy: &str) -> Result<()> {
+    let len = policy.chars().count();
+    if policy.trim().is_empty() || len > MAX_SESSION_POLICY_LEN {
+        return Err(Error::Invalid(format!(
+            "session policy is {len} characters; STS takes 1 to {MAX_SESSION_POLICY_LEN}"
         )));
     }
     Ok(())
@@ -246,6 +262,9 @@ pub struct AssumeRole<'a> {
     pub external_id: Option<&'a str>,
     /// The session length; at least [`SESSION_DURATION`].
     pub duration: Duration,
+    /// An inline session policy (ADR-0192): the session may do only what
+    /// both the role's policy and this one allow. `None` sends none.
+    pub policy: Option<&'a str>,
 }
 
 impl fmt::Debug for AssumeRole<'_> {
@@ -269,11 +288,12 @@ impl AssumeRole<'_> {
         check_duration(self.duration)?;
         check_role_arn(self.role_arn)?;
         validate_role_session_name(self.role_session_name)?;
+        self.policy.map_or(Ok(()), check_session_policy)?;
         self.external_id.map_or(Ok(()), check_external_id)
     }
 
     /// The form body: `Action`, `Version`, `RoleArn`, `RoleSessionName`,
-    /// `DurationSeconds` and, when set, `ExternalId`.
+    /// `DurationSeconds` and, when set, `ExternalId` and `Policy`.
     ///
     /// # Errors
     /// As [`Self::validate`].
@@ -293,6 +313,9 @@ impl AssumeRole<'_> {
         ])?;
         if let Some(external_id) = self.external_id {
             params.extend([(P_EXTERNAL_ID.to_string(), external_id.to_string())])?;
+        }
+        if let Some(policy) = self.policy {
+            params.extend([(P_POLICY.to_string(), policy.to_string())])?;
         }
         Ok(params.encode())
     }

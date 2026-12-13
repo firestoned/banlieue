@@ -316,12 +316,12 @@ spec:
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
 | `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
-| `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN) and an optional `kmsKeyId` for the imported snapshot. Unset: `Url` sources report `PublisherNotConfigured` |
+| `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN), an optional `kmsKeyId` for the imported snapshot and, with `credentialsRef` and `roleArn`, an optional `sessionDurationSeconds` (900 to 43200, default 3600) for the session each publish Job runs on. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
 `Provider` without `connection.ec2`, that sets neither `roleArn` nor
-`credentialsRef`, that sets `publisher` with `credentialsRef`, that sets
-`stsEndpoint` with `credentialsRef` and no `roleArn`, that sets
+`credentialsRef`, that sets `publisher` with `credentialsRef` and no
+`roleArn`, that sets `stsEndpoint` with `credentialsRef` and no `roleArn`, that sets
 `roleSessionName`, `externalId` or `sessionDurationSeconds` without both
 `credentialsRef` and `roleArn`, or whose `endpoint` is not `https://ec2.<region>.amazonaws.com` (`.amazonaws.com.cn`
 in China) or an EC2 interface VPC endpoint in that region, and pins
@@ -706,7 +706,9 @@ For every `ec2` `Provider` that serves the `VMImage`, with a `Url` source:
    `banlieue-imagebuild`, labelled `app.kubernetes.io/component=ec2-publish`,
    running `banlieue provider ec2 image-publish` as
    `banlieue-ec2-publisher`.
-3. The Job assumes `banlieue-publisher`, verifies the disk's SHA-256 against
+3. The Job runs as `banlieue-publisher` (it assumes the role by web identity,
+   or, with a static access key, runs on a session the provider minted for it),
+   verifies the disk's SHA-256 against
    the build's digest **before** uploading, streams it as a stream-optimized
    VMDK into the staging bucket by multipart upload, imports it with
    `ImportSnapshot` (encrypted, through the VM Import role), tags the
@@ -1008,10 +1010,21 @@ role's boundary and source binding apply to the session as in federation.
 
 ### What changes
 
-- **Template images only.** A `VMImage` with a `Template` source naming a
-  hand-published AMI works. A `Url` source cannot publish in this mode and
-  reports `StaticKeyPublishUnsupported`; publish the AMI by other means and use
-  a `Template` source (section 6).
+- **Publishing needs `roleArn`.** A `Url` `VMImage` publishes as in
+  federation (section 7) when the `Provider` sets `credentialsRef`, `roleArn`
+  and `publisher`. The key never reaches the publish Job: for each Job the
+  provider calls `sts:AssumeRole` on `publisher.roleArn` with the key, with an
+  inline session policy that allows only the staging bucket, VM Import, image
+  registration and deregistration, tagging, and (with a `kmsKeyId`) the key
+  grants. The Job receives that session as environment variables, lasting
+  `publisher.sessionDurationSeconds` (default one hour; it cannot refresh, so
+  it must outlast the upload and import). The publisher role's trust policy
+  must let the key's IAM user assume it (and carry the `externalId` condition
+  when the `Provider` sets one), instead of trusting the Job's ServiceAccount.
+  Anyone who can read Jobs or Pods in `banlieue-imagebuild` can read a live
+  session; it expires and is narrower than the role. With a key and no
+  `roleArn`, `publisher` is refused: publish by other means and use a
+  `Template` source (section 6).
 - **The class must be managed.** The operator renders the provider's `Role`
   only for a `ProviderClass` whose `deployment` is not `External`; an `ec2`
   class declared `External` runs no pod and has no `Role`, so it cannot read
