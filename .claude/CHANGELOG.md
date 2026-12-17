@@ -213,7 +213,6 @@ and region; the zone cannot name another region. Section 8 and the section 5 dia
 - [x] Config change only (new accepted values, no new field)
 - [ ] Documentation only
 
-<<<<<<< HEAD
 ## [2026-12-10 18:00] - fix(lambda-microvms): fixes from the production-topology graduation run; L1 and L3 met, L4 measured (ADR-0186, roadmap 25)
 
 **Author:** Erick Bourgeois
@@ -359,7 +358,13 @@ found five bugs the earlier test-topology run did not.
 ### Why
 Preparing the live graduation run of `lambda-microvms` (ADR-0186 L1 to L4): the run needs a context
 to publish and one command per suite, and the docs it follows must be true.
-=======
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus Makefile targets and an example)
+
 ## [2026-12-09 18:00] - fix(host): keep the signed certificate once when OpenBao's ca_chain repeats it
 
 **Author:** Erick Bourgeois
@@ -375,14 +380,12 @@ to publish and one command per suite, and the docs it follows must be true.
 ### Why
 The OpenBao login route failed after consuming its single-use login; the CA was imported by signing
 the CSR out of band instead.
->>>>>>> db2d648 (fix(host): keep the signed certificate once when OpenBao's ca_chain repeats it)
 
 ### Impact
 - [ ] Breaking change
 - [ ] Requires cluster rollout
 - [ ] Config change only
-<<<<<<< HEAD
-- [x] Documentation only (plus Makefile targets and an example)
+- [x] Needs a release and a host re-install to take effect
 
 ## [2026-12-09 12:00] - docs(providers): EC2 first-class, provider graduation criteria (ADR-0186), Nitro Enclaves proposed (ADR-0187)
 
@@ -441,9 +444,6 @@ yet, and Nitro Enclaves do not exist in banlieue yet, so they start with ADR-018
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [x] Documentation only (plus IAM documents and their CI check)
-=======
-- [x] Needs a release and a host re-install to take effect
->>>>>>> db2d648 (fix(host): keep the signed certificate once when OpenBao's ca_chain repeats it)
 
 ## [2026-12-08 16:17] - chore(release): v0.7.4
 
