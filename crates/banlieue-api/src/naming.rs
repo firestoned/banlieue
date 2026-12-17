@@ -3,9 +3,16 @@
 //! Names of the per-Provider objects the operator creates (ADR-0003).
 //!
 //! Here, not in the operator, because an `External` provider (ADR-0060
-//! Decision 3) runs outside the cluster and must derive the same names — its
-//! ServiceAccount and its Lease — from its Provider alone. One definition, so
+//! Decision 3) runs outside the cluster and must derive the same names (its
+//! ServiceAccount and its Lease) from its Provider alone. One definition, so
 //! the two can never disagree.
+//!
+//! In `banlieue-api`, not the provider SDK, since ADR-0193: a consumer outside
+//! banlieue (mediatore's broker) derives a Cloud Hypervisor provider's
+//! ServiceAccount name from a machine's placement and must get the name the
+//! provider puts in its `x509pop` node certificates. `banlieue-provider-sdk`
+//! re-exports this module, so `banlieue_provider_sdk::naming` keeps working.
+//! Pure functions over `&str`: the move adds no dependency to this crate.
 
 /// Maximum length of a generated object name.
 ///
@@ -30,7 +37,7 @@ const FNV_PRIME: u32 = 16_777_619;
 ///
 /// Names longer than [`MAX_NAME_LEN`] are truncated and disambiguated with a
 /// hash of the full name, so two long Provider names that share a prefix still
-/// produce distinct — and stable — workload names.
+/// produce distinct, and stable, workload names.
 ///
 /// # Arguments
 /// * `class` - the `ProviderClass` name the Provider references.
@@ -46,7 +53,7 @@ pub fn workload_name(class: &str, provider: &str) -> String {
 /// omits. A namespaced object is already disambiguated by its namespace; a
 /// cluster-scoped one is not, so two Providers sharing a name and class in
 /// different namespaces would collide on a single ClusterRoleBinding and fight
-/// over its subject — last writer wins, and the loser silently loses its
+/// over its subject: last writer wins, and the loser silently loses its
 /// permissions.
 #[must_use]
 pub fn cluster_scoped_name(class: &str, provider_namespace: &str, provider: &str) -> String {
@@ -71,7 +78,7 @@ pub fn truncate_with_hash(name: &str) -> String {
 /// FNV-1a 32-bit hash.
 ///
 /// Chosen over [`std::collections::hash_map::DefaultHasher`] because the latter
-/// is explicitly not stable across Rust releases — a workload name that changed
+/// is explicitly not stable across Rust releases: a workload name that changed
 /// with the compiler would orphan the previous Deployment on every upgrade.
 fn fnv1a32(value: &str) -> u32 {
     let mut hash = FNV_OFFSET_BASIS;

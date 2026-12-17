@@ -1551,6 +1551,69 @@ refuses an expired CA. Renewal is rotation, under a new name.
 | `the host's ServiceAccount token: ...` | Run `banlieue bootstrap cloud-hypervisor-host` and copy its output to `/etc/banlieue/credentials` first. The request is kept. |
 | `a request is already pending` | Import its certificate, or remove `/var/lib/banlieue/attestation-ca-pending` to start again. |
 
+### OpenBao signs every guest certificate (no CA on the host)
+
+With many hosts, a CA on each one makes revoking a host a CA operation. The
+alternative is to keep no CA on the host at all: the provider still answers
+each guest on `vsock.sock_1025` and still checks the request (size, EC P-256
+key, the CSR's own signature, the per-guest rate limit), but it has **OpenBao
+sign** the certificate, under the provider's own identity, and checks what comes
+back before the guest sees it. There is no `ca_dir`, no `ca.crt` to assert on
+the `Provider`, and no `HostCaMissing` or `HostCaExpired` hold.
+
+Write the section by hand (the installer does not write this one yet):
+
+```toml
+[attestation]
+certificate_ttl_secs = 86400          # default one day; 300 to 604800
+
+[attestation.openbao]
+address = "https://bao.example.com:8200"   # a bare https origin
+auth_mount = "kubernetes"                  # OpenBao's Kubernetes auth mount
+auth_role = "banlieue-node-certificates"   # the login role on it
+pki_mount = "pki-x509pop"                  # the PKI mount that signs node certificates
+pki_role = "x509pop-node"                  # its role
+trust_domain = "sandbox.example.com"       # the SPIFFE trust domain in the SAN
+audience = "openbao"                       # default; the audience OpenBao's role pins
+```
+
+`ca_dir` and `[attestation.openbao]` are exclusive: a section with both, or with
+neither, stops the provider at start, as does any value out of shape (an `http`
+address or one with a path, a mount or role with characters other than letters,
+digits, `.`, `-`, `_`, a trust domain with uppercase letters). Restart the
+provider unit after editing the file.
+
+For each guest request the provider:
+
+1. asks the API server for a **new token for its own ServiceAccount**, scoped to
+   `audience` and valid ten minutes. It never sends its API token
+   (`/etc/banlieue/credentials/token`) to OpenBao, and never writes the new one
+   anywhere;
+2. logs in at `auth/<auth_mount>/login` with `auth_role` and that token;
+3. posts the request to `<pki_mount>/sign/<pki_role>` with exactly `csr`,
+   `common_name` (the machine's UID), `uri_sans`, `exclude_cn_from_sans = true`
+   and `ttl`;
+4. revokes the OpenBao token.
+
+The certificate carries one URI SAN,
+`x509pop://<trust_domain>/provider/<ServiceAccount>`, where the ServiceAccount is
+the provider's own (`banlieue-provider-cloud-hypervisor-<Provider name>`). The
+provider refuses to start if its token belongs to another ServiceAccount. The
+answer is verified: the certificate must certify the guest's key, carry the
+machine's UID as its only common name and that URI as its only SAN, and must not
+be a CA. The guest gets the certificate and the chain above it, without the root
+and without repeats. Anything else answers the guest nothing, and the signer's
+counters record it (`upstream` when OpenBao did not sign, `bad_issued` when its
+certificate was refused).
+
+What OpenBao must enforce, on its side: the login role binds the provider
+ServiceAccounts' namespace and name pattern and pins `audience`, and issues
+tokens with one use, a short TTL and no default policy; the PKI role sets the
+URI SAN from the login's ServiceAccount name (templated `allowed_uri_sans`) and
+refuses any other, fixes the key type and usage, and caps the TTL. The
+ServiceAccount's existing permission to request tokens for itself is all the
+provider needs from the cluster.
+
 ### The honest limit
 
 This is not a claim that x509pop is stronger than a trusted TPM. The signer

@@ -415,7 +415,16 @@ default = "br-test"
     fn an_attestation_section_is_read_back() {
         let c = HostConfig::parse(&format!("{FROM_BOOTSTRAP}{ATTESTATION}")).unwrap();
         let a = c.attestation.expect("opted in");
-        assert_eq!(a.ca_dir, Path::new("/var/lib/banlieue/attestation-ca"));
+        assert_eq!(
+            a.ca_dir.as_deref(),
+            Some(Path::new("/var/lib/banlieue/attestation-ca"))
+        );
+        assert_eq!(
+            a.signer(),
+            Some(SignerChoice::LocalCa(Path::new(
+                "/var/lib/banlieue/attestation-ca"
+            )))
+        );
         assert_eq!(a.certificate_ttl_secs, 3600);
         assert_eq!(a.certificate_ttl(), std::time::Duration::from_secs(3600));
     }
@@ -441,11 +450,13 @@ default = "br-test"
     }
 
     #[test]
-    fn both_attestation_keys_are_required() {
+    fn a_signer_is_required_and_the_ttl_defaults_to_a_day() {
         let no_ttl = format!("{FROM_BOOTSTRAP}\n[attestation]\nca_dir = \"/var/lib/ca\"\n");
-        assert!(HostConfig::parse(&no_ttl).is_err());
+        let a = HostConfig::parse(&no_ttl).unwrap().attestation.unwrap();
+        assert_eq!(a.certificate_ttl_secs, 86_400);
         let no_dir = format!("{FROM_BOOTSTRAP}\n[attestation]\ncertificate_ttl_secs = 3600\n");
-        assert!(HostConfig::parse(&no_dir).is_err());
+        let err = HostConfig::parse(&no_dir).unwrap_err().to_string();
+        assert!(err.contains("needs a signer"), "{err}");
     }
 
     #[test]
@@ -477,6 +488,137 @@ default = "br-test"
             );
             assert!(HostConfig::parse(&text).is_ok(), "{ok} refused");
         }
+    }
+
+    // ------------------------------------------------------------------
+    // [attestation.openbao] (ADR-0193): OpenBao signs, the host holds no CA
+    // ------------------------------------------------------------------
+
+    const OPENBAO: &str = "\n[attestation]\ncertificate_ttl_secs = 86400\n\n[attestation.openbao]\naddress = \"https://bao.example.com:8200\"\nauth_mount = \"kubernetes\"\nauth_role = \"banlieue-node-certificates\"\npki_mount = \"pki-x509pop\"\npki_role = \"x509pop-node\"\ntrust_domain = \"sandbox.example.com\"\n";
+
+    fn with_openbao(key: &str, value: &str) -> String {
+        let section = OPENBAO
+            .lines()
+            .map(|l| {
+                if l.starts_with(&format!("{key} =")) {
+                    format!("{key} = \"{value}\"")
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("{FROM_BOOTSTRAP}{section}\n")
+    }
+
+    #[test]
+    fn an_openbao_signer_needs_no_ca_dir_and_reads_back() {
+        let c = HostConfig::parse(&format!("{FROM_BOOTSTRAP}{OPENBAO}")).unwrap();
+        let a = c.attestation.clone().unwrap();
+        assert!(a.ca_dir.is_none());
+        assert!(a.local_ca_dir().is_none());
+        let Some(SignerChoice::OpenBao(bao)) = a.signer() else {
+            panic!("the OpenBao signer is chosen");
+        };
+        assert_eq!(bao.address, "https://bao.example.com:8200");
+        assert_eq!(bao.auth_mount, "kubernetes");
+        assert_eq!(bao.auth_role, "banlieue-node-certificates");
+        assert_eq!(bao.pki_mount, "pki-x509pop");
+        assert_eq!(bao.pki_role, "x509pop-node");
+        assert_eq!(bao.trust_domain, "sandbox.example.com");
+        assert_eq!(bao.audience, "openbao", "the default login audience");
+        let text = toml::to_string(&c).unwrap();
+        assert_eq!(HostConfig::parse(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn the_login_audience_may_be_named() {
+        let text = format!("{FROM_BOOTSTRAP}{OPENBAO}audience = \"openbao-core\"\n");
+        let c = HostConfig::parse(&text).unwrap();
+        let a = c.attestation.unwrap();
+        let Some(SignerChoice::OpenBao(bao)) = a.signer() else {
+            panic!("openbao");
+        };
+        assert_eq!(bao.audience, "openbao-core");
+        let bad = format!("{FROM_BOOTSTRAP}{OPENBAO}audience = \"has space\"\n");
+        let err = HostConfig::parse(&bad).unwrap_err().to_string();
+        assert!(err.contains("attestation.openbao.audience"), "{err}");
+    }
+
+    #[test]
+    fn both_signers_at_once_are_refused() {
+        let text = format!(
+            "{FROM_BOOTSTRAP}{}",
+            OPENBAO.replace(
+                "certificate_ttl_secs = 86400",
+                "certificate_ttl_secs = 86400\nca_dir = \"/var/lib/ca\""
+            )
+        );
+        let err = HostConfig::parse(&text).unwrap_err().to_string();
+        assert!(err.contains("choose one signer"), "{err}");
+    }
+
+    #[test]
+    fn a_half_configured_openbao_section_is_refused() {
+        for key in [
+            "address",
+            "auth_mount",
+            "auth_role",
+            "pki_mount",
+            "pki_role",
+            "trust_domain",
+        ] {
+            let section: String = OPENBAO
+                .lines()
+                .filter(|l| !l.starts_with(&format!("{key} =")))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let text = format!("{FROM_BOOTSTRAP}{section}\n");
+            assert!(
+                HostConfig::parse(&text).is_err(),
+                "{key} missing was accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_openbao_key_is_refused() {
+        let text = format!("{FROM_BOOTSTRAP}{OPENBAO}token = \"s.x\"\n");
+        assert!(HostConfig::parse(&text).is_err());
+    }
+
+    #[test]
+    fn openbao_values_are_refused_naming_their_key() {
+        for (key, bad) in [
+            ("address", "http://bao.example.com:8200"),
+            ("address", "https://bao.example.com/v1"),
+            ("address", "https://user:pw@bao.example.com"),
+            ("auth_mount", "../sys"),
+            ("auth_mount", ""),
+            ("pki_mount", "pki//x"),
+            ("auth_role", "a/b"),
+            ("pki_role", ".."),
+            ("trust_domain", "Sandbox.Example.com"),
+            ("trust_domain", "sandbox example"),
+            ("trust_domain", ""),
+            ("trust_domain", "td/provider"),
+        ] {
+            let err = HostConfig::parse(&with_openbao(key, bad))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains(&format!("attestation.openbao.{key}")),
+                "{key} = {bad:?}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn spiffe_trust_domains() {
+        assert!(valid_trust_domain("sandbox.example.com"));
+        assert!(valid_trust_domain("td_1-a.test"));
+        assert!(!valid_trust_domain(&"a".repeat(256)));
+        assert!(!valid_trust_domain("spiffe://td"));
     }
 
     // ------------------------------------------------------------------

@@ -41,7 +41,7 @@ Baseline when written: `f18fd26` (2026-12-03). This roadmap reserves
 
 | # | What | Algorithm today | Who verifies or peers | Where |
 | --- | --- | --- | --- | --- |
-| 1 | Host attestation CA and the guest certificates it signs | ECDSA P-256 via RustCrypto `p256` and `x509-cert` (a library with no ML-DSA) | SPIRE x509pop, in the guest's mediatore | `crates/banlieue-attestation-ca`, `crates/banlieue-provider-cloud-hypervisor` |
+| 1 | Host attestation CA and the guest certificates it signs; with the OpenBao signer (ADR-0193) no host CA, but the guest key the signer accepts is still P-256 only and OpenBao's CA signs | ECDSA P-256 via RustCrypto `p256` and `x509-cert` (a library with no ML-DSA) | SPIRE x509pop, in the guest's mediatore | `crates/banlieue-attestation-ca` (`signer.rs`, `remote.rs`), `crates/banlieue-provider-cloud-hypervisor` |
 | 2 | Firecracker per-host attestation CA | ECDSA P-256 (rcgen `PKCS_ECDSA_P256_SHA256`) | as above | `crates/banlieue-provider-firecracker/src/attest/ca.rs` |
 | 3 | CH move-link certificates | Ed25519 (rcgen `PKCS_ED25519`) | banlieue, on both ends | `crates/banlieue-provider-cloud-hypervisor/src/move_link.rs` |
 | 4 | Azure throwaway SSH key | Ed25519 (aws-lc-rs) | Azure, which takes RSA or Ed25519 SSH keys only | `crates/banlieue-provider-azure/src/sshkey.rs` |

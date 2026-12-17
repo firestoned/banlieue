@@ -93,10 +93,10 @@ pub(crate) fn spec() -> CloudHypervisorMachineSpec {
 /// host the installer ran `--attestation` on.
 pub(crate) fn with_attestation(config: HostConfig) -> HostConfig {
     HostConfig {
-        attestation: Some(AttestationSection {
-            ca_dir: "/var/lib/banlieue/attestation-ca".into(),
-            certificate_ttl_secs: 3600,
-        }),
+        attestation: Some(AttestationSection::local_ca(
+            "/var/lib/banlieue/attestation-ca".into(),
+            3600,
+        )),
         ..config
     }
 }

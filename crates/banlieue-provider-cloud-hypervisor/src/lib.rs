@@ -27,7 +27,10 @@
 //! - [`import`]: the `import` subcommand an import unit runs.
 //! - [`delta`]: a move's disk delta at cutover, from the disk's extents (ADR-0127).
 //! - [`attestation`]: the per-guest certificate signer a host offers once
-//!   it opts in (ADR-0146).
+//!   it opts in (ADR-0146): under the host's own CA, or by having OpenBao
+//!   sign each request (ADR-0193).
+//! - [`openbao`]: the OpenBao HTTPS client the OpenBao signer and the
+//!   installer share.
 //! - [`report`]: the guest's `phase` report over vsock (ADR-0065).
 //! - [`arpwatch`]: a guest's address from the ARP it sends on its tap
 //!   (ADR-0179).
@@ -63,6 +66,7 @@ pub mod move_stream;
 pub mod moving;
 pub mod neigh;
 mod netlink;
+pub mod openbao;
 pub mod plan;
 pub mod provider;
 pub mod reconciler;

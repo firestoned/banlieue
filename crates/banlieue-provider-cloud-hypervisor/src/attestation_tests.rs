@@ -305,10 +305,7 @@ mod tests {
     // ------------------------------------------------------------------
 
     fn section(dir: &std::path::Path) -> AttestationSection {
-        AttestationSection {
-            ca_dir: dir.to_path_buf(),
-            certificate_ttl_secs: TTL_SECS,
-        }
+        AttestationSection::local_ca(dir.to_path_buf(), TTL_SECS)
     }
 
     #[test]
@@ -377,5 +374,104 @@ mod tests {
             check_key_owner(tmp.path(), 0),
             Err(SetupError::NotOwned { .. } | SetupError::Ca { .. })
         ));
+    }
+
+    // ------------------------------------------------------------------
+    // The OpenBao signer (ADR-0193): no CA on the host
+    // ------------------------------------------------------------------
+
+    use crate::host_config::OpenBaoSignerSection;
+    use crate::openbao::{LoginToken, OpenBaoError};
+
+    struct NoTokens;
+
+    impl LoginToken for NoTokens {
+        fn login_token(
+            &self,
+        ) -> impl std::future::Future<Output = Result<String, OpenBaoError>> + Send {
+            std::future::ready(Err(OpenBaoError("unused".into())))
+        }
+    }
+
+    fn bao() -> OpenBaoSignerSection {
+        OpenBaoSignerSection {
+            address: "https://bao.example.com:8200".into(),
+            auth_mount: "kubernetes".into(),
+            auth_role: "banlieue-node-certificates".into(),
+            pki_mount: "pki-x509pop".into(),
+            pki_role: "x509pop-node".into(),
+            trust_domain: "sandbox.example.com".into(),
+            audience: "openbao".into(),
+        }
+    }
+
+    #[test]
+    fn the_service_account_is_the_operators_name_for_this_provider() {
+        assert_eq!(
+            provider_service_account("cloud-hypervisor", "host-a"),
+            "banlieue-provider-cloud-hypervisor-host-a"
+        );
+    }
+
+    #[test]
+    fn the_uri_san_is_the_trust_domain_then_provider_then_the_service_account() {
+        assert_eq!(
+            x509pop_uri_san(
+                "sandbox.example.com",
+                "banlieue-provider-cloud-hypervisor-host-a"
+            ),
+            "x509pop://sandbox.example.com/provider/banlieue-provider-cloud-hypervisor-host-a"
+        );
+    }
+
+    #[test]
+    fn an_openbao_signer_asks_for_its_own_san_and_the_configured_ttl() {
+        let signer = openbao_signer(
+            &bao(),
+            86_400,
+            "banlieue-provider-cloud-hypervisor-host-a",
+            NoTokens,
+        )
+        .unwrap();
+        assert_eq!(
+            signer.uri_san(),
+            "x509pop://sandbox.example.com/provider/banlieue-provider-cloud-hypervisor-host-a"
+        );
+        let shown = format!("{signer:?}");
+        assert!(shown.contains("sandbox.example.com"), "{shown}");
+    }
+
+    #[test]
+    fn an_openbao_signer_with_a_bad_address_does_not_start() {
+        let bad = OpenBaoSignerSection {
+            address: "http://bao.example.com".into(),
+            ..bao()
+        };
+        let err = openbao_signer(&bad, 86_400, "sa", NoTokens).unwrap_err();
+        assert!(matches!(err, SetupError::OpenBao(_)), "{err}");
+    }
+
+    #[test]
+    fn a_token_for_another_service_account_stops_the_provider() {
+        assert!(
+            check_service_account(
+                "banlieue-provider-cloud-hypervisor-host-a",
+                "banlieue-provider-cloud-hypervisor-host-a"
+            )
+            .is_ok()
+        );
+        let err = check_service_account(
+            "banlieue-provider-cloud-hypervisor-host-a",
+            "banlieue-provider-cloud-hypervisor-host-b",
+        )
+        .unwrap_err();
+        assert!(matches!(err, SetupError::ServiceAccount { .. }), "{err}");
+    }
+
+    #[test]
+    fn signers_accept_the_local_ca_as_before() {
+        let tmp = tempfile::tempdir().unwrap();
+        let signers = Signers::new(signer_in(tmp.path()));
+        assert!(matches!(signers.signer, HostSigner::LocalCa(_)));
     }
 }

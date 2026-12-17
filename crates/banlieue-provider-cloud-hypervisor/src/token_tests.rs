@@ -119,4 +119,52 @@ current-context: x
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
+
+    #[test]
+    fn an_audience_token_request_names_only_that_audience_and_the_api_servers_floor() {
+        let req = token_request(Some("openbao"), AUDIENCE_TOKEN_LIFETIME);
+        let spec = req.spec.unwrap();
+        assert_eq!(spec.audiences, Some(vec!["openbao".to_string()]));
+        assert_eq!(spec.expiration_seconds, Some(600));
+        assert!(spec.bound_object_ref.is_none());
+    }
+
+    #[test]
+    fn a_renewal_request_keeps_the_api_servers_default_audience() {
+        let req = token_request(None, DEFAULT_TOKEN_LIFETIME);
+        assert_eq!(req.spec.unwrap().audiences, None);
+    }
+
+    #[test]
+    fn the_own_service_account_comes_from_the_token_files_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        let token_path = dir.path().join("token");
+        std::fs::write(
+            &token_path,
+            token(
+                "system:serviceaccount:banlieue-system:banlieue-provider-cloud-hypervisor-host-a",
+                1,
+                2,
+            ),
+        )
+        .unwrap();
+        let kubeconfig = dir.path().join("kubeconfig");
+        std::fs::write(
+            &kubeconfig,
+            format!(
+                "apiVersion: v1\nkind: Config\nclusters: [{{name: c, cluster: {{server: 'https://192.0.2.1:6443'}}}}]\nusers: [{{name: u, user: {{tokenFile: {}}}}}]\ncontexts: [{{name: x, context: {{cluster: c, user: u}}}}]\ncurrent-context: x\n",
+                token_path.display()
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            own_service_account(&kubeconfig).unwrap(),
+            (
+                "banlieue-system".to_string(),
+                "banlieue-provider-cloud-hypervisor-host-a".to_string()
+            )
+        );
+        std::fs::write(&token_path, token("system:node:host-a", 1, 2)).unwrap();
+        assert!(own_service_account(&kubeconfig).is_err());
+    }
 }

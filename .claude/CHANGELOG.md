@@ -1,5 +1,32 @@
 # Changelog
 
+## [2026-12-16 12:00] - feat(ch): OpenBao signs x509pop node certificates, no host CA (ADR-0193)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0193-openbao-signs-x509pop-node-certificates-and-no-host-holds-a-ca.md`: the provider's half of mediatore ADR-0104. `[attestation.openbao]` chooses a signer that holds no CA: per guest request, a TokenRequest for the provider's own ServiceAccount scoped to OpenBao's audience (default `openbao`, 600 s, never the API token, never written), a Kubernetes-auth login, one `sign/<role>` with exactly `csr`, `common_name`, `uri_sans`, `exclude_cn_from_sans`, `ttl`, and `revoke-self`. Supersedes ADR-0146 Decisions 7 and 8 for hosts that use it.
+- `crates/banlieue-attestation-ca/src/remote.rs`: `RemoteSigner<I: Issuer>` runs the guest-side checks, forwards the parsed CSR and verifies the answer (the CSR's key, the machine UID as the only CN, the requested URI as the only SAN, not a CA; chain without self-signed certificates or repeats). `GuestSigner` trait: `serve` is generic over it, `Signer` implements it. `Outcomes` gains `upstream` and `bad_issued`. `testing::{pki_sign_node_certificate, guest_csr}`.
+- `crates/banlieue-provider-cloud-hypervisor/src/openbao.rs`: the OpenBao HTTPS client (moved from `banlieue-host`, which now wraps it), `OpenBaoIssuer`, `AudienceToken`. `testing` feature for the installer's loopback tests.
+- `host_config.rs`: `[attestation]` takes `ca_dir` or `[attestation.openbao]` (`address`, `auth_mount`, `auth_role`, `pki_mount`, `pki_role`, `trust_domain`, `audience`), exactly one; `certificate_ttl_secs` defaults to one day.
+- `token.rs`: `request_audience_token`, `token_request`, `own_service_account`.
+
+### Changed
+- `naming` moved from `banlieue-provider-sdk` to `banlieue-api` (`banlieue_api::naming`), re-exported by the SDK; new tests pin exact names (the contract with mediatore).
+- `attestation.rs`: `HostSigner` (local CA or OpenBao), `openbao_signer`, `provider_service_account`, `x509pop_uri_san`, `check_service_account`; `app.rs` builds the chosen signer at start.
+- `provider.rs`: `HostCaMissing`/`HostCaExpired` holds apply only to the local-CA signer.
+- `docs/src/providers/cloud-hypervisor.md`: new section on the OpenBao signer. CALM: `rel-ch-attestation-signer-openbao-signs`. Roadmap 26 register row 1 notes the OpenBao path.
+- `docs/src/security/threat-model.md`: full pass for ADR-0193. New TB-29 (diagram, boundary row, STRIDE table), two §8 rows (OpenBao-side enforcement, OpenBao availability), component rows for the signer and the PKI mount. Last full pass advanced to ADR-0193.
+
+### Why
+mediatore ADR-0104: with thousands of hosts, revoking a host must not be a CA operation; OpenBao is the only CA.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only (new optional host-config sub-table; existing `[attestation]` sections load unchanged)
+- [ ] Documentation only
+
 ## [2026-12-10 21:00] - feat(ec2): a static-key Provider publishes a Url VMImage on a per-Job AssumeRole session (ADR-0192)
 
 **Author:** Erick Bourgeois

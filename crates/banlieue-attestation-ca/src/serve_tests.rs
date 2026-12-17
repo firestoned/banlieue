@@ -208,3 +208,55 @@ fn default_config_is_bounded() {
     let c = ServeConfig::default();
     assert!(c.max_concurrent >= 1 && !c.read_timeout.is_zero());
 }
+
+/// A signer that always fails the way a remote PKI can (ADR-0193).
+struct Failing(SignError);
+
+impl GuestSigner for Failing {
+    fn sign_request(
+        &self,
+        _csr_pem: &[u8],
+        _subject: &str,
+        _now: SystemTime,
+    ) -> impl std::future::Future<Output = Result<String, SignError>> + Send {
+        std::future::ready(Err(self.0))
+    }
+}
+
+#[tokio::test]
+async fn a_remote_failure_answers_nothing_and_is_counted_by_kind() {
+    for (failure, pick) in [
+        (
+            SignError::Upstream,
+            (|c: OutcomeCounts| c.upstream) as fn(OutcomeCounts) -> u64,
+        ),
+        (SignError::BadIssued, |c: OutcomeCounts| c.bad_issued),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("vsock.sock_1025");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let outcomes = Arc::new(Outcomes::new());
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(serve(
+            listener,
+            Arc::new(Failing(failure)),
+            SUBJECT.to_owned(),
+            outcomes.clone(),
+            ServeConfig::default(),
+            cancel.clone(),
+        ));
+        let (csr, _) = good_csr();
+        let reply = ask(&sock, csr.as_bytes()).await;
+        assert!(reply.is_empty(), "a failure answers nothing");
+        tokio::time::timeout(WAIT, async {
+            while pick(outcomes.snapshot()) != 1 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the failure was never counted");
+        assert_eq!(outcomes.snapshot().issued, 0);
+        cancel.cancel();
+        task.await.unwrap();
+    }
+}

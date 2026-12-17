@@ -247,3 +247,135 @@ pub(crate) fn upstream_intermediate(
     };
     (key, upstream_sign(&csr, parent_key, parent_cn, &opts))
 }
+
+/// What a remote PKI put in a node certificate it signed (ADR-0193): the good
+/// defaults, and the knobs a test turns to make one wrong.
+pub(crate) struct LeafOpts {
+    /// The subject CNs, in order (normally one: the machine UID).
+    pub cns: Vec<String>,
+    /// URI SANs, in order.
+    pub uris: Vec<String>,
+    /// DNS SANs.
+    pub dns: Vec<String>,
+    /// Leave the SAN extension out altogether.
+    pub no_san: bool,
+    /// `CA:TRUE`.
+    pub ca: bool,
+    /// `keyCertSign` in the key usage.
+    pub key_cert_sign: bool,
+    /// A key to certify instead of the request's.
+    pub certify: Option<SigningKey>,
+}
+
+impl LeafOpts {
+    pub(crate) fn good(cn: &str, uri: &str) -> Self {
+        Self {
+            cns: vec![cn.to_owned()],
+            uris: vec![uri.to_owned()],
+            dns: Vec::new(),
+            no_san: false,
+            ca: false,
+            key_cert_sign: false,
+            certify: None,
+        }
+    }
+}
+
+struct LeafPkiProfile {
+    issuer: Name,
+    subject: Name,
+    sans: Option<Vec<GeneralName>>,
+    ca: bool,
+    key_cert_sign: bool,
+}
+
+impl x509_cert::builder::profile::BuilderProfile for LeafPkiProfile {
+    fn get_issuer(&self, _subject: &Name) -> Name {
+        self.issuer.clone()
+    }
+
+    fn get_subject(&self) -> Name {
+        self.subject.clone()
+    }
+
+    fn build_extensions(
+        &self,
+        _spk: x509_cert::spki::SubjectPublicKeyInfoRef<'_>,
+        _issuer_spk: x509_cert::spki::SubjectPublicKeyInfoRef<'_>,
+        tbs: &x509_cert::certificate::TbsCertificate,
+    ) -> x509_cert::builder::Result<Vec<x509_cert::ext::Extension>> {
+        use x509_cert::ext::ToExtension;
+        use x509_cert::ext::pkix::{KeyUsage, KeyUsages};
+        let mut exts = Vec::new();
+        let basic = BasicConstraints {
+            ca: self.ca,
+            path_len_constraint: None,
+        };
+        exts.push((true, &basic).to_extension(tbs.subject(), &exts)?);
+        let usage = if self.key_cert_sign {
+            KeyUsage(KeyUsages::DigitalSignature | KeyUsages::KeyCertSign)
+        } else {
+            KeyUsage(KeyUsages::DigitalSignature.into())
+        };
+        exts.push((true, &usage).to_extension(tbs.subject(), &exts)?);
+        if let Some(sans) = &self.sans {
+            let san = SubjectAltName(sans.clone());
+            exts.push((false, &san).to_extension(tbs.subject(), &exts)?);
+        }
+        Ok(exts)
+    }
+}
+
+/// Sign `csr_pem` the way OpenBao's PKI `sign/<role>` would for a node
+/// certificate: issuer `issuer_cn` under `issuer_key`, shaped by `opts`.
+/// Returns one PEM certificate.
+pub(crate) fn pki_sign_leaf(
+    csr_pem: &str,
+    issuer_key: &SigningKey,
+    issuer_cn: &str,
+    opts: &LeafOpts,
+    now: SystemTime,
+) -> String {
+    use x509_cert::builder::CertificateBuilder;
+    use x509_cert::serial_number::SerialNumber;
+    use x509_cert::time::{Time, Validity};
+    let req = CertReq::from_pem(csr_pem.as_bytes()).unwrap();
+    let spki = match &opts.certify {
+        Some(k) => x509_cert::spki::SubjectPublicKeyInfo::from_key(k.verifying_key()).unwrap(),
+        None => req.info.public_key.clone(),
+    };
+    let subject = if opts.cns.is_empty() {
+        Name::from_str("O=nobody").unwrap()
+    } else {
+        let rdns: Vec<String> = opts.cns.iter().map(|cn| format!("CN={cn}")).collect();
+        Name::from_str(&rdns.join(",")).unwrap()
+    };
+    let mut sans: Vec<GeneralName> = opts
+        .uris
+        .iter()
+        .map(|u| GeneralName::UniformResourceIdentifier(Ia5String::new(u).unwrap()))
+        .collect();
+    sans.extend(
+        opts.dns
+            .iter()
+            .map(|d| GeneralName::DnsName(Ia5String::new(d).unwrap())),
+    );
+    let profile = LeafPkiProfile {
+        issuer: Name::from_str(&format!("CN={issuer_cn}")).unwrap(),
+        subject,
+        sans: (!opts.no_san).then_some(sans),
+        ca: opts.ca,
+        key_cert_sign: opts.key_cert_sign,
+    };
+    let validity = Validity::new(
+        Time::try_from(now - Duration::from_secs(60)).unwrap(),
+        Time::try_from(now + Duration::from_secs(86_400)).unwrap(),
+    );
+    let serial = SerialNumber::new(&[0x51, 0x07]).unwrap();
+    CertificateBuilder::new(profile, serial, validity, spki)
+        .unwrap()
+        .build::<_, DerSignature>(issuer_key)
+        .unwrap()
+        .to_pem(LineEnding::LF)
+        .unwrap()
+}

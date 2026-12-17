@@ -38,10 +38,7 @@ async fn a_guest_csr_over_the_real_socket_returns_a_certificate_the_ca_signed() 
     let ca_dir = tmp.path().join("attestation-ca");
     AttestationCa::create(&ca_dir, CA_NAME, None).expect("create the CA");
 
-    let section = AttestationSection {
-        ca_dir: ca_dir.clone(),
-        certificate_ttl_secs: TTL_SECS.unsigned_abs(),
-    };
+    let section = AttestationSection::local_ca(ca_dir.clone(), TTL_SECS.unsigned_abs());
     let signer = load_signer(&section, effective_uid()).expect("the provider's startup path");
     let ca_pem = signer.ca().certificate_pem().to_string();
     let signers = Signers::new(signer);

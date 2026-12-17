@@ -8,6 +8,11 @@
 //! CA's name to the host's identity), or, for a host with no cluster
 //! identity, a token an administrator minted with the same pins.
 //!
+//! The HTTPS transport (origin checks, timeouts, response cap, login,
+//! revoke) is the provider crate's `openbao::Client`, shared with the
+//! provider's OpenBao signer (ADR-0193), so both callers keep one set of
+//! rules.
+//!
 //! What this module must never do, and the tests hold it to:
 //!
 //! - talk to anything but an `https` origin with the host's own trust store
@@ -21,15 +26,12 @@
 
 use crate::error::Error;
 use async_trait::async_trait;
-use std::time::Duration;
 
-/// How long a connection may take to open.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a whole request may take.
-pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Larger than any reply to a login or a signing (a few KiB), so a hostile or
-/// broken server cannot make the installer buffer without bound.
-pub const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
+pub use banlieue_provider_cloud_hypervisor::openbao::{
+    CONNECT_TIMEOUT, MAX_RESPONSE_BYTES, REQUEST_TIMEOUT, valid_path, valid_segment,
+};
+use banlieue_provider_cloud_hypervisor::openbao::{Client, OpenBaoError};
+
 /// The CA's path length the request pins: it may sign leaves and nothing else.
 ///
 /// Sent as a **string**. OpenBao's ACL compares a pinned value together with its
@@ -41,10 +43,7 @@ const CA_PATH_LENGTH: &str = "0";
 /// the OpenBao repository's onboarding script writes, so it is sent exactly as
 /// written, and must match that script's value.
 pub const DEFAULT_CA_TTL: &str = "8760h";
-/// The header OpenBao reads a token from (Vault-compatible, as OpenBao accepts).
-const TOKEN_HEADER: &str = "X-Vault-Token";
 const USER_AGENT: &str = concat!("banlieue-host/", env!("CARGO_PKG_VERSION"));
-const JSON: &str = "application/json";
 
 /// How the installer proves itself to OpenBao.
 #[derive(Clone, PartialEq, Eq)]
@@ -113,32 +112,20 @@ impl Pki for NoPki {
     }
 }
 
-/// Whether `path` is a mount path: one or more `/`-separated segments of
-/// letters, digits, dots, dashes and underscores, none empty, none `.` or `..`.
-#[must_use]
-pub fn valid_path(path: &str) -> bool {
-    !path.is_empty() && path.split('/').all(valid_segment)
-}
-
-/// Whether `s` is one path segment (a role name, a mount's single component).
-#[must_use]
-pub fn valid_segment(s: &str) -> bool {
-    !s.is_empty()
-        && s != "."
-        && s != ".."
-        && s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-}
-
 fn pki(why: impl Into<String>) -> Error {
     Error::Pki(why.into())
 }
 
-/// The real client, for one OpenBao and one mount.
+fn from_bao(e: OpenBaoError) -> Error {
+    Error::Pki(e.0)
+}
+
+/// The real client, for one OpenBao and one mount: the shared HTTPS client
+/// (`banlieue_provider_cloud_hypervisor::openbao::Client`, the one the
+/// provider's OpenBao signer uses too, ADR-0193) and the PKI mount.
 pub struct OpenBao {
-    base: String,
+    client: Client,
     mount: String,
-    client: reqwest::Client,
 }
 
 impl OpenBao {
@@ -149,7 +136,7 @@ impl OpenBao {
     /// credentials, path, query or fragment), a mount that could leave its
     /// place, or a TLS client that cannot be built.
     pub fn new(addr: &str, mount: &str) -> Result<Self, Error> {
-        Self::build(addr, mount, true)
+        Self::with_client(Client::new(addr, USER_AGENT).map_err(from_bao)?, mount)
     }
 
     /// As [`OpenBao::new`] but `http` is accepted, so a test can talk to a
@@ -157,116 +144,20 @@ impl OpenBao {
     /// turn verification off.
     #[cfg(test)]
     pub(crate) fn new_plain_http_for_tests(addr: &str, mount: &str) -> Result<Self, Error> {
-        Self::build(addr, mount, false)
+        Self::with_client(
+            Client::new_plain_http_for_tests(addr, USER_AGENT).map_err(from_bao)?,
+            mount,
+        )
     }
 
-    fn build(addr: &str, mount: &str, https_only: bool) -> Result<Self, Error> {
-        let url = reqwest::Url::parse(addr).map_err(|_| pki(format!("{addr:?} is not a URL")))?;
-        let scheme_ok = url.scheme() == "https" || (!https_only && url.scheme() == "http");
-        if !scheme_ok {
-            return Err(pki("the address must be https"));
-        }
-        if url.host_str().is_none() {
-            return Err(pki("the address names no host"));
-        }
-        if !url.username().is_empty() || url.password().is_some() {
-            return Err(pki("the address must not carry credentials"));
-        }
-        if url.query().is_some() || url.fragment().is_some() {
-            return Err(pki("the address must not carry a query or a fragment"));
-        }
-        if !matches!(url.path(), "" | "/") {
-            return Err(pki("the address must be an origin, with no path"));
-        }
+    fn with_client(client: Client, mount: &str) -> Result<Self, Error> {
         if !valid_path(mount) {
             return Err(pki(format!("{mount:?} is not a mount path")));
         }
-        // reqwest's `rustls-no-provider` needs a process-wide provider;
-        // installing it twice is harmless.
-        let _ = banlieue_tls::install_default_crypto_provider();
-        let client = reqwest::Client::builder()
-            .https_only(https_only)
-            .user_agent(USER_AGENT)
-            .connect_timeout(CONNECT_TIMEOUT)
-            .timeout(REQUEST_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|e| pki(format!("TLS client (is ca-certificates installed?): {e}")))?;
         Ok(Self {
-            base: url.origin().ascii_serialization(),
-            mount: mount.to_string(),
             client,
+            mount: mount.to_string(),
         })
-    }
-
-    /// POST `body` to `path`, with `token` when there is one; the reply's
-    /// status and its body, refused past [`MAX_RESPONSE_BYTES`].
-    async fn post(
-        &self,
-        path: &str,
-        token: Option<&str>,
-        body: String,
-        step: &str,
-    ) -> Result<(u16, Vec<u8>), Error> {
-        let mut request = self
-            .client
-            .post(format!("{}/v1/{path}", self.base))
-            .header(reqwest::header::CONTENT_TYPE, JSON)
-            .body(body);
-        if let Some(t) = token {
-            request = request.header(TOKEN_HEADER, t);
-        }
-        // reqwest's own error text names the URL and the cause, never a body.
-        let mut resp = request
-            .send()
-            .await
-            .map_err(|e| pki(format!("{step}: {}", e.without_url())))?;
-        let status = resp.status().as_u16();
-        let mut buf = Vec::new();
-        while let Some(chunk) = resp
-            .chunk()
-            .await
-            .map_err(|e| pki(format!("{step}: {}", e.without_url())))?
-        {
-            if buf.len() + chunk.len() > MAX_RESPONSE_BYTES {
-                return Err(pki(format!(
-                    "{step}: reply larger than {MAX_RESPONSE_BYTES} bytes"
-                )));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        Ok((status, buf))
-    }
-
-    /// POST and require a 2xx reply with a JSON body.
-    async fn post_json(
-        &self,
-        path: &str,
-        token: Option<&str>,
-        body: String,
-        step: &str,
-    ) -> Result<serde_json::Value, Error> {
-        let (status, bytes) = self.post(path, token, body, step).await?;
-        if !(200..300).contains(&status) {
-            return Err(pki(format!("{step} refused (HTTP {status})")));
-        }
-        serde_json::from_slice(&bytes).map_err(|_| pki(format!("{step}: the reply is not JSON")))
-    }
-
-    async fn login(&self, auth_mount: &str, role: &str, jwt: &str) -> Result<String, Error> {
-        if !valid_path(auth_mount) || !valid_segment(role) {
-            return Err(pki("the auth mount or the role is not a plain name"));
-        }
-        let body = serde_json::json!({"role": role, "jwt": jwt}).to_string();
-        let reply = self
-            .post_json(&format!("auth/{auth_mount}/login"), None, body, "login")
-            .await?;
-        reply
-            .pointer("/auth/client_token")
-            .and_then(serde_json::Value::as_str)
-            .filter(|t| !t.is_empty())
-            .map(str::to_string)
-            .ok_or_else(|| pki("login: the reply carries no client token"))
     }
 
     async fn sign(&self, token: &str, req: &SignRequest<'_>) -> Result<String, Error> {
@@ -280,27 +171,16 @@ impl OpenBao {
         })
         .to_string();
         let reply = self
+            .client
             .post_json(
                 &format!("{}/root/sign-intermediate", self.mount),
                 Some(token),
                 body,
                 "sign",
             )
-            .await?;
+            .await
+            .map_err(from_bao)?;
         bundle_from(&reply)
-    }
-
-    /// Best effort: a one-use token is already gone when the signing returns,
-    /// so a refusal here is the expected case.
-    async fn revoke(&self, token: &str) {
-        let _ = self
-            .post(
-                "auth/token/revoke-self",
-                Some(token),
-                String::new(),
-                "revoke",
-            )
-            .await;
     }
 }
 
@@ -345,10 +225,14 @@ impl Pki for OpenBao {
                 auth_mount,
                 role,
                 jwt,
-            } => self.login(auth_mount, role, jwt).await?,
+            } => self
+                .client
+                .login(auth_mount, role, jwt)
+                .await
+                .map_err(from_bao)?,
         };
         let signed = self.sign(&token, req).await;
-        self.revoke(&token).await;
+        self.client.revoke_self(&token).await;
         signed
     }
 }

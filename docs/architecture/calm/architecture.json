@@ -1179,7 +1179,7 @@
       "unique-id": "external-attestation-pki",
       "node-type": "service",
       "name": "Node-attestation PKI mount (administrator-operated, e.g. OpenBao)",
-      "description": "Outside banlieue and outside every host: a PKI mount (OpenBao) dedicated to node-attestation CAs, never the root whose CAs sign SVIDs (x509pop trusts everything under its bundle, so reusing the SVID root would let each SPIRE server's own CA vouch for a node). An administrator, or on ADR-0146 Decision 8's route the installer holding a five-minute one-use token, has a host's CSR signed on it as an intermediate with max_path_length=0 and keyCertSign only; its audit log records each signing. The OpenBao side (the policy pinning the CA's name, path length and ttl, the JWT login role bound to the host's ServiceAccount, the uniqueness check, the role's deletion) is the OpenBao repository's and is not in this repository. banlieue holds no standing credential for it and runs no client in any service: the one caller is the installer, once per onboarding."
+      "description": "Outside banlieue and outside every host: a PKI mount (OpenBao) dedicated to node-attestation CAs, never the root whose CAs sign SVIDs (x509pop trusts everything under its bundle, so reusing the SVID root would let each SPIRE server's own CA vouch for a node). An administrator, or on ADR-0146 Decision 8's route the installer holding a five-minute one-use token, has a host's CSR signed on it as an intermediate with max_path_length=0 and keyCertSign only; its audit log records each signing. The OpenBao side (the policy pinning the CA's name, path length and ttl, the JWT login role bound to the host's ServiceAccount, the uniqueness check, the role's deletion) is the OpenBao repository's and is not in this repository. banlieue holds no standing credential for it. Callers: the installer, once per onboarding (ADR-0146 Decision 8); and, on a host whose [attestation.openbao] chooses the OpenBao signer (ADR-0193, mediatore ADR-0104), the provider's attestation signer, once per guest request, which has OpenBao's PKI sign the guest's node certificate itself so that no host holds a CA (rel-ch-attestation-signer-openbao-signs)."
     },
     {
       "unique-id": "service-provider-azure",
@@ -4095,6 +4095,21 @@
           ]
         }
       }
+    },
+    {
+      "unique-id": "rel-ch-attestation-signer-openbao-signs",
+      "description": "IMPLEMENTED (ADR-0193): on a host whose [attestation.openbao] chooses the OpenBao signer, the provider's attestation signer runs the guest-side checks, then per request: a TokenRequest for the provider's own ServiceAccount with OpenBao's audience (600 s, never written, never the API token), a Kubernetes-auth login with it, one POST to <pki mount>/sign/<pki role> with exactly csr, common_name (machine UID), uri_sans (x509pop://<trust domain>/provider/<ServiceAccount>), exclude_cn_from_sans and ttl, and a revoke-self. The answer is verified (the CSR's key, the UID as the only CN, the URI as the only SAN, not a CA) before the leaf and the chain without the root go to the guest; any failure answers nothing. No CA key on the host.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-ch-attestation-signer"
+          },
+          "destination": {
+            "node": "external-attestation-pki"
+          }
+        }
+      },
+      "protocol": "HTTPS"
     },
     {
       "unique-id": "rel-installer-signs-host-ca-via-openbao",

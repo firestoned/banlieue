@@ -35,7 +35,8 @@ use kube::{Api, Client};
 use tracing::{info, warn};
 
 use crate::host::RealHost;
-use crate::host_config::HostConfig;
+use crate::host_config::{HostConfig, SignerChoice};
+use crate::openbao::AudienceToken;
 use crate::plan::UidLedger;
 use crate::reconciler::{self, Context};
 use crate::{attestation, provider, sys, systemd, token, vmimage};
@@ -255,10 +256,42 @@ pub async fn run(cli: Cli) -> Result<()> {
     // A host that opted in to attestation (ADR-0146) loads its CA once, here:
     // a missing, insecure or foreign-owned CA is a startup failure that says
     // what to fix, not a guest that fails later.
+    // With the OpenBao signer (ADR-0193) there is no CA: the signer is built
+    // from the section, and a token for another ServiceAccount than the one
+    // its certificates name stops the provider here.
     if let Some(section) = &config.attestation {
-        let signer = attestation::load_signer(section, sys::effective_uid())
-            .context("loading the attestation CA")?;
-        info!(ca = %signer.ca().common_name(), "attestation signer ready");
+        let signer: attestation::HostSigner = match section.signer() {
+            Some(SignerChoice::OpenBao(bao)) => {
+                let service_account =
+                    attestation::provider_service_account(&class, &config.provider.name);
+                let (sa_namespace, sa_name) = token::own_service_account(
+                    &config.provider.kubeconfig,
+                )
+                .context("reading the provider's own ServiceAccount for the OpenBao signer")?;
+                attestation::check_service_account(&service_account, &sa_name)?;
+                let tokens =
+                    AudienceToken::new(client.clone(), sa_namespace, sa_name, bao.audience.clone());
+                let signer = attestation::openbao_signer(
+                    bao,
+                    section.certificate_ttl_secs,
+                    &service_account,
+                    tokens,
+                )
+                .context("building the OpenBao attestation signer")?;
+                info!(
+                    openbao = %bao.address,
+                    uri_san = %signer.uri_san(),
+                    "attestation signer ready (OpenBao signs, no CA on this host)"
+                );
+                Arc::new(signer).into()
+            }
+            _ => {
+                let signer = attestation::load_signer(section, sys::effective_uid())
+                    .context("loading the attestation CA")?;
+                info!(ca = %signer.ca().common_name(), "attestation signer ready");
+                signer.into()
+            }
+        };
         host = host.with_attestation(attestation::Signers::new(signer));
     }
     let lease = (!cli.no_leader_elect)

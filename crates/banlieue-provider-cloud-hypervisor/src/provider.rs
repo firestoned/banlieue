@@ -19,7 +19,7 @@
 //! (Decision 6).
 
 use crate::error::Result;
-use crate::host_config::HostConfig;
+use crate::host_config::{AttestationSection, HostConfig};
 pub use crate::plan::VMM_MEMORY_OVERHEAD_MIB;
 use crate::reconciler::Context;
 use crate::sys;
@@ -146,7 +146,9 @@ pub fn ca_not_after(ca_dir: &Path) -> Option<SystemTime> {
 }
 
 /// Whether `provider` holds this host's guests back: only a host whose config
-/// has `[attestation]` ever does, so every other host is untouched.
+/// has `[attestation]` with the local CA ever does, so every other host is
+/// untouched. A host on the OpenBao signer (ADR-0193) has no host CA to
+/// assert, and is never held for one.
 ///
 /// Decided from the Provider object alone, with no lookup. Absent `hostCa` is
 /// [`HostCaHold::Missing`]. An inline source is judged by the API's own rule
@@ -156,7 +158,7 @@ pub fn ca_not_after(ca_dir: &Path) -> Option<SystemTime> {
 /// grants no ConfigMap or Secret read.
 #[must_use]
 pub fn host_ca_hold(config: &HostConfig, provider: &Provider) -> Option<HostCaHold> {
-    config.attestation.as_ref()?;
+    config.attestation.as_ref()?.local_ca_dir()?;
     let Some(host_ca) = provider
         .spec
         .attestation
@@ -183,7 +185,13 @@ pub fn host_ca_hold(config: &HostConfig, provider: &Provider) -> Option<HostCaHo
 /// # Errors
 /// The Kubernetes error reading the Provider.
 pub async fn current_host_ca_hold(ctx: &Context) -> Result<Option<HostCaHold>> {
-    if ctx.config.attestation.is_none() {
+    if ctx
+        .config
+        .attestation
+        .as_ref()
+        .and_then(AttestationSection::local_ca_dir)
+        .is_none()
+    {
         return Ok(None);
     }
     let namespace = &ctx.config.provider.namespace;
@@ -193,7 +201,8 @@ pub async fn current_host_ca_hold(ctx: &Context) -> Result<Option<HostCaHold>> {
         .config
         .attestation
         .as_ref()
-        .and_then(|a| host_ca_expiry_hold(ca_not_after(&a.ca_dir), SystemTime::now()));
+        .and_then(AttestationSection::local_ca_dir)
+        .and_then(|dir| host_ca_expiry_hold(ca_not_after(dir), SystemTime::now()));
     Ok(host_ca_hold(&ctx.config, &provider).or(expired))
 }
 
@@ -426,7 +435,8 @@ pub fn gather_facts(config: &HostConfig) -> HostFacts {
         ca_not_after: config
             .attestation
             .as_ref()
-            .and_then(|a| ca_not_after(&a.ca_dir)),
+            .and_then(AttestationSection::local_ca_dir)
+            .and_then(ca_not_after),
         ek_ca_pem: config
             .tpm
             .as_ref()
@@ -670,6 +680,7 @@ pub fn compute_status(
         config
             .attestation
             .as_ref()
+            .and_then(AttestationSection::local_ca_dir)
             .and_then(|_| host_ca_expiry_hold(facts.ca_not_after, SystemTime::now()))
     });
     let (status, reason, message) = if credentials_named {

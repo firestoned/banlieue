@@ -19,7 +19,7 @@ use x509_cert::ext::{Extension, ToExtension};
 use x509_cert::name::Name;
 use x509_cert::request::CertReq;
 use x509_cert::serial_number::SerialNumber;
-use x509_cert::spki::{SubjectPublicKeyInfo, SubjectPublicKeyInfoRef};
+use x509_cert::spki::{SubjectPublicKeyInfo, SubjectPublicKeyInfoOwned, SubjectPublicKeyInfoRef};
 use x509_cert::time::{Time, Validity};
 
 use crate::name::validate_name;
@@ -73,6 +73,14 @@ pub enum SignError {
     /// Issuing failed for a reason that is not the request's.
     #[error("internal error")]
     Internal,
+    /// The remote PKI did not sign: unreachable, refused the login or the
+    /// signing, or answered something that is not a reply (ADR-0193).
+    #[error("the remote PKI did not sign")]
+    Upstream,
+    /// The remote PKI signed, but its certificate is not the one asked for:
+    /// another key, subject or URI SAN, or a CA (ADR-0193). Nothing is answered.
+    #[error("the remote PKI's certificate failed verification")]
+    BadIssued,
 }
 
 /// Why a [`Signer`] could not be configured.
@@ -84,6 +92,9 @@ pub enum SignerConfigError {
     /// A zero rate limit would refuse everything.
     #[error("rate limit must allow at least one request over a nonzero window")]
     RateLimitInvalid,
+    /// The URI SAN a remote signer asks for is not a plain URI (ADR-0193).
+    #[error("the URI SAN must be a printable URI with no spaces")]
+    UriSanInvalid,
 }
 
 /// Signs guest certificates for one CA under the rules of ADR-0143 Decision 4.
@@ -136,8 +147,12 @@ impl BuilderProfile for LeafProfile {
 }
 
 /// The request's public key, only if it is EC P-256; nothing else of the CSR is read.
-fn p256_key(req: &CertReq) -> Result<VerifyingKey, SignError> {
-    let spki = &req.info.public_key;
+pub(crate) fn p256_key(req: &CertReq) -> Result<VerifyingKey, SignError> {
+    p256_spki(&req.info.public_key)
+}
+
+/// An EC P-256 key out of a `SubjectPublicKeyInfo` (a request's or a certificate's).
+pub(crate) fn p256_spki(spki: &SubjectPublicKeyInfoOwned) -> Result<VerifyingKey, SignError> {
     if spki.algorithm.oid != OID_EC_PUBLIC_KEY {
         return Err(SignError::BadKeyType);
     }
@@ -157,7 +172,7 @@ fn p256_key(req: &CertReq) -> Result<VerifyingKey, SignError> {
 }
 
 /// Verify the CSR's own signature (proof the requester holds the private key).
-fn check_self_signature(req: &CertReq, key: &VerifyingKey) -> Result<(), SignError> {
+pub(crate) fn check_self_signature(req: &CertReq, key: &VerifyingKey) -> Result<(), SignError> {
     if req.algorithm.oid != OID_ECDSA_SHA256 {
         return Err(SignError::BadSignature);
     }
@@ -166,6 +181,31 @@ fn check_self_signature(req: &CertReq, key: &VerifyingKey) -> Result<(), SignErr
     let signed = req.info.to_der().map_err(|_| SignError::Malformed)?;
     key.verify(&signed, &signature)
         .map_err(|_| SignError::BadSignature)
+}
+
+/// The guest-side checks every signer runs, in this order, before it signs or
+/// asks anyone to: the subject's alphabet, the per-subject rate limit, a PEM
+/// CSR, an EC P-256 key, the CSR's own signature. The size cap is the
+/// caller's, checked before anything else. Returns the parsed request and
+/// its key; nothing of the request is logged or put in an error.
+pub(crate) fn admit_request(
+    csr_pem: &[u8],
+    subject: &str,
+    limiter: &Mutex<RateLimiter>,
+    now: SystemTime,
+) -> Result<(CertReq, VerifyingKey), SignError> {
+    validate_name(subject).map_err(|_| SignError::InvalidSubject)?;
+    let admitted = limiter
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .admit(subject, now);
+    if !admitted {
+        return Err(SignError::RateLimited);
+    }
+    let req = CertReq::from_pem(csr_pem).map_err(|_| SignError::Malformed)?;
+    let key = p256_key(&req)?;
+    check_self_signature(&req, &key)?;
+    Ok((req, key))
 }
 
 fn random_serial() -> Result<SerialNumber, SignError> {
@@ -234,18 +274,7 @@ impl Signer {
         if self.ca.is_expired(now) {
             return Err(SignError::CaExpired);
         }
-        validate_name(subject).map_err(|_| SignError::InvalidSubject)?;
-        let admitted = self
-            .limiter
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .admit(subject, now);
-        if !admitted {
-            return Err(SignError::RateLimited);
-        }
-        let req = CertReq::from_pem(csr_pem).map_err(|_| SignError::Malformed)?;
-        let key = p256_key(&req)?;
-        check_self_signature(&req, &key)?;
+        let (_, key) = admit_request(csr_pem, subject, &self.limiter, now)?;
         self.issue(&key, subject, now)
     }
 

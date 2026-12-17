@@ -43,6 +43,8 @@ toml = "1"
 x509-parser.workspace = true
 
 [dev-dependencies]
+# The shared OpenBao client's loopback-HTTP constructor, for openbao_tests.rs (ADR-0193).
+banlieue-provider-cloud-hypervisor = { path = "../banlieue-provider-cloud-hypervisor", features = ["testing"] }
 banlieue-attestation-ca = { path = "../banlieue-attestation-ca", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "net", "io-util"] }
 # Fixture /proc and cgroup trees for `overhead`. Already a workspace dependency.
