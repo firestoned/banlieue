@@ -10,10 +10,19 @@
 //! *when* to sign and *for whom*: the certificate subject is always the
 //! machine's `metadata.uid`, fixed here and never read from a request.
 //!
-//! The CA is loaded once, at provider start ([`load_signer`]); a missing,
-//! insecure or foreign-owned CA stops the provider with a message saying what
-//! to fix. Nothing here logs a CSR or certificate: only the signer's numeric
-//! counters are surfaced.
+//! Two signers, chosen by the host config (ADR-0193):
+//!
+//! - **the local CA** (ADR-0146): loaded once, at provider start
+//!   ([`load_signer`]); a missing, insecure or foreign-owned CA stops the
+//!   provider with a message saying what to fix;
+//! - **OpenBao** ([`openbao_signer`]): no CA on the host. Each guest's CSR is
+//!   checked here, then signed by OpenBao's PKI with the subject CN and the one
+//!   URI SAN `x509pop://<trust domain>/provider/<ServiceAccount>`, where the
+//!   ServiceAccount is this provider's own ([`provider_service_account`]), and
+//!   the answer is verified before the guest gets it.
+//!
+//! Nothing here logs a CSR or certificate: only the signer's numeric counters
+//! are surfaced.
 
 use std::collections::HashMap;
 use std::fs;
@@ -23,16 +32,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use banlieue_attestation_ca::{
-    AttestationCa, CaError, OutcomeCounts, Outcomes, RateLimit, ServeConfig, Signer,
+    AttestationCa, CaError, OutcomeCounts, Outcomes, RateLimit, RemoteSigner, ServeConfig, Signer,
     SignerConfigError, serve,
 };
+use banlieue_provider_sdk::naming::workload_name;
 use thiserror::Error;
 use tokio::net::UnixListener;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-use crate::host_config::AttestationSection;
+use crate::host_config::{AttestationSection, OpenBaoSignerSection};
+use crate::openbao::{AudienceToken, LoginToken, OpenBaoIssuer, SigningRoute};
 use crate::plan::MachinePlan;
 
 /// The CA's private key inside the CA directory (the crate's layout).
@@ -68,6 +79,104 @@ pub enum SetupError {
     /// The signer's own settings are unacceptable.
     #[error("attestation signer: {0}")]
     Signer(#[from] SignerConfigError),
+    /// The OpenBao signer cannot be built (ADR-0193).
+    #[error("attestation.openbao: {0}")]
+    OpenBao(String),
+    /// The provider's own token is for another ServiceAccount than the one its
+    /// certificates would name (ADR-0193): OpenBao would refuse every signing.
+    #[error(
+        "the provider's token is for ServiceAccount {actual:?} but its certificates name {expected:?}; \
+         run the provider with the kubeconfig `banlieue bootstrap cloud-hypervisor-host` wrote for this Provider"
+    )]
+    ServiceAccount {
+        /// The name the URI SAN carries.
+        expected: String,
+        /// The name in the token.
+        actual: String,
+    },
+}
+
+/// The signer every guest of this host shares.
+#[derive(Clone, Debug)]
+pub enum HostSigner {
+    /// The host's own CA (ADR-0146).
+    LocalCa(Arc<Signer>),
+    /// OpenBao signs each request (ADR-0193).
+    OpenBao(Arc<OpenBaoSigner>),
+}
+
+/// The OpenBao signer as the provider runs it.
+pub type OpenBaoSigner = RemoteSigner<OpenBaoIssuer<AudienceToken>>;
+
+impl From<Arc<Signer>> for HostSigner {
+    fn from(signer: Arc<Signer>) -> Self {
+        Self::LocalCa(signer)
+    }
+}
+
+impl From<Arc<OpenBaoSigner>> for HostSigner {
+    fn from(signer: Arc<OpenBaoSigner>) -> Self {
+        Self::OpenBao(signer)
+    }
+}
+
+/// This provider's ServiceAccount name: the operator's name for the Provider
+/// (`banlieue_api::naming::workload_name`), which mediatore's broker computes
+/// the same way (ADR-0193).
+#[must_use]
+pub fn provider_service_account(class: &str, provider: &str) -> String {
+    workload_name(class, provider)
+}
+
+/// The one URI SAN of every node certificate this host has signed (ADR-0193,
+/// mediatore ADR-0104 Decision 2).
+#[must_use]
+pub fn x509pop_uri_san(trust_domain: &str, service_account: &str) -> String {
+    format!("x509pop://{trust_domain}/provider/{service_account}")
+}
+
+/// Refuse to start when the provider's token is for another ServiceAccount
+/// than `expected`: OpenBao stamps the token's name, so every certificate
+/// would fail verification.
+///
+/// # Errors
+/// [`SetupError::ServiceAccount`].
+pub fn check_service_account(expected: &str, actual: &str) -> Result<(), SetupError> {
+    if expected == actual {
+        return Ok(());
+    }
+    Err(SetupError::ServiceAccount {
+        expected: expected.to_string(),
+        actual: actual.to_string(),
+    })
+}
+
+/// Build the OpenBao signer for `bao`: certificates valid `ttl_secs`, for the
+/// URI SAN of `service_account`, logging in with tokens from `tokens`.
+///
+/// # Errors
+/// [`SetupError::OpenBao`] for an address, mount or role the client refuses;
+/// [`SetupError::Signer`] for a SAN or rate limit the signer refuses.
+pub fn openbao_signer<T: LoginToken>(
+    bao: &OpenBaoSignerSection,
+    ttl_secs: u64,
+    service_account: &str,
+    tokens: T,
+) -> Result<RemoteSigner<OpenBaoIssuer<T>>, SetupError> {
+    let route = SigningRoute {
+        auth_mount: bao.auth_mount.clone(),
+        auth_role: bao.auth_role.clone(),
+        pki_mount: bao.pki_mount.clone(),
+        pki_role: bao.pki_role.clone(),
+        ttl: format!("{ttl_secs}s"),
+    };
+    let issuer = OpenBaoIssuer::new(&bao.address, route, tokens)
+        .map_err(|e| SetupError::OpenBao(e.to_string()))?;
+    Ok(RemoteSigner::new(
+        issuer,
+        x509pop_uri_san(&bao.trust_domain, service_account),
+        RateLimit::default(),
+    )?)
 }
 
 /// Refuse a CA key that `uid` does not own: the crate checks modes, and a
@@ -98,11 +207,16 @@ pub fn check_key_owner(ca_dir: &Path, uid: u32) -> Result<(), SetupError> {
 /// # Errors
 /// [`SetupError`] naming what to fix; the provider must not start on one.
 pub fn load_signer(section: &AttestationSection, uid: u32) -> Result<Arc<Signer>, SetupError> {
-    let ca = AttestationCa::load(&section.ca_dir).map_err(|source| SetupError::Ca {
-        dir: section.ca_dir.display().to_string(),
+    let Some(ca_dir) = section.local_ca_dir() else {
+        return Err(SetupError::OpenBao(
+            "this host's [attestation] chooses the OpenBao signer, which loads no CA".into(),
+        ));
+    };
+    let ca = AttestationCa::load(ca_dir).map_err(|source| SetupError::Ca {
+        dir: ca_dir.display().to_string(),
         source,
     })?;
-    check_key_owner(&section.ca_dir, uid)?;
+    check_key_owner(ca_dir, uid)?;
     Ok(Arc::new(Signer::new(
         ca,
         section.certificate_ttl(),
@@ -124,17 +238,18 @@ struct Entry {
 
 /// One signer per guest, keyed by the subject (the machine UID).
 pub struct Signers {
-    signer: Arc<Signer>,
+    pub(crate) signer: HostSigner,
     inner: Mutex<HashMap<String, Entry>>,
     started: Mutex<HashMap<String, u32>>,
 }
 
 impl Signers {
-    /// Signers sharing `signer` (and so its CA and rate limit).
+    /// Signers sharing `signer` (and so its CA or OpenBao route, and its
+    /// rate limit).
     #[must_use]
-    pub fn new(signer: Arc<Signer>) -> Self {
+    pub fn new(signer: impl Into<HostSigner>) -> Self {
         Self {
-            signer,
+            signer: signer.into(),
             inner: Mutex::default(),
             started: Mutex::default(),
         }
@@ -182,14 +297,24 @@ impl Signers {
 
         let cancel = CancellationToken::new();
         let outcomes = Arc::new(Outcomes::new());
-        let task = tokio::spawn(serve(
-            listener,
-            self.signer.clone(),
-            subject.to_string(),
-            outcomes.clone(),
-            ServeConfig::default(),
-            cancel.clone(),
-        ));
+        let task = match &self.signer {
+            HostSigner::LocalCa(signer) => tokio::spawn(serve(
+                listener,
+                signer.clone(),
+                subject.to_string(),
+                outcomes.clone(),
+                ServeConfig::default(),
+                cancel.clone(),
+            )),
+            HostSigner::OpenBao(signer) => tokio::spawn(serve(
+                listener,
+                signer.clone(),
+                subject.to_string(),
+                outcomes.clone(),
+                ServeConfig::default(),
+                cancel.clone(),
+            )),
+        };
         let old = self.lock().insert(
             subject.to_string(),
             Entry {
@@ -275,7 +400,7 @@ pub async fn ensure_for_plan(
     };
     let Some(signers) = signers else {
         return Err(io::Error::other(
-            "the host config has [attestation] but this provider holds no CA signer",
+            "the host config has [attestation] but this provider holds no signer",
         ));
     };
     signers

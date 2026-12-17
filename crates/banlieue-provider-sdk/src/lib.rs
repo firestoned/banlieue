@@ -58,7 +58,9 @@ pub mod httpd;
 pub mod k8s_name;
 pub mod leader;
 pub mod metrics;
-pub mod naming;
+/// Moved to `banlieue-api` (ADR-0193) so a consumer outside banlieue derives the same
+/// names; re-exported so every existing path keeps working.
+pub use banlieue_api::naming;
 pub mod osartifact;
 pub mod pem;
 pub mod reconciler;

@@ -32,6 +32,9 @@ pub mod banlieue;
 pub mod capi;
 pub mod common;
 pub mod infrastructure;
+/// Names of the per-Provider objects (ServiceAccount, Lease, Deployment), shared with
+/// consumers that must compute them from a Provider alone (ADR-0003, ADR-0193).
+pub mod naming;
 
 /// CRD post-processing shared by the `crdgen` binary and `banlieue bootstrap`.
 ///
