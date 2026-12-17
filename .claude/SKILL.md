@@ -151,7 +151,11 @@ cargo clippy --all-targets --all-features -- -D warnings -W clippy::pedantic -A 
 
 **Steps:**
 
-Open `.claude/CHANGELOG.md` and prepend an entry in this exact format:
+1. Run `make changelog-rollover`. Once the log holds 50 entries it moves,
+   unchanged, to `.claude/changelog/<date>.md` and a new log starts; below 50
+   it does nothing.
+2. Open `.claude/CHANGELOG.md` and add the entry below its intro paragraph,
+   above the newest entry, in this exact format:
 
 ```markdown
 ## [YYYY-MM-DD HH:MM] - Brief Title
