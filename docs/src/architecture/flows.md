@@ -252,7 +252,7 @@ flowchart TD
 
 ## Deliver a built image to a Cloud Hypervisor host through a registry
 
-ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.
+FALLBACK path, used when status.buildArtifact.served is absent (ADR-0190 Decision 8). ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.
 
 ```mermaid
 flowchart TD
@@ -268,6 +268,25 @@ flowchart TD
 ```
 
 <sub>Source: flow `flow-import-vmimage-cloud-hypervisor` in `architecture.json`.</sub>
+
+
+## Deliver a built image to a Cloud Hypervisor host from the cluster
+
+ADR-0190: the disk is built in the cluster, compressed into an artifact store beside it and fetched by the host through a port-forward to one serving pod. No registry, no pull credential on the host; integrity is two SHA-256 values from VMImage status.
+
+```mermaid
+flowchart TD
+    t1["1. A VMImage with a cloud-hypervisor Url source reaches status.buildArtifact.phase=Ready with a measured checksum. banlieue-imagebuilder server-side-applies a publish Job in the build namespace."]
+    t2["2. The publish Job hashes the raw disk, gzips it to a temporary name, checks the raw hash, renames it to <vmimage-name>-<raw sha256>.raw.gz in the artifact store, removes store files nothing names, and writes both hashes and sizes as its termination message."]
+    t3["3. The imagebuilder validates the termination message and records status.buildArtifact.served (phase Ready, file, rawSha256, rawSize, compressedSha256, compressedSize)."]
+    t4["4. The host provider's VMImage watch fires. It sees served is Ready, ignores ociArtifact, and starts the import unit over D-Bus."]
+    t5["5. The import unit opens a port-forward to banlieue-artifact-serve-0 through the API server, fetches the .raw.gz with Range and resume, verifies compressedSha256, gunzips into a sparse file while hashing, and renames <vmimage-name>-<raw sha256>.raw into place only when rawSha256 matches; it writes a .pulled marker and reflinks or sparse-copies into the other storage classes."]
+    t6["6. The serving pod streams the requested file from the read-only store."]
+    t7["7. Once every storage class holds the file, the provider publishes its perProvider row ready with resolvedRef <vmimage-name>-<raw sha256>.raw, which the controller copies into CloudHypervisorMachine.spec.bootSource.image."]
+    t1 --> t2 --> t3 --> t4 --> t5 --> t6 --> t7
+```
+
+<sub>Source: flow `flow-import-vmimage-cloud-hypervisor-from-cluster` in `architecture.json`.</sub>
 
 
 ## Move a running VM between Cloud Hypervisor hosts in one zone

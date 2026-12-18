@@ -8,14 +8,15 @@
 //! step a restarted Job finds already done or in flight (every name, key and
 //! tag is derived from the source digest, ADR-0158 Decision 4):
 //!
-//! 1. an AMI already tagged with this digest and owner is adopted (waited for
-//!    if still `pending`) without reading the disk. So is an AMI that has
+//! 1. an AMI already tagged with this owner and carrying this digest in its
+//!    description (also a tag when `tagSourceDigest` is on) is adopted (waited
+//!    for if still `pending`) without reading the disk. So is an AMI that has
 //!    **exactly the plan's name** and the same digest, whoever published it,
 //!    and one with that name that banlieue did not publish (a hand-registered
 //!    AMI): used as it is, never tagged or claimed, so a delete never touches
 //!    it. An AMI of that name that **this owner** published for another digest
 //!    is replaced, below;
-//! 2. otherwise a snapshot tagged with this digest is adopted, or an import
+//! 2. otherwise a snapshot of this owner and digest is adopted, or an import
 //!    task in flight (waited for), or a failed one noted so the retry uses a
 //!    fresh client token;
 //! 3. otherwise the disk is staged: its SHA-256 is checked against the
@@ -163,7 +164,8 @@ pub struct PublishPlan {
     /// Declare NitroTPM support.
     pub tpm_v2: bool,
     /// Every tag the resources carry: the ownership tags (with the owner UID),
-    /// `Name`, the digest tag and the `Provider`'s extra tags.
+    /// `Name`, the digest tag when the `Provider` sets `tagSourceDigest`, and its
+    /// extra tags.
     pub tags: BTreeMap<String, String>,
 }
 
@@ -425,8 +427,9 @@ fn check_plan(plan: &PublishPlan) -> Result<(String, String), PublishError> {
 }
 
 /// Whether a resource is this owner's for this digest: the owner tag is the
-/// owner's UID and the description carries the digest (the account's tag
-/// policy has no key for it; TODO(ccoe-tags): a tag again once it has).
+/// owner's UID and the description carries the digest. The description is
+/// always written, whether or not the `Provider` also sets the digest tag
+/// (`tagSourceDigest`, ADR-0186), so adoption never depends on that setting.
 fn ours(tags: &BTreeMap<String, String>, description: &str, owner: &str, digest: &str) -> bool {
     tags.get(TAG_OWNER_UID).map(String::as_str) == Some(owner)
         && digest_from_description(description).as_deref() == Some(digest)
@@ -889,8 +892,9 @@ pub async fn delete(
         gone.images += 1;
     }
     // A snapshot has no digest to match, so those of the images just removed
-    // go, and only when they carry this owner's tag. TODO(ccoe-tags): with a
-    // digest tag on snapshots, also remove one whose image is already gone.
+    // go, and only when they carry this owner's tag. The digest tag is optional
+    // (`tagSourceDigest`), so it is not relied on to find one whose image is
+    // already gone.
     for snapshot in ec2.find_snapshots_by_tag(TAG_OWNER_UID, owner).await? {
         if !root_snapshots.contains(&snapshot.snapshot_id) {
             continue;

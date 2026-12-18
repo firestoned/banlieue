@@ -607,7 +607,7 @@ impl LambdaMicrovmsConnection {
     /// to the region's own Lambda, STS and Service Quotas (or VPC endpoints
     /// of them), an execution role in the provider's account, a KMS key ARN,
     /// an idle policy the service accepts, the extra tags
-    /// ([`aws::validate_extra_tags`]), and a publisher in the same account
+    /// ([`aws::validate_lambda_extra_tags`]), and a publisher in the same account
     /// under separate roles.
     ///
     /// # Errors
@@ -654,7 +654,7 @@ impl LambdaMicrovmsConnection {
         if let Some(idle) = &self.idle_policy {
             idle.validate()?;
         }
-        aws::validate_extra_tags(&self.extra_tags)?;
+        aws::validate_lambda_extra_tags(&self.extra_tags)?;
         let Some(publisher) = &self.publisher else {
             return Ok(());
         };
@@ -762,7 +762,8 @@ pub struct Ec2Connection {
     /// - `credentialsRef` and `roleArn`: the key calls `sts:AssumeRole` on
     ///   this role and the session signs requests (`roleSessionName`,
     ///   `externalId`, `sessionDurationSeconds` and `stsEndpoint` apply);
-    ///   `publisher` is refused.
+    ///   `publisher` is allowed, and the key then assumes
+    ///   `publisher.roleArn` once per publish Job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(aws::IAM_ROLE_ARN_PATTERN))]
     pub role_arn: Option<String>,
@@ -799,7 +800,9 @@ pub struct Ec2Connection {
     /// it (`credentialsRef` and `roleArn`). Unset: the
     /// region's own (`https://sts.<region>.amazonaws.com`). Set only to the
     /// DNS name of an interface VPC endpoint for STS in the same region
-    /// (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the
+    /// (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`, or its
+    /// zonal form `https://vpce-<id>-<suffix>-<zone>.sts.<region>.vpce.amazonaws.com`,
+    /// where `<zone>` is the region and one lowercase letter) or the
     /// regional name itself; admission refuses any other host, since this is
     /// where the token or signed request goes. Refused with `credentialsRef`
     /// and no `roleArn`: there is no STS call.
@@ -811,8 +814,10 @@ pub struct Ec2Connection {
     /// EC2. Unset: the region's own
     /// (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS
     /// name of an interface VPC endpoint for Service Quotas in the same
-    /// region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`)
-    /// or the regional name itself; admission refuses any other host, since
+    /// region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`,
+    /// or its zonal form with `-<zone>` after the suffix, the region and one
+    /// lowercase letter) or the regional name itself; admission refuses any
+    /// other host, since
     /// the session token goes there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_quotas_endpoint: Option<String>,
@@ -831,15 +836,30 @@ pub struct Ec2Connection {
     /// control or tag policies require them (the EC2 counterpart of
     /// ADR-0172 Decision 1).
     ///
-    /// banlieue's own tags always win: a key starting with `banlieue-` or
-    /// `aws:` (in any case) is refused, as is `Name`, which banlieue sets to
-    /// the machine's name. At most 44 (EC2 allows 50 per resource); keys 1
-    /// to 128 and values up to 256 characters of ASCII letters, digits,
-    /// space and `+ - = . _ : / @`. Applies to resources created afterwards;
-    /// existing ones are not re-tagged.
+    /// banlieue's own tags always win: the five keys banlieue sets
+    /// (`banlieue-owner-uid`, `banlieue-owner-kind`, `banlieue-owner-namespace`,
+    /// `banlieue-provider`, `banlieue-source-sha256`) and any key starting
+    /// `aws:` (in any case) are refused, as is `Name`, which banlieue sets to
+    /// the machine's name. Any other `banlieue-` key is allowed, for an
+    /// account whose IAM policy conditions on its own tag. At most 44 (EC2
+    /// allows 50 per resource); keys 1 to 128 and values up to 256 characters
+    /// of ASCII letters, digits, space and `+ - = . _ : / @`. Applies to
+    /// resources created afterwards; existing ones are not re-tagged.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(extend("maxProperties" = aws::MAX_EXTRA_TAGS))]
     pub tags: BTreeMap<String, String>,
+
+    /// Also set the tag `banlieue-source-sha256=<digest>` (the SHA-256 of the
+    /// raw disk) on the import task, snapshot and AMI the image publisher
+    /// creates. Default false: the digest travels only in the resource
+    /// description, which suits an account whose tag policy lists no key
+    /// beyond banlieue's ownership tags and `Name`. Set it when the digest
+    /// should be searchable as a tag; an account whose policy does not allow
+    /// the key then fails publishes with `UnauthorizedOperation` on
+    /// `CreateTags`. The description always carries the digest, so changing
+    /// this never re-publishes an image.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tag_source_digest: bool,
 
     /// The image publisher's own identity and staging (ADR-0162 Decision 9,
     /// ADR-0159 Decision 3), separate from `roleArn`: the publish Job
@@ -851,8 +871,10 @@ pub struct Ec2Connection {
 }
 
 /// The identity and staging the EC2 image publish Job uses (ADR-0162
-/// Decision 9). The Job assumes `roleArn` by web identity as
-/// `system:serviceaccount:<imagebuild namespace>:banlieue-ec2-publisher`.
+/// Decision 9). With web identity the Job assumes `roleArn` as
+/// `system:serviceaccount:<imagebuild namespace>:banlieue-ec2-publisher`; with
+/// `credentialsRef` and `roleArn` the provider assumes it with the access key,
+/// once per Job, and the Job receives only that session.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct Ec2Publisher {
@@ -885,6 +907,17 @@ pub struct Ec2Publisher {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(pattern(aws::KMS_KEY_PATTERN))]
     pub kms_key_id: Option<String>,
+
+    /// `AssumeRole` mode only (`credentialsRef` and `roleArn` both set): how
+    /// long the session minted for one publish or delete Job lasts, 900 to
+    /// 43200 seconds, and also bounded by the role's maximum session
+    /// duration. The provider mints one session per Job from its access key
+    /// and hands the Job only that session; the Job cannot refresh it, so it
+    /// must outlast the upload and import. Unset: 3600. Ignored with web
+    /// identity, where the Job exchanges its own token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = aws::MIN_SESSION_DURATION_SECONDS, max = aws::MAX_SESSION_DURATION_SECONDS))]
+    pub session_duration_seconds: Option<u32>,
 }
 
 /// Service Quotas' endpoint name (`servicequotas.<region>.amazonaws.com`).
@@ -964,7 +997,7 @@ impl Ec2Connection {
         };
         let Some(role_arn) = &self.role_arn else {
             return Err(
-                "publisher needs roleArn: image publishing is not available with credentialsRef (ADR-0185 Decision 6)"
+                "publisher needs roleArn: with credentialsRef the key assumes the publisher role, it never publishes as itself (ADR-0192)"
                     .to_string(),
             );
         };
@@ -1051,9 +1084,34 @@ impl Ec2Publisher {
                 self.vm_import_role_name
             ));
         }
+        if let Some(seconds) = self.session_duration_seconds
+            && !(aws::MIN_SESSION_DURATION_SECONDS..=aws::MAX_SESSION_DURATION_SECONDS)
+                .contains(&seconds)
+        {
+            return Err(format!(
+                "publisher.sessionDurationSeconds {seconds} must be {} to {}",
+                aws::MIN_SESSION_DURATION_SECONDS,
+                aws::MAX_SESSION_DURATION_SECONDS
+            ));
+        }
         check_kms_key("publisher.kmsKeyId", self.kms_key_id.as_deref())
     }
+
+    /// The length of the session minted for one Job:
+    /// `sessionDurationSeconds`, or [`DEFAULT_PUBLISHER_SESSION_SECONDS`].
+    #[must_use]
+    pub fn session_duration(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(
+            self.session_duration_seconds
+                .unwrap_or(DEFAULT_PUBLISHER_SESSION_SECONDS),
+        ))
+    }
 }
+
+/// The session a publish Job gets when the `Provider` sets no
+/// `publisher.sessionDurationSeconds`: an hour, long enough for the upload
+/// and the import of an 8 GiB disk.
+pub const DEFAULT_PUBLISHER_SESSION_SECONDS: u32 = 3600;
 
 /// `field` holds an IAM role ARN in `partition`.
 fn check_role_arn(field: &str, arn: &str, partition: &str) -> Result<(), String> {
@@ -1893,9 +1951,9 @@ impl ProviderConnection {
                     .to_string(),
             );
         }
-        if has_secret && ec2.publisher.is_some() {
+        if has_secret && ec2.role_arn.is_none() && ec2.publisher.is_some() {
             return Err(
-                "connection.ec2.publisher must be unset with credentialsRef: image publishing needs federation (ADR-0185 Decision 6)"
+                "connection.ec2.publisher needs roleArn with credentialsRef: the key assumes the publisher role, it never publishes as itself (ADR-0192)"
                     .to_string(),
             );
         }

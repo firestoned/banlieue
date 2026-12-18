@@ -61,6 +61,11 @@ pub struct HostConfig {
     /// serves `BackingFile` images only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry: Option<RegistrySection>,
+    /// Where a built disk is fetched from inside the cluster, by port-forward
+    /// to one named pod (ADR-0190). Absent means this host fetches nothing
+    /// from the cluster's artifact store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifacts: Option<ArtifactsSection>,
     /// Storage class name to directory.
     pub storage_classes: BTreeMap<String, PathBuf>,
     /// Network class name to its bridge, and whether guest ports on it are
@@ -121,22 +126,130 @@ impl MoveSection {
 
 /// `[attestation]`: the host opts in to the guest certificate signer
 /// (ADR-0146 Decisions 1 and 5). Rendered by the installer from this type.
+///
+/// Exactly one signer is chosen: `ca_dir` signs under the host's own CA
+/// (ADR-0146), `[attestation.openbao]` has OpenBao sign each request and
+/// holds no CA on the host (ADR-0193). Both, or neither, is refused, so the
+/// provider never starts with a half-configured section.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AttestationSection {
-    /// Directory holding `ca.key` and `ca.crt` (ADR-0143 Decision 1).
-    pub ca_dir: PathBuf,
-    /// Validity of every certificate the signer issues, in seconds; within
-    /// the signer's own bounds.
+    /// Directory holding `ca.key` and `ca.crt` (ADR-0143 Decision 1): the
+    /// local-CA signer. Absent with `[attestation.openbao]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_dir: Option<PathBuf>,
+    /// Validity of every certificate the signer issues (or asks OpenBao
+    /// for), in seconds; within the signer's own bounds. Default one day.
+    #[serde(default = "AttestationSection::default_certificate_ttl_secs")]
     pub certificate_ttl_secs: u64,
+    /// The OpenBao signer (ADR-0193). Absent with `ca_dir`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openbao: Option<OpenBaoSignerSection>,
+}
+
+/// Which signer an [`AttestationSection`] chose; valid once the config parsed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignerChoice<'a> {
+    /// The host's own CA in this directory (ADR-0146).
+    LocalCa(&'a Path),
+    /// OpenBao signs each request (ADR-0193).
+    OpenBao(&'a OpenBaoSignerSection),
 }
 
 impl AttestationSection {
+    /// The default certificate lifetime: one day.
+    pub const DEFAULT_CERTIFICATE_TTL_SECS: u64 = 86_400;
+
+    fn default_certificate_ttl_secs() -> u64 {
+        Self::DEFAULT_CERTIFICATE_TTL_SECS
+    }
+
+    /// A local-CA section, as the installer writes it (ADR-0146 Decision 5).
+    #[must_use]
+    pub fn local_ca(ca_dir: PathBuf, certificate_ttl_secs: u64) -> Self {
+        Self {
+            ca_dir: Some(ca_dir),
+            certificate_ttl_secs,
+            openbao: None,
+        }
+    }
+
     /// [`Self::certificate_ttl_secs`] as a duration.
     #[must_use]
     pub fn certificate_ttl(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.certificate_ttl_secs)
     }
+
+    /// The chosen signer. A section that names both or neither does not
+    /// pass [`HostConfig::parse`]; on one built by hand, `ca_dir` wins.
+    #[must_use]
+    pub fn signer(&self) -> Option<SignerChoice<'_>> {
+        match (&self.ca_dir, &self.openbao) {
+            (Some(dir), _) => Some(SignerChoice::LocalCa(dir)),
+            (None, Some(bao)) => Some(SignerChoice::OpenBao(bao)),
+            (None, None) => None,
+        }
+    }
+
+    /// The local CA's directory, when that is the signer.
+    #[must_use]
+    pub fn local_ca_dir(&self) -> Option<&Path> {
+        match self.signer() {
+            Some(SignerChoice::LocalCa(dir)) => Some(dir),
+            _ => None,
+        }
+    }
+}
+
+/// `[attestation.openbao]`: where the provider has each guest's node
+/// certificate signed (ADR-0193).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OpenBaoSignerSection {
+    /// OpenBao's address: a bare `https` origin, e.g. `https://bao.example.com:8200`.
+    pub address: String,
+    /// The Kubernetes auth mount the provider logs in to, e.g. `kubernetes`.
+    pub auth_mount: String,
+    /// The login role on that mount.
+    pub auth_role: String,
+    /// The PKI mount that signs node certificates.
+    pub pki_mount: String,
+    /// The PKI role, which fixes the URI SAN from the login's identity.
+    pub pki_role: String,
+    /// The SPIFFE trust domain in the certificate's URI SAN,
+    /// `x509pop://<trust domain>/provider/<ServiceAccount>`.
+    pub trust_domain: String,
+    /// The audience of the token the provider logs in with: a fresh token for
+    /// its own ServiceAccount, requested per login, which OpenBao's role pins
+    /// (ADR-0193). Never the API server's audience. Default `openbao`.
+    #[serde(default = "OpenBaoSignerSection::default_audience")]
+    pub audience: String,
+}
+
+impl OpenBaoSignerSection {
+    /// The default login audience.
+    pub const DEFAULT_AUDIENCE: &str = "openbao";
+
+    fn default_audience() -> String {
+        Self::DEFAULT_AUDIENCE.to_string()
+    }
+}
+
+/// Longest token audience accepted.
+const MAX_AUDIENCE: usize = 253;
+
+/// Longest SPIFFE trust domain.
+const MAX_TRUST_DOMAIN: usize = 255;
+
+/// Whether `td` is a SPIFFE trust domain: lowercase letters, digits, dots,
+/// dashes and underscores, not empty, at most 255 characters.
+#[must_use]
+pub fn valid_trust_domain(td: &str) -> bool {
+    !td.is_empty()
+        && td.len() <= MAX_TRUST_DOMAIN
+        && td.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'_')
+        })
 }
 
 /// A network class (ADR-0144): the bridge it names, and whether the taps of
@@ -323,6 +436,51 @@ pub struct RegistrySection {
 /// Default for [`RegistrySection::keep_unreferenced`]: the previous build.
 pub const DEFAULT_KEEP_UNREFERENCED: u32 = 1;
 
+/// `[artifacts]`: the one pod this host port-forwards to for a built disk
+/// (ADR-0190 Decision 5). Host-local by design (ADR-0062 Decision 4): the
+/// namespace and pod come from here, never from the cluster, so whoever can
+/// write `VMImage` status cannot point this host at another pod.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactsSection {
+    /// The build namespace the serving pod runs in.
+    pub namespace: String,
+    /// The serving pod, by its fixed name (a StatefulSet's `-0` pod).
+    pub pod: String,
+    /// The port the pod serves on.
+    #[serde(default = "default_artifacts_port")]
+    pub port: u16,
+    /// Fetched images no `VMImage` or machine on this host uses any more
+    /// that are kept anyway, newest first, per image name (ADR-0190
+    /// Decision 7).
+    #[serde(default = "default_keep_unreferenced")]
+    pub keep_unreferenced: u32,
+}
+
+/// Default for [`ArtifactsSection::port`]: where `banlieue artifact-serve`
+/// listens.
+pub const DEFAULT_ARTIFACTS_PORT: u16 = 8080;
+
+/// Longest Kubernetes object name (a DNS subdomain).
+const MAX_OBJECT_NAME: usize = 253;
+
+fn default_artifacts_port() -> u16 {
+    DEFAULT_ARTIFACTS_PORT
+}
+
+/// Whether `name` is a DNS-1123 subdomain: lowercase alphanumerics, `-` and
+/// `.`, starting and ending alphanumeric.
+fn is_dns_subdomain(name: &str) -> bool {
+    let edge = |b: Option<&u8>| b.is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let bytes = name.as_bytes();
+    name.len() <= MAX_OBJECT_NAME
+        && edge(bytes.first())
+        && edge(bytes.last())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.'))
+}
+
 fn default_keep_unreferenced() -> u32 {
     DEFAULT_KEEP_UNREFERENCED
 }
@@ -409,7 +567,20 @@ impl HostConfig {
             ]);
         }
         if let Some(a) = &self.attestation {
-            paths.push(("attestation.ca_dir", a.ca_dir.as_path()));
+            match (&a.ca_dir, &a.openbao) {
+                (Some(_), Some(_)) => {
+                    return invalid(
+                        "[attestation] names both ca_dir and [attestation.openbao]: choose one signer",
+                    );
+                }
+                (None, None) => {
+                    return invalid(
+                        "[attestation] needs a signer: ca_dir (the host's own CA) or [attestation.openbao]",
+                    );
+                }
+                (Some(dir), None) => paths.push(("attestation.ca_dir", dir.as_path())),
+                (None, Some(bao)) => validate_openbao(bao)?,
+            }
             let ttl = a.certificate_ttl();
             if !(banlieue_attestation_ca::MIN_CERTIFICATE_TTL
                 ..=banlieue_attestation_ca::MAX_CERTIFICATE_TTL)
@@ -447,6 +618,17 @@ impl HostConfig {
                 .map_err(|e| HostConfigError::Invalid(format!("registry.repository: {e}")))?;
             if repo.tag.is_some() || repo.digest.is_some() {
                 return invalid("registry.repository must not carry a tag or digest");
+            }
+        }
+        if let Some(a) = &self.artifacts {
+            if !is_dns_subdomain(&a.namespace) {
+                return invalid("artifacts.namespace is not a Kubernetes name");
+            }
+            if !is_dns_subdomain(&a.pod) {
+                return invalid("artifacts.pod is not a Kubernetes name");
+            }
+            if a.port == 0 {
+                return invalid("artifacts.port must not be 0");
             }
         }
         for (what, p) in paths {
@@ -513,6 +695,47 @@ impl HostConfig {
         }
         Ok(())
     }
+}
+
+/// Every `[attestation.openbao]` value, refused naming its key.
+fn validate_openbao(bao: &OpenBaoSignerSection) -> Result<(), HostConfigError> {
+    crate::openbao::check_origin(&bao.address)
+        .map_err(|e| HostConfigError::Invalid(format!("attestation.openbao.address: {e}")))?;
+    for (key, value) in [
+        ("auth_mount", &bao.auth_mount),
+        ("pki_mount", &bao.pki_mount),
+    ] {
+        if !crate::openbao::valid_path(value) {
+            return invalid(format!(
+                "attestation.openbao.{key} = {value:?} is not a mount path \
+                 (letters, digits, '.', '-', '_', segments separated by '/')"
+            ));
+        }
+    }
+    for (key, value) in [("auth_role", &bao.auth_role), ("pki_role", &bao.pki_role)] {
+        if !crate::openbao::valid_segment(value) {
+            return invalid(format!(
+                "attestation.openbao.{key} = {value:?} is not a role name (letters, digits, '.', '-', '_')"
+            ));
+        }
+    }
+    let audience_ok = !bao.audience.is_empty()
+        && bao.audience.len() <= MAX_AUDIENCE
+        && bao.audience.bytes().all(|b| (b'!'..=b'~').contains(&b));
+    if !audience_ok {
+        return invalid(format!(
+            "attestation.openbao.audience = {:?} must be printable ASCII with no spaces",
+            bao.audience
+        ));
+    }
+    if !valid_trust_domain(&bao.trust_domain) {
+        return invalid(format!(
+            "attestation.openbao.trust_domain = {:?} is not a SPIFFE trust domain \
+             (lowercase letters, digits, '.', '-', '_')",
+            bao.trust_domain
+        ));
+    }
+    Ok(())
 }
 
 fn invalid<T>(msg: impl Into<String>) -> Result<T, HostConfigError> {

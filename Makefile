@@ -311,6 +311,21 @@ release-notes: ## Render one release's notes into $(RELEASE_NOTES): the tag HEAD
 	@$(GIT_CLIFF) --config cliff.toml $(if $(TAG),--tag $(TAG) --unreleased,--current) --strip header --output $(RELEASE_NOTES)
 	@echo "✓ Release notes written to $(RELEASE_NOTES)"
 
+# ----- Engineering log rollover ---------------------------------------------
+#
+# .claude/CHANGELOG.md is the internal engineering log (not the git-cliff
+# CHANGELOG.md above). Once it holds CHANGELOG_ROLLOVER_ENTRIES entries it moves,
+# unchanged, to .claude/changelog/<date>.md and a new log starts. Run before
+# prepending an entry; below the limit it does nothing.
+
+CHANGELOG_ROLLOVER_ENTRIES ?= 50
+
+changelog-rollover: ## Archive .claude/CHANGELOG.md to .claude/changelog/<date>.md once it holds CHANGELOG_ROLLOVER_ENTRIES (50) entries
+	@CHANGELOG_ROLLOVER_ENTRIES=$(CHANGELOG_ROLLOVER_ENTRIES) scripts/changelog-rollover.sh
+
+changelog-rollover-test: ## Test scripts/changelog-rollover.sh in a throwaway directory
+	@scripts/changelog-rollover-test.sh
+
 DCO_RANGE ?= origin/main..HEAD
 
 dco-check: ## Fail unless every commit in DCO_RANGE (default origin/main..HEAD) is signed off by its author

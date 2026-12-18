@@ -1979,4 +1979,57 @@ mod tests {
         assert!(message.contains("amd64 only"), "{message}");
         assert!(!message.contains("--azure-guest-image"), "{message}");
     }
+
+    // ---- the artifacts volume's StorageClass (ADR-0189) ----
+
+    /// No class configured: the manifest is byte-for-byte what it was before
+    /// ADR-0189, with no `spec.volume`, so the cluster default applies.
+    #[test]
+    fn no_storage_class_leaves_the_os_artifact_unchanged() {
+        let source = libvirt_url_source("quay.io/kairos/x@sha256:abc");
+        let before = OsArtifactArgs::new(&source).render();
+        for class in [None, Some(""), Some("   ")] {
+            let mut after = before.clone();
+            with_storage_class(&mut after, class);
+            assert_eq!(before, after, "class {class:?}");
+            assert!(after["spec"].get("volume").is_none());
+        }
+    }
+
+    /// A configured class becomes `spec.volume`, with the claim shape
+    /// kairos-operator creates by default (RWO, 10Gi) written out.
+    #[test]
+    fn a_storage_class_is_set_on_the_artifacts_volume() {
+        let source = libvirt_url_source("quay.io/kairos/x@sha256:abc");
+        let mut desired = OsArtifactArgs::new(&source).render();
+        with_storage_class(&mut desired, Some("trident-shared-nas-no-snapshots"));
+        assert_eq!(
+            desired["spec"]["volume"],
+            json!({
+                "storageClassName": "trident-shared-nas-no-snapshots",
+                "accessModes": ["ReadWriteOnce"],
+                "resources": { "requests": { "storage": "10Gi" } },
+            })
+        );
+        assert_eq!(
+            desired["spec"]["image"]["ref"],
+            json!("quay.io/kairos/x@sha256:abc")
+        );
+    }
+
+    /// Changing the setting must not rebuild every image: it is not part of
+    /// the staleness check, so a live OSArtifact without the volume still
+    /// matches a desired one that has it.
+    #[test]
+    fn the_storage_class_does_not_make_a_live_build_stale() {
+        let source = libvirt_url_source("quay.io/kairos/x@sha256:abc");
+        let mut args = OsArtifactArgs::new(&source);
+        args.kind = BuildArtifactKind::CloudImage;
+        let live = args.render();
+        assert!(bundles_match(&live, &[]));
+        let mut desired = live.clone();
+        with_storage_class(&mut desired, Some("trident-shared-nas-no-snapshots"));
+        assert_eq!(live["spec"]["artifacts"], desired["spec"]["artifacts"]);
+        assert_eq!(live["spec"]["image"], desired["spec"]["image"]);
+    }
 }

@@ -1,0 +1,103 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# The serving pod (ADR-0190 Decision 4): `banlieue imagebuilder artifact-serve`
+# over the artifact store, mounted read-only. A host-resident provider reaches
+# it through `pods/portforward` on this one pod name and nothing else.
+#
+# WHY A STATEFULSET: its pod name is stable (`banlieue-artifact-serve-0`), and
+# the host's Role grants port-forward by that exact name (`resourceNames`). A
+# Deployment's random suffix could not be named in a Role.
+#
+# What the pod is not given: no ServiceAccount token, no Secret, no
+# capability, no writable filesystem, no network ingress (see
+# deploy/network-policies/artifact-serve.yaml). It serves only files named
+# `*.raw.gz` and nothing else of the store.
+#
+# The files must be readable by uid 65532 (the publish Job writes them 0644).
+# No `fsGroup` is set on purpose: on a shared volume the kubelet would try to
+# change the group of every file on mount.
+#
+# Pin the image to the release you install, as for the imagebuilder
+# Deployment; never :latest.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: banlieue-artifact-serve
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: artifact-serve
+# No Role is bound to it, and the pod mounts no token.
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: banlieue-artifact-serve
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: artifact-serve
+spec:
+  replicas: 1
+  # Required by the API. No Service of this name is created: nothing connects
+  # to the pod by network, only the kubelet's port-forward reaches it.
+  serviceName: banlieue-artifact-serve
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: banlieue
+      app.kubernetes.io/component: artifact-serve
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: banlieue
+        app.kubernetes.io/component: artifact-serve
+    spec:
+      serviceAccountName: banlieue-artifact-serve
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: artifact-serve
+          image: ghcr.io/firestoned/banlieue:v0.7.4
+          imagePullPolicy: IfNotPresent
+          args: ["imagebuilder", "artifact-serve"]
+          env:
+            - name: BANLIEUE_ARTIFACT_DIR
+              value: /store
+            - name: BANLIEUE_ARTIFACT_LISTEN
+              value: 0.0.0.0:8080
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          # No probes: the image has no shell to probe with, and a probe that
+          # a restrictive network policy blocks would restart the pod for no
+          # reason. A stopped server shows as a restart; port-forward does not
+          # need the pod to report Ready.
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 128Mi
+          volumeMounts:
+            - name: store
+              mountPath: /store
+              readOnly: true
+      volumes:
+        - name: store
+          persistentVolumeClaim:
+            claimName: banlieue-artifact-store
+            readOnly: true

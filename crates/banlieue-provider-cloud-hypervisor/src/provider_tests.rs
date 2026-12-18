@@ -694,6 +694,37 @@ mod tests {
         );
     }
 
+    /// A host on the OpenBao signer (ADR-0193) has no host CA: it is never
+    /// held for `spec.attestation.hostCa`, nor for a CA's expiry.
+    #[test]
+    fn a_host_on_the_openbao_signer_is_ready_without_a_host_ca() {
+        use crate::host_config::{AttestationSection, OpenBaoSignerSection};
+        let cfg = HostConfig {
+            attestation: Some(AttestationSection {
+                ca_dir: None,
+                certificate_ttl_secs: 86_400,
+                openbao: Some(OpenBaoSignerSection {
+                    address: "https://bao.example.com:8200".into(),
+                    auth_mount: "kubernetes".into(),
+                    auth_role: "banlieue-node-certificates".into(),
+                    pki_mount: "pki-x509pop".into(),
+                    pki_role: "x509pop-node".into(),
+                    trust_domain: "sandbox.example.com".into(),
+                    audience: "openbao".into(),
+                }),
+            }),
+            ..config()
+        };
+        assert_eq!(host_ca_hold(&cfg, &servable()), None);
+        let facts = HostFacts {
+            ca_not_after: Some(SystemTime::UNIX_EPOCH),
+            ..healthy()
+        };
+        let st = compute_status(&servable(), &cfg, &facts, 1);
+        let (status, reason, _) = ready_triple(&st);
+        assert_eq!(status, "True", "{reason}");
+    }
+
     // ------------------------------------------- an expired CA (ADR-0146 Decision 7)
 
     use std::time::{Duration, SystemTime};

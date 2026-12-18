@@ -398,6 +398,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn assume_returns_a_fresh_uncached_session_with_its_expiry_and_policy() {
+        let (endpoint, server) = serve(vec![
+            assumed("ASIAEXAMPLE1", in_minutes(60)),
+            assumed("ASIAEXAMPLE2", in_minutes(60)),
+        ])
+        .await;
+        install_provider();
+        let mut config = assume_role_config(&endpoint);
+        config.session_duration = std::time::Duration::from_secs(3600);
+        config.policy = Some(r#"{"Version":"2012-10-17","Statement":[]}"#.to_string());
+        let src = AssumeRoleSource::new(config).expect("source");
+
+        let first = src.assume().await.expect("first");
+        let second = src.assume().await.expect("second");
+        assert_eq!(first.credentials.access_key_id, "ASIAEXAMPLE1");
+        assert_eq!(second.credentials.access_key_id, "ASIAEXAMPLE2");
+        assert!(first.expiration > Timestamp::now());
+
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 2, "every call is a new exchange");
+        let body = seen[0].body_str();
+        assert_eq!(
+            form_value(&body, "DurationSeconds").as_deref(),
+            Some("3600")
+        );
+        assert!(form_value(&body, "Policy").is_some(), "{body}");
+    }
+
+    #[tokio::test]
     async fn an_assumed_session_is_reused_until_it_nears_expiry() {
         // One response only: a second exchange would find the listener gone.
         let (endpoint, server) = serve(vec![assumed("ASIAEXAMPLE1", in_minutes(15))]).await;

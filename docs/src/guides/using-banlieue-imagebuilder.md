@@ -35,9 +35,12 @@ flowchart LR
       remaining stub — it reports `ContentLibraryNotImplemented`.
     - **libvirt**: one import Job per declared storage pool
       streams the raw cloud image into a volume over mTLS.
-    - **Cloud Hypervisor**: the imagebuilder pushes the artifact
-      to an OCI registry and each host pulls it by digest; see
-      [Cloud Hypervisor hosts](#cloud-hypervisor-hosts-pushed-to-a-registry).
+    - **Cloud Hypervisor**: the imagebuilder publishes a gzipped copy of
+      the artifact to an artifact store in the cluster and each host fetches
+      it through the Kubernetes API; see
+      [Cloud Hypervisor hosts](#cloud-hypervisor-hosts-served-from-the-cluster).
+      A registry push remains for sites without a store, see
+      [pushed to a registry](#cloud-hypervisor-hosts-pushed-to-a-registry).
 
 ## Prerequisites
 
@@ -437,7 +440,66 @@ Jobs themselves live in the build namespace:
 kubectl -n banlieue-imagebuild get jobs -l banlieue.io/vmimage=kairos-ubuntu-2404
 ```
 
+### Cloud Hypervisor hosts: served from the cluster
+
+A Cloud Hypervisor provider runs on its KVM host, outside the cluster, and
+cannot mount the artifacts PVC. For a `Url` source with `providerClass:
+cloud-hypervisor`, the imagebuilder can keep a gzipped copy of the finished
+disk in an **artifact store** and each host fetches it from there through the
+Kubernetes API, with no registry (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)).
+
+The store is one `ReadWriteMany` PersistentVolumeClaim in the build namespace,
+`banlieue-artifact-store`, shipped as `deploy/imagebuilder/artifact-store.yaml`
+with a placeholder for the StorageClass and 50Gi of space. Set the class to a
+shared one that supports `ReadWriteMany` (for example `shared-nas`): a
+node-local default class cannot. Size it for the **compressed** disks of the
+images you keep, about a fifth of their raw size each. A one-pod StatefulSet,
+`banlieue-artifact-serve` (`deploy/imagebuilder/artifact-serve.yaml`), mounts
+it read-only and serves `*.raw.gz` files; its NetworkPolicy denies all
+ingress, because hosts reach it only through the API server.
+
+```sh
+# banlieue-imagebuilder-config (or the matching flag)
+BANLIEUE_ARTIFACT_STORE_CLAIM: "banlieue-artifact-store"   # --artifact-store-claim
+```
+
+Unset (the default) publishes nothing and changes nothing. When it is set,
+a `VMImage` with a `cloud-hypervisor` `Url` source that reaches
+`status.buildArtifact.phase: Ready` gets a publish Job (its name ends in
+`-publish`) that mounts the artifacts PVC read-only and the store
+read-write. It hashes the raw disk, checks that hash against
+`status.buildArtifact.checksum`, gzips the disk under a temporary name and
+renames it to `<vmimage-name>-<raw sha256>.raw.gz`. The registry push is
+skipped for that image. The imagebuilder records the result:
+
+```sh
+kubectl -n banlieue-imagebuild get jobs | grep -- '-publish'
+kubectl get vmimage kairos-ubuntu-2404-ch -o jsonpath='{.status.buildArtifact.served}'
+# {"phase":"Ready","file":"kairos-ubuntu-2404-ch-<sha>.raw.gz","rawSha256":"…","compressedSha256":"…",…}
+```
+
+`served.phase` is `Publishing` while the Job runs, `Ready` when every field
+is set, and `Failed` with a `message` otherwise (a full or missing store
+among the reasons).
+
+**The store cleans itself.** Each publish Job also removes store files that
+no `VMImage` names in `status.buildArtifact.served.file`, plus abandoned
+partial files, once they are older than an hour. That happens on the next
+publish, so a deleted image's file stays until then. A rebuilt image's old
+file goes the same way.
+
+**The Job writes as a non-root user** (`fsGroup` 65532). An NFS-style export
+that ignores `fsGroup` needs write access granted to that user on the
+storage side.
+
+Hosts need nothing here beyond their own `[artifacts]` section; see the
+[Cloud Hypervisor host guide](../providers/cloud-hypervisor.md#images-from-the-cluster-url-sources).
+
 ### Cloud Hypervisor hosts: pushed to a registry
+
+This is the fallback for sites without an artifact store: when
+`BANLIEUE_ARTIFACT_STORE_CLAIM` is set, the push is skipped.
+
 
 A Cloud Hypervisor provider runs on its KVM host, outside the cluster, and
 cannot mount the artifacts PVC. For a `Url` source with `providerClass:
@@ -641,6 +703,37 @@ volume was lost with its node`.
   deleted from a node that was not replaced.
 - A node whose `Node` object is deleted and re-registered with its disk intact
   is also rebuilt; the cost is one rebuild.
+
+## Choosing the StorageClass of the artifacts volume
+
+By default a build's artifacts PVC takes the cluster's default StorageClass.
+On a cluster whose default is node-local (`local-path`) that ties every built
+disk to one worker. To put builds on shared storage **without** changing the
+default for every other workload, name the class for the imagebuilder:
+
+```yaml
+# banlieue-imagebuilder-config (or the matching flag --build-storage-class)
+BANLIEUE_BUILD_STORAGE_CLASS: "shared-nas"
+```
+
+Restart the imagebuilder after changing it (more details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md)).
+
+- Every `OSArtifact` the imagebuilder applies then carries `spec.volume` with
+  that class, `ReadWriteOnce` and 10Gi (what kairos-operator creates anyway).
+  Unset or blank changes nothing.
+- A claim's class cannot change, so **existing builds keep their volume** and
+  nothing rebuilds when you change the setting.
+- To move an existing image: delete its `OSArtifact` and its
+  `<name>-artifacts` claim in the build namespace. The `VMImage` rebuilds on
+  the new class (about eight minutes per image).
+- A class with `reclaimPolicy: Retain` leaves the released PersistentVolume
+  (and the disk on the storage system) behind when a claim is deleted. Delete
+  the PV, and the backing volume, yourself once the claim is gone.
+- A class name that does not exist leaves the new claim `Pending` and the
+  build waiting.
+- Volumes on network storage have no node affinity, so the rebuild check in
+  the previous section never judges them lost.
 
 ## Pre-laying a raw image
 

@@ -1,0 +1,53 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Namespaced permissions the operator GRANTS to an External Cloud Hypervisor
+# Provider's host (ADR-0190 Decision 5) and so must hold itself: RBAC refuses
+# a grantor a permission it does not have.
+#
+# The host may open a port-forward to one pod, the artifact store's serving
+# pod, and read that pod. The operator writes exactly these two rules into each
+# such Provider's Role in the build namespace
+# (crates/banlieue-operator/src/workload.rs, `artifact_fetch_rules`). Held
+# here in the build namespace ONLY, never in the operator's ClusterRole, and
+# named to the one pod: cluster-wide, or without `resourceNames`, a stolen
+# operator token could port-forward into any build pod. The operator never
+# exercises it itself.
+#
+# The build namespace is the default, `banlieue-imagebuild`. An install that
+# runs the operator with another `--imagebuild-namespace` applies this file
+# there instead.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: banlieue-operator-artifact-fetch
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: operator
+rules:
+  - apiGroups: [""]
+    resources: ["pods/portforward"]
+    verbs: ["get", "create"]
+    resourceNames: ["banlieue-artifact-serve-0"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get"]
+    resourceNames: ["banlieue-artifact-serve-0"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: banlieue-operator-artifact-fetch
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: operator
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: banlieue-operator-artifact-fetch
+subjects:
+  - kind: ServiceAccount
+    name: banlieue-operator
+    namespace: banlieue-system

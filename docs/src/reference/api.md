@@ -495,9 +495,10 @@ the key signs directly; set, the key calls `sts:AssumeRole` on it.
 | `region` | string | Yes | The region, such as `ca-central-1`. Its availability zones are the failure domains (ADR-0158 Decisions 1 and 3). Only the `aws`, `aws-cn` and `aws-us-gov` partitions. |
 | `roleArn` | string |  | ARN of the IAM role the provider acts as: `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the region's. What it means depends on `connection.credentialsRef` (ADR-0185 Decision 1): |
 | `roleSessionName` | string |  | `AssumeRole` only (`credentialsRef` and `roleArn` both set): the role session name, which CloudTrail records as who acted. 2 to 64 characters of letters, digits and `_ + = , . @ -`. Unset: the provider uses `<namespace>.<name>` of the `Provider`; that default is applied by the provider, not by the CRD. Not available with web identity, where the provider derives its own session name. |
-| `serviceQuotasEndpoint` | string |  | Service Quotas endpoint the provider reads the On-Demand vCPU quota from (`GetServiceQuota`, ADR-0161), signed with the same session as EC2. Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for Service Quotas in the same region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since the session token goes there. |
+| `serviceQuotasEndpoint` | string |  | Service Quotas endpoint the provider reads the On-Demand vCPU quota from (`GetServiceQuota`, ADR-0161), signed with the same session as EC2. Unset: the region's own (`https://servicequotas.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for Service Quotas in the same region (`https://vpce-<id>-<suffix>.servicequotas.<region>.vpce.amazonaws.com`, or its zonal form with `-<zone>` after the suffix, the region and one lowercase letter) or the regional name itself; admission refuses any other host, since the session token goes there. |
 | `sessionDurationSeconds` | integer |  | `AssumeRole` only: the session's lifetime in seconds, 900 to 43200 (STS's range; the role's maximum session duration applies as well). Unset: the provider's default (900). |
-| `stsEndpoint` | string |  | STS endpoint the call is made at: the ServiceAccount token is exchanged there (web identity), or the `AssumeRole` call is signed for it (`credentialsRef` and `roleArn`). Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for STS in the same region (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`) or the regional name itself; admission refuses any other host, since this is where the token or signed request goes. Refused with `credentialsRef` and no `roleArn`: there is no STS call. |
+| `stsEndpoint` | string |  | STS endpoint the call is made at: the ServiceAccount token is exchanged there (web identity), or the `AssumeRole` call is signed for it (`credentialsRef` and `roleArn`). Unset: the region's own (`https://sts.<region>.amazonaws.com`). Set only to the DNS name of an interface VPC endpoint for STS in the same region (`https://vpce-<id>-<suffix>.sts.<region>.vpce.amazonaws.com`, or its zonal form `https://vpce-<id>-<suffix>-<zone>.sts.<region>.vpce.amazonaws.com`, where `<zone>` is the region and one lowercase letter) or the regional name itself; admission refuses any other host, since this is where the token or signed request goes. Refused with `credentialsRef` and no `roleArn`: there is no STS call. |
+| `tagSourceDigest` | boolean |  | Also set the tag `banlieue-source-sha256=<digest>` (the SHA-256 of the raw disk) on the import task, snapshot and AMI the image publisher creates. Default false: the digest travels only in the resource description, which suits an account whose tag policy lists no key beyond banlieue's ownership tags and `Name`. Set it when the digest should be searchable as a tag; an account whose policy does not allow the key then fails publishes with `UnauthorizedOperation` on `CreateTags`. The description always carries the digest, so changing this never re-publishes an image. |
 | `tags` | map[string]string |  | Extra tags put on every resource this `Provider` and its publisher create (instances and their volumes, import tasks, snapshots and AMIs), in the create call itself, for an account whose service control or tag policies require them (the EC2 counterpart of ADR-0172 Decision 1). |
 
 ###### `.spec.connection.ec2.publisher`
@@ -512,6 +513,7 @@ Unset: no `Url` source is published to this `Provider`
 | --- | --- | --- | --- |
 | `kmsKeyId` | string |  | KMS key that encrypts the imported snapshot (and so the AMI's). Unset: the account's default EBS key. |
 | `roleArn` | string | Yes | ARN of the publisher's IAM role, in the `Provider`'s account and not the provider's own role. It may write to `stagingBucket`, pass `vmImportRoleName` to VM Import, and import, register, tag and delete images; it has no S3 read. |
+| `sessionDurationSeconds` | integer |  | `AssumeRole` mode only (`credentialsRef` and `roleArn` both set): how long the session minted for one publish or delete Job lasts, 900 to 43200 seconds, and also bounded by the role's maximum session duration. The provider mints one session per Job from its access key and hands the Job only that session; the Job cannot refresh it, so it must outlast the upload and import. Unset: 3600. Ignored with web identity, where the Job exchanges its own token. |
 | `stagingBucket` | string | Yes | The admin-owned S3 bucket the disk is staged in, in the `Provider`'s region, with block public access on and a lifecycle rule expiring objects after a day. banlieue never creates or deletes it; it deletes each object once its import completes. Dots are refused: they break virtual-hosted-style HTTPS. |
 | `vmImportRoleName` | string | Yes | Name of the admin's VM Import service role (trusted by `vmie.amazonaws.com`; it reads only `stagingBucket` and may only copy and describe snapshots, which VM Import needs to write the encrypted snapshot), passed to `ImportSnapshot`. A name, not an ARN: it is in the `Provider`'s account. |
 
@@ -2447,6 +2449,7 @@ ADR-0010 and ADR-0020.
 | `prelaidDiskSizeGiB` | integer |  | The disk size, in GiB, the artifact was pre-laid for (ADR-0113), when `spec.prelay` was honoured: `file` is then the pre-laid image and `checksum` its digest, computed by the builder. Omitted otherwise. |
 | `pvcRef` | object |  | Reference to the PVC kairos-operator created holding the built artifact, once known. Populated no earlier than phase `Building`. |
 | `reason` | string |  | Short reason, mirroring the stable-string convention used elsewhere in this status (e.g. `ImagePerProviderStatus.reason`). |
+| `served` | object |  | A gzipped copy of the same artifact in the cluster's artifact store, served read-only to providers that run outside the cluster and fetch it by port-forward (ADR-0190). Written only by `banlieue-imagebuilder`. When present and `Ready`, a host-resident provider uses it and ignores `ociArtifact`. |
 
 ##### `.status.buildArtifact.ociArtifact`
 
@@ -2470,6 +2473,24 @@ once known. Populated no earlier than phase `Building`.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `name` | string | Yes |  |
+
+##### `.status.buildArtifact.served`
+
+A gzipped copy of the same artifact in the cluster's artifact store,
+served read-only to providers that run outside the cluster and fetch
+it by port-forward (ADR-0190). Written only by `banlieue-imagebuilder`.
+When present and `Ready`, a host-resident provider uses it and ignores
+`ociArtifact`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `compressedSha256` | string |  | SHA-256 of the gzipped file as stored, hex, once published. |
+| `compressedSize` | integer |  | Size of the gzipped file in bytes, once published. |
+| `file` | string |  | File name in the store, `<vmimage-name>-<rawSha256>.raw.gz`, once published. A plain name, never a path. |
+| `message` | string |  | Human-readable detail, e.g. why the publish failed. |
+| `phase` | string | Yes | Current publish phase. Allowed: `Publishing`, `Ready`, `Failed`. |
+| `rawSha256` | string |  | SHA-256 of the raw disk, hex, once published. |
+| `rawSize` | integer |  | Size of the raw disk in bytes, once published. |
 
 #### `.status.conditions[]`
 

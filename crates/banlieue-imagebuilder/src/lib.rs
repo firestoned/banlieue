@@ -21,6 +21,7 @@
 //! the `banlieue imagebuilder` subcommand (see ADR-0004). It has no `main`.
 
 pub mod app;
+pub mod artifact_serve;
 pub mod azure_guest;
 pub mod cloud_config_merge;
 pub mod context;
@@ -31,6 +32,7 @@ pub mod first_boot_sealing;
 pub mod importer_image;
 pub mod oci_push;
 pub mod reconciler;
+pub mod store_publish;
 
 pub use app::{Cli, run};
 pub use context::Context;

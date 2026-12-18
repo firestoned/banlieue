@@ -52,10 +52,7 @@ const SECONDS_PER_DAY: u64 = 86_400;
 /// The `[attestation]` section this installer writes for `ttl`.
 #[must_use]
 pub fn section(ttl: Duration) -> AttestationSection {
-    AttestationSection {
-        ca_dir: PathBuf::from(ATTESTATION_CA_DIR),
-        certificate_ttl_secs: ttl.as_secs(),
-    }
+    AttestationSection::local_ca(PathBuf::from(ATTESTATION_CA_DIR), ttl.as_secs())
 }
 
 /// Parse `--attestation-certificate-ttl`: whole numbers with a unit, `s`,

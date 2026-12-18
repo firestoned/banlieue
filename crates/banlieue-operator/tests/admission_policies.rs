@@ -460,8 +460,8 @@ fn ec2_needs_role_arn_unless_credentials_ref_is_set() {
 }
 
 /// `ec2.stsEndpoint` is refused only with `credentialsRef` and no `roleArn`
-/// (no STS call), and `ec2.publisher` with any `credentialsRef` (ADR-0185
-/// Decisions 2 and 6).
+/// (no STS call), and `ec2.publisher` with `credentialsRef` and no `roleArn`
+/// (ADR-0185 Decision 2, ADR-0192: the key assumes the publisher role).
 #[test]
 fn ec2_refuses_sts_endpoint_without_a_sts_call_and_publisher_with_a_key() {
     let policy = only_policy(PROVIDER_CONNECTION);
@@ -480,6 +480,7 @@ fn ec2_refuses_sts_endpoint_without_a_sts_call_and_publisher_with_a_key() {
         &[
             "object.spec.providerClassRef.name != 'ec2'",
             "|| !has(object.spec.connection.credentialsRef)",
+            "|| has(object.spec.connection.ec2.roleArn)",
             "|| !has(object.spec.connection.ec2.publisher)",
         ],
         "publisher",
@@ -887,7 +888,7 @@ fn ec2_token_destinations_are_pinned_to_the_regions_names() {
         for part in [
             format!("'^https://({service}[.]' + variables.region"),
             format!(
-                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}[.]{service}[.]' + variables.region + '[.]vpce)[.]'"
+                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}(-' + variables.region + '[a-z])?[.]{service}[.]' + variables.region + '[.]vpce)[.]'"
             ),
             "+ variables.awsSuffix + '/?$')".to_string(),
         ] {
@@ -941,7 +942,17 @@ fn the_ec2_governance_policy_checks_ec2_blocks_with_the_rust_limits() {
         )],
         "at most",
     );
-    rule_with(&policy, &["(?i)^banlieue-"], "banlieue-");
+    // ADR-0186 Decision 1: the keys banlieue sets are refused by name, not
+    // every key with the `banlieue-` prefix.
+    rule_with(
+        &policy,
+        &["(?i)^banlieue-(owner-uid|owner-kind|owner-namespace|provider|source-sha256)$"],
+        "banlieue-owner-uid",
+    );
+    assert!(
+        !PROVIDER_EC2_GOVERNANCE.contains("'(?i)^banlieue-'"),
+        "the whole banlieue- prefix is no longer refused"
+    );
     rule_with(&policy, &["(?i)^aws:"], "aws:");
     rule_with(&policy, &["'Name' in"], "Name");
     let characters = format!("matches('{}')", banlieue_api::aws::TAG_CHARACTERS_PATTERN);
@@ -1254,7 +1265,7 @@ fn lambda_microvms_token_destinations_are_pinned_to_the_regions_names() {
         for part in [
             format!("'^https://({service}[.]' + variables.lmvmRegion"),
             format!(
-                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}[.]{service}[.]' + variables.lmvmRegion + '[.]vpce)[.]'"
+                "'|vpce-[0-9a-f]{{17}}-[0-9a-z]{{8}}(-' + variables.lmvmRegion + '[a-z])?[.]{service}[.]' + variables.lmvmRegion + '[.]vpce)[.]'"
             ),
             "+ variables.lmvmSuffix + '/?$')".to_string(),
         ] {

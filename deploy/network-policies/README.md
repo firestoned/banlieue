@@ -28,6 +28,7 @@ error, so you apply them on purpose, after reading this.
 | `ec2-publish.yaml` | `ec2-publish` (Job) | DNS, TCP 443 (STS, S3, EC2) | none |
 | `lambda-microvms-publish.yaml` | `lambda-microvms-publish` (Jobs) | DNS, TCP 443 (STS, S3, Lambda, the build context's host) | none |
 | `registry-push.yaml` | `registry-push` (Job) | DNS, TCP 443 | none |
+| `artifact-serve.yaml` | `artifact-serve` (StatefulSet pod) | none | none (the kubelet's port-forward is not subject to ingress policy) |
 
 - **DNS** is UDP and TCP 53 to pods labelled `k8s-app=kube-dns` in
   `kube-system`.

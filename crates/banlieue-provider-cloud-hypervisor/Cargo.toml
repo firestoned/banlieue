@@ -17,8 +17,16 @@ banlieue-provider-sdk = { path = "../banlieue-provider-sdk" }
 # Pulling Url images by digest (ADR-0064).
 banlieue-oci = { path = "../banlieue-oci" }
 reqwest.workspace = true
+# Fetching a built disk from the cluster's artifact store (ADR-0190): gunzip the stream and
+# hash both sides. Both are already in the lockfile through banlieue-oci.
+flate2 = "1"
+sha2.workspace = true
 # The per-host attestation CA and guest certificate signer (ADR-0146).
 banlieue-attestation-ca = { path = "../banlieue-attestation-ca" }
+# OpenBao over HTTPS for the OpenBao signer (ADR-0193): reqwest needs the process
+# crypto provider banlieue-tls installs (aws-lc-rs, X25519MLKEM768 first). A workspace
+# crate already in the graph through banlieue-provider-sdk.
+banlieue-tls.workspace = true
 # `CancellationToken` stops a guest's signer when the guest stops.
 tokio-util.workspace = true
 
@@ -57,7 +65,15 @@ zbus = { version = "6", default-features = false, features = ["tokio", "proxy"] 
 # The host-local config the bootstrap script writes (ADR-0062 Decision 4).
 toml = "1"
 
+[features]
+# Test support for crates that drive the OpenBao client against a loopback HTTP
+# server (`openbao::Client::new_plain_http_for_tests`). Enabled only as a
+# dev-dependency feature (the installer crate's tests); no shipped build turns it on.
+testing = []
+
 [dev-dependencies]
+# A PKI that signs node certificates, for the OpenBao signer's tests (ADR-0193).
+banlieue-attestation-ca = { path = "../banlieue-attestation-ca", features = ["testing"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 libc = "0.2"
 tempfile.workspace = true

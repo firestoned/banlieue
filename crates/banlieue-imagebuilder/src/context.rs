@@ -57,6 +57,15 @@ pub struct Context {
     /// `--ec2-guest-image-arm64` for `arm64`). A build whose architecture has
     /// none is refused (`Ec2GuestImageUnset`).
     pub ec2_guest_images: Ec2GuestImages,
+
+    /// StorageClass written to every `OSArtifact`'s `spec.volume`
+    /// (ADR-0189, `--build-storage-class`). `None`: no `spec.volume`, the
+    /// cluster default applies.
+    pub build_storage_class: Option<String>,
+
+    /// PVC holding the artifact store (ADR-0190, `--artifact-store-claim`).
+    /// `None`: nothing is published to a store.
+    pub artifact_store_claim: Option<String>,
 }
 
 impl Context {
@@ -73,6 +82,8 @@ impl Context {
         helper_image: String,
         azure_guest_image: Option<String>,
         ec2_guest_images: Ec2GuestImages,
+        build_storage_class: Option<String>,
+        artifact_store_claim: Option<String>,
     ) -> Self {
         Self {
             client,
@@ -84,6 +95,8 @@ impl Context {
             helper_image,
             azure_guest_image,
             ec2_guest_images,
+            build_storage_class,
+            artifact_store_claim,
         }
     }
 }

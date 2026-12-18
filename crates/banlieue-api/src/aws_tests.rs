@@ -283,6 +283,51 @@ mod tests {
                 false,
             ),
             ("https://user@ec2.ca-central-1.amazonaws.com", false),
+            // Zonal names: the Provider's own region plus one lowercase letter.
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                true,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1d.ec2.ca-central-1.vpce.amazonaws.com/",
+                true,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-us-east-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-11.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1ab.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1A.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a-x.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://x.vpce-0123456789abcdef0-abcd1234-ca-central-1a.ec2.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
+            (
+                "https://vpce-0123456789abcdef0-abcd1234-ca-central-1a.sts.ca-central-1.vpce.amazonaws.com",
+                false,
+            ),
         ] {
             assert_eq!(is_service_endpoint(url, "ec2", region), ok, "{url}");
         }
@@ -374,6 +419,58 @@ mod tests {
             validate_extra_tags(&tags(&[("k", &long_value)]))
                 .unwrap_err()
                 .contains("256")
+        );
+    }
+
+    /// ADR-0186 Decision 1: only the keys banlieue sets are reserved, not
+    /// every key that starts with `banlieue-`, so an account whose policy keys
+    /// on its own `banlieue-` tag can be configured.
+    #[test]
+    fn extra_tags_may_use_a_banlieue_key_banlieue_does_not_set() {
+        for key in [
+            "banlieue-purpose",
+            "Banlieue-Purpose",
+            "banlieue-owner-uid-2",
+            "banlieue-provider-extra",
+            "banlieue-source-sha256-copy",
+            "banlieue-",
+        ] {
+            assert_eq!(
+                validate_extra_tags(&tags(&[(key, "banlieue")])),
+                Ok(()),
+                "{key}"
+            );
+        }
+    }
+
+    /// ADR-0186 Decision 1: the five keys banlieue writes and reads back stay
+    /// refused, in any case, so a configured tag never poses as ownership.
+    #[test]
+    fn extra_tags_refuse_each_key_banlieue_sets_in_any_case() {
+        for key in [
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider",
+            "banlieue-source-sha256",
+        ] {
+            let capitalised = format!("B{}", &key[1..]);
+            for variant in [key.to_string(), key.to_ascii_uppercase(), capitalised] {
+                let err = validate_extra_tags(&tags(&[(&variant, "x")])).unwrap_err();
+                assert!(err.contains("banlieue"), "{variant}: {err}");
+            }
+        }
+    }
+
+    /// Lambda MicroVMs keeps the whole `banlieue-` prefix refused: ADR-0186
+    /// narrows the rule for EC2 only.
+    #[test]
+    fn lambda_extra_tags_still_refuse_the_whole_banlieue_prefix() {
+        assert!(validate_lambda_extra_tags(&tags(&[("banlieue-purpose", "x")])).is_err());
+        assert!(validate_lambda_extra_tags(&tags(&[("Banlieue-Owner-Uid", "x")])).is_err());
+        assert_eq!(
+            validate_lambda_extra_tags(&tags(&[("cost-centre", "x")])),
+            Ok(())
         );
     }
 

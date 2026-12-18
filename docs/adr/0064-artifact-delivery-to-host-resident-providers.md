@@ -13,6 +13,11 @@ SPDX-License-Identifier: Apache-2.0
   (Decisions 1 to 4 implemented: gzip rather than zstd, a first-party
   client, the host pins its repository, the controller holds the deletion
   finalizer; see *Implementation notes*)
+- **Amended by:** [ADR-0190](0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)
+  (2026-12-10): a host fetches a compressed copy from the cluster by
+  port-forward, no registry; the cache names a file `<vmimage-name>-<sha>.raw`
+  with a `.pulled` marker. Decisions 1 to 4 apply only where
+  `status.buildArtifact.served` is absent; Decision 5 is unchanged.
 - **Revisits:** the alternative [ADR-0010](0010-vmimage-build-pipeline-imagebuilder.md)
   deferred: "revisit if a future provider needs to consume the artifact from
   outside the build namespace/cluster". This is that provider.

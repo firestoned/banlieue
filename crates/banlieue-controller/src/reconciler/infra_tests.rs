@@ -2341,6 +2341,7 @@ mod tests {
             message: None,
             checksum: Some(digest.into()),
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         });
@@ -3051,6 +3052,7 @@ mod tests {
             message: None,
             checksum: Some(digest.into()),
             oci_artifact: None,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         });

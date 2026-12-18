@@ -116,6 +116,33 @@ pub fn token_file_of(kubeconfig: &Path) -> io::Result<Option<PathBuf>> {
         .map(PathBuf::from))
 }
 
+/// The ServiceAccount (namespace, name) of the token the kubeconfig reads
+/// from a file, from that token's own claims (ADR-0193: the OpenBao signer
+/// requests audience-scoped tokens for exactly this ServiceAccount).
+///
+/// # Errors
+/// The kubeconfig names no token file, the file cannot be read, or the
+/// token is not a ServiceAccount token. No error carries the token.
+pub fn own_service_account(kubeconfig: &Path) -> io::Result<(String, String)> {
+    let path = token_file_of(kubeconfig)?.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "the kubeconfig embeds its token; the OpenBao signer needs a token file",
+        )
+    })?;
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("reading {}: {}", path.display(), e.kind()),
+        )
+    })?;
+    let claims = Claims::parse(&text)?;
+    let (namespace, name) = claims
+        .service_account()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a ServiceAccount token"))?;
+    Ok((namespace.to_string(), name.to_string()))
+}
+
 /// Replace the token file atomically: a new file in the same directory,
 /// `0600`, written and synced, then renamed over the old one.
 ///
@@ -153,21 +180,67 @@ async fn request(
     name: &str,
     lifetime: Duration,
 ) -> kube::Result<String> {
-    let api: Api<ServiceAccount> = Api::namespaced(client.clone(), namespace);
-    let req = TokenRequest {
+    // No audiences: the API server's default, which is what the kube client presents.
+    request_for(client, namespace, name, None, lifetime).await
+}
+
+/// The TokenRequest for `audience` (or the API server's default when `None`),
+/// valid for `lifetime`.
+#[must_use]
+pub fn token_request(audience: Option<&str>, lifetime: Duration) -> TokenRequest {
+    TokenRequest {
         spec: Some(TokenRequestSpec {
-            // No audiences: the API server's default, which is what the kube
-            // client presents.
-            audiences: None,
+            audiences: audience.map(|a| vec![a.to_string()]),
             expiration_seconds: i64::try_from(lifetime.as_secs()).ok(),
             ..Default::default()
         }),
         ..Default::default()
-    };
+    }
+}
+
+async fn request_for(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    audience: Option<&str>,
+    lifetime: Duration,
+) -> kube::Result<String> {
+    let api: Api<ServiceAccount> = Api::namespaced(client.clone(), namespace);
     let resp = api
-        .create_token_request(name, &PostParams::default(), &req)
+        .create_token_request(
+            name,
+            &PostParams::default(),
+            &token_request(audience, lifetime),
+        )
         .await?;
     Ok(resp.status.and_then(|s| s.token).unwrap_or_default())
+}
+
+/// Shortest lifetime the API server issues a bound token for (its floor).
+pub const AUDIENCE_TOKEN_LIFETIME: Duration = Duration::from_secs(600);
+
+/// A fresh token for the provider's own ServiceAccount, scoped to `audience`
+/// and valid for [`AUDIENCE_TOKEN_LIFETIME`] (ADR-0193): the credential the
+/// OpenBao signer logs in with. Held in memory by the caller, never written
+/// and never logged; the Role the operator renders already allows `create`
+/// on `serviceaccounts/token` for this ServiceAccount alone.
+///
+/// # Errors
+/// The Kubernetes error of the TokenRequest.
+pub async fn request_audience_token(
+    client: &Client,
+    namespace: &str,
+    name: &str,
+    audience: &str,
+) -> kube::Result<String> {
+    request_for(
+        client,
+        namespace,
+        name,
+        Some(audience),
+        AUDIENCE_TOKEN_LIFETIME,
+    )
+    .await
 }
 
 /// Renew the token in `path` for as long as the process runs. Returns only

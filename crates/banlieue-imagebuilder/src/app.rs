@@ -42,6 +42,7 @@ use crate::importer_image::ImporterImage;
 use crate::oci_push::PushArgs;
 use crate::reconciler::push::{CaBundle, CaBundleSource, DEFAULT_CA_BUNDLE_KEY, RegistryConfig};
 use crate::reconciler::vmimage::ISO_OVERLAY_IMPORTER_IMAGE;
+use crate::store_publish::PublishArgs;
 use crate::{context::Context, reconciler::vmimage};
 
 const DEFAULT_LEADER_ELECTION_ID: &str = "banlieue-imagebuilder";
@@ -95,6 +96,20 @@ pub struct Cli {
         default_value = DEFAULT_BUILD_NAMESPACE,
     )]
     pub build_namespace: String,
+
+    /// PersistentVolumeClaim, in the build namespace, that holds the artifact
+    /// store (ADR-0190): one gzipped copy of each built disk, served read-only
+    /// to host-resident providers. Unset: nothing is published, and a
+    /// `cloud-hypervisor` source uses the registry path (ADR-0064) as before.
+    #[arg(long, env = "BANLIEUE_ARTIFACT_STORE_CLAIM", default_value = "")]
+    pub artifact_store_claim: String,
+
+    /// StorageClass of the artifacts volume every `OSArtifact` build gets
+    /// (ADR-0189). Unset: no `spec.volume` is written and the cluster's
+    /// default StorageClass applies, as before. Changing it never rebuilds an
+    /// existing image: a claim keeps the class it was created with.
+    #[arg(long, env = "BANLIEUE_BUILD_STORAGE_CLASS", default_value = "")]
+    pub build_storage_class: String,
 
     /// Restrict build/import pods to nodes carrying these labels
     /// (`key=value`, repeatable).
@@ -268,6 +283,17 @@ pub enum ImagebuilderCommand {
     /// `Ready`; the flags are stable, so a measurement can be reproduced by
     /// hand.
     Digest(DigestArgs),
+
+    /// Gzip one build artifact into the artifact store and exit (ADR-0190).
+    ///
+    /// Runs inside the Job the `VMImage` reconciler creates once a build is
+    /// `Ready` and an artifact store is configured; it reports a JSON result
+    /// as its termination message and sweeps the store.
+    Publish(PublishArgs),
+
+    /// Serve the artifact store read-only over HTTP and run until stopped
+    /// (ADR-0190). The pod behind the host providers' port-forward.
+    ArtifactServe(crate::artifact_serve::Args),
 }
 
 /// The pre-lay image to run, or `None` when `--prelay-image` is empty
@@ -294,6 +320,22 @@ pub fn azure_guest_image(cli: &Cli) -> Result<Option<String>> {
     crate::azure_guest::validate_helper_image(image)
         .map_err(|e| anyhow::anyhow!("--azure-guest-image: {e}"))?;
     Ok(Some(image.to_string()))
+}
+
+/// The artifact store's claim name, or `None` when `--artifact-store-claim`
+/// is empty or blank (ADR-0190).
+#[must_use]
+pub fn artifact_store_claim(cli: &Cli) -> Option<String> {
+    let claim = cli.artifact_store_claim.trim();
+    (!claim.is_empty()).then(|| claim.to_string())
+}
+
+/// The StorageClass for the artifacts volume, or `None` when
+/// `--build-storage-class` is empty or blank (ADR-0189).
+#[must_use]
+pub fn build_storage_class(cli: &Cli) -> Option<String> {
+    let class = cli.build_storage_class.trim();
+    (!class.is_empty()).then(|| class.to_string())
 }
 
 /// The EC2 guest helper image, or `None` when `--ec2-guest-image` is empty
@@ -400,6 +442,10 @@ pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Some(ImagebuilderCommand::Push(args)) => return crate::oci_push::run(args).await,
         Some(ImagebuilderCommand::Digest(args)) => return crate::file_digest::run(args).await,
+        Some(ImagebuilderCommand::Publish(args)) => return crate::store_publish::run(args).await,
+        Some(ImagebuilderCommand::ArtifactServe(args)) => {
+            return crate::artifact_serve::run(args).await;
+        }
         None => {}
     }
 
@@ -468,6 +514,14 @@ pub async fn run(cli: Cli) -> Result<()> {
             "--ec2-guest-image-arm64 is empty: arm64 VMImages with an ec2 source cannot build"
         ),
     }
+    match artifact_store_claim(&cli) {
+        Some(claim) => info!(%claim, "publishing to the artifact store (ADR-0190)"),
+        None => info!("--artifact-store-claim is empty: nothing is published to a store"),
+    }
+    match build_storage_class(&cli) {
+        Some(class) => info!(%class, "artifacts volumes use this StorageClass (ADR-0189)"),
+        None => info!("--build-storage-class is empty: artifacts volumes use the cluster default"),
+    }
     let ctx = Arc::new(Context::new(
         client.clone(),
         cli.build_namespace.clone(),
@@ -478,6 +532,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         cli.push_image.clone(),
         azure_guest_image,
         ec2_guest_images,
+        build_storage_class(&cli),
+        artifact_store_claim(&cli),
     ));
 
     // VMImage is cluster-scoped — always watch every namespace.

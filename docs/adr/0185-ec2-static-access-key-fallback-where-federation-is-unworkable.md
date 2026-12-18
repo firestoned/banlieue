@@ -4,6 +4,7 @@
 - **Date:** 2026-12-08
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-12-08 (Decisions 1, 2 and 5: the key may assume a configured role; `AssumeRole` returns to `banlieue-aws`, signed by the key)
+- **Amended:** 2026-12-10 (Decision 6: a static-key `Provider` with `roleArn` publishes on a per-Job session, [ADR-0192](0192-ec2-image-publish-under-a-static-access-key.md))
 - **Related:** Uses the exception in [ADR-0159](0159-cloud-provider-credentials-by-workload-identity-federation.md) Decision 4; reverses the "no static access key mode" amendment of 2026-12-01 in [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md); follows the Secret authorization of ADR-0157.
 
 ## Context

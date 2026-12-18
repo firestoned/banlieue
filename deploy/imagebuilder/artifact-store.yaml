@@ -1,0 +1,33 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# The artifact store (ADR-0190 Decision 2): one shared volume holding a
+# gzipped copy of every disk a host-resident provider fetches, one file per
+# built image, `<vmimage-name>-<raw sha256>.raw.gz`. The imagebuilder's
+# publish Job writes it; the serving pod (artifact-serve.yaml) mounts it
+# read-only.
+#
+# It lives in the build namespace, with the artifacts PVCs it is filled from.
+# It must be ReadWriteMany: the publish Job and the serving pod can run on
+# different nodes at the same time. Pick a class that supports that.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: banlieue-artifact-store
+  namespace: banlieue-imagebuild
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: artifact-store
+spec:
+  accessModes:
+    - ReadWriteMany
+  # SET THIS for your site: a ReadWriteMany class, for example shared network
+  # storage. Left unset, the cluster default applies, and a node-local default
+  # class cannot satisfy ReadWriteMany.
+  # storageClassName: shared-nas
+  resources:
+    requests:
+      # Room for the compressed disks of the images in use: size it to the
+      # number of images and how many versions you keep. A full store fails a
+      # publish with a visible condition on the VMImage.
+      storage: 50Gi

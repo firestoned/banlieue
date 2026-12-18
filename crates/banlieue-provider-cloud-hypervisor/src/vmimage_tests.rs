@@ -7,7 +7,7 @@ mod tests {
     use super::super::*;
     use banlieue_api::banlieue::{
         BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, OciArtifactPhase,
-        OciArtifactStatus,
+        OciArtifactStatus, ServedArtifactPhase, ServedArtifactStatus,
     };
     use std::path::Path;
 
@@ -39,6 +39,7 @@ mod tests {
             message: None,
             checksum: None,
             oci_artifact: oci,
+            served: None,
             first_boot_sealing_layer: false,
             prelaid_disk_size_gi_b: None,
         }
@@ -143,10 +144,10 @@ mod tests {
     #[test]
     fn the_cache_file_is_named_by_digest() {
         assert_eq!(
-            cached_image_name(&format!("sha256:{HEX}")).unwrap(),
+            registry_cache_name(&format!("sha256:{HEX}")).unwrap(),
             format!("sha256-{HEX}.raw")
         );
-        assert!(cached_image_name("sha256:short").is_err());
+        assert!(registry_cache_name("sha256:short").is_err());
     }
 
     #[test]
@@ -335,12 +336,17 @@ mod tests {
     fn eviction_keeps_the_newest_unreferenced_and_everything_referenced() {
         use std::time::{Duration, UNIX_EPOCH};
         let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        let entry = |name: String, t| CacheEntry {
+            name,
+            modified: t,
+            marked: false,
+        };
         let entries = vec![
-            (pulled('1'), at(1)),
-            (pulled('2'), at(2)),
-            (pulled('3'), at(3)),
-            (pulled('4'), at(4)),
-            ("kairos.raw".to_string(), at(0)),
+            entry(pulled('1'), at(1)),
+            entry(pulled('2'), at(2)),
+            entry(pulled('3'), at(3)),
+            entry(pulled('4'), at(4)),
+            entry("kairos.raw".to_string(), at(0)),
         ];
         let referenced = std::collections::BTreeSet::from([pulled('1')]);
         let evict = eviction_candidates(&entries, &referenced, 1);
@@ -355,5 +361,356 @@ mod tests {
         assert!(!row.ready);
         assert!(row.resolved_ref.is_none());
         assert_eq!(row.reason.as_deref(), Some(reasons::RELEASED));
+    }
+
+    // ========================================================================
+    // ADR-0190: served artifacts, <vmimage-name>-<sha>.raw, the .pulled marker
+    // ========================================================================
+
+    const HEX_B: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn with_artifacts(c: HostConfig) -> HostConfig {
+        HostConfig {
+            artifacts: Some(crate::host_config::ArtifactsSection {
+                namespace: "banlieue-imagebuild".into(),
+                pod: "banlieue-artifact-serve-0".into(),
+                port: crate::host_config::DEFAULT_ARTIFACTS_PORT,
+                keep_unreferenced: crate::host_config::DEFAULT_KEEP_UNREFERENCED,
+            }),
+            ..c
+        }
+    }
+
+    fn served(phase: ServedArtifactPhase) -> ServedArtifactStatus {
+        ServedArtifactStatus {
+            phase,
+            file: Some(format!("gw-{HEX}.raw.gz")),
+            raw_sha256: Some(HEX.to_string()),
+            raw_size: Some(2_086_666_240),
+            compressed_sha256: Some(HEX_B.to_string()),
+            compressed_size: Some(383_390_932),
+            message: None,
+        }
+    }
+
+    fn served_artifact(s: Option<ServedArtifactStatus>) -> BuildArtifactStatus {
+        BuildArtifactStatus {
+            served: s,
+            ..artifact(None)
+        }
+    }
+
+    /// The name is a label for people: `<vmimage-name>-<raw sha256>.raw`.
+    #[test]
+    fn the_cache_file_is_named_by_image_and_raw_hash() {
+        assert_eq!(
+            cached_image_name("egress-gateway", HEX).unwrap(),
+            format!("egress-gateway-{HEX}.raw")
+        );
+        for bad in [
+            ("a/b", HEX),
+            (".hidden", HEX),
+            ("has space", HEX),
+            ("", HEX),
+            ("gw", "short"),
+            ("gw", &HEX.to_uppercase()),
+        ] {
+            assert!(cached_image_name(bad.0, bad.1).is_err(), "{bad:?}");
+        }
+    }
+
+    /// The longest VMImage name that fits still names a cache file the plan
+    /// accepts as a boot image, with room for the `.partial` suffix inside
+    /// the filesystem's 255-byte file name limit; one more character is
+    /// refused up front rather than failing at the first write.
+    #[test]
+    fn the_longest_image_name_still_makes_a_valid_cache_name() {
+        let longest = "a".repeat(crate::plan::MAX_CACHED_VMIMAGE_NAME);
+        let file = cached_image_name(&longest, HEX).unwrap();
+        assert!(file.len() + ".partial".len() <= crate::plan::MAX_IMAGE_NAME);
+        assert!(crate::plan::require_image_name(&file).is_ok());
+        assert!(cached_image_name(&format!("{longest}a"), HEX).is_err());
+    }
+
+    /// Keep-per-name groups by the name before `-<64 hex>.raw`; a legacy or
+    /// admin file is its own group.
+    #[test]
+    fn a_cache_file_belongs_to_its_image_name() {
+        assert_eq!(cache_group(&format!("gw-v2-{HEX}.raw")), "gw-v2");
+        assert_eq!(cache_group(&format!("sha256-{HEX}.raw")), "sha256");
+        assert_eq!(cache_group("kairos.raw"), "kairos.raw");
+    }
+
+    #[test]
+    fn a_served_artifact_wins_over_a_pushed_one() {
+        let c = with_artifacts(with_registry(config(
+            Path::new("/srv/fast"),
+            Path::new("/srv/slow"),
+        )));
+        let a = BuildArtifactStatus {
+            served: Some(served(ServedArtifactPhase::Ready)),
+            ..artifact(pushed(&format!("{REPO}@sha256:{HEX}")))
+        };
+        let PullPlan::Served(t) = pull_plan(&c, "gw", Some(&a)).unwrap() else {
+            panic!("expected the served route");
+        };
+        assert_eq!(t.file, format!("gw-{HEX}.raw"));
+        assert_eq!(t.served_file, format!("gw-{HEX}.raw.gz"));
+        assert_eq!(
+            (t.raw_sha256.as_str(), t.compressed_sha256.as_str()),
+            (HEX, HEX_B)
+        );
+        assert_eq!(
+            (t.raw_size, t.compressed_size),
+            (2_086_666_240, 383_390_932)
+        );
+    }
+
+    /// Without `served`, the registry route is unchanged.
+    #[test]
+    fn without_served_the_registry_route_is_used() {
+        let c = with_registry(config(Path::new("/srv/fast"), Path::new("/srv/slow")));
+        let a = artifact(pushed(&format!("{REPO}@sha256:{HEX}")));
+        assert!(matches!(
+            pull_plan(&c, "gw", Some(&a)).unwrap(),
+            PullPlan::Registry(t) if t.file == format!("sha256-{HEX}.raw")
+        ));
+        assert_eq!(
+            pull_plan(&c, "gw", None).unwrap_err().0,
+            reasons::AWAITING_ARTIFACT
+        );
+    }
+
+    #[test]
+    fn a_served_artifact_that_is_not_ready_waits_or_fails_visibly() {
+        let c = with_artifacts(config(Path::new("/srv/fast"), Path::new("/srv/slow")));
+        let publishing = served_artifact(Some(ServedArtifactStatus {
+            phase: ServedArtifactPhase::Publishing,
+            file: None,
+            raw_sha256: None,
+            raw_size: None,
+            compressed_sha256: None,
+            compressed_size: None,
+            message: None,
+        }));
+        assert_eq!(
+            pull_plan(&c, "gw", Some(&publishing)).unwrap_err().0,
+            reasons::AWAITING_ARTIFACT
+        );
+        let failed = served_artifact(Some(ServedArtifactStatus {
+            phase: ServedArtifactPhase::Failed,
+            message: Some("store full".into()),
+            ..served(ServedArtifactPhase::Failed)
+        }));
+        let (reason, message) = pull_plan(&c, "gw", Some(&failed)).unwrap_err();
+        assert_eq!(reason, reasons::ARTIFACT_PUBLISH_FAILED);
+        assert!(message.contains("store full"), "{message}");
+    }
+
+    #[test]
+    fn a_served_artifact_needs_the_artifacts_section() {
+        let c = config(Path::new("/srv/fast"), Path::new("/srv/slow"));
+        let a = served_artifact(Some(served(ServedArtifactPhase::Ready)));
+        assert_eq!(
+            pull_plan(&c, "gw", Some(&a)).unwrap_err().0,
+            reasons::ARTIFACTS_NOT_CONFIGURED
+        );
+    }
+
+    /// Status is written in the cluster: nothing in it may choose a path,
+    /// another file type or a malformed hash on this host.
+    #[test]
+    fn a_malformed_served_artifact_is_refused() {
+        let c = with_artifacts(config(Path::new("/srv/fast"), Path::new("/srv/slow")));
+        let bad = |edit: &dyn Fn(&mut ServedArtifactStatus)| {
+            let mut s = served(ServedArtifactPhase::Ready);
+            edit(&mut s);
+            pull_plan(&c, "gw", Some(&served_artifact(Some(s))))
+                .unwrap_err()
+                .0
+        };
+        for reason in [
+            bad(&|s| s.file = Some("../etc/passwd.raw.gz".into())),
+            bad(&|s| s.file = Some("dir/x.raw.gz".into())),
+            bad(&|s| s.file = Some("x.raw".into())),
+            bad(&|s| s.raw_sha256 = Some("short".into())),
+            bad(&|s| s.compressed_sha256 = Some(HEX.to_uppercase())),
+            bad(&|s| s.raw_sha256 = None),
+            bad(&|s| s.raw_size = Some(0)),
+            bad(&|s| s.compressed_size = None),
+        ] {
+            assert_eq!(reason, reasons::INVALID_ARTIFACT);
+        }
+    }
+
+    #[test]
+    fn the_served_import_unit_carries_its_target_in_the_environment() {
+        let c = with_artifacts(config(Path::new("/srv/fast"), Path::new("/srv/slow")));
+        let a = served_artifact(Some(served(ServedArtifactPhase::Ready)));
+        let PullPlan::Served(t) = pull_plan(&c, "gw", Some(&a)).unwrap() else {
+            panic!("served");
+        };
+        let u = import_unit_served(&c, UID, &t).unwrap();
+        assert_eq!(u.name, format!("banlieue-ch-import@{UID}.service"));
+        let env = u
+            .environment
+            .expect("an environment file")
+            .render()
+            .unwrap();
+        for line in [
+            format!("FILE=gw-{HEX}.raw"),
+            format!("SERVED_FILE=gw-{HEX}.raw.gz"),
+            "VMIMAGE_NAME=gw".to_string(),
+            format!("VMIMAGE_UID={UID}"),
+            format!("RAW_DIGEST={HEX}"),
+            format!("COMPRESSED_DIGEST={HEX_B}"),
+            "RAW_SIZE=2086666240".to_string(),
+            "COMPRESSED_SIZE=383390932".to_string(),
+        ] {
+            assert!(env.lines().any(|l| l == line), "missing {line} in {env}");
+        }
+        assert!(!env.contains("REFERENCE"), "no registry reference: {env}");
+    }
+
+    /// A served row is ready only once every class holds it, like the
+    /// registry route, and never shows a host path.
+    #[test]
+    fn a_served_import_row_follows_the_cache_and_the_unit() {
+        let c = with_artifacts(config(Path::new("/srv/fast"), Path::new("/srv/slow")));
+        let a = served_artifact(Some(served(ServedArtifactPhase::Ready)));
+        let PullPlan::Served(t) = pull_plan(&c, "gw", Some(&a)).unwrap() else {
+            panic!("served");
+        };
+        let done = served_import_row(&c, &t, &["fast".into(), "slow".into()], &ImportUnit::Absent);
+        assert!(done.ready);
+        assert_eq!(done.resolved_ref.as_deref(), Some(t.file.as_str()));
+        let running = served_import_row(&c, &t, &[], &ImportUnit::Running);
+        assert_eq!(running.reason.as_deref(), Some(reasons::IMPORTING));
+        let failed = served_import_row(&c, &t, &[], &ImportUnit::Failed("exit 1".into()));
+        assert_eq!(failed.reason.as_deref(), Some(reasons::IMPORT_FAILED));
+        assert!(!failed.message.unwrap().contains("/srv"));
+    }
+
+    fn marker() -> PulledMarker {
+        PulledMarker {
+            vmimage_uid: UID.to_string(),
+            raw_sha256: HEX.to_string(),
+            compressed_sha256: HEX_B.to_string(),
+        }
+    }
+
+    #[test]
+    fn the_marker_sits_beside_its_file_and_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(format!("gw-{HEX}.raw"));
+        assert_eq!(
+            marker_path(&file),
+            dir.path().join(format!("gw-{HEX}.raw.pulled"))
+        );
+        write_marker(&file, &marker()).unwrap();
+        assert_eq!(read_marker(&file).unwrap(), marker());
+        assert!(read_marker(&dir.path().join("none.raw")).is_none());
+    }
+
+    /// The core safety rule: a file is evictable only if banlieue marked it
+    /// (or it is a legacy digest-named pull); a lookalike an admin placed is
+    /// never touched.
+    #[test]
+    fn only_marked_or_legacy_files_are_pulled() {
+        let dir = tempfile::tempdir().unwrap();
+        let marked = format!("gw-{HEX}.raw");
+        let lookalike = format!("admin-{HEX_B}.raw");
+        for f in [&marked, &lookalike, &pulled('a')] {
+            std::fs::write(dir.path().join(f), b"x").unwrap();
+        }
+        write_marker(&dir.path().join(&marked), &marker()).unwrap();
+        assert!(is_pulled(dir.path(), &marked));
+        assert!(is_pulled(dir.path(), &pulled('a')), "legacy name");
+        assert!(!is_pulled(dir.path(), &lookalike), "admin lookalike");
+        assert!(!is_pulled(dir.path(), "kairos.raw"));
+        assert!(!is_pulled(dir.path(), &format!("{marked}.pulled")));
+    }
+
+    #[test]
+    fn cache_entries_list_only_pulled_files_with_their_marker_flag() {
+        let fast = tempfile::tempdir().unwrap();
+        let slow = tempfile::tempdir().unwrap();
+        let images = fast.path().join(IMAGES_DIR);
+        std::fs::create_dir(&images).unwrap();
+        let marked = format!("gw-{HEX}.raw");
+        for f in [marked.as_str(), "kairos.raw", &format!("admin-{HEX_B}.raw")] {
+            std::fs::write(images.join(f), b"x").unwrap();
+        }
+        std::fs::write(images.join(pulled('a')), b"x").unwrap();
+        write_marker(&images.join(&marked), &marker()).unwrap();
+        let c = config(fast.path(), slow.path());
+        let names: Vec<String> = cache_entries(&c).into_iter().map(|e| e.name).collect();
+        assert_eq!(names, vec![marked, pulled('a')]);
+    }
+
+    /// `keep_unreferenced` counts per image name, so a rollback target
+    /// survives for each image rather than for the fleet.
+    #[test]
+    fn eviction_keeps_the_newest_unreferenced_per_image_name() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        let named = |image: &str, digit: char, t| CacheEntry {
+            name: format!("{image}-{}.raw", digit.to_string().repeat(64)),
+            modified: at(t),
+            marked: true,
+        };
+        let entries = vec![
+            named("gw", '1', 1),
+            named("gw", '2', 2),
+            named("gw", '3', 3),
+            named("sb", '4', 4),
+            named("sb", '5', 5),
+        ];
+        let evict = eviction_candidates(&entries, &std::collections::BTreeSet::new(), 1);
+        let want =
+            |image: &str, digit: char| format!("{image}-{}.raw", digit.to_string().repeat(64));
+        assert_eq!(
+            evict,
+            vec![want("gw", '2'), want("gw", '1'), want("sb", '4')]
+        );
+    }
+
+    /// Releasing removes the file and its marker from every class, and
+    /// nothing else.
+    #[test]
+    fn removing_a_pulled_file_removes_its_marker_too() {
+        let fast = tempfile::tempdir().unwrap();
+        let slow = tempfile::tempdir().unwrap();
+        let c = config(fast.path(), slow.path());
+        let name = format!("gw-{HEX}.raw");
+        for dir in [fast.path(), slow.path()] {
+            let images = dir.join(IMAGES_DIR);
+            std::fs::create_dir(&images).unwrap();
+            std::fs::write(images.join(&name), b"x").unwrap();
+            std::fs::write(images.join("kairos.raw"), b"x").unwrap();
+            write_marker(&images.join(&name), &marker()).unwrap();
+        }
+        remove_from_caches(&c, &name).unwrap();
+        for dir in [fast.path(), slow.path()] {
+            let images = dir.join(IMAGES_DIR);
+            assert!(!images.join(&name).exists());
+            assert!(!marker_path(&images.join(&name)).exists());
+            assert!(images.join("kairos.raw").exists(), "admin file untouched");
+        }
+    }
+
+    /// Two VMImages with the same raw hash share bytes: the second name is
+    /// satisfied from the first's file.
+    #[test]
+    fn a_pulled_file_with_the_same_raw_hash_is_found_under_another_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join(format!("gw-{HEX}.raw"));
+        let lookalike = dir.path().join(format!("admin-{HEX_B}.raw"));
+        std::fs::write(&first, b"x").unwrap();
+        std::fs::write(&lookalike, b"x").unwrap();
+        write_marker(&first, &marker()).unwrap();
+        let dirs = vec![dir.path().to_path_buf()];
+        assert_eq!(same_content_file(&dirs, HEX), Some(first));
+        assert_eq!(same_content_file(&dirs, HEX_B), None, "unmarked lookalike");
     }
 }

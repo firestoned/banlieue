@@ -25,7 +25,8 @@ use std::sync::Arc;
 use banlieue_api::banlieue::{
     Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, ImageSource,
     ImageSourceKind, InstallMode, IsoOverlaySource, OciArtifactPhase, OciArtifactStatus,
-    PrelaySpec, TrustedBootSource, VMImage, VMImageStatus,
+    PrelaySpec, ServedArtifactPhase, ServedArtifactStatus, TrustedBootSource, VMImage,
+    VMImageStatus,
 };
 use banlieue_api::common::{
     CloudConfigSource, DEFAULT_CLOUD_CONFIG_KEY, FirstBootSealing, KeySelector,
@@ -53,7 +54,7 @@ use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::first_boot_sealing::{SealingLayerError, sealing_layer};
 use crate::importer_image::ImporterImage;
-use crate::reconciler::{digest, prelay, push};
+use crate::reconciler::{digest, prelay, publish, push};
 
 /// `OSArtifact`'s API group (kairos-operator, not banlieue's own).
 pub const OSARTIFACT_GROUP: &str = "build.kairos.io";
@@ -842,6 +843,7 @@ pub fn compute_build_artifact_status(
         message: view.message.clone(),
         checksum: None,
         oci_artifact: None,
+        served: None,
         first_boot_sealing_layer: false,
         prelaid_disk_size_gi_b: None,
     }
@@ -1105,6 +1107,36 @@ pub fn with_bundles(os_artifact: &mut Value, bundles: &[String]) {
     }
 }
 
+/// Access mode of the artifacts volume: what kairos-operator creates by default.
+const ARTIFACTS_VOLUME_ACCESS_MODE: &str = "ReadWriteOnce";
+/// Size of the artifacts volume: what kairos-operator creates by default.
+const ARTIFACTS_VOLUME_SIZE: &str = "10Gi";
+
+/// Set the StorageClass of a desired `OSArtifact`'s artifacts volume as
+/// `spec.volume` (ADR-0189). `None` or a blank name adds nothing, so a site
+/// without `--build-storage-class` renders the manifest it always did and the
+/// cluster default applies. The claim's access mode and size are written out
+/// (they are kairos-operator's defaults) so it is the same claim whether the
+/// operator merges `spec.volume` or uses it as given.
+///
+/// Deliberately not part of [`spec_matches`] or [`bundles_match`]: a claim's
+/// class cannot change, so changing the setting must not rebuild every image.
+pub fn with_storage_class(os_artifact: &mut Value, storage_class: Option<&str>) {
+    let Some(class) = storage_class.map(str::trim).filter(|c| !c.is_empty()) else {
+        return;
+    };
+    if let Some(spec) = os_artifact.get_mut("spec").and_then(Value::as_object_mut) {
+        spec.insert(
+            "volume".to_string(),
+            json!({
+                "storageClassName": class,
+                "accessModes": [ARTIFACTS_VOLUME_ACCESS_MODE],
+                "resources": { "requests": { "storage": ARTIFACTS_VOLUME_SIZE } },
+            }),
+        );
+    }
+}
+
 /// True when the live `OSArtifact` unpacks exactly `bundles` (absent counts
 /// as empty). Adding or removing an `azure` source, or a new helper digest,
 /// changes the image's content, so it must rebuild ([`spec_matches`]'s
@@ -1137,6 +1169,7 @@ fn guest_refused_status(
         message: Some(message.to_string()),
         checksum: None,
         oci_artifact: None,
+        served: None,
         first_boot_sealing_layer: false,
         prelaid_disk_size_gi_b: None,
     }
@@ -1248,6 +1281,7 @@ pub fn sealing_refused_status(
         message: Some(err.to_string()),
         checksum: None,
         oci_artifact: None,
+        served: None,
         first_boot_sealing_layer: false,
         prelaid_disk_size_gi_b: None,
     }
@@ -1453,6 +1487,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
                 )),
                 checksum: None,
                 oci_artifact: None,
+                served: None,
                 first_boot_sealing_layer: false,
                 prelaid_disk_size_gi_b: None,
             };
@@ -1640,6 +1675,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         image.spec.trusted_boot.as_ref(),
     );
     with_bundles(&mut desired, &bundles);
+    with_storage_class(&mut desired, ctx.build_storage_class.as_deref());
     let params = PatchParams::apply(FIELD_MANAGER_IMAGEBUILDER).force();
     os_api
         .patch(&os_name, &params, &Patch::Apply(&desired))
@@ -1691,15 +1727,26 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     }
     // ADR-0064: a host-resident provider cannot mount the PVC, so a Ready
     // artifact it needs goes to the registry too.
-    if build_status.phase == BuildArtifactPhase::Ready && push::needs_push(&image.spec.sources) {
-        build_status.oci_artifact =
-            Some(reconcile_push(&ctx, &name, generation, &build_status).await?);
+    // ADR-0190: with an artifact store configured, a gzipped copy goes there
+    // instead, and the registry is not needed; without one, the registry path
+    // above is unchanged.
+    if build_status.phase == BuildArtifactPhase::Ready {
+        if publish::needs_publish(&image.spec.sources, ctx.artifact_store_claim.as_deref()) {
+            build_status.served = Some(reconcile_publish(&ctx, &name, &build_status).await?);
+        } else if push::needs_push(&image.spec.sources) {
+            build_status.oci_artifact =
+                Some(reconcile_push(&ctx, &name, generation, &build_status).await?);
+        }
     }
     let phase = build_status.phase.clone();
     let pushing = build_status
         .oci_artifact
         .as_ref()
-        .is_some_and(|o| o.phase == OciArtifactPhase::Pushing);
+        .is_some_and(|o| o.phase == OciArtifactPhase::Pushing)
+        || build_status
+            .served
+            .as_ref()
+            .is_some_and(|s| s.phase == ServedArtifactPhase::Publishing);
     patch_vmimage_status(&ctx, &name, build_status).await?;
 
     if pushing {
@@ -1808,6 +1855,75 @@ async fn reconcile_push(
     // Succeeded but its pod, and so its result, is gone: push again. The
     // blobs are already there, so the rerun is a manifest PUT.
     if status.phase == OciArtifactPhase::Pushing && message.is_none() && job_succeeded(&job) {
+        let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &ctx.build_namespace);
+        jobs.delete(&job_name, &DeleteParams::background()).await?;
+    }
+    Ok(status)
+}
+
+/// Drive the publish to the artifact store for a `Ready` artifact (ADR-0190
+/// Decision 3) and return its status row: create the publish Job if absent,
+/// and once it succeeds read and check the result its pod reported. The Job
+/// is told which store files are still named, so its sweep (Decision 9)
+/// removes only what nothing references; the controller never touches bytes.
+async fn reconcile_publish(
+    ctx: &Context,
+    vmimage: &str,
+    artifact: &BuildArtifactStatus,
+) -> Result<ServedArtifactStatus> {
+    let Some(claim) = ctx.artifact_store_claim.as_deref() else {
+        return Ok(publish::failed_status("no artifact store is configured"));
+    };
+    if artifact.checksum.is_none() {
+        return Ok(publish::publishing(Some(
+            "waiting for the build's checksum",
+        )));
+    }
+    let Some(uid) = artifact.os_artifact_uid.as_deref() else {
+        return Ok(publish::publishing(Some(
+            "waiting to observe the OSArtifact",
+        )));
+    };
+    let images: Api<VMImage> = Api::all(ctx.client.clone());
+    let keep = publish::kept_files(
+        images
+            .list(&ListParams::default())
+            .await?
+            .items
+            .iter()
+            .filter_map(|i| i.status.as_ref()?.build_artifact.as_ref()?.served.as_ref()),
+    );
+    let job_name = publish::publish_job_name(&artifact.os_artifact_ref);
+    let desired = || {
+        publish::build_publish_job(&publish::PublishJobInputs {
+            job_name: &job_name,
+            namespace: &ctx.build_namespace,
+            vmimage,
+            store_claim: claim,
+            artifact,
+            os_artifact_uid: uid,
+            image: &ctx.helper_image,
+            keep: &keep,
+            tolerations: &ctx.scheduling.tolerations,
+        })
+    };
+    let (job, message) = match ensure_job(ctx, &job_name, uid, "artifact publish", desired).await? {
+        JobState::Created => {
+            return Ok(publish::publishing(Some(&format!(
+                "publish Job {job_name} created"
+            ))));
+        }
+        JobState::Replacing => {
+            return Ok(publish::publishing(Some(
+                "replacing a previous build's publish Job",
+            )));
+        }
+        JobState::Live(job, message) => (job, message),
+    };
+    let status = publish::served_status(vmimage, artifact, &job, message.as_deref());
+    // Succeeded but its pod, and so its result, is gone: publish again. The
+    // file name is the same, so the rerun replaces it atomically.
+    if status.phase == ServedArtifactPhase::Publishing && message.is_none() && job_succeeded(&job) {
         let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &ctx.build_namespace);
         jobs.delete(&job_name, &DeleteParams::background()).await?;
     }

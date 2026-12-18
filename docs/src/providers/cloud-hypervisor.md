@@ -14,8 +14,10 @@ What it gives you that the other backends do not:
   `banlieue-guests.slice`, capped by the limits you declare; the
   provider publishes what they may use, and the scheduler places a VM only
   where it fits.
-- **Images by digest.** A host pulls a disk image from an OCI registry by
-  digest and verifies it, or uses one you placed.
+- **Images from the cluster, verified.** A host fetches a built disk from
+  the cluster it was built in, checks two SHA-256 values and keeps it under
+  the image's name, or uses one you placed. A registry is still supported as a
+  fallback.
 - **A vTPM per guest, with its EK certificate read on the host** where it was
   minted.
 - **Fast warm pools.** Three `GuestReady` members reach `Warm` in about
@@ -802,6 +804,14 @@ process runs here. Three steps, in order.
     (`banlieue-system`): that is the only namespace where it may grant token
     renewal.
 
+    It also grants the host, in the build namespace only, a Role that lets it
+    open a port-forward to the one artifact-serving pod
+    (`banlieue-artifact-serve-0`) and read that pod, so a host can fetch a
+    built disk from the cluster. The Role names the pod and nothing else: no
+    `exec`, no logs, no other pod, no Secret. The operator must hold the same
+    two rules in the build namespace to grant them
+    (`deploy/operator/rbac/build-role.yaml`).
+
     To let one host serve VMs in tenant namespaces, set
     `spec.namespaceSelector` on its `Provider`. The
     operator then also binds the opt-in
@@ -902,7 +912,100 @@ Until the provider observes the guest (its ARP on its tap, or the host's
 neighbour table), a running static machine reports its declared address with
 `addressSource: Static`; the first observation replaces it.
 
+## Images from the cluster (`Url` sources)
+
+A `BackingFile` source names a file you copied into a storage class's
+`images/` directory yourself. A `Url` source is built in the cluster by
+banlieue-imagebuilder like any other. The host cannot mount the cluster's
+artifacts volume, so the imagebuilder also keeps a gzipped copy of each
+finished disk in an **artifact store** beside it, and the host fetches that
+copy through the Kubernetes API from one read-only serving pod. No registry
+is involved and the host holds no pull credential
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md)).
+
+1. **In the cluster**, create the store and the serving pod, then point the
+   imagebuilder at the store. The store is a `ReadWriteMany` volume, so pick
+   a StorageClass that supports it, and size it for the compressed disks of
+   the images you keep (a disk is roughly a fifth of its raw size):
+
+    ```sh
+    # Set storageClassName in artifact-store.yaml first (for example shared-nas).
+    kubectl apply -f deploy/imagebuilder/artifact-store.yaml   # 50Gi PVC banlieue-artifact-store
+    kubectl apply -f deploy/imagebuilder/artifact-serve.yaml   # banlieue-artifact-serve-0, read-only
+    ```
+
+    In `banlieue-imagebuilder-config`, then restart the imagebuilder:
+
+    ```yaml
+    BANLIEUE_ARTIFACT_STORE_CLAIM: "banlieue-artifact-store"
+    ```
+
+    Once a `VMImage` with a `cloud-hypervisor` `Url` source finishes building,
+    a publish Job writes `<vmimage-name>-<raw sha256>.raw.gz` into the store
+    and `status.buildArtifact.served` names it and carries both hashes. With
+    the store configured the registry push is skipped; see
+    [using the imagebuilder](../guides/using-banlieue-imagebuilder.md#cloud-hypervisor-hosts-served-from-the-cluster).
+
+2. **On the host**, name the build namespace and the serving pod in the host
+   config. The installer does not write this section: add it by hand, and add
+   it again after any `install --only host --force`, which regenerates the
+   file from its flags.
+
+    ```toml
+    # /etc/banlieue/cloud-hypervisor.toml
+    [artifacts]
+    namespace = "banlieue-imagebuild"
+    pod = "banlieue-artifact-serve-0"
+    port = 8080                 # the default
+    keep_unreferenced = 1       # superseded images kept per name, for a rollback
+    ```
+
+    ```sh
+    sudo systemctl restart banlieue-provider-cloud-hypervisor
+    ```
+
+    **The host fetches only from that pod.** `VMImage` status is written in
+    the cluster; which pod a host trusts is the host owner's decision, so the
+    namespace and pod name come from this file and never from status. The
+    operator grants the host's ServiceAccount `get` and `create` on
+    `pods/portforward` and `get` on `pods`, each limited to that one pod name
+    in the build namespace, and nothing else there.
+
+The provider then starts `banlieue-ch-import-<vmimage uid>.service`, which
+opens a port-forward to the serving pod, requests the file with an HTTP
+`Range` (an interrupted transfer resumes where it stopped), checks the
+compressed file against `compressedSha256`, unpacks it sparse while hashing,
+and renames the result into place only when it matches `rawSha256`. A
+mismatch fails the unit and leaves nothing behind. The file is written as
+`images/<vmimage-name>-<raw sha256>.raw` with a small `.pulled` marker
+beside it, in one storage class, and reflinked (or sparse-copied) into the
+others. The row turns ready when every storage class holds it, and
+`resolvedRef` is the file name:
+
+```sh
+kubectl get vmimage <name> -o jsonpath='{.status.buildArtifact.served}'
+kubectl get vmimage <name> -o jsonpath='{.status.perProvider}'   # reason: Importing, then Reconciled
+systemctl status 'banlieue-ch-import-*'                           # while it runs
+```
+
+The `perProvider[].reason` values are those in the table in the next
+section, with the same meaning.
+
+**Cache housekeeping.** A file carries the `.pulled` marker only if banlieue
+fetched it, and **only a file with the marker is ever deleted**. After an
+import the host removes fetched images nothing uses any more (a rebuild's
+previous digest), keeping the newest `keep_unreferenced` per image name.
+Files you placed yourself for `BackingFile` sources have no marker and are
+never touched, whatever they are called. Files from older releases named
+`sha256-<digest>.raw` are still recognised as fetched. Two images with the
+same disk content get two names, and the second shares the first's blocks
+where the filesystem allows (a reflink), so the extra space is small.
+
 ## Images from a registry (`Url` sources)
+
+This is the fallback for sites without an artifact store. A `served` status
+takes precedence on a host that has an `[artifacts]` section, and the
+imagebuilder skips the push when its store is configured.
 
 A `BackingFile` source names a file you copied into a storage class's
 `images/` directory yourself. A `Url` source is built in the cluster by
@@ -1447,6 +1550,69 @@ refuses an expired CA. Renewal is rotation, under a new name.
 | `OpenBao: sign refused (HTTP 400/403)` | The request asked for something the policy does not list, or the name differs from the pinned one. Check `--attestation-ca-name` and `--attestation-ca-openbao-ca-ttl` against the policy. |
 | `the host's ServiceAccount token: ...` | Run `banlieue bootstrap cloud-hypervisor-host` and copy its output to `/etc/banlieue/credentials` first. The request is kept. |
 | `a request is already pending` | Import its certificate, or remove `/var/lib/banlieue/attestation-ca-pending` to start again. |
+
+### OpenBao signs every guest certificate (no CA on the host)
+
+With many hosts, a CA on each one makes revoking a host a CA operation. The
+alternative is to keep no CA on the host at all: the provider still answers
+each guest on `vsock.sock_1025` and still checks the request (size, EC P-256
+key, the CSR's own signature, the per-guest rate limit), but it has **OpenBao
+sign** the certificate, under the provider's own identity, and checks what comes
+back before the guest sees it. There is no `ca_dir`, no `ca.crt` to assert on
+the `Provider`, and no `HostCaMissing` or `HostCaExpired` hold.
+
+Write the section by hand (the installer does not write this one yet):
+
+```toml
+[attestation]
+certificate_ttl_secs = 86400          # default one day; 300 to 604800
+
+[attestation.openbao]
+address = "https://bao.example.com:8200"   # a bare https origin
+auth_mount = "kubernetes"                  # OpenBao's Kubernetes auth mount
+auth_role = "banlieue-node-certificates"   # the login role on it
+pki_mount = "pki-x509pop"                  # the PKI mount that signs node certificates
+pki_role = "x509pop-node"                  # its role
+trust_domain = "sandbox.example.com"       # the SPIFFE trust domain in the SAN
+audience = "openbao"                       # default; the audience OpenBao's role pins
+```
+
+`ca_dir` and `[attestation.openbao]` are exclusive: a section with both, or with
+neither, stops the provider at start, as does any value out of shape (an `http`
+address or one with a path, a mount or role with characters other than letters,
+digits, `.`, `-`, `_`, a trust domain with uppercase letters). Restart the
+provider unit after editing the file.
+
+For each guest request the provider:
+
+1. asks the API server for a **new token for its own ServiceAccount**, scoped to
+   `audience` and valid ten minutes. It never sends its API token
+   (`/etc/banlieue/credentials/token`) to OpenBao, and never writes the new one
+   anywhere;
+2. logs in at `auth/<auth_mount>/login` with `auth_role` and that token;
+3. posts the request to `<pki_mount>/sign/<pki_role>` with exactly `csr`,
+   `common_name` (the machine's UID), `uri_sans`, `exclude_cn_from_sans = true`
+   and `ttl`;
+4. revokes the OpenBao token.
+
+The certificate carries one URI SAN,
+`x509pop://<trust_domain>/provider/<ServiceAccount>`, where the ServiceAccount is
+the provider's own (`banlieue-provider-cloud-hypervisor-<Provider name>`). The
+provider refuses to start if its token belongs to another ServiceAccount. The
+answer is verified: the certificate must certify the guest's key, carry the
+machine's UID as its only common name and that URI as its only SAN, and must not
+be a CA. The guest gets the certificate and the chain above it, without the root
+and without repeats. Anything else answers the guest nothing, and the signer's
+counters record it (`upstream` when OpenBao did not sign, `bad_issued` when its
+certificate was refused).
+
+What OpenBao must enforce, on its side: the login role binds the provider
+ServiceAccounts' namespace and name pattern and pins `audience`, and issues
+tokens with one use, a short TTL and no default policy; the PKI role sets the
+URI SAN from the login's ServiceAccount name (templated `allowed_uri_sans`) and
+refuses any other, fixes the key type and usage, and caps the TTL. The
+ServiceAccount's existing permission to request tokens for itself is all the
+provider needs from the cluster.
 
 ### The honest limit
 

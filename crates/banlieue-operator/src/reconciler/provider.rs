@@ -40,8 +40,9 @@ use crate::events;
 use crate::heartbeat::{self, Transition};
 use crate::naming::{cluster_scoped_name, owned_by_selector, workload_name};
 use crate::workload::{
-    WorkloadInputs, WorkloadSet, build_workload, job_rules, jobs_role_name, owner_reference,
-    shared_cluster_role_binding_name, wants_shared_cluster_role,
+    ARTIFACT_FETCH_BACKEND, WorkloadInputs, WorkloadSet, artifact_role_name, build_workload,
+    job_rules, jobs_role_name, owner_reference, shared_cluster_role_binding_name,
+    wants_shared_cluster_role,
 };
 
 /// Finalizer held on every `Provider` this operator manages.
@@ -322,6 +323,15 @@ async fn prune_orphans(
     if !external && job_rules(&class.spec.backend).is_some() {
         keep_rbac.push(jobs_role_name(&class.name_any(), provider_namespace, &name));
     }
+    // The port-forward Role and RoleBinding in the build namespace, for an
+    // External Cloud Hypervisor Provider only (ADR-0190 Decision 5).
+    if external && class.spec.backend == ARTIFACT_FETCH_BACKEND {
+        keep_rbac.push(artifact_role_name(
+            &class.name_any(),
+            provider_namespace,
+            &name,
+        ));
+    }
     let mut keep_cluster_scoped = vec![cluster_scoped_name(
         &class.name_any(),
         provider_namespace,
@@ -510,17 +520,35 @@ async fn apply_workload(
     Ok(())
 }
 
-/// Server-side apply the provider's Job Role and RoleBinding into the build
-/// namespace, when its backend runs Jobs.
+/// Server-side apply the provider's build-namespace Roles and RoleBindings:
+/// its Job grant, when its backend runs Jobs, and an External Cloud
+/// Hypervisor host's port-forward grant (ADR-0190 Decision 5).
 ///
 /// A missing build namespace is not an error: it exists once the imagebuilder
 /// is installed (ADR-0016), and until then the provider has no artifact to
-/// import or publish, so nothing to do with the grant. The reconcile carries
-/// on with a warning, and a later one applies the grant.
+/// import, publish or fetch, so nothing to do with the grant. The reconcile
+/// carries on with a warning, and a later one applies the grant.
 async fn apply_jobs_rbac(set: &WorkloadSet, ctx: &Context) -> Result<()> {
-    let (Some(role), Some(binding)) = (&set.jobs_role, &set.jobs_role_binding) else {
-        return Ok(());
-    };
+    let pairs = [
+        (&set.jobs_role, &set.jobs_role_binding),
+        (&set.artifact_role, &set.artifact_role_binding),
+    ];
+    for (role, binding) in pairs {
+        let (Some(role), Some(binding)) = (role, binding) else {
+            continue;
+        };
+        apply_build_namespace_pair(role, binding, ctx).await?;
+    }
+    Ok(())
+}
+
+/// Apply one Role and its RoleBinding in the build namespace, tolerating a
+/// namespace that does not exist yet.
+async fn apply_build_namespace_pair(
+    role: &Role,
+    binding: &RoleBinding,
+    ctx: &Context,
+) -> Result<()> {
     let roles: Api<Role> = Api::namespaced(ctx.client.clone(), &ctx.imagebuild_namespace);
     let bindings: Api<RoleBinding> = Api::namespaced(ctx.client.clone(), &ctx.imagebuild_namespace);
     let applied = match server_side_apply(&roles, FIELD_MANAGER, role).await {
@@ -535,7 +563,7 @@ async fn apply_jobs_rbac(set: &WorkloadSet, ctx: &Context) -> Result<()> {
             warn!(
                 namespace = %ctx.imagebuild_namespace,
                 role = %role.name_any(),
-                "build namespace not found; the provider's Job Role waits for it"
+                "build namespace not found; the provider's build-namespace Role waits for it"
             );
             Ok(())
         }

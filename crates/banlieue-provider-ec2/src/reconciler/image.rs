@@ -31,8 +31,9 @@
 //!   snapshot it published; one switched away from `Url` is released and
 //!   what was published stays in EC2 with its ownership tags.
 //!   A `Provider` that authenticates with a static access key
-//!   (`credentialsRef`, ADR-0185) cannot publish: its row is not ready with
-//!   `StaticKeyPublishUnsupported`, and only `Template` sources are served.
+//!   (`credentialsRef` and `roleArn`, ADR-0185) publishes too (ADR-0192): the
+//!   provider assumes the publisher role with the key, once per Job, and the
+//!   Job receives only that short-lived session, never the key.
 //! - Every other kind: not ready, `UnsupportedSourceKind`.
 
 use std::sync::Arc;
@@ -64,7 +65,6 @@ use tracing::{info, warn};
 
 use super::ami::{self, JobAction, classify_ami, decide_delete, decide_publish, gate_build};
 use super::publish_job::{self, JobInputs, JobOutput, JobState, Mode};
-use crate::client::is_static_key;
 use crate::context::Context;
 use crate::error::Result;
 use crate::reconciler::provider::PROVIDER_CLASS_NAME;
@@ -465,36 +465,10 @@ fn template_source_for(ami_id: &str) -> ImageSource {
     }
 }
 
-/// The not-ready row for a `Url` source on a `Provider` that authenticates
-/// with a static access key, or `None` for any other `Provider`. The publish
-/// Job would need the key through `secretKeyRef`, which admission refuses for
-/// a provider's Job, so publishing is unsupported in this mode and only a
-/// `Template` source is served (ADR-0185 Decision 6). Pure.
-#[must_use]
-pub fn static_key_url_row(provider: &Provider) -> Option<ImagePerProviderStatus> {
-    if !is_static_key(&provider.spec.connection) {
-        return None;
-    }
-    Some(image_row(
-        provider,
-        false,
-        ami::reasons::STATIC_KEY_NO_PUBLISH,
-        Some(
-            "this Provider authenticates with a static access key (spec.connection.credentialsRef), \
-             which cannot publish images; use a Template source naming a hand-published AMI, or a \
-             Provider that authenticates by web identity (spec.connection.ec2.roleArn)"
-                .to_string(),
-        ),
-    ))
-}
-
 /// A `Url` source's row for `provider`: read the AMI named like the `VMImage`,
 /// look at its publish Job, decide ([`decide_publish`]), carry the decision
 /// out, and report.
 async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePerProviderStatus {
-    if let Some(row) = static_key_url_row(provider) {
-        return row;
-    }
     let existing = existing_row(image, provider);
     let Some(config) = ctx.publish.as_ref() else {
         return holding_row(
@@ -589,10 +563,11 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
         checksum: digest.as_deref(),
         tpm: build.tpm,
         tolerations: &config.tolerations,
+        session: None,
     };
     let mut message = decision.message.clone();
-    if let Err(e) = apply_job_action(&jobs, decision.action, &inputs).await {
-        message = Some(format!("publish Job {job_name}: {e}"));
+    if let Err(e) = apply_job_action(ctx, &jobs, decision.action, inputs).await {
+        message = Some(format!("publish Job {job_name}: {}", e.status_message()));
     }
     if matches!(job_state, JobState::Succeeded | JobState::Failed { .. })
         && let Some(JobOutput::Error { code, message: m }) =
@@ -629,16 +604,25 @@ async fn url_row(ctx: &Context, image: &VMImage, provider: &Provider) -> ImagePe
 }
 
 /// Carry out a Job action. Server-side apply creates (or adopts) the Job; a
-/// delete is in the background and a 404 is success.
+/// delete is in the background and a 404 is success. A `Create` for a static
+/// key `Provider` first mints the Job's session (ADR-0192), once, so a Job
+/// that is merely observed never costs an STS call.
+///
+/// # Errors
+/// The session's ([`Ec2ClientFactory::publish_session`](crate::client::Ec2ClientFactory::publish_session)),
+/// or the API server's.
 async fn apply_job_action(
+    ctx: &Context,
     jobs: &Api<Job>,
     action: JobAction,
-    inputs: &JobInputs<'_>,
+    mut inputs: JobInputs<'_>,
 ) -> Result<()> {
     match action {
         JobAction::None => Ok(()),
         JobAction::Create => {
-            let manifest = publish_job::build_job(inputs);
+            let session = ctx.ec2.publish_session(inputs.provider).await?;
+            inputs.session = session.as_ref();
+            let manifest = publish_job::build_job(&inputs);
             jobs.patch(
                 inputs.job_name,
                 &PatchParams::apply(FIELD_MANAGER_PROVIDER_EC2).force(),
@@ -754,8 +738,9 @@ async fn finalize(api: &Api<VMImage>, image: &VMImage, ctx: &Context) -> Result<
             checksum: None,
             tpm: false,
             tolerations: &config.tolerations,
+            session: None,
         };
-        apply_job_action(&jobs, decision.action, &inputs).await?;
+        apply_job_action(ctx, &jobs, decision.action, inputs).await?;
         if !decision.done {
             pending = true;
             info!(provider = %row.provider_name, message = %decision.message, "delete in progress");

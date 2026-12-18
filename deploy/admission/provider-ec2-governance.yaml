@@ -9,12 +9,16 @@
 # checked at admission, before the object is stored.
 #
 # - spec.connection.ec2.tags: at most 44 (EC2 allows 50 per resource, less
-#   banlieue's own six: Name and the ownership and source digest tags);
+#   banlieue's own six: Name, the four ownership tags and the optional source
+#   digest tag);
 #   keys 1..128 and values 0..256 characters of ASCII letters, digits, space
 #   and + - = . _ : / @ (EC2 also accepts non-ASCII letters; banlieue does
-#   not, so this policy and the provider agree on every engine); no key in
-#   banlieue's own "banlieue-" namespace or AWS's reserved "aws:" one, in any
-#   case; and not "Name", which banlieue sets to the machine's name.
+#   not, so this policy and the provider agree on every engine); none of the
+#   five keys banlieue sets (banlieue-owner-uid, banlieue-owner-kind,
+#   banlieue-owner-namespace, banlieue-provider, banlieue-source-sha256) and
+#   none in AWS's reserved "aws:" namespace, in any case (other "banlieue-"
+#   keys are allowed, for an account whose IAM policy keys on its own tag);
+#   and not "Name", which banlieue sets to the machine's name.
 #
 # The shapes of region, roleArn, the KMS keys, the publisher's bucket and
 # VM Import role name are patterns in the Provider CRD schema; the endpoints
@@ -54,10 +58,11 @@ spec:
       reason: Invalid
     - expression: >-
         !has(object.spec.connection.ec2.tags)
-        || object.spec.connection.ec2.tags.all(k, !k.matches('(?i)^banlieue-'))
+        || object.spec.connection.ec2.tags.all(k, !k.matches('(?i)^banlieue-(owner-uid|owner-kind|owner-namespace|provider|source-sha256)$'))
       message: >-
-        spec.connection.ec2.tags: keys starting with banlieue- (in any case)
-        are banlieue's own tags and cannot be set.
+        spec.connection.ec2.tags: banlieue-owner-uid, banlieue-owner-kind,
+        banlieue-owner-namespace, banlieue-provider and banlieue-source-sha256
+        (in any case) are banlieue's own tags and cannot be set.
       reason: Invalid
     - expression: >-
         !has(object.spec.connection.ec2.tags)

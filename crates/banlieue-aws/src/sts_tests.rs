@@ -198,7 +198,46 @@ mod tests {
             role_session_name: SESSION,
             external_id,
             duration,
+            policy: None,
         }
+    }
+
+    const POLICY: &str = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:PutObject","Resource":"*"}]}"#;
+
+    #[test]
+    fn an_assume_role_policy_is_sent_as_the_inline_session_policy() {
+        let call = AssumeRole {
+            policy: Some(POLICY),
+            ..assume_role(None, SESSION_DURATION)
+        };
+        let form = call.form().expect("form");
+        assert!(
+            form.contains(&format!("Policy={}", uri_encode(POLICY, true))),
+            "{form}"
+        );
+        let plain = assume_role(None, SESSION_DURATION).form().expect("form");
+        assert!(!plain.contains("Policy="));
+    }
+
+    #[test]
+    fn an_assume_role_policy_sts_would_refuse_is_refused_here() {
+        let blank = AssumeRole {
+            policy: Some("  "),
+            ..assume_role(None, SESSION_DURATION)
+        };
+        assert!(blank.validate().is_err());
+        let long = "x".repeat(MAX_SESSION_POLICY_LEN + 1);
+        let too_long = AssumeRole {
+            policy: Some(&long),
+            ..assume_role(None, SESSION_DURATION)
+        };
+        assert!(too_long.validate().is_err());
+        let exact = "x".repeat(MAX_SESSION_POLICY_LEN);
+        let at_limit = AssumeRole {
+            policy: Some(&exact),
+            ..assume_role(None, SESSION_DURATION)
+        };
+        assert!(at_limit.validate().is_ok());
     }
 
     #[test]

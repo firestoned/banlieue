@@ -374,6 +374,14 @@ pub struct WorkloadSet {
     /// Binds [`WorkloadSet::jobs_role`] to the provider's ServiceAccount, a
     /// subject in another namespace.
     pub jobs_role_binding: Option<RoleBinding>,
+    /// The host's reach into the cluster for artifact bytes (ADR-0190
+    /// Decision 5), in the build namespace only: present for an External
+    /// Cloud Hypervisor Provider, `None` otherwise. See
+    /// [`build_artifact_role`].
+    pub artifact_role: Option<Role>,
+    /// Binds [`WorkloadSet::artifact_role`] to the host's ServiceAccount, a
+    /// subject in another namespace.
+    pub artifact_role_binding: Option<RoleBinding>,
     /// The provider controller itself. `None` for External (ADR-0060
     /// Decision 3): the process runs elsewhere.
     pub deployment: Option<Deployment>,
@@ -383,8 +391,10 @@ pub struct WorkloadSet {
 ///
 /// `build_namespace` is where import Jobs run, the privileged namespace of
 /// ADR-0016. It is the subject namespace of the import RoleBinding, and the
-/// namespace of the provider's Job Role and RoleBinding ([`build_jobs_role`]),
-/// the only objects this function places there.
+/// namespace of the provider's Job Role and RoleBinding ([`build_jobs_role`])
+/// and of an External Cloud Hypervisor Provider's artifact Role and
+/// RoleBinding ([`build_artifact_role`]), the only objects this function
+/// places there.
 #[must_use]
 pub fn build_workload(inputs: &WorkloadInputs<'_>, build_namespace: &str) -> WorkloadSet {
     let managed = !inputs.is_external();
@@ -398,6 +408,8 @@ pub fn build_workload(inputs: &WorkloadInputs<'_>, build_namespace: &str) -> Wor
         import_role_binding: managed.then(|| build_import_role_binding(inputs, build_namespace)),
         jobs_role: build_jobs_role(inputs, build_namespace),
         jobs_role_binding: build_jobs_role_binding(inputs, build_namespace),
+        artifact_role: build_artifact_role(inputs, build_namespace),
+        artifact_role_binding: build_artifact_role_binding(inputs, build_namespace),
         deployment: managed.then(|| build_deployment(inputs)),
     }
 }
@@ -508,6 +520,107 @@ pub fn build_jobs_role_binding(
 ) -> Option<RoleBinding> {
     wanted_job_rules(inputs)?;
     let name = jobs_role_name(
+        inputs.class_name,
+        inputs.provider_namespace,
+        inputs.provider_name,
+    );
+    Some(RoleBinding {
+        metadata: ObjectMeta {
+            name: Some(name.clone()),
+            namespace: Some(build_namespace.to_string()),
+            labels: Some(inputs.labels()),
+            ..Default::default()
+        },
+        role_ref: role_ref("Role", name),
+        subjects: Some(vec![service_account_subject(inputs)]),
+    })
+}
+
+/// Backend whose External Providers fetch built disks from the cluster.
+pub const ARTIFACT_FETCH_BACKEND: &str = "cloud-hypervisor";
+
+/// Suffix of the per-Provider artifact Role and RoleBinding in the build
+/// namespace.
+const ARTIFACT_ROLE_SUFFIX: &str = "artifacts";
+
+/// The one pod a host may port-forward to: the artifact store's serving pod,
+/// the pod of the StatefulSet `banlieue-artifact-serve` (ADR-0190 Decision 4).
+/// A StatefulSet, so the name is stable and `resourceNames` can pin it.
+pub const ARTIFACT_SERVE_POD: &str = "banlieue-artifact-serve-0";
+
+/// What an External Cloud Hypervisor host may do in the build namespace
+/// (ADR-0190 Decision 5): open a port-forward to the serving pod and read that
+/// pod, nothing else. No `exec`, `attach`, `log` or `proxy`, no Secret, no
+/// other pod, so a stolen host token cannot reach a build pod.
+///
+/// Both rules name the pod: `resourceNames` constrains `pods/portforward`
+/// `create` because the request addresses one pod by name (it is ignored only
+/// for a `create` that names no object), and `pods` `get` is a get-by-name.
+#[must_use]
+pub fn artifact_fetch_rules() -> Vec<PolicyRule> {
+    let pod = [ARTIFACT_SERVE_POD.to_string()];
+    vec![
+        named_rule("", "pods/portforward", &["get", "create"], &pod),
+        named_rule("", "pods", &["get"], &pod),
+    ]
+}
+
+/// Name of a Provider's artifact Role and RoleBinding in the build namespace.
+///
+/// Namespace-qualified, as [`jobs_role_name`] is, because every Provider's
+/// grant shares the one build namespace.
+#[must_use]
+pub fn artifact_role_name(class: &str, provider_namespace: &str, provider: &str) -> String {
+    cluster_scoped_name(
+        class,
+        provider_namespace,
+        &format!("{provider}-{ARTIFACT_ROLE_SUFFIX}"),
+    )
+}
+
+/// Whether this Provider's host fetches artifacts from the cluster: an
+/// External Cloud Hypervisor Provider, the only shape that runs outside it.
+#[must_use]
+pub fn wants_artifact_role(inputs: &WorkloadInputs<'_>) -> bool {
+    inputs.is_external() && inputs.class.backend == ARTIFACT_FETCH_BACKEND
+}
+
+/// The host's port-forward grant, as a Role **in the build namespace**, where
+/// the serving pod lives. Never owned (its Provider is in another namespace,
+/// and a cross-namespace owner reference is invalid); the labels pin the
+/// Provider's name and namespace, so the finalizer's label-based cleanup, and
+/// the orphan prune, remove it as they do the Job Role.
+#[must_use]
+pub fn build_artifact_role(inputs: &WorkloadInputs<'_>, build_namespace: &str) -> Option<Role> {
+    if !wants_artifact_role(inputs) {
+        return None;
+    }
+    Some(Role {
+        metadata: ObjectMeta {
+            name: Some(artifact_role_name(
+                inputs.class_name,
+                inputs.provider_namespace,
+                inputs.provider_name,
+            )),
+            namespace: Some(build_namespace.to_string()),
+            labels: Some(inputs.labels()),
+            ..Default::default()
+        },
+        rules: Some(artifact_fetch_rules()),
+    })
+}
+
+/// Bind [`build_artifact_role`] to the host's ServiceAccount, which lives in
+/// the workload namespace. Never owned, for the reason the Role is not.
+#[must_use]
+pub fn build_artifact_role_binding(
+    inputs: &WorkloadInputs<'_>,
+    build_namespace: &str,
+) -> Option<RoleBinding> {
+    if !wants_artifact_role(inputs) {
+        return None;
+    }
+    let name = artifact_role_name(
         inputs.class_name,
         inputs.provider_namespace,
         inputs.provider_name,

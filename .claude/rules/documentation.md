@@ -42,7 +42,8 @@ rg -ioN 'roadmaps? \[?[0-9]{2}' --glob '!target/**' . | sort -u
 ls .github/community/ | rg -v '^README\.md$'   # must be 00..NN, all lowercase
 ```
 
-Past entries in `.claude/CHANGELOG.md` keep the numbers that were true when
+Past entries in `.claude/CHANGELOG.md` and its archives in
+`.claude/changelog/` keep the numbers that were true when
 they were written — they are a historical record, not an index. A renumbering
 commit records the old → new mapping there instead.
 
@@ -151,6 +152,13 @@ grep -r "kind: <CRDName>" docs/src/
 ## Changelog Requirements
 
 Every entry in `.claude/CHANGELOG.md` MUST have `**Author:**` — no exceptions.
+
+**The log rolls over every 50 entries.** Run `make changelog-rollover` before
+adding an entry: at 50 entries it moves `.claude/CHANGELOG.md`, unchanged, to
+`.claude/changelog/<YYYY-MM-DD>.md` (the day of the rollover, `-2` and up on a
+second rollover that day) and starts a new log that links to it. Below 50 it
+does nothing. Archives are never edited, merged or deleted afterwards; search
+the whole history with `rg <pattern> .claude/CHANGELOG.md .claude/changelog/`.
 
 Format:
 ```markdown

@@ -172,6 +172,7 @@ Numbers are next-free as of 2026-09-20, after the three roadmap
 | 0062 | *[Accepted](../../docs/adr/0062-cloudhypervisormachine-inframachine-contract.md) 2026-09-27 (proposed 2026-09-25).* **`CloudHypervisorMachine`** and its `Template`: the InfraMachine contract on this backend. |
 | 0063 | *[Accepted](../../docs/adr/0063-cloud-hypervisor-host-supervision.md) 2026-09-27 (proposed 2026-09-25).* **Host process supervision.** systemd units driven over D-Bus, not child processes and not `systemd-run`; *amended 2026-09-27*: instances of root-owned template units, not transient units. |
 | 0064 | *[Accepted](../../docs/adr/0064-artifact-delivery-to-host-resident-providers.md) 2026-09-27 (proposed 2026-09-25).* **Artifact delivery to a provider outside the cluster.** Revisits the alternative ADR-0010 deferred ("revisit if a future provider needs to consume the artifact from outside the build namespace/cluster"). This is that provider. |
+| 0190 | *[Accepted](../../docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md) 2026-12-10.* **Host-resident providers fetch built disks from the cluster, by port-forward.** Amends ADR-0064 Decisions 1 to 4 (no registry, no pull credential on the host), ADR-0060 Decision 5 (the host token gains `pods/portforward` get and create and `pods` get on one named pod) and ADR-0010 (the deferred artifact server exists, in the cluster). The registry path stays as the fallback. |
 | 0065 | *[Accepted](../../docs/adr/0065-cloud-hypervisor-vtpm-and-deferred-install.md) 2026-09-27 (proposed 2026-09-25).* **vTPM through swtpm, and `Deferred` install on Cloud Hypervisor.** |
 | 0066 | **Snapshot-to-disk for warm pool members.** Optional. Only if phase 7 goes ahead. |
 | 0067 | **`banlieue host`: host install as a subcommand.** Phase 10. Extends ADR-0004's dispatch with a verb you run as root on a hypervisor, and states what stays in shell (the bridge, `--remote`). Next free number: `0066` is reserved above, so this takes `0067`. |
@@ -603,6 +604,18 @@ revisit A when a consumer needs what the driver cannot do.
       finalizer releases a deleted image once every host reports
       `Released`. Verified live end to end 2026-09-27: push, pull by digest,
       VM boot from the pulled image, release on delete.
+- [ ] Artifact delivery from the cluster per ADR-0190. *2026-12-10 built,
+      not yet run on a cluster or a host:* `served` status on
+      `VMImage.status.buildArtifact`; the imagebuilder's publish Job and
+      `--artifact-store-claim`; the read-only `banlieue-artifact-serve-0`
+      pod, the store claim and the NetworkPolicy (`deploy/imagebuilder/`,
+      `deploy/network-policies/`); the operator's one-pod Role; the host's
+      `[artifacts]` section, the port-forward fetch with `Range` resume and
+      two SHA-256 checks, and `<vmimage-name>-<raw sha256>.raw` with a
+      `.pulled` marker. Open: the first measured pull from a host (bytes,
+      seconds, an interrupted and resumed transfer), the `ws` feature's
+      `ring`-free result recorded with the evidence, and retiring the
+      registry path in a later ADR.
 - [x] Deletion finalizer: unit, swtpm unit, tap, disks, seed, state directory.
       *2026-09-26:* all but the swtpm unit, verified live. *2026-09-27:*
       swtpm and its manufacture unit stopped, EK directory removed and

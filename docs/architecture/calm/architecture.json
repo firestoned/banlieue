@@ -419,7 +419,7 @@
       "unique-id": "service-banlieue-imagebuilder",
       "node-type": "service",
       "name": "banlieue-imagebuilder",
-      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051.",
+      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051. With --artifact-store-claim set it also publishes a gzipped copy of a cloud-hypervisor image to the artifact store through a publish Job and records it on status.buildArtifact.served (ADR-0190); it never touches the bytes itself.",
       "interfaces": [
         {
           "unique-id": "banlieue-imagebuilder-health",
@@ -625,7 +625,7 @@
       "unique-id": "data-asset-osartifact-cr",
       "node-type": "data-asset",
       "name": "OSArtifact Custom Resource (external, kairos-operator)",
-      "description": "Namespaced CRD (build.kairos.io/v1alpha2) owned by kairos-operator, not banlieue. banlieue-imagebuilder server-side-applies one per Url-sourced VMImage (field manager banlieue.io/imagebuilder) requesting spec.artifacts.cloudImage=true (libvirt) or spec.artifacts.iso=true with a cloudConfigRef (vSphere; kairos runs `auroraboot build-iso --cloud-config`), and reads its status.phase / resulting artifacts PVC. banlieue never modifies kairos-operator's own reconciliation of this object."
+      "description": "Namespaced CRD (build.kairos.io/v1alpha2) owned by kairos-operator, not banlieue. banlieue-imagebuilder server-side-applies one per Url-sourced VMImage (field manager banlieue.io/imagebuilder) requesting spec.artifacts.cloudImage=true (libvirt) or spec.artifacts.iso=true with a cloudConfigRef (vSphere; kairos runs `auroraboot build-iso --cloud-config`), and reads its status.phase / resulting artifacts PVC. When the imagebuilder is given --build-storage-class it also sets spec.volume.storageClassName (ADR-0189); unset, the cluster default class applies. banlieue never modifies kairos-operator's own reconciliation of this object."
     },
     {
       "unique-id": "data-asset-infra-machine-cr",
@@ -847,7 +847,7 @@
       "unique-id": "service-oci-registry",
       "node-type": "service",
       "name": "OCI Registry (operator-provided, external)",
-      "description": "Any OCI distribution-spec registry the platform operator runs or rents (ADR-0064). Carries built VMImage artifacts from the imagebuild namespace to host-resident providers, which cannot mount the artifacts PVC. banlieue installs nothing here; the registry is needed only when a cloud-hypervisor Url source exists. Integrity comes from digest addressing, not from trusting the registry: a host pulls a manifest and a layer by digest and verifies both. Retention is the operator's; manifests carry io.banlieue.vmimage annotations so pushed artifacts trace back to their VMImage.",
+      "description": "Any OCI distribution-spec registry the platform operator runs or rents (ADR-0064). Carries built VMImage artifacts from the imagebuild namespace to host-resident providers, which cannot mount the artifacts PVC. banlieue installs nothing here; a host-resident provider no longer needs it once the artifact store is configured (ADR-0190), and it remains only as the fallback path; the registry is needed only when a cloud-hypervisor Url source exists. Integrity comes from digest addressing, not from trusting the registry: a host pulls a manifest and a layer by digest and verifies both. Retention is the operator's; manifests carry io.banlieue.vmimage annotations so pushed artifacts trace back to their VMImage.",
       "interfaces": [
         {
           "unique-id": "oci-distribution-https",
@@ -855,6 +855,28 @@
           "config": {
             "port": 443,
             "protocol": "HTTPS"
+          }
+        }
+      ]
+    },
+    {
+      "unique-id": "data-asset-artifact-store",
+      "node-type": "data-asset",
+      "name": "Artifact store (PVC banlieue-artifact-store)",
+      "description": "One ReadWriteMany PersistentVolumeClaim in the build namespace, deployed from deploy/imagebuilder/artifact-store.yaml with the site's StorageClass and a size of the site's choosing (50Gi in the shipped manifest). It holds one gzipped raw disk per built image, named <vmimage-name>-<raw sha256>.raw.gz, written by the publish Job and read only by the serving pod. Garbage-collected by the publish Job: a file no VMImage names in status.buildArtifact.served.file is removed after a grace period (ADR-0190 Decisions 2, 3 and 9). Code: crates/banlieue-imagebuilder/src/store_publish.rs, reconciler/publish.rs."
+    },
+    {
+      "unique-id": "service-artifact-serve",
+      "node-type": "service",
+      "name": "banlieue-artifact-serve-0 (artifact serving pod)",
+      "description": "The one pod of the StatefulSet banlieue-artifact-serve (a StatefulSet so its name is stable), deployed from deploy/imagebuilder/artifact-serve.yaml. It mounts the artifact store read-only and runs `banlieue imagebuilder artifact-serve`, a first-party HTTP/1.1 file server: GET and HEAD only, a single Range, only plain *.raw.gz names, no directory listing, no symlinks. It has no ServiceAccount token, runs non-root with a read-only root filesystem and every capability dropped, and a NetworkPolicy denies all ingress; it is reached only by a port-forward through the Kubernetes API server (ADR-0190 Decision 4). Code: crates/banlieue-imagebuilder/src/artifact_serve.rs; deploy/network-policies/artifact-serve.yaml.",
+      "interfaces": [
+        {
+          "unique-id": "artifact-serve-http",
+          "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/http-endpoint.json",
+          "config": {
+            "port": 8080,
+            "protocol": "HTTP"
           }
         }
       ]
@@ -1157,7 +1179,7 @@
       "unique-id": "external-attestation-pki",
       "node-type": "service",
       "name": "Node-attestation PKI mount (administrator-operated, e.g. OpenBao)",
-      "description": "Outside banlieue and outside every host: a PKI mount (OpenBao) dedicated to node-attestation CAs, never the root whose CAs sign SVIDs (x509pop trusts everything under its bundle, so reusing the SVID root would let each SPIRE server's own CA vouch for a node). An administrator, or on ADR-0146 Decision 8's route the installer holding a five-minute one-use token, has a host's CSR signed on it as an intermediate with max_path_length=0 and keyCertSign only; its audit log records each signing. The OpenBao side (the policy pinning the CA's name, path length and ttl, the JWT login role bound to the host's ServiceAccount, the uniqueness check, the role's deletion) is the OpenBao repository's and is not in this repository. banlieue holds no standing credential for it and runs no client in any service: the one caller is the installer, once per onboarding."
+      "description": "Outside banlieue and outside every host: a PKI mount (OpenBao) dedicated to node-attestation CAs, never the root whose CAs sign SVIDs (x509pop trusts everything under its bundle, so reusing the SVID root would let each SPIRE server's own CA vouch for a node). An administrator, or on ADR-0146 Decision 8's route the installer holding a five-minute one-use token, has a host's CSR signed on it as an intermediate with max_path_length=0 and keyCertSign only; its audit log records each signing. The OpenBao side (the policy pinning the CA's name, path length and ttl, the JWT login role bound to the host's ServiceAccount, the uniqueness check, the role's deletion) is the OpenBao repository's and is not in this repository. banlieue holds no standing credential for it. Callers: the installer, once per onboarding (ADR-0146 Decision 8); and, on a host whose [attestation.openbao] chooses the OpenBao signer (ADR-0193, mediatore ADR-0104), the provider's attestation signer, once per guest request, which has OpenBao's PKI sign the guest's node certificate itself so that no host holds a CA (rel-ch-attestation-signer-openbao-signs)."
     },
     {
       "unique-id": "service-provider-azure",
@@ -1257,7 +1279,7 @@
       "unique-id": "service-provider-ec2",
       "node-type": "service",
       "name": "banlieue-provider-ec2",
-      "description": "FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186 Decision 6, decided 2026-12-09; ADR-0174; roadmap 24 done). RUN LIVE 2026-11-30 in the production topology: an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; the 2 of about 20 first boots that failed that day were an upstream Kairos layout race, closed by publishing EC2 images pre-laid only (ADR-0175, 20 of 20 since 2026-12-01); sealing isolation, a customer managed KMS key and both NetworkPolicies live 2026-12-02, Graviton (ec2-e2e and ec2-sealed-pool-e2e on t4g.small) run by hand with the cluster's steps 2026-12-03, not by an operator-rendered workload, image deletion live 2026-12-05. Known limitations (ADR-0186): the static access key fallback has not run live through a Provider (client tier only) and is outside the stability promise; the zone retry on InsufficientInstanceCapacity is verified against FakeEc2 only; Graviton has not run in-cluster. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates in one of three modes, chosen by the Provider (ADR-0185 Decision 1; IMPLEMENTED, assume_role_with_a_static_key run live in ca-central-1 2026-12-08): no credentialsRef is web identity with roleArn required; credentialsRef without roleArn is a static key that signs directly; credentialsRef with roleArn is a static key that calls sts:AssumeRole on roleArn. Workload identity federation is the default and the one the examples show: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names (spec.connection.ec2.roleArn); in this mode it holds no static key, no Secret, and its ClusterRole grants none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). The fallback, for a deployment where federation is unworkable (no public ServiceAccount issuer and an organisation that issues IAM identities, ADR-0159 Decision 4), is a static access key: the Secret named by spec.connection.credentialsRef (accessKeyId, secretAccessKey, optional sessionToken), read through the per-Provider Role the operator renders with resourceNames set to that one Secret, held in memory only and re-read when a client is built; without roleArn the key signs EC2 and Service Quotas requests directly with no STS call; with roleArn (an AssumeRoleSource over the key, crates/banlieue-aws/src/auth.rs, sts.rs; crates/banlieue-provider-ec2/src/client.rs assume_role_config) the key signs one sts:AssumeRole call to the pinned STS endpoint and the 900 s session (spec.connection.ec2.sessionDurationSeconds, 900 to 43200, refreshed before it ends) signs the requests, with an optional roleSessionName (default <namespace>.<name>, which CloudTrail records) and externalId (ADR-0185 Decisions 2 to 4). A Provider with neither roleArn nor credentialsRef is refused at admission; roleSessionName, externalId and sessionDurationSeconds are valid only with both; stsEndpoint is refused with credentialsRef and no roleArn; publisher is refused with credentialsRef; no flag or environment variable selects the mode. A static-key Provider publishes no images (ADR-0185 Decision 6) and serves Template VMImages only. Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D)."
+      "description": "FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186 Decision 6, decided 2026-12-09; ADR-0174; roadmap 24 done). RUN LIVE 2026-11-30 in the production topology: an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; the 2 of about 20 first boots that failed that day were an upstream Kairos layout race, closed by publishing EC2 images pre-laid only (ADR-0175, 20 of 20 since 2026-12-01); sealing isolation, a customer managed KMS key and both NetworkPolicies live 2026-12-02, Graviton (ec2-e2e and ec2-sealed-pool-e2e on t4g.small) run by hand with the cluster's steps 2026-12-03, not by an operator-rendered workload, image deletion live 2026-12-05. Known limitations (ADR-0186): the static access key fallback has not run live through a Provider (client tier only) and is outside the stability promise; the zone retry on InsufficientInstanceCapacity is verified against FakeEc2 only; Graviton has not run in-cluster. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates in one of three modes, chosen by the Provider (ADR-0185 Decision 1; IMPLEMENTED, assume_role_with_a_static_key run live in ca-central-1 2026-12-08): no credentialsRef is web identity with roleArn required; credentialsRef without roleArn is a static key that signs directly; credentialsRef with roleArn is a static key that calls sts:AssumeRole on roleArn. Workload identity federation is the default and the one the examples show: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names (spec.connection.ec2.roleArn); in this mode it holds no static key, no Secret, and its ClusterRole grants none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). The fallback, for a deployment where federation is unworkable (no public ServiceAccount issuer and an organisation that issues IAM identities, ADR-0159 Decision 4), is a static access key: the Secret named by spec.connection.credentialsRef (accessKeyId, secretAccessKey, optional sessionToken), read through the per-Provider Role the operator renders with resourceNames set to that one Secret, held in memory only and re-read when a client is built; without roleArn the key signs EC2 and Service Quotas requests directly with no STS call; with roleArn (an AssumeRoleSource over the key, crates/banlieue-aws/src/auth.rs, sts.rs; crates/banlieue-provider-ec2/src/client.rs assume_role_config) the key signs one sts:AssumeRole call to the pinned STS endpoint and the 900 s session (spec.connection.ec2.sessionDurationSeconds, 900 to 43200, refreshed before it ends) signs the requests, with an optional roleSessionName (default <namespace>.<name>, which CloudTrail records) and externalId (ADR-0185 Decisions 2 to 4). A Provider with neither roleArn nor credentialsRef is refused at admission; roleSessionName, externalId and sessionDurationSeconds are valid only with both; stsEndpoint is refused with credentialsRef and no roleArn; publisher is refused with credentialsRef and no roleArn; no flag or environment variable selects the mode. A static-key Provider with roleArn and publisher publishes images too (ADR-0192): for each publish or delete Job the provider calls sts:AssumeRole on publisher.roleArn with the key, under an inline session policy and for publisher.sessionDurationSeconds (default 3600), and the Job receives only that session as env values, never the key. Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; puts the Provider's extra tags (spec.connection.ec2.tags) beside its own on every resource, refusing exactly the five keys banlieue sets (banlieue-owner-uid, banlieue-owner-kind, banlieue-owner-namespace, banlieue-provider, banlieue-source-sha256) and allowing any other banlieue- key (ADR-0186), and sets banlieue-source-sha256 on published images only when spec.connection.ec2.tagSourceDigest is true; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D)."
     },
     {
       "unique-id": "service-cloud-provider-layer",
@@ -1269,7 +1291,7 @@
       "unique-id": "service-ec2-image-publisher",
       "node-type": "service",
       "name": "EC2 image publish Job",
-      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 IN-CLUSTER (ADR-0162 Decision 9, ADR-0175 Decision 2; crates/banlieue-provider-ec2/src/image_publish.rs, publish.rs). Web identity mode only: a Provider with a credentialsRef (a static key, with or without an assumed role) (ADR-0185 Decision 6) creates no publish Job, because the Job would need the key through secretKeyRef, which admission refuses for a provider's Job; such a Provider serves Template VMImages (a hand-published AMI ID) and not Url ones. As banlieue-ec2-publisher under the banlieue-publisher role and the runtime-base.json boundary it staged a 1.2 GB disk as a 242 MB stream-optimized VMDK (that run published raw images; since 2026-12-01 an ec2 build is refused without spec.prelay, so the disk is always pre-laid) with no S3 read and registered a UEFI, ENA AMI, and a firstBootSealing image with TpmSupport v2.0; a customer managed KMS key on the imported snapshot ran live 2026-12-02 and the image deletion lifecycle 2026-12-05 (ADR-0186 Decision 6: part of the first-class ec2 surface; not available to a static-key Provider). A Job in the imagebuild namespace with its own federated identity, separate from the provider's (ADR-0159 Decision 3): verifies the VMImage's source digest, writes the pre-laid disk (ADR-0113) as a stream-optimized VMDK in banlieue-diskformat (all-zero grains omitted, the rest compressed), uploads it by S3 multipart upload (64 MiB parts in parallel) to the admin-owned staging bucket under a key derived from the source digest, starts ImportSnapshot with Encrypted=true and the admin's VM Import service role (the one role it may pass, iam:PassRole to vmie.amazonaws.com only), tags the resulting snapshot with CreateTags, registers an AMI with RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when the VMImage declares tpmEnabled or firstBootSealing, one gp3 root volume with DeleteOnTermination), carries the source digest in the AMI's description, and deletes the staging object; the provider then reads the AMI back with DescribeImages and records the AMI ID, region, source digest and minimum OS disk size on the VMImage's per-Provider status (the Job never calls the Kubernetes API). Every step is named or tagged from the source digest, so a restarted Job adopts the upload (ListParts), the import task or the snapshot in flight. Deletion is DeregisterImage then DeleteSnapshot, only for a tagged, unreferenced image (ADR-0162 Decision 8). The EBS direct APIs are not used.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 IN-CLUSTER (ADR-0162 Decision 9, ADR-0175 Decision 2; crates/banlieue-provider-ec2/src/image_publish.rs, publish.rs). Web identity: the Job exchanges its projected token for the publisher role. Static key with roleArn (ADR-0192): the Job has no token and no Secret (admission refuses both secretKeyRef and a Secret volume for a provider's Job); the provider mints one AssumeRole session of the publisher role per Job, signed by the key, and the Job's environment carries that session only. A static key without roleArn publishes nothing and serves Template VMImages (a hand-published AMI ID) only. As banlieue-ec2-publisher under the banlieue-publisher role and the runtime-base.json boundary it staged a 1.2 GB disk as a 242 MB stream-optimized VMDK (that run published raw images; since 2026-12-01 an ec2 build is refused without spec.prelay, so the disk is always pre-laid) with no S3 read and registered a UEFI, ENA AMI, and a firstBootSealing image with TpmSupport v2.0; a customer managed KMS key on the imported snapshot ran live 2026-12-02 and the image deletion lifecycle 2026-12-05 (ADR-0186 Decision 6: part of the first-class ec2 surface; not available to a static-key Provider). A Job in the imagebuild namespace with its own federated identity, separate from the provider's (ADR-0159 Decision 3): verifies the VMImage's source digest, writes the pre-laid disk (ADR-0113) as a stream-optimized VMDK in banlieue-diskformat (all-zero grains omitted, the rest compressed), uploads it by S3 multipart upload (64 MiB parts in parallel) to the admin-owned staging bucket under a key derived from the source digest, starts ImportSnapshot with Encrypted=true and the admin's VM Import service role (the one role it may pass, iam:PassRole to vmie.amazonaws.com only), tags the resulting snapshot with CreateTags, registers an AMI with RegisterImage (BootMode=uefi, EnaSupport=true, TpmSupport=v2.0 when the VMImage declares tpmEnabled or firstBootSealing, one gp3 root volume with DeleteOnTermination), carries the source digest in the AMI's description, and deletes the staging object; the provider then reads the AMI back with DescribeImages and records the AMI ID, region, source digest and minimum OS disk size on the VMImage's per-Provider status (the Job never calls the Kubernetes API). Every step is named or tagged from the source digest, so a restarted Job adopts the upload (ListParts), the import task or the snapshot in flight. Deletion is DeregisterImage then DeleteSnapshot, only for a tagged, unreferenced image (ADR-0162 Decision 8). The EBS direct APIs are not used.",
       "controls": {
         "ec2-image-is-pre-laid": {
           "description": "IMPLEMENTED 2026-12-01 (ADR-0175 Decision 2 as amended, ADR-0113 amendment 2026-12-01): banlieue-imagebuilder refuses a VMImage with an ec2 source and no spec.prelay before any OSArtifact exists (buildArtifact Failed, reason Ec2NeedsPrelay; ec2_build_needs_prelay in crates/banlieue-imagebuilder/src/reconciler/vmimage.rs), so every published AMI, amd64 or arm64, boots straight into the installed system (an arm64 image is pre-laid under emulation, qemu-system-aarch64 with TCG and AAVMF on the x86_64 build nodes, PRELAY_ARCH set by the pre-lay Job from spec.architecture; ADR-0175 amendment 2026-12-03) and no instance runs the first-boot layout step an upstream udev race can break (kairos-io/kairos#6239). The pre-lay build boot adds no partition in the guest either: scripts/prelay-kairos-raw.sh lays COS_STATE and COS_PERSISTENT out on the host from the image's own 01_reset.yaml (reset_layout, add_reset_partitions) and refuses a layout it does not recognize.",
@@ -2263,7 +2285,7 @@
     },
     {
       "unique-id": "rel-imagebuilder-push-registry",
-      "description": "When a VMImage has a cloud-hypervisor Url source and its build is Ready, banlieue-imagebuilder creates a push Job in the build namespace (ADR-0064 Decision 2). The Job mounts the artifacts PVC read-only and pushes the file as a single-layer gzip OCI artifact tagged with the OSArtifact uid, using the kubernetes.io/basic-auth Secret named by --registry-credentials-secret. It has no ServiceAccount token; its only output is the digest-pinned reference, written as its termination message, which the imagebuilder checks names the configured repository before recording it on status.buildArtifact.ociArtifact. A registry served by a private CA is reached with an operator-named CA bundle (ADR-0110): --registry-ca-bundle-config-map or --registry-ca-bundle-secret (and --registry-ca-bundle-key, default ca.crt) make the Job mount that one key read-only and pass it as --ca-bundle, and the client adds every certificate in it as a root alongside the public ones (an empty bundle is refused). Code: crates/banlieue-imagebuilder/src/reconciler/push.rs, oci_push.rs; crates/banlieue-oci/src/tls.rs.",
+      "description": "FALLBACK: skipped when --artifact-store-claim is set (ADR-0190 Decision 8). When a VMImage has a cloud-hypervisor Url source and its build is Ready, banlieue-imagebuilder creates a push Job in the build namespace (ADR-0064 Decision 2). The Job mounts the artifacts PVC read-only and pushes the file as a single-layer gzip OCI artifact tagged with the OSArtifact uid, using the kubernetes.io/basic-auth Secret named by --registry-credentials-secret. It has no ServiceAccount token; its only output is the digest-pinned reference, written as its termination message, which the imagebuilder checks names the configured repository before recording it on status.buildArtifact.ociArtifact. A registry served by a private CA is reached with an operator-named CA bundle (ADR-0110): --registry-ca-bundle-config-map or --registry-ca-bundle-secret (and --registry-ca-bundle-key, default ca.crt) make the Job mount that one key read-only and pass it as --ca-bundle, and the client adds every certificate in it as a root alongside the public ones (an empty bundle is refused). Code: crates/banlieue-imagebuilder/src/reconciler/push.rs, oci_push.rs; crates/banlieue-oci/src/tls.rs.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2307,7 +2329,7 @@
     },
     {
       "unique-id": "rel-provider-cloud-hypervisor-registry",
-      "description": "For a Url source, the host provider starts banlieue-ch-import@<vmimage uid>.service, which pulls the pushed artifact BY DIGEST into one storage class's image cache (sha256-<hex>.raw) and reflinks or sparse-copies it into the others (ADR-0064 Decision 3). The pull streams through gzip into holes, verifies the layer digest and renames into place only on a match. Registry credentials are files in the host config's credentials directory, never a cluster Secret. Code: crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs, import.rs; crates/banlieue-oci.",
+      "description": "FALLBACK, used only when status.buildArtifact.served is absent (ADR-0190 Decision 8). For a Url source, the host provider starts banlieue-ch-import@<vmimage uid>.service, which pulls the pushed artifact BY DIGEST into one storage class's image cache (sha256-<hex>.raw) and reflinks or sparse-copies it into the others (ADR-0064 Decision 3). The pull streams through gzip into holes, verifies the layer digest and renames into place only on a match. Registry credentials are files in the host config's credentials directory, never a cluster Secret. Code: crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs, import.rs; crates/banlieue-oci.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -2343,6 +2365,130 @@
               "config": {
                 "framework": "NIST SP 800-53",
                 "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-imagebuilder-publishes-artifact-store",
+      "description": "When a VMImage has a cloud-hypervisor Url source, its build is Ready with a measured checksum and --artifact-store-claim is set, banlieue-imagebuilder creates a publish Job in the build namespace. The Job mounts the artifacts PVC read-only and the store read-write, hashes the raw disk, gzips it to a temporary name, checks the raw hash against status.buildArtifact.checksum, renames it to <vmimage-name>-<raw sha256>.raw.gz and reports the file name, both hashes and both sizes as its termination message, which the imagebuilder validates before writing status.buildArtifact.served. The same Job removes store files no VMImage names. With the claim set, the registry push is skipped. Code: crates/banlieue-imagebuilder/src/reconciler/publish.rs, store_publish.rs.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-banlieue-imagebuilder"
+          },
+          "destination": {
+            "node": "data-asset-artifact-store"
+          }
+        }
+      },
+      "controls": {
+        "publish-verifies-raw-hash-before-rename": {
+          "description": "The publish Job refuses a disk whose SHA-256 differs from status.buildArtifact.checksum and renames the gzip into place only after both hashes are computed, so a partial or mismatched file never carries a final name. crates/banlieue-imagebuilder/src/store_publish.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        },
+        "publish-job-has-no-service-account-token": {
+          "description": "The publish Job has no ServiceAccount token, runs non-root and drops every capability; its only output is a termination message the imagebuilder validates field by field. crates/banlieue-imagebuilder/src/reconciler/publish.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "AC-6 Least Privilege"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-artifact-serve-reads-store",
+      "description": "The serving pod mounts the artifact store read-only and streams a requested *.raw.gz file with Range support; it cannot write the store.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-artifact-serve"
+          },
+          "destination": {
+            "node": "data-asset-artifact-store"
+          }
+        }
+      },
+      "controls": {
+        "artifact-serve-read-only-names-only": {
+          "description": "The store is mounted read-only; the server answers GET and HEAD only, for plain *.raw.gz names matching ^[A-Za-z0-9._-]+\\.raw\\.gz$, refuses symlinks and directories, and never lists a directory. crates/banlieue-imagebuilder/src/artifact_serve.rs; deploy/imagebuilder/artifact-serve.yaml.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "CM-7 Least Functionality"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-cloud-hypervisor-artifact-serve",
+      "description": "For a Url source whose status.buildArtifact.served is Ready, the host provider starts banlieue-ch-import@<vmimage uid>.service, which opens a port-forward to banlieue-artifact-serve-0 through the Kubernetes API server (kube-rs Api<Pod>::portforward, a WebSocket GET; no kubectl), requests <vmimage-name>-<raw sha256>.raw.gz with HTTP Range and resumes after an interruption. It verifies compressedSha256 over the bytes received, gunzips into a sparse writer while hashing, and renames <vmimage-name>-<raw sha256>.raw into place only when rawSha256 matches, writing a .pulled marker beside it. The namespace and pod name come from the host's own [artifacts] config section, never from the cluster. No registry is involved (ADR-0190 Decisions 1, 5, 6 and 7). Code: crates/banlieue-provider-cloud-hypervisor/src/import.rs, vmimage.rs, host_config.rs.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-provider-cloud-hypervisor"
+          },
+          "destination": {
+            "node": "service-artifact-serve",
+            "interfaces": [
+              "artifact-serve-http"
+            ]
+          }
+        }
+      },
+      "protocol": "HTTP",
+      "controls": {
+        "host-port-forward-one-pod": {
+          "description": "The operator renders, for each External cloud-hypervisor Provider, a Role in the build namespace granting get and create on pods/portforward and get on pods, all with resourceNames [banlieue-artifact-serve-0], bound to that host's ServiceAccount. The host reaches no build pod, reads no Secret, and has no exec, log or proxy access. crates/banlieue-operator/src/workload.rs (artifact_fetch_rules); deploy/operator/rbac/build-role.yaml; deploy/provider-cloud-hypervisor/rbac/build-role.yaml.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "AC-6 Least Privilege"
+              }
+            }
+          ]
+        },
+        "served-file-verified-by-two-hashes": {
+          "description": "Integrity does not rest on the channel, the API server, a kubelet or the pod: the compressed file is checked against status.buildArtifact.served.compressedSha256 and the unpacked disk against rawSha256 (both written by the imagebuilder), and nothing is renamed into place on a mismatch (fail closed, SEC-004). The file name is a label only. crates/banlieue-provider-cloud-hypervisor/src/import.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SI-7 Software, Firmware, and Information Integrity"
+              }
+            }
+          ]
+        },
+        "pulled-marker-guards-eviction": {
+          "description": "Only a file with a .pulled marker (or a legacy sha256-<64 hex>.raw name) is ever evicted from the host image cache, so an admin-placed BackingFile is never deleted by a name that merely resembles a pulled one. crates/banlieue-provider-cloud-hypervisor/src/vmimage.rs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "CM-5 Access Restrictions for Change"
               }
             }
           ]
@@ -3949,6 +4095,21 @@
           ]
         }
       }
+    },
+    {
+      "unique-id": "rel-ch-attestation-signer-openbao-signs",
+      "description": "IMPLEMENTED (ADR-0193): on a host whose [attestation.openbao] chooses the OpenBao signer, the provider's attestation signer runs the guest-side checks, then per request: a TokenRequest for the provider's own ServiceAccount with OpenBao's audience (600 s, never written, never the API token), a Kubernetes-auth login with it, one POST to <pki mount>/sign/<pki role> with exactly csr, common_name (machine UID), uri_sans (x509pop://<trust domain>/provider/<ServiceAccount>), exclude_cn_from_sans and ttl, and a revoke-self. The answer is verified (the CSR's key, the UID as the only CN, the URI as the only SAN, not a CA) before the leaf and the chain without the root go to the guest; any failure answers nothing. No CA key on the host.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-ch-attestation-signer"
+          },
+          "destination": {
+            "node": "external-attestation-pki"
+          }
+        }
+      },
+      "protocol": "HTTPS"
     },
     {
       "unique-id": "rel-installer-signs-host-ca-via-openbao",
@@ -6156,7 +6317,7 @@
     {
       "unique-id": "flow-import-vmimage-cloud-hypervisor",
       "name": "Deliver a built image to a Cloud Hypervisor host through a registry",
-      "description": "ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.",
+      "description": "FALLBACK path, used when status.buildArtifact.served is absent (ADR-0190 Decision 8). ADR-0064's registry path: a host-resident provider cannot mount the artifacts PVC, so the build is pushed to an OCI registry and each host pulls it by digest into its own image cache.",
       "transitions": [
         {
           "sequence-number": 1,
@@ -6199,6 +6360,49 @@
           "sequence-number": 8,
           "relationship-unique-id": "rel-controller-kube-api",
           "description": "banlieue-controller, which holds the banlieue.io/host-image-cache finalizer (ADR-0064 Decision 4), removes it once every existing Cloud Hypervisor Provider with a row reports Released."
+        }
+      ]
+    },
+    {
+      "unique-id": "flow-import-vmimage-cloud-hypervisor-from-cluster",
+      "name": "Deliver a built image to a Cloud Hypervisor host from the cluster",
+      "description": "ADR-0190: the disk is built in the cluster, compressed into an artifact store beside it and fetched by the host through a port-forward to one serving pod. No registry, no pull credential on the host; integrity is two SHA-256 values from VMImage status.",
+      "transitions": [
+        {
+          "sequence-number": 1,
+          "relationship-unique-id": "rel-imagebuilder-kube-api",
+          "description": "A VMImage with a cloud-hypervisor Url source reaches status.buildArtifact.phase=Ready with a measured checksum. banlieue-imagebuilder server-side-applies a publish Job in the build namespace."
+        },
+        {
+          "sequence-number": 2,
+          "relationship-unique-id": "rel-imagebuilder-publishes-artifact-store",
+          "description": "The publish Job hashes the raw disk, gzips it to a temporary name, checks the raw hash, renames it to <vmimage-name>-<raw sha256>.raw.gz in the artifact store, removes store files nothing names, and writes both hashes and sizes as its termination message."
+        },
+        {
+          "sequence-number": 3,
+          "relationship-unique-id": "rel-imagebuilder-kube-api",
+          "description": "The imagebuilder validates the termination message and records status.buildArtifact.served (phase Ready, file, rawSha256, rawSize, compressedSha256, compressedSize)."
+        },
+        {
+          "sequence-number": 4,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-kube-api",
+          "description": "The host provider's VMImage watch fires. It sees served is Ready, ignores ociArtifact, and starts the import unit over D-Bus.",
+          "direction": "destination-to-source"
+        },
+        {
+          "sequence-number": 5,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-artifact-serve",
+          "description": "The import unit opens a port-forward to banlieue-artifact-serve-0 through the API server, fetches the .raw.gz with Range and resume, verifies compressedSha256, gunzips into a sparse file while hashing, and renames <vmimage-name>-<raw sha256>.raw into place only when rawSha256 matches; it writes a .pulled marker and reflinks or sparse-copies into the other storage classes."
+        },
+        {
+          "sequence-number": 6,
+          "relationship-unique-id": "rel-artifact-serve-reads-store",
+          "description": "The serving pod streams the requested file from the read-only store."
+        },
+        {
+          "sequence-number": 7,
+          "relationship-unique-id": "rel-provider-cloud-hypervisor-kube-api",
+          "description": "Once every storage class holds the file, the provider publishes its perProvider row ready with resolvedRef <vmimage-name>-<raw sha256>.raw, which the controller copies into CloudHypervisorMachine.spec.bootSource.image."
         }
       ]
     },
@@ -7184,6 +7388,8 @@
     "docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md",
     "docs/adr/0186-provider-class-graduation-criteria.md",
     "docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md",
-    "docs/adr/0169-the-lambda-microvm-inframachine.md"
+    "docs/adr/0169-the-lambda-microvm-inframachine.md",
+    "docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md",
+    "docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md"
   ]
 }

@@ -78,7 +78,7 @@ mod tests {
     #[test]
     fn the_section_has_exactly_the_schema_the_provider_reads() {
         let s = section(Duration::from_secs(3600));
-        assert_eq!(s.ca_dir, std::path::PathBuf::from(CA_DIR));
+        assert_eq!(s.ca_dir, Some(std::path::PathBuf::from(CA_DIR)));
         assert_eq!(s.certificate_ttl_secs, 3600);
         let text = toml::to_string(&s).unwrap();
         assert_eq!(
