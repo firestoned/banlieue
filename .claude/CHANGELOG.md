@@ -7,6 +7,27 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-19 00:06] - Roadmap 28: macOS on EC2 Mac instances
+
+**Author:** Erick Bourgeois
+
+### Added
+- `.github/community/28-ec2-mac.md`: a roadmap for macOS guests on the `ec2` class, with its rows in
+  `ROADMAPS.md` and `.github/community/README.md`. Reserves ADR-0194.
+
+### Changed
+- `.github/community/24-ec2-provider.md`: the Dedicated Hosts exclusion points at roadmap 28.
+
+### Why
+AWS offers `mac2-m2.metal` in `ca-central-1`; Azure offers no macOS VM. Dedicated Hosts change capacity, power
+and pool refill enough to need a decision before code.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-16 20:45] - chore(changelog): roll the engineering log over every 50 entries
 
 **Author:** Erick Bourgeois

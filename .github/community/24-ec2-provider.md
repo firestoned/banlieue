@@ -209,7 +209,8 @@ root. The ADR decides:
 
 Creating VPCs, subnets, security groups or load balancers; public and
 Elastic IPs; Spot instances and Auto Scaling groups; instance profiles;
-Dedicated Hosts; Nitro Enclaves (now roadmap 27); `.metal` instance types as hosts for
+Dedicated Hosts (for Mac instances, now roadmap 28); Nitro Enclaves (now
+roadmap 27); `.metal` instance types as hosts for
 banlieue's own host-resident providers (a different idea: a later roadmap
 could run Cloud Hypervisor or Firecracker on a bare-metal instance).
 
