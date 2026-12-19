@@ -32,6 +32,7 @@ mod tests {
             image_revision: revision.to_string(),
             address: None,
             expires_in_secs: None,
+            placed: true,
         }
     }
 

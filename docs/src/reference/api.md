@@ -1376,14 +1376,14 @@ also where the scheduler looks for candidate Providers.
 | --- | --- | --- | --- |
 | `addressing` | object |  | Per-member static addressing. Omit for DHCP or class-level IPAM. Interim until the CAPI IPAM contract lands (ADR-0033); at that point this gains a `poolRef` alternative and the inline range stays as the zero-dependency option. |
 | `maxIdleSeconds` | integer |  | Replace a Ready member that has sat unclaimed this long. Bounds how stale an unpatched warm VM can get between image rebuilds. |
-| `maxReplicas` | integer | Yes | Hard ceiling on members of any phase, claimed ones included. Leave headroom above `warmReplicas` plus expected concurrent claims, or image rollouts have to trade warm capacity for replacements. |
+| `maxReplicas` | integer | Yes | Hard ceiling on members of any phase, claimed ones included. Leave headroom above `warmReplicas` plus expected concurrent claims, or image rollouts have to trade warm capacity for replacements. Lowering it below the members alive deletes provisioning members until they fit; Ready and claimed members are not deleted for it. |
 | `maxSurge` | integer |  | Most members allowed to be provisioning at once. Bounds the install load a refill puts on the hosts that claimed members are running on. |
 | `minRemainingLifetimeSeconds` | integer |  | For members whose machines have a lifetime (a Lambda MicroVM lives at most eight hours): recycle an unclaimed member once its remaining life (`status.expiresAt` less now) is under this many seconds. Unset: 3600 when members have a lifetime; ignored when they have none (ADR-0169 Decision 8). |
 | `provisioningTimeoutSeconds` | integer |  | A member still provisioning after this long is treated as poisoned and deleted, never repaired. |
 | `readiness` | string | Yes | Which member condition makes it claimable. See `PoolReadiness`. Allowed: `GuestReady`, `InfrastructureReady`. |
 | `recycleOnImageChange` | boolean |  | Replace warm members when the referenced `VMImage`'s build changes. |
 | `template` | object | Yes | Template for each member. `spec.networkOverrides` entries for the interface named in `addressing` are replaced per member; everything else is copied verbatim. |
-| `warmReplicas` | integer | Yes | How many Ready, unclaimed members to keep available. |
+| `warmReplicas` | integer | Yes | How many Ready, unclaimed members to keep available. The replica count of the `scale` subresource, so `kubectl scale vmpool` sets it. Lowering it deletes surplus unclaimed members, Ready or still provisioning (unplaced ones first); claimed members are never touched. |
 
 #### `.spec.addressing`
 
@@ -1651,6 +1651,7 @@ Key in a Secret in the VirtualMachine's namespace (key defaults to
 | `available` | integer |  | Ready and unclaimed: what a claim can bind right now. |
 | `claimed` | integer |  |  |
 | `conditions` | object[] |  |  |
+| `failureDomains` | object[] |  | Every failure domain the template's placement selects, with the members placed there and whether a new member could be placed there now (ADR-0182). Sorted by provider, then name; at most 64 entries. Informational: a domain listed unschedulable is one the scheduler's filters would refuse a new member, for the reason in its `message`. |
 | `imageRevision` | string |  | Image revision new members are currently being built from. |
 | `observedGeneration` | integer |  |  |
 | `provisioning` | integer |  |  |
@@ -1666,6 +1667,22 @@ Key in a Secret in the VirtualMachine's namespace (key defaults to
 | `reason` | string | Yes | reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty. |
 | `status` | string | Yes | status of the condition, one of True, False, Unknown. |
 | `type` | string | Yes | type of condition in CamelCase or in foo.example.com/CamelCase. |
+
+#### `.status.failureDomains[]`
+
+Every failure domain the template's placement selects, with the
+members placed there and whether a new member could be placed there
+now (ADR-0182). Sorted by provider, then name; at most 64 entries.
+Informational: a domain listed unschedulable is one the scheduler's
+filters would refuse a new member, for the reason in its `message`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `members` | integer |  | The pool's members placed there, members being deleted not counted. |
+| `message` | string |  | Why a new member could not be placed there: the scheduler's reason for this domain (for example an insufficient measured capacity, a cordoned Provider, an image not ready there). Absent when `schedulable`. |
+| `name` | string | Yes | The failure domain's name, as in `Provider.status.failureDomains`. |
+| `provider` | string | Yes | The `Provider` the failure domain belongs to. |
+| `schedulable` | boolean | Yes | Whether a new member built from the template would be placed there now, by the same scheduler filters a `VirtualMachine` meets. |
 
 ---
 

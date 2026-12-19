@@ -28,6 +28,7 @@ fn member(name: &str, phase: MemberPhase, age: u64, rev: &str) -> MemberView {
         image_revision: rev.to_string(),
         address: None,
         expires_in_secs: None,
+        placed: true,
     }
 }
 
@@ -36,6 +37,15 @@ fn mortal(name: &str, phase: MemberPhase, age: u64, life_left: u64) -> MemberVie
     MemberView {
         expires_in_secs: Some(life_left),
         ..member(name, phase, age, REV)
+    }
+}
+
+/// A member still provisioning that the scheduler never placed (no
+/// `status.scheduled`): no backend work has been spent on it.
+fn unplaced(name: &str, age: u64) -> MemberView {
+    MemberView {
+        placed: false,
+        ..member(name, MemberPhase::Provisioning, age, REV)
     }
 }
 
@@ -184,6 +194,132 @@ fn scale_down_trims_oldest_fresh_surplus() {
     assert!(p.create.is_empty());
 }
 
+// --- Scale-down of provisioning members (ADR-0046 Decision 12) -----------
+
+#[test]
+fn scale_to_zero_removes_a_member_that_could_never_be_scheduled() {
+    // Found live: warm 0 and max 0 left an unschedulable member in place
+    // until provisioningTimeoutSeconds (1800 s).
+    let mut i = inputs();
+    i.warm_replicas = 0;
+    i.max_replicas = 0;
+    let m = vec![unplaced("stuck", 60)];
+    let p = plan(&i, &m);
+    assert_eq!(
+        p.delete,
+        vec![("stuck".to_string(), DeleteReason::ScaleDown)]
+    );
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn scale_to_zero_removes_a_placed_member_still_installing() {
+    let mut i = inputs();
+    i.warm_replicas = 0;
+    let m = vec![member("installing", MemberPhase::Provisioning, 600, REV)];
+    let p = plan(&i, &m);
+    assert_eq!(deleted(&p), vec!["installing"]);
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn scale_down_keeps_the_provisioning_members_still_needed() {
+    let mut i = inputs();
+    i.warm_replicas = 2;
+    let m = vec![
+        member("ready", MemberPhase::Ready, 900, REV),
+        member("p-old", MemberPhase::Provisioning, 300, REV),
+        member("p-young", MemberPhase::Provisioning, 30, REV),
+    ];
+    let p = plan(&i, &m);
+    // One fresh Ready, warm 2: one provisioning member is still needed.
+    assert_eq!(deleted(&p), vec!["p-young"], "the youngest goes first");
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn surplus_provisioning_goes_unplaced_first_then_youngest() {
+    let mut i = inputs();
+    i.warm_replicas = 1;
+    let m = vec![
+        member("placed-young", MemberPhase::Provisioning, 20, REV),
+        member("placed-old", MemberPhase::Provisioning, 500, REV),
+        unplaced("unplaced-old", 900),
+    ];
+    let p = plan(&i, &m);
+    assert_eq!(deleted(&p), vec!["unplaced-old", "placed-young"]);
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn provisioning_replacements_for_stale_members_are_kept() {
+    // A rollout: stale Ready members do not count toward warm, so their
+    // replacements are needed and must not be read as surplus.
+    let mut i = inputs();
+    i.warm_replicas = 2;
+    let m = vec![
+        member("s1", MemberPhase::Ready, 900, OLD),
+        member("s2", MemberPhase::Ready, 800, OLD),
+        member("p1", MemberPhase::Provisioning, 60, REV),
+        member("p2", MemberPhase::Provisioning, 60, REV),
+    ];
+    let p = plan(&i, &m);
+    assert!(p.delete.is_empty(), "{:?}", p.delete);
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn lowering_max_replicas_trims_provisioning_never_claimed() {
+    let mut i = inputs();
+    i.warm_replicas = 3;
+    i.max_replicas = 2;
+    let m = vec![
+        member("c1", MemberPhase::Claimed, 900, REV),
+        member("c2", MemberPhase::Claimed, 900, REV),
+        member("p1", MemberPhase::Provisioning, 60, REV),
+    ];
+    let p = plan(&i, &m);
+    assert_eq!(p.delete, vec![("p1".to_string(), DeleteReason::ScaleDown)]);
+    assert!(p.create.is_empty());
+    assert_eq!(p.blocked_on_capacity, 2, "surge-bounded wants, no room");
+}
+
+#[test]
+fn a_rollout_under_a_lowered_max_keeps_replacements_not_stale_members() {
+    // Stale members are traded by the max_replicas path of the rollout,
+    // not by the provisioning trim: trimming the replacements here would
+    // only rebuild them once the stale members were traded away.
+    let mut i = inputs();
+    i.warm_replicas = 2;
+    i.max_replicas = 2;
+    let m = vec![
+        member("s1", MemberPhase::Ready, 900, OLD),
+        member("s2", MemberPhase::Ready, 800, OLD),
+        member("p1", MemberPhase::Provisioning, 60, REV),
+        member("p2", MemberPhase::Provisioning, 60, REV),
+    ];
+    let p = plan(&i, &m);
+    assert!(
+        p.delete.iter().all(|(n, _)| n.starts_with('s')),
+        "{:?}",
+        p.delete
+    );
+    assert!(p.create.is_empty());
+}
+
+#[test]
+fn a_provisioning_member_within_both_limits_is_never_trimmed() {
+    let m = vec![
+        member("a", MemberPhase::Ready, 900, REV),
+        member("p", MemberPhase::Provisioning, 60, REV),
+        unplaced("q", 5),
+    ];
+    let p = plan(&inputs(), &m);
+    // warm 3: one Ready and two provisioning are exactly what is needed.
+    assert!(p.delete.is_empty());
+    assert!(p.create.is_empty());
+}
+
 #[test]
 fn addresses_skip_every_existing_holder_including_deleting() {
     let mut i = inputs();
@@ -316,6 +452,14 @@ fn invariants_hold_across_a_sweep() {
                             assert!(
                                 prov as u32 + p.create.len() as u32 <= surge.max(prov as u32),
                                 "surge exceeded"
+                            );
+                            let prov_kept = (0..prov)
+                                .filter(|n| !p.delete.iter().any(|(d, _)| *d == format!("p{n}")))
+                                .count() as u32;
+                            assert!(prov_kept <= warm, "provisioning kept beyond warm_replicas");
+                            assert!(
+                                claimed as u32 + prov_kept <= max.max(claimed as u32),
+                                "provisioning kept beyond max_replicas"
                             );
                             let alive = m.len() - p.delete.len() + p.create.len();
                             assert!(
