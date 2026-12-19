@@ -729,6 +729,24 @@ recreate-live-test: ## Run the migrationPolicy recreate round trip against a REA
 	cargo test -p banlieue-controller --test live_recreate -- \
 	  --ignored --nocapture --test-threads=1
 
+.PHONY: pool-scale-live-test
+pool-scale-live-test: ## Run pool scale-down, the scale subresource and the spread report against a REAL API server (needs KUBECONFIG; no hypervisor)
+	@# What the pool unit tests cannot prove: `kubectl scale` reaches
+	@# spec.warmReplicas through the installed CRD, a scale-down deletes
+	@# provisioning members in one pass (unplaced first), and
+	@# status.failureDomains and the Spread condition survive the CRD schema.
+	@# Needs the banlieue CRDs and NO controller running:
+	@#
+	@#   kind create cluster --name banlieue-pool-scale-test
+	@#   kubectl --context kind-banlieue-pool-scale-test apply -f deploy/crds/
+	@#   make pool-scale-live-test
+	@test -n "$$KUBECONFIG" -o -f "$$HOME/.kube/config" || { \
+	  echo "No kubeconfig. Point KUBECONFIG at a cluster with the banlieue CRDs."; \
+	  exit 1; }
+	@echo "Running pool scaling and the spread report against $$(kubectl config current-context) ..."
+	cargo test -p banlieue-controller --test live_pool_scale -- \
+	  --ignored --nocapture --test-threads=1
+
 pool-claim-e2e: ## Pool -> real libvirt domains -> claim -> release (LOCAL ONLY, never CI)
 	@# The top tier, and the only one that can check ADR-0047's actual
 	@# promise: after a claim is deleted, libvirtd must not still have the

@@ -37,6 +37,10 @@ pub const LABEL_POOL_IMAGE_REVISION: &str = "banlieue.io/pool-image-revision";
 pub const LABEL_CLAIM: &str = "banlieue.io/claim";
 /// Default for [`VirtualMachinePoolSpec::max_surge`].
 pub const DEFAULT_POOL_MAX_SURGE: u32 = 2;
+/// Most entries kept in [`VirtualMachinePoolStatus::failure_domains`]
+/// (ADR-0182 Decision 2): bounds the status size on a large topology, as
+/// the scheduler's own reject list is bounded (SEC-015).
+pub const MAX_POOL_FAILURE_DOMAINS: usize = 64;
 /// Default for [`VirtualMachinePoolSpec::provisioning_timeout_seconds`].
 /// Generous on purpose: a Deferred-mode member is not Ready until a full
 /// unattended install plus a reboot have finished (ADR-0040).
@@ -52,6 +56,10 @@ pub mod pool_condition_types {
     pub const CAPACITY: &str = "Capacity";
     /// `True` once the claim has a member and that member is Ready.
     pub const BOUND: &str = "Bound";
+    /// `True` when every failure domain the template's placement selects
+    /// could take a new member now; `False` names the ones that could not
+    /// (ADR-0182 Decision 3). Informational: nothing is placed from it.
+    pub const SPREAD: &str = "Spread";
 }
 
 pub mod pool_condition_reasons {
@@ -77,6 +85,18 @@ pub mod pool_condition_reasons {
     /// vanished on its own) — the three differ in who ended the hold.
     pub const RELEASED: &str = "Released";
     pub const MEMBER_LOST: &str = "MemberLost";
+    /// `Spread=True`: every selected failure domain could take a new member
+    /// (ADR-0182).
+    pub const ALL_DOMAINS_SCHEDULABLE: &str = "AllDomainsSchedulable";
+    /// `Spread=False`: at least one selected failure domain could not take a
+    /// new member; the message names it and the scheduler's reason
+    /// (ADR-0182).
+    pub const DOMAINS_EXCLUDED: &str = "DomainsExcluded";
+    /// `Spread=False`: the template's placement selects no failure domain at
+    /// all (ADR-0182).
+    pub const NO_DOMAIN_SELECTED: &str = "NoDomainSelected";
+    /// `Spread=Unknown`: the inputs could not be read (ADR-0182 Decision 5).
+    pub const NOT_EVALUATED: &str = "NotEvaluated";
 }
 
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -89,6 +109,13 @@ pub mod pool_condition_reasons {
     namespaced,
     status = "VirtualMachinePoolStatus",
     derive = "PartialEq",
+    // ADR-0046 Decision 13: `kubectl scale` sets `warmReplicas` and reads
+    // back the available members. No label selector: not an autoscaler
+    // target.
+    scale(
+        spec_replicas_path = ".spec.warmReplicas",
+        status_replicas_path = ".status.available"
+    ),
     printcolumn = r#"{"name":"Warm","type":"integer","jsonPath":".spec.warmReplicas"}"#,
     printcolumn = r#"{"name":"Available","type":"integer","jsonPath":".status.available"}"#,
     printcolumn = r#"{"name":"Provisioning","type":"integer","jsonPath":".status.provisioning"}"#,
@@ -113,12 +140,18 @@ pub mod pool_condition_reasons {
 /// Namespaced: members are created in the pool's own namespace, which is
 /// also where the scheduler looks for candidate Providers.
 pub struct VirtualMachinePoolSpec {
-    /// How many Ready, unclaimed members to keep available.
+    /// How many Ready, unclaimed members to keep available. The replica
+    /// count of the `scale` subresource, so `kubectl scale vmpool` sets it.
+    /// Lowering it deletes surplus unclaimed members, Ready or still
+    /// provisioning (unplaced ones first); claimed members are never
+    /// touched.
     pub warm_replicas: u32,
 
     /// Hard ceiling on members of any phase, claimed ones included. Leave
     /// headroom above `warmReplicas` plus expected concurrent claims, or
-    /// image rollouts have to trade warm capacity for replacements.
+    /// image rollouts have to trade warm capacity for replacements. Lowering
+    /// it below the members alive deletes provisioning members until they
+    /// fit; Ready and claimed members are not deleted for it.
     pub max_replicas: u32,
 
     /// Most members allowed to be provisioning at once. Bounds the install
@@ -268,10 +301,39 @@ pub struct VirtualMachinePoolStatus {
     /// Image revision new members are currently being built from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_revision: Option<String>,
+    /// Every failure domain the template's placement selects, with the
+    /// members placed there and whether a new member could be placed there
+    /// now (ADR-0182). Sorted by provider, then name; at most 64 entries.
+    /// Informational: a domain listed unschedulable is one the scheduler's
+    /// filters would refuse a new member, for the reason in its `message`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failure_domains: Vec<PoolFailureDomain>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
+}
+
+/// One failure domain a pool's placement selects (ADR-0182 Decision 2).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolFailureDomain {
+    /// The `Provider` the failure domain belongs to.
+    pub provider: String,
+    /// The failure domain's name, as in `Provider.status.failureDomains`.
+    pub name: String,
+    /// The pool's members placed there, members being deleted not counted.
+    #[serde(default)]
+    pub members: u32,
+    /// Whether a new member built from the template would be placed there
+    /// now, by the same scheduler filters a `VirtualMachine` meets.
+    pub schedulable: bool,
+    /// Why a new member could not be placed there: the scheduler's reason
+    /// for this domain (for example an insufficient measured capacity, a
+    /// cordoned Provider, an image not ready there). Absent when
+    /// `schedulable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[cfg(test)]

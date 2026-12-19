@@ -7,6 +7,48 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-19 00:30] - Pools: live test of scale-down, the scale subresource and the spread report; threat model pass (ADR-0182)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-controller/tests/live_pool_scale.rs`, `make pool-scale-live-test`: three tests against a real
+  API server with the CRDs and no controller, driving `pool::reconcile` and `virtualmachine::reconcile` over
+  three single-domain `Provider`s with hand-written status. The scale subresource reads `spec.warmReplicas` and
+  `status.available` and writes only `spec.warmReplicas`; a scale-down deletes the two unplaced provisioning
+  members in one pass and keeps the placed one, and scaled to zero deletes it too, with nothing re-created; a
+  host under its measured disk reserve (432 GiB total, 45 GiB free, a 10 GiB disk) takes no member, is listed in
+  `status.failureDomains` as unschedulable with the store named, and gives `Spread=False` `DomainsExcluded`; a
+  cordon is reported the same way; freeing both gives `Spread=True` `AllDomainsSchedulable`.
+
+### Found
+- A controller newer than its CRDs stops every pool's status: server-side apply refuses the whole status patch
+  (`.status.failureDomains: field not declared in schema`, HTTP 500), after the reconcile's creates and deletes.
+  Recorded as an ADR-0182 consequence, a pools guide troubleshooting row and a threat model §7 hardening
+  requirement (item 25: upgrade the CRDs with or before the controller). `install.yaml` and `banlieue bootstrap`
+  already apply both together.
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass; last full pass advanced to 2026-12-19 (ADR-0001 to ADR-0193).
+  Trigger questions against ADR-0182 as merged with ADR-0169's lifetime reaping: no new binary, credential,
+  identity, namespace, external call or shared-storage write; no new boundary, §5 diagram unchanged; no accepted
+  risk changed. The controller holds no `virtualmachinepools/scale` grant and none is shipped
+  (`deploy/controller/rbac/clusterrole.yaml`), so the TB-1 scale row stands; a `ScaleDown` removal is not a
+  failure, beside `Expired` and `LifetimeExhausted`. §7 item 25 gains the CRD-first upgrade order.
+- `docs/adr/0182-a-pool-reports-the-failure-domains-it-cannot-use.md`, `docs/src/guides/virtualmachine-pools.md`:
+  the upgrade-order consequence and troubleshooting row.
+
+### Tests
+- `make pool-scale-live-test` on a kind cluster: 3 passed. Each test was shown to fail on the defect it guards:
+  with the scale-down pass disabled the scale-down test fails (all three members kept); against the previous
+  pool CRD all three fail.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only (plus a live test and a Makefile target)
+
 ## [2026-12-19 00:06] - Roadmap 28: macOS on EC2 Mac instances
 
 **Author:** Erick Bourgeois
@@ -27,6 +69,56 @@ and pool refill enough to need a decision before code.
 - [ ] Requires cluster rollout
 - [ ] Config change only
 - [x] Documentation only
+
+## [2026-12-18 23:45] - Pools: prompt scale-down, a scale subresource, excluded failure domains reported (ADR-0182, ADR-0046 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-controller/src/reconciler/pool_plan.rs`: a provisioning member is kept only while
+  `warmReplicas` (beside the fresh Ready members) and `maxReplicas` (beside the claimed and fresh Ready
+  members) still need it; the surplus is deleted with reason `ScaleDown` in the same pass, unplaced members
+  first, then the youngest (invariant 8, ADR-0046 Decision 12). Composed with the lifetime reaping
+  main gained meanwhile (invariant 7, ADR-0169 Decision 8): `Expired` members are reaped first and never
+  count as provisioning. `MemberView` gains `placed`
+  (`status.scheduled` set), filled by `pool.rs::member_view`.
+- `crates/banlieue-api/src/banlieue/virtualmachinepool.rs`: a `scale` subresource
+  (`specReplicasPath: .spec.warmReplicas`, `statusReplicasPath: .status.available`, no label selector;
+  ADR-0046 Decision 13); `status.failureDomains` (`PoolFailureDomain`: provider, name, members,
+  schedulable, message; at most `MAX_POOL_FAILURE_DOMAINS` = 64) and the `Spread` condition with reasons
+  `AllDomainsSchedulable`, `DomainsExcluded`, `NoDomainSelected`, `NotEvaluated` (ADR-0182).
+- `crates/banlieue-controller/src/reconciler/scheduler.rs`: `domain_verdicts`, which runs `schedule()`
+  once per `(provider, failure domain)` the placement selects, narrowed to that domain, and counts the
+  pool's live members there.
+- `crates/banlieue-controller/src/reconciler/pool.rs`: after its creates and deletes, each reconcile reads
+  the template's `VMClass`, every `VMClass`, the candidate `Provider`s and the placement peers, publishes
+  the verdicts and the `Spread` condition; an error gives `Spread=Unknown` and never stops the pool.
+- `deploy/crds/banlieue.io_virtualmachinepools.yaml`, `docs/src/reference/api.md`: regenerated.
+- `docs/adr/0182-a-pool-reports-the-failure-domains-it-cannot-use.md` (new, Accepted);
+  `docs/adr/0046-virtualmachinepool.md` amended (Decisions 12 and 13); CALM pool node and ADR list.
+- `docs/src/guides/virtualmachine-pools.md`: scaling, the spread report, status and condition tables,
+  troubleshooting rows.
+- `.github/community/17-ephemeral-vm-pools.md`, `ROADMAPS.md` row 17.
+- `docs/src/security/threat-model.md`: full pass, rows for ADR-0182. §2 controller row
+  (the pool loop's scale subresource, prompt scale-down and the read-only verdict inputs); TB-1 three
+  rows (a pool silently losing failure domains, D; the status disclosing shared hosts' names and free
+  disk, I, bounded by what a member's `Scheduled` condition already carries; `virtualmachinepools/scale`
+  emptying or inflating a pool, T/D). Trigger questions: no new binary, credential, identity, namespace,
+  external call or shared-storage write; no new boundary, §5 diagram unchanged; no accepted risk
+  changed. The `Last full pass` line keeps main's 2026-12-16 pass (ADR-0001 to ADR-0193), whose
+  range covers ADR-0182.
+
+### Why
+Three findings from live tests on a three-host Cloud Hypervisor pool (2026-12-04): a pool scaled to zero
+kept an unschedulable member for 1800 s; `kubectl scale vmpool` failed with NotFound; one host under its
+measured-disk reserve was silently left out of the spread while the pool reported `Warm=True`.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the CRD must be re-applied for the scale subresource and the new status
+      fields, and the controller upgraded)
+- [ ] Config change only
+- [ ] Documentation only
 
 ## [2026-12-16 20:45] - chore(changelog): roll the engineering log over every 50 entries
 

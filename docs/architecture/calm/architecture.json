@@ -589,7 +589,7 @@
       "unique-id": "data-asset-virtualmachinepool-cr",
       "node-type": "data-asset",
       "name": "VirtualMachinePool Custom Resource",
-      "description": "Namespaced CRD (banlieue.io/v1alpha1) holding a warm set of already-installed, never-used VirtualMachines so a consumer does not wait out a Deferred-mode install (ADR-0040) at request time. Creates nothing but VirtualMachines and reads nothing but their conditions and labels, so no provider learns that pools exist and there is deliberately no per-backend pool kind. Every sizing and rollout decision is a pure function over a snapshot of members; the reconciler only gathers, applies and reports. Two invariants are load-bearing rather than cosmetic: a claimed member is never deleted by the pool, and a member is never returned to the warm set after being claimed \u2014 reuse across identities is the one thing this design must not do (ADR-0046)."
+      "description": "Namespaced CRD (banlieue.io/v1alpha1) holding a warm set of already-installed, never-used VirtualMachines so a consumer does not wait out a Deferred-mode install (ADR-0040) at request time. Creates nothing but VirtualMachines and reads nothing but their conditions and labels, so no provider learns that pools exist and there is deliberately no per-backend pool kind. Every sizing and rollout decision is a pure function over a snapshot of members; the reconciler only gathers, applies and reports. Two invariants are load-bearing rather than cosmetic: a claimed member is never deleted by the pool, and a member is never returned to the warm set after being claimed \u2014 reuse across identities is the one thing this design must not do (ADR-0046). A scale-down deletes provisioning members the pool no longer needs (beyond warmReplicas or maxReplicas), unplaced ones first, instead of waiting out provisioningTimeoutSeconds, and warmReplicas is the replica count of a scale subresource (ADR-0046 Decisions 12 and 13). IMPLEMENTED (ADR-0182): at each reconcile the pool asks the scheduler, one failure domain at a time, whether a member built from its template would be placed in each domain its placement selects, and publishes the answer in status.failureDomains (members placed there, schedulable, the scheduler's reason when not) and a Spread condition; informational only, nothing is placed or moved from it."
     },
     {
       "unique-id": "data-asset-virtualmachineclaim-cr",
@@ -7384,6 +7384,7 @@
     "docs/adr/0178-a-zone-that-refuses-a-size-is-skipped-for-every-placement.md",
     "docs/adr/0179-cloud-hypervisor-learns-a-bridged-guests-address-from-its-own-arp.md",
     "docs/adr/0181-all-cryptography-is-post-quantum.md",
+    "docs/adr/0182-a-pool-reports-the-failure-domains-it-cannot-use.md",
     "docs/adr/0184-one-build-serves-every-cloud.md",
     "docs/adr/0185-ec2-static-access-key-fallback-where-federation-is-unworkable.md",
     "docs/adr/0186-provider-class-graduation-criteria.md",

@@ -30,6 +30,12 @@
 //!    capacity, and an unclaimed one is recycled surge-style (invariant 5)
 //!    once its remaining life is under `min_remaining_lifetime_secs`.
 //!    Neither is a failure: only `ProvisioningTimeout` is.
+//! 8. A provisioning member is kept only while the pool needs it: at most
+//!    `warm_replicas` less the fresh Ready members kept, and at most what
+//!    `max_replicas` leaves beside the claimed and fresh Ready members. The
+//!    surplus is deleted at once, unplaced members first, then the
+//!    youngest (ADR-0046 Decision 12), rather than waiting out
+//!    `provisioning_timeout_secs`.
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -74,6 +80,10 @@ pub struct MemberView {
     /// less now, `0` once passed). `None` for a machine with no lifetime,
     /// which is every class but Lambda MicroVMs (ADR-0169 Decision 8).
     pub expires_in_secs: Option<u64>,
+    /// Whether the scheduler has placed the member (`status.scheduled` is
+    /// set). An unplaced member has cost no backend work yet, so it is the
+    /// first one a scale-down removes (ADR-0046 Decision 12).
+    pub placed: bool,
 }
 
 /// Inclusive IPv4 range a pool allocates member addresses from.
@@ -113,8 +123,9 @@ pub enum DeleteReason {
     StaleImage,
     /// Ready and unclaimed for longer than `max_idle_secs`.
     IdleExpired,
-    /// More claimable members than `warm_replicas` (the pool was scaled
-    /// down).
+    /// More claimable or provisioning members than `warm_replicas` needs,
+    /// or more provisioning members than `max_replicas` leaves room for (the
+    /// pool was scaled down).
     ScaleDown,
     /// Its machine reached its maximum lifetime and ended (ADR-0169
     /// Decision 8). Reaped like a poisoned member, but not a failure.
@@ -181,7 +192,7 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
     for m in members.iter().filter(|m| m.phase == MemberPhase::Expired) {
         out.delete.push((m.name.clone(), DeleteReason::Expired));
     }
-    let mut provisioning: u32 = 0;
+    let mut live_provisioning: Vec<&MemberView> = Vec::new();
     for m in members
         .iter()
         .filter(|m| m.phase == MemberPhase::Provisioning)
@@ -190,7 +201,7 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
             out.delete
                 .push((m.name.clone(), DeleteReason::ProvisioningTimeout));
         } else {
-            provisioning += 1;
+            live_provisioning.push(m);
         }
     }
 
@@ -240,6 +251,33 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
         }
     }
     let fresh_ready_kept = fresh_ready_n.min(inputs.warm_replicas);
+
+    // Pass 3b: scale-down of provisioning surplus (ADR-0046 Decision 12).
+    // Keep only what `warm_replicas` still needs beside the fresh Ready
+    // members, and only what `max_replicas` leaves beside the claimed and
+    // fresh Ready ones. Stale members are left out of the ceiling on
+    // purpose: pass 6 trades them for replacements, and trimming the
+    // replacements here would only rebuild them once the trade happened.
+    let needed = inputs.warm_replicas.saturating_sub(fresh_ready_kept);
+    let ceiling = inputs
+        .max_replicas
+        .saturating_sub(claimed.saturating_add(fresh_ready_kept));
+    let keep = needed.min(ceiling) as usize;
+    if live_provisioning.len() > keep {
+        // Unplaced first (no backend work spent), then youngest (least
+        // install progress lost), then name, so the plan is deterministic.
+        live_provisioning.sort_by(|a, b| {
+            a.placed
+                .cmp(&b.placed)
+                .then_with(|| a.age_secs.cmp(&b.age_secs))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let surplus = live_provisioning.len() - keep;
+        for m in live_provisioning.drain(..surplus) {
+            out.delete.push((m.name.clone(), DeleteReason::ScaleDown));
+        }
+    }
+    let provisioning = len_u32(live_provisioning.len());
 
     // Pass 4: surge replacement of stale members. Keep exactly as many
     // stale members as are still needed to cover `warm_replicas`, newest

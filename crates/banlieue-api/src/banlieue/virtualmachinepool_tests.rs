@@ -228,9 +228,66 @@ mod tests {
         assert!(json.get("imageRevision").is_none(), "{json}");
     }
 
+    /// The failure domains the template selects (ADR-0182), camelCase on
+    /// the wire, the message absent for a schedulable domain.
+    #[test]
+    fn failure_domains_serialize_camel_case() {
+        let st = VirtualMachinePoolStatus {
+            failure_domains: vec![
+                PoolFailureDomain {
+                    provider: "host-b".into(),
+                    name: "host-b".into(),
+                    members: 0,
+                    schedulable: false,
+                    message: Some("insufficient capacity: storage class 'standard'".into()),
+                },
+                PoolFailureDomain {
+                    provider: "host-a".into(),
+                    name: "host-a".into(),
+                    members: 3,
+                    schedulable: true,
+                    message: None,
+                },
+            ],
+            ..VirtualMachinePoolStatus::default()
+        };
+        let json = serde_json::to_value(&st).unwrap();
+        let fds = json["failureDomains"].as_array().expect("failureDomains");
+        assert_eq!(fds[0]["schedulable"], false);
+        assert_eq!(
+            fds[0]["message"],
+            "insufficient capacity: storage class 'standard'"
+        );
+        assert_eq!(fds[1]["members"], 3);
+        assert!(fds[1].get("message").is_none(), "{json}");
+        let back: VirtualMachinePoolStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, st);
+    }
+
+    #[test]
+    fn status_omits_failure_domains_when_empty() {
+        let json = serde_json::to_value(VirtualMachinePoolStatus::default()).unwrap();
+        assert!(json.get("failureDomains").is_none(), "{json}");
+    }
+
     // ------------------------------------------------------------------
     // Condition vocabulary
     // ------------------------------------------------------------------
+
+    #[test]
+    fn spread_condition_vocabulary_is_stable() {
+        assert_eq!(pool_condition_types::SPREAD, "Spread");
+        assert_eq!(
+            pool_condition_reasons::ALL_DOMAINS_SCHEDULABLE,
+            "AllDomainsSchedulable"
+        );
+        assert_eq!(pool_condition_reasons::DOMAINS_EXCLUDED, "DomainsExcluded");
+        assert_eq!(
+            pool_condition_reasons::NO_DOMAIN_SELECTED,
+            "NoDomainSelected"
+        );
+        assert_eq!(pool_condition_reasons::NOT_EVALUATED, "NotEvaluated");
+    }
 
     /// The reason a pool reports when the chosen readiness condition has
     /// never been seen on any member (ADR-0046 Decision 3). Without it,
@@ -273,6 +330,26 @@ mod tests {
         assert!(
             v.subresources.as_ref().is_some_and(|s| s.status.is_some()),
             "VirtualMachinePool needs a status subresource"
+        );
+    }
+
+    /// `kubectl scale vmpool` sets `warmReplicas` and reads back the
+    /// available members (ADR-0046 Decision 13). Found live: without the
+    /// subresource, `kubectl scale` failed with NotFound.
+    #[test]
+    fn crd_has_a_scale_subresource_on_warm_replicas() {
+        use kube::CustomResourceExt;
+        let crd = VirtualMachinePool::crd();
+        let scale = crd.spec.versions[0]
+            .subresources
+            .as_ref()
+            .and_then(|s| s.scale.as_ref())
+            .expect("VirtualMachinePool needs a scale subresource");
+        assert_eq!(scale.spec_replicas_path, ".spec.warmReplicas");
+        assert_eq!(scale.status_replicas_path, ".status.available");
+        assert!(
+            scale.label_selector_path.is_none(),
+            "no selector: a pool is not an autoscaler target (ADR-0046 Decision 13)"
         );
     }
 

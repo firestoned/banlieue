@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use banlieue_api::banlieue::NetworkInterfaceOverride;
 use banlieue_api::banlieue::{
-    LABEL_CLAIM, LABEL_POOL, LABEL_POOL_IMAGE_REVISION, PoolAddressing, PoolReadiness, VMImage,
-    VirtualMachine, VirtualMachinePool, VirtualMachinePoolStatus, pool_condition_reasons,
-    pool_condition_types,
+    LABEL_CLAIM, LABEL_POOL, LABEL_POOL_IMAGE_REVISION, MAX_POOL_FAILURE_DOMAINS, PoolAddressing,
+    PoolFailureDomain, PoolReadiness, VMClass, VMImage, VirtualMachine, VirtualMachinePool,
+    VirtualMachinePoolStatus, pool_condition_reasons, pool_condition_types,
 };
 use banlieue_api::common::{StaticIpamConfig, condition_types};
 use banlieue_api::infrastructure::LambdaMicrovmTerminationReason;
@@ -35,6 +35,8 @@ use tracing::{info, warn};
 use super::pool_plan::{
     AddressRange, MemberPhase, MemberView, NewMember, PoolInputs, next_lifetime_check_secs, plan,
 };
+use super::provider_lookup::{candidate_providers, placement_peers};
+use super::scheduler::domain_verdicts;
 use crate::context::Context;
 use crate::error::{Error, Result};
 
@@ -106,6 +108,7 @@ pub async fn reconcile(pool: Arc<VirtualMachinePool>, ctx: Arc<Context>) -> Resu
                 &views,
                 &revision,
                 Some((pool_condition_reasons::ADDRESS_RANGE_EXHAUSTED, msg)),
+                Err("spec.addressing is invalid".to_string()),
             )
             .await?;
             return Ok(requeue_long());
@@ -166,9 +169,15 @@ pub async fn reconcile(pool: Arc<VirtualMachinePool>, ctx: Arc<Context>) -> Resu
     } else {
         None
     };
+    // ADR-0182: which selected failure domains a new member could not use.
+    // After the creates and deletes, and never fatal to them (Decision 5).
+    let domains = evaluate_domains(&ctx, &pool, &namespace, &revision, &image).await;
+    if let Err(e) = &domains {
+        warn!(pool = %name, error = %e, "failure domains not evaluated");
+    }
     let existing = existing_conditions(&pool);
     publish(
-        &ctx, &namespace, &name, generation, &pool, existing, &views, &revision, blocked,
+        &ctx, &namespace, &name, generation, &pool, existing, &views, &revision, blocked, domains,
     )
     .await?;
 
@@ -270,6 +279,140 @@ pub fn readiness_signal_absent(condition_type: &str, member_conditions: &[Vec<Co
         .any(|cs| cs.iter().any(|c| c.type_ == condition_type))
 }
 
+/// Most excluded domains named in the `Spread` condition's message; the
+/// rest are counted (ADR-0182 Decision 3).
+const MAX_SPREAD_MESSAGE_DOMAINS: usize = 5;
+
+/// `(status, reason, message)` of the `Spread` condition (ADR-0182
+/// Decision 3), from the evaluated failure domains, or from why they could
+/// not be evaluated.
+///
+/// # Arguments
+/// * `domains` - every failure domain the template selects, or the error
+///   that stopped the evaluation.
+///
+/// # Returns
+/// `True`/`AllDomainsSchedulable` when every selected domain could take a
+/// new member, `False`/`DomainsExcluded` naming up to five that could not,
+/// `False`/`NoDomainSelected` when nothing is selected, and
+/// `Unknown`/`NotEvaluated` on an error.
+#[must_use]
+pub fn spread_condition(
+    domains: std::result::Result<&[PoolFailureDomain], &str>,
+) -> (&'static str, &'static str, String) {
+    let domains = match domains {
+        Ok(d) => d,
+        Err(e) => {
+            return (
+                condition_status::UNKNOWN,
+                pool_condition_reasons::NOT_EVALUATED,
+                format!("failure domains not evaluated: {e}"),
+            );
+        }
+    };
+    if domains.is_empty() {
+        return (
+            condition_status::FALSE,
+            pool_condition_reasons::NO_DOMAIN_SELECTED,
+            "the template's placement selects no failure domain".to_string(),
+        );
+    }
+    let excluded: Vec<&PoolFailureDomain> = domains.iter().filter(|d| !d.schedulable).collect();
+    if excluded.is_empty() {
+        return (
+            condition_status::TRUE,
+            pool_condition_reasons::ALL_DOMAINS_SCHEDULABLE,
+            format!(
+                "{n}/{n} failure domain(s) can take a new member",
+                n = domains.len()
+            ),
+        );
+    }
+    let named: Vec<String> = excluded
+        .iter()
+        .take(MAX_SPREAD_MESSAGE_DOMAINS)
+        .map(|d| {
+            format!(
+                "{}/{}: {}",
+                d.provider,
+                d.name,
+                d.message.as_deref().unwrap_or("not schedulable")
+            )
+        })
+        .collect();
+    let mut message = format!(
+        "{}/{} failure domain(s) cannot take a new member: {}",
+        excluded.len(),
+        domains.len(),
+        named.join("; ")
+    );
+    if excluded.len() > MAX_SPREAD_MESSAGE_DOMAINS {
+        message.push_str(&format!(
+            "; and {} more",
+            excluded.len() - MAX_SPREAD_MESSAGE_DOMAINS
+        ));
+    }
+    (
+        condition_status::FALSE,
+        pool_condition_reasons::DOMAINS_EXCLUDED,
+        message,
+    )
+}
+
+/// The first [`MAX_POOL_FAILURE_DOMAINS`] of `domains`, which arrive sorted:
+/// the status stays bounded on a large topology (ADR-0182 Decision 2).
+#[must_use]
+pub fn capped_failure_domains(mut domains: Vec<PoolFailureDomain>) -> Vec<PoolFailureDomain> {
+    domains.truncate(MAX_POOL_FAILURE_DOMAINS);
+    domains
+}
+
+/// Ask the scheduler, one failure domain at a time, whether a member built
+/// from `pool`'s template would be placed in each domain its placement
+/// selects (ADR-0182 Decision 1). Reads the same inputs a member's own
+/// scheduling pass reads.
+///
+/// # Errors
+/// A message naming what could not be read (the `VMClass`, a listing); the
+/// caller reports it as `Spread=Unknown` and carries on (ADR-0182
+/// Decision 5).
+async fn evaluate_domains(
+    ctx: &Context,
+    pool: &VirtualMachinePool,
+    namespace: &str,
+    revision: &str,
+    image: &VMImage,
+) -> std::result::Result<Vec<PoolFailureDomain>, String> {
+    let class_api: Api<VMClass> = Api::all(ctx.client.clone());
+    let class_name = &pool.spec.template.spec.class_ref.name;
+    let class = class_api
+        .get_opt(class_name)
+        .await
+        .map_err(|e| format!("reading VMClass {class_name:?}: {e}"))?
+        .ok_or_else(|| format!("VMClass {class_name:?} not found"))?;
+    let classes = class_api
+        .list(&ListParams::default())
+        .await
+        .map_err(|e| format!("listing VMClasses: {e}"))?
+        .items;
+    let candidates = candidate_providers(ctx, namespace)
+        .await
+        .map_err(|e| format!("listing Providers: {e}"))?;
+    let peers = placement_peers(ctx, namespace, candidates.source)
+        .await
+        .map_err(|e| format!("listing VirtualMachines: {e}"))?;
+    let probe = build_member(pool, revision, &NewMember { address: None })
+        .map_err(|e| format!("building the probe member: {e}"))?;
+    Ok(domain_verdicts(
+        &probe,
+        &class,
+        image,
+        &candidates.providers,
+        &peers,
+        &classes,
+    ))
+}
+
 pub fn error_policy(_pool: Arc<VirtualMachinePool>, err: &Error, _ctx: Arc<Context>) -> Action {
     warn!(error = %err, "VirtualMachinePool reconcile failed");
     requeue_on_error()
@@ -344,6 +487,7 @@ pub fn member_view(vm: &VirtualMachine, readiness: PoolReadiness, now: Timestamp
             .as_ref()
             .and_then(|s| s.expires_at.as_ref())
             .map(|t| secs_until(t.0)),
+        placed: vm.status.as_ref().is_some_and(|s| s.scheduled.is_some()),
     }
 }
 
@@ -495,6 +639,7 @@ async fn publish(
     views: &[MemberView],
     revision: &str,
     blocked: Option<(&'static str, String)>,
+    domains: std::result::Result<Vec<PoolFailureDomain>, String>,
 ) -> Result<()> {
     let count = |p: MemberPhase| -> u32 {
         u32::try_from(views.iter().filter(|m| m.phase == p).count()).unwrap_or(u32::MAX)
@@ -540,12 +685,25 @@ async fn publish(
         ),
     }
 
+    let (spread_status, spread_reason, spread_message) =
+        spread_condition(domains.as_ref().map(Vec::as_slice).map_err(String::as_str));
+    set_condition(
+        &mut conditions,
+        pool_condition_types::SPREAD,
+        spread_status,
+        spread_reason,
+        spread_message,
+        generation,
+    );
+    let failure_domains = capped_failure_domains(domains.unwrap_or_default());
+
     let status = VirtualMachinePoolStatus {
         replicas: available + provisioning + claimed,
         available,
         provisioning,
         claimed,
         image_revision: Some(revision.to_string()),
+        failure_domains,
         conditions,
         observed_generation: Some(generation),
     };

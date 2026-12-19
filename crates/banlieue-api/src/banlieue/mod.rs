@@ -51,8 +51,9 @@ pub use virtualmachinemove::{
 pub use virtualmachinepool::{
     DEFAULT_POOL_MAX_SURGE, DEFAULT_POOL_MIN_REMAINING_LIFETIME_SECS,
     DEFAULT_POOL_PROVISIONING_TIMEOUT_SECS, LABEL_CLAIM, LABEL_POOL, LABEL_POOL_IMAGE_REVISION,
-    PoolAddressing, PoolReadiness, VirtualMachinePool, VirtualMachinePoolSpec,
-    VirtualMachinePoolStatus, VirtualMachineTemplate, pool_condition_reasons, pool_condition_types,
+    MAX_POOL_FAILURE_DOMAINS, PoolAddressing, PoolFailureDomain, PoolReadiness, VirtualMachinePool,
+    VirtualMachinePoolSpec, VirtualMachinePoolStatus, VirtualMachineTemplate,
+    pool_condition_reasons, pool_condition_types,
 };
 pub use vmclass::{
     DeviceSpec, DiskSpec, HardwareSpec, NetworkInterfaceSpec, NetworkSpec, VMClass, VMClassSpec,

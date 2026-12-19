@@ -3993,4 +3993,190 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("baseline memory"), "{err}");
     }
+
+    // --- domain_verdicts: what a pool reports per domain (ADR-0182) --------
+
+    /// Three single-domain hosts `a`, `b`, `c`, each labelled `host=<name>`,
+    /// with the fixture class's `gold`/`prod` and the image ready on all.
+    fn three_single_domain_hosts() -> (VMClass, VMImage, Vec<Provider>) {
+        let cls = gold_prod_class();
+        let img = image_ready_on(&["a", "b", "c"]);
+        let providers = ["a", "b", "c"]
+            .iter()
+            .map(|h| {
+                provider(
+                    h,
+                    lbls([("host", h)]),
+                    vec![fd(h, lbls([("host", h)]), &["gold"], &["prod"], &[])],
+                    caps_with(
+                        &[("gold", "datastore", "ds")],
+                        &[("prod", "portGroup", "pg")],
+                    ),
+                )
+            })
+            .collect();
+        (cls, img, providers)
+    }
+
+    /// A probe member of pool `p`: what the pool would create next.
+    fn probe(placement: PlacementSpec) -> VirtualMachine {
+        let mut v = vm_with_placement("p-", "team", lbls([(LABEL_POOL, "p")]), placement);
+        v.metadata.name = None;
+        v.metadata.generate_name = Some("p-".into());
+        v
+    }
+
+    fn member_on(name: &str, pool: &str, host: &str) -> VirtualMachine {
+        scheduled_vm(name, "team", lbls([(LABEL_POOL, pool)]), host, host)
+    }
+
+    /// The live case: three hosts selected, one with 45 GiB free of 432
+    /// behind a 10 % reserve, a 10 GiB disk. The pool's members went to the
+    /// other two and nothing said why.
+    #[test]
+    fn a_domain_out_of_measured_disk_is_reported_excluded_with_the_reason() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers[1].status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .capacity = Some(measured(Some(1 << 20), Some(432), Some(45), false));
+        let members = vec![
+            member_on("p-1", "p", "a"),
+            member_on("p-2", "p", "a"),
+            member_on("p-3", "p", "c"),
+        ];
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &members,
+            std::slice::from_ref(&cls),
+        );
+        let summary: Vec<(&str, u32, bool)> = got
+            .iter()
+            .map(|d| (d.name.as_str(), d.members, d.schedulable))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("a", 2, true), ("b", 0, false), ("c", 1, true)]
+        );
+        let msg = got[1].message.as_deref().expect("a reason");
+        assert!(
+            msg.starts_with("insufficient capacity: storage class 'gold'"),
+            "the provider/domain prefix is dropped: {msg}"
+        );
+        assert!(got[0].message.is_none() && got[2].message.is_none());
+    }
+
+    #[test]
+    fn only_domains_the_placement_selects_are_listed() {
+        let (cls, img, providers) = three_single_domain_hosts();
+        let placement = PlacementSpec {
+            failure_domain_selector: Some(LabelSelector {
+                match_labels: BTreeMap::new(),
+                match_expressions: vec![banlieue_api::common::LabelSelectorRequirement {
+                    key: "host".into(),
+                    operator: banlieue_api::common::LabelSelectorOperator::In,
+                    values: vec!["a".into(), "b".into()],
+                }],
+            }),
+            ..PlacementSpec::default()
+        };
+        let got = domain_verdicts(
+            &probe(placement),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        let names: Vec<&str> = got.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn only_this_pools_live_members_are_counted() {
+        let (cls, img, providers) = three_single_domain_hosts();
+        let mut leaving = member_on("p-gone", "p", "a");
+        leaving.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::now(),
+            ));
+        let others = vec![
+            member_on("p-1", "p", "a"),
+            member_on("q-1", "q", "a"),
+            scheduled_vm("loose", "team", BTreeMap::new(), "a", "a"),
+            leaving,
+        ];
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &others,
+            std::slice::from_ref(&cls),
+        );
+        assert_eq!(got[0].name, "a");
+        assert_eq!(got[0].members, 1);
+    }
+
+    #[test]
+    fn a_cordoned_host_is_reported_excluded() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers[2]
+            .metadata
+            .labels
+            .get_or_insert_with(BTreeMap::new)
+            .insert(LABEL_UNSCHEDULABLE.into(), "true".into());
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        assert!(!got[2].schedulable);
+        assert!(
+            got[2]
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("cordoned")),
+            "{:?}",
+            got[2].message
+        );
+        assert!(got[0].schedulable && got[1].schedulable);
+    }
+
+    #[test]
+    fn a_domain_whose_image_is_not_ready_is_reported_excluded() {
+        let (cls, _, providers) = three_single_domain_hosts();
+        let img = image_ready_on(&["a", "c"]);
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        assert!(!got[1].schedulable);
+        assert!(got[1].message.is_some());
+    }
+
+    #[test]
+    fn verdicts_are_sorted_by_provider_then_domain() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers.reverse();
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        let names: Vec<&str> = got.iter().map(|d| d.provider.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+    }
 }

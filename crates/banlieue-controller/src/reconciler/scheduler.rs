@@ -122,8 +122,8 @@ use banlieue_api::banlieue::{
     AffinityMode, AntiAffinityRule, Architecture, DEFAULT_CPU_OVERCOMMIT_RATIO,
     DEFAULT_STORAGE_RESERVE_PERCENT, DeviceClassMapping, Ec2ImageAttributes, FailureDomain,
     FailureDomainCapacity, Heartbeat, ImageSourceKind, LABEL_POOL, LABEL_UNSCHEDULABLE,
-    NetworkClassMapping, Provider, ProviderCapabilities, ProviderScheduling, ResolvedResource,
-    StorageClassMapping, VMClass, VMImage, VirtualMachine,
+    NetworkClassMapping, PoolFailureDomain, Provider, ProviderCapabilities, ProviderScheduling,
+    ResolvedResource, StorageClassMapping, VMClass, VMImage, VirtualMachine,
 };
 use banlieue_api::common::{Firmware, LabelSelector};
 
@@ -981,6 +981,119 @@ fn place(
     let (provider, fd) = spread_choice(vm, existing_vms, &survivors, &pending);
 
     Ok(build_decision(vm, class, provider, fd))
+}
+
+/// For each failure domain `probe`'s placement selects, whether [`schedule`]
+/// would place `probe` there now, and how many members of `probe`'s pool are
+/// already placed there (ADR-0182).
+///
+/// A selected domain is a `(provider, failure domain)` pair whose `Provider`
+/// matches `placement.providerSelector` and whose failure domain matches
+/// `placement.failureDomainSelector`. Each is judged by running
+/// [`schedule`] with the candidates narrowed to that one domain, so the
+/// verdict is the one placement itself would reach: every filter, the
+/// cordon and the liveness checks included. Preferences (preferred
+/// anti-affinity, ADR-0173 and ADR-0178 exclusions) are not filters and are
+/// not applied. Sorted by provider, then failure domain. Pure: no I/O.
+///
+/// # Arguments
+/// * `probe` - the member the pool would create next, from its template.
+/// * `class`, `image` - the template's `VMClass` and `VMImage`.
+/// * `providers` - the candidate `Provider`s for the pool's namespace.
+/// * `existing_vms` - the `VirtualMachine`s the scheduler counts.
+/// * `classes` - every `VMClass`, for the capacity fit.
+///
+/// # Returns
+/// One [`PoolFailureDomain`] per selected domain; empty when the placement
+/// selects none.
+#[must_use]
+pub fn domain_verdicts(
+    probe: &VirtualMachine,
+    class: &VMClass,
+    image: &VMImage,
+    providers: &[Provider],
+    existing_vms: &[VirtualMachine],
+    classes: &[VMClass],
+) -> Vec<PoolFailureDomain> {
+    let placement = &probe.spec.placement;
+    let pool = probe.labels().get(LABEL_POOL);
+    let mut verdicts = Vec::new();
+    for provider in providers
+        .iter()
+        .filter(|p| selector_matches(&placement.provider_selector, p.labels()))
+    {
+        let provider_name = provider.name_any();
+        let fds: &[FailureDomain] = provider
+            .status
+            .as_ref()
+            .map(|s| s.failure_domains.as_slice())
+            .unwrap_or(&[]);
+        for fd in fds
+            .iter()
+            .filter(|fd| selector_matches(&placement.failure_domain_selector, &fd.labels))
+        {
+            let mut alone = provider.clone();
+            if let Some(status) = alone.status.as_mut() {
+                status.failure_domains = vec![fd.clone()];
+            }
+            let message = schedule(probe, class, image, &[alone], existing_vms, classes)
+                .err()
+                .map(|err| domain_reason(&err, &provider_name, &fd.name, image));
+            verdicts.push(PoolFailureDomain {
+                provider: provider_name.clone(),
+                name: fd.name.clone(),
+                members: pool_members_on(pool, existing_vms, &provider_name, &fd.name),
+                schedulable: message.is_none(),
+                message,
+            });
+        }
+    }
+    verdicts.sort_by(|a, b| {
+        a.provider
+            .cmp(&b.provider)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    verdicts
+}
+
+/// The scheduler's reason for one domain, without the `provider/domain: `
+/// prefix a [`PoolFailureDomain`] already carries in its own fields.
+fn domain_reason(err: &ScheduleError, provider: &str, domain: &str, image: &VMImage) -> String {
+    match err {
+        ScheduleError::NoFailureDomainMatched(msg) => {
+            let prefix = format!("{provider}/{domain}: ");
+            msg.strip_prefix(&prefix).unwrap_or(msg).to_string()
+        }
+        ScheduleError::ImageNotReady => {
+            format!("image {} not ready on this provider", image.name_any())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Members of `pool` placed on `(provider, failure_domain)`, members being
+/// deleted not counted. Zero for a VM in no pool.
+fn pool_members_on(
+    pool: Option<&String>,
+    existing_vms: &[VirtualMachine],
+    provider: &str,
+    failure_domain: &str,
+) -> u32 {
+    let Some(pool) = pool else {
+        return 0;
+    };
+    let n = existing_vms
+        .iter()
+        .filter(|vm| vm.labels().get(LABEL_POOL) == Some(pool))
+        .filter(|vm| vm.metadata.deletion_timestamp.is_none())
+        .filter(|vm| {
+            vm.status
+                .as_ref()
+                .and_then(|s| s.scheduled.as_ref())
+                .is_some_and(|s| s.provider_name == provider && s.failure_domain == failure_domain)
+        })
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Simulated placements: how many not-yet-placed VMs each

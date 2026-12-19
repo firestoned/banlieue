@@ -437,6 +437,85 @@ mod tests {
         );
     }
 
+    // ------------------------------------------------------------------
+    // member_view: placed or not (ADR-0046 Decision 12)
+    // ------------------------------------------------------------------
+
+    #[test]
+    fn a_member_with_no_recorded_placement_is_unplaced() {
+        let vm = member_vm(&[(LABEL_POOL, "p1")]);
+        let view = member_view(&vm, PoolReadiness::GuestReady, Timestamp::now());
+        assert_eq!(view.phase, MemberPhase::Provisioning);
+        assert!(!view.placed);
+    }
+
+    #[test]
+    fn a_member_with_a_recorded_placement_is_placed() {
+        let mut vm = member_vm(&[(LABEL_POOL, "p1")]);
+        vm.status = Some(
+            serde_json::from_value(serde_json::json!({
+                "scheduled": {
+                    "providerName": "host-a",
+                    "providerClass": "cloud-hypervisor",
+                    "failureDomain": "host-a",
+                }
+            }))
+            .unwrap(),
+        );
+        let view = member_view(&vm, PoolReadiness::GuestReady, Timestamp::now());
+        assert!(view.placed);
+    }
+
+    // ------------------------------------------------------------------
+    // Spread condition and status.failureDomains (ADR-0182)
+    // ------------------------------------------------------------------
+
+    fn domain(name: &str, members: u32, excluded: Option<&str>) -> PoolFailureDomain {
+        PoolFailureDomain {
+            provider: name.to_string(),
+            name: name.to_string(),
+            members,
+            schedulable: excluded.is_none(),
+            message: excluded.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn every_domain_schedulable_is_spread_true() {
+        let ds = [
+            domain("a", 3, None),
+            domain("b", 3, None),
+            domain("c", 0, None),
+        ];
+        let (status, reason, message) = spread_condition(Ok(&ds));
+        assert_eq!(status, condition_status::TRUE);
+        assert_eq!(reason, pool_condition_reasons::ALL_DOMAINS_SCHEDULABLE);
+        assert_eq!(message, "3/3 failure domain(s) can take a new member");
+    }
+
+    /// The live case: three hosts selected, one out of disk, and nothing on
+    /// the pool said so.
+    #[test]
+    fn an_excluded_domain_is_named_with_its_reason() {
+        let ds = [
+            domain("a", 3, None),
+            domain(
+                "b",
+                0,
+                Some("insufficient capacity: storage class 'standard': 10 GiB > 2 GiB"),
+            ),
+            domain("c", 3, None),
+        ];
+        let (status, reason, message) = spread_condition(Ok(&ds));
+        assert_eq!(status, condition_status::FALSE);
+        assert_eq!(reason, pool_condition_reasons::DOMAINS_EXCLUDED);
+        assert_eq!(
+            message,
+            "1/3 failure domain(s) cannot take a new member: \
+             b/b: insufficient capacity: storage class 'standard': 10 GiB > 2 GiB"
+        );
+    }
+
     #[test]
     fn requeue_is_long_when_idle_and_sooner_for_a_lifetime_check() {
         use banlieue_provider_sdk::reconciler::{REQUEUE_DEFAULT_SECS, REQUEUE_LONG_SECS};
@@ -448,5 +527,41 @@ mod tests {
             requeue_secs(false, Some(REQUEUE_LONG_SECS + 1)),
             REQUEUE_LONG_SECS
         );
+    }
+
+    #[test]
+    fn excluded_domains_past_the_cap_are_counted() {
+        let ds: Vec<PoolFailureDomain> = (0..8)
+            .map(|n| domain(&format!("d{n}"), 0, Some("cordoned")))
+            .collect();
+        let (_, _, message) = spread_condition(Ok(&ds));
+        assert!(message.starts_with("8/8 failure domain(s)"), "{message}");
+        assert!(message.ends_with("; and 3 more"), "{message}");
+        assert_eq!(message.matches("cordoned").count(), 5, "{message}");
+    }
+
+    #[test]
+    fn a_placement_selecting_nothing_is_reported() {
+        let (status, reason, _) = spread_condition(Ok(&[]));
+        assert_eq!(status, condition_status::FALSE);
+        assert_eq!(reason, pool_condition_reasons::NO_DOMAIN_SELECTED);
+    }
+
+    #[test]
+    fn unreadable_inputs_are_unknown_not_true() {
+        let (status, reason, message) = spread_condition(Err("VMClass \"c\" not found"));
+        assert_eq!(status, condition_status::UNKNOWN);
+        assert_eq!(reason, pool_condition_reasons::NOT_EVALUATED);
+        assert!(message.contains("VMClass"), "{message}");
+    }
+
+    #[test]
+    fn the_status_list_is_capped() {
+        let ds: Vec<PoolFailureDomain> = (0..100)
+            .map(|n| domain(&format!("d{n:03}"), 0, None))
+            .collect();
+        let kept = capped_failure_domains(ds);
+        assert_eq!(kept.len(), MAX_POOL_FAILURE_DOMAINS);
+        assert_eq!(kept[0].name, "d000");
     }
 }
