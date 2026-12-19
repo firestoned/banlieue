@@ -82,8 +82,10 @@ Cloud Hypervisor's own seccomp and Landlock were the only things between an esca
 ### Changed
 - `.github/community/28-ec2-mac.md`, `ROADMAPS.md`, `.github/community/README.md`: macOS on EC2 Mac instances
   covers single `VirtualMachine`s only. The pool phase, pool e2e, member recycling decision and second test host
-  are removed; the e2e and docs phases are now F and G. Adds the use case: long-lived
-  instances that build and sign iOS apps from a site AMI with Xcode, signing keys kept out of banlieue.
+  are removed. Adds the use case: instances that build and sign iOS apps from a site AMI with Xcode, each a
+  `VirtualMachine` applied by a Flux `ResourceSet`, signing keys kept out of banlieue. banlieue allocates and
+  releases the Dedicated Hosts, capped by `maxHosts`. `PoweredOff` keeps the disk and releases the host. Lists the
+  least-privilege IAM policy the controller needs.
 
 ### Why
 The Macs are individual iOS build machines, a different use case from warm pools.
