@@ -8,12 +8,14 @@
 >
 > **Stop condition.** In `ca-central-1`, a `VirtualMachine` whose `VMClass`
 > maps to `mac2-m2.metal` and whose `VMImage` names a macOS AMI is launched
-> on an allocated Dedicated Host, applies its user data, reaches
-> `GuestReady` and accepts SSH. With no free host it stays unscheduled with
-> a reason that says so. Deleting it leaves the host in place, reported as
-> scrubbing and counted as no capacity until AWS returns it to `available`,
-> after which a second machine lands on it. The instance builds and signs a
-> sample iOS app. No VM is created outside Canada.
+> on a Dedicated Host that banlieue allocated for it, applies its user data,
+> reaches `GuestReady`, accepts SSH, and builds and signs a sample iOS app.
+> Applying that one `VirtualMachine` from Git is all a user does. At the
+> `Provider`'s host limit, the next machine stays unscheduled with a reason
+> that says so. Deleting a machine leaves its host reported as scrubbing and
+> counted as no capacity until AWS returns it to `available`; a new machine
+> then lands on it, or banlieue releases it once its 24 hours are over. No
+> host is left billing with no machine, and no VM is created outside Canada.
 >
 > **Status (2026-12-19): not started.** Feasible on AWS, not on Azure (next
 > section). Depends on roadmap 24 (done).
@@ -23,13 +25,51 @@ Baseline when written: `3c1b148a` (2026-12-19). This roadmap reserves
 
 ## Use case
 
-One or more **individual, long-lived** macOS instances that build, test and
-sign an iOS app. Each is its own `VirtualMachine` on its own Dedicated Host,
-kept for weeks or months, not a warm pool member that is claimed and thrown
-away. That shapes three things:
+One or more **individual** macOS instances that build, test and sign an iOS
+app. Each is its own `VirtualMachine` on its own Dedicated Host, not a warm
+pool member. A user asks for one through a self-service tool:
+
+```
+self-service CLI -> Git -> FluxCD ResourceSet -> VirtualMachine (Mac VMClass)
+                                                       |
+              EC2Machine (EC2 controller) -> Dedicated Host -> Mac instance
+```
+
+The `VirtualMachine` is the whole interface: its `VMClass` maps to
+`mac2-m2.metal` and its `VMImage` names the macOS AMI. Nobody allocates a
+host by hand or with another tool: the **existing EC2 controller**
+(`banlieue-provider-ec2`) allocates the host, launches the Mac through the
+same `EC2Machine` as any other instance, and releases the host. There is no
+new provider, controller or CRD. A standing Mac and an on-demand one are the
+same object, kept for months, deleted after a day, or parked with
+`PoweredOff` between bursts of work:
+
+| Lifetime of the `VirtualMachine` | Cost per Mac, before EBS |
+| --- | --- |
+| A build or a working day | About US$23.50 for the first 24 hours, then US$0.979 an hour until the host is released |
+| Kept all month | About US$715 |
+| Kept but `PoweredOff` | Nothing once the host is released |
+
+Several builds in one day should share one instance: a delete starts the
+scrub, which can make the host unusable for up to 4.5 hours.
+
+Being applied by Flux adds four requirements:
+
+- **Slow is not failed.** A launch takes 6 to 20 minutes plus the host
+  allocation, and longer behind a scrub, so conditions must show progress
+  and a Flux health check needs a longer timeout than for other guests.
+- **banlieue never writes a field Flux owns**, or the two undo each other.
+- **Power is changed in Git too.** The self-service tool sets the
+  `VirtualMachine`'s power state through the `ResourceSet`; a change made
+  straight on the cluster is undone at the next Flux reconcile.
+- **A prune or a forced recreate is a real delete**: the machine's disk is
+  gone and the host is scrubbed. The guide says so beside the example.
+
+The workload itself shapes three more things:
 
 - **The image is a site AMI**, with macOS, Xcode and the build agent baked
-  in outside banlieue, named as a `Template`. AWS's AMIs do not carry Xcode.
+  in outside banlieue, named as a `Template`. AWS's AMIs do not carry Xcode,
+  and the runtime policy only launches AMIs the account owns and tagged.
 - **The root volume is sized for Xcode, simulators and build caches**, from
   the `VMClass` and storage class. AWS recommends 10,000 IOPS and 400 MiB/s.
 - **Signing keys never pass through banlieue.** The signing certificate and
@@ -58,9 +98,9 @@ Each of these breaks something the `ec2` class assumes today.
 | Fact | Consequence for banlieue |
 | --- | --- |
 | Runs only on a Dedicated Host, one instance per host | Capacity is **free hosts**, not vCPU quota headroom (ADR-0161) |
-| A host is allocated for at least 24 hours and is what AWS bills | Creating and deleting a VM does not start or stop the cost; host allocation is a separate decision |
+| A host is allocated for at least 24 hours and is what AWS bills | Creating and deleting a VM does not start or stop the cost; banlieue must manage the host's lifetime too |
 | After stop or terminate, AWS scrubs the host: up to 4.5 hours on Apple silicon, unbilled, host `pending` | A replacement VM needs another free host, or waits for the scrub |
-| `stopping` alone takes about 15 minutes; launch takes about 6 to 20 | Timeouts need Mac values; `PoweredOff` saves no money while the host stays allocated, and starting again waits for the scrub |
+| `stopping` alone takes about 15 minutes; launch takes about 6 to 20 | Timeouts need Mac values; stopping saves nothing until the host is released, and starting on the same host waits for the scrub |
 | The AMI and type report architecture `arm64_mac` | Today an AMI that is neither `x86_64` nor `arm64` is never made ready |
 | `OsFamily` has no `macos` value, and a unit test asserts it is refused | API change |
 | macOS AMIs are AWS's (macOS 15, 26 and 27 today), root `/dev/sda1`, 100 GiB | `Template` source only: no Kairos, no image builder, no publish Job |
@@ -84,28 +124,66 @@ To be written in phase 0. It must settle these, with the proposed answers:
 1. **Capability or class?** Proposed: a capability of `ec2`, as NitroTPM
    (ADR-0167) and Nitro Enclaves (ADR-0187) are. The API, credentials,
    volumes and network are the same; only placement and the guest differ.
-2. **Who allocates hosts?** Proposed: **the operator does**, outside
-   banlieue, and the `Provider` selects them by tag. A bug in a
-   reconciler that can call `AllocateHosts` costs at least 24 hours of
-   billing per mistake, and the runtime role stays smaller. Allocation by
-   banlieue, with a hard host limit and release after 24 hours, is left to
-   a later ADR if static hosts prove too limiting.
-3. **What is capacity?** Proposed: selected hosts in state `available` with
-   no instance, per zone and type. A `pending` host is reported as
-   scrubbing, not as an error.
-4. **What does `PoweredOff` do?** Proposed: refused for Macs, because it
-   saves nothing and makes the host unusable for hours.
+2. **Who owns hosts?** Proposed: **banlieue does**, as part of reconciling
+   the machine.
+   - With no free host, it allocates one; a host left empty is released once
+     its 24 hours are over, and may take another machine until then.
+   - A required `maxHosts` on the `Provider` caps the spend, since each
+     mistaken allocation bills at least 24 hours. Unset means no Macs.
+   - `AllocateHosts` and `ReleaseHosts` live in a separate IAM policy, so a
+     site without Macs never grants them.
+   - Ownership is a tag on the host and its age is read from AWS, so the
+     controller keeps no state. It never uses or releases a host it did not
+     allocate.
+3. **What is capacity?** Proposed: free hosts in state `available`, plus
+   the room left under `maxHosts` and the account's quota. A `pending` host
+   is reported as scrubbing, not as an error, and counts against the limit.
+4. **What does `PoweredOff` do?** Proposed: it parks the Mac. The instance
+   is stopped and keeps its disk, its host is released once empty and past 24
+   hours, and only EBS is billed from then on. `PoweredOn` finds or allocates
+   a host **in the same zone** (the disk cannot leave it), points the stopped
+   instance at it with `ModifyInstancePlacement` and starts it. If that zone
+   has no Mac free, the machine waits with a reason and is never re-created
+   elsewhere. A parked Mac holds no host, so it does not count against
+   `maxHosts`, and `PoweredOn` can therefore wait at the limit.
 5. **What reports `GuestReady`?** Phase 0 finds out. Proposed order: a
    console line if `GetConsoleOutput` works on a Mac, which keeps ADR-0163's
    contract; otherwise the EC2 reachability check, recorded as weaker since
    it does not prove that user data ran.
 
+## IAM: the least the controller needs
+
+One extra runtime policy, `deploy/provider-ec2/iam/runtime/provider-mac.json`,
+attached only where Macs are used. Getting it approved and attached is the
+site's job. Condition keys below are from AWS's service reference.
+
+| Action | Allowed only when |
+| --- | --- |
+| `ec2:AllocateHosts` | type is `mac2-m2.metal`, quantity is 1, auto-placement and host recovery are off, the `Provider`'s tag is set and no unexpected tag key is |
+| `ec2:CreateTags` on a host | part of that `AllocateHosts` call |
+| `ec2:ReleaseHosts` | the host carries the `Provider`'s tag |
+| `ec2:ModifyInstancePlacement` | both the instance and the host carry the `Provider`'s tag |
+| `ec2:DescribeHosts` | in the `Provider`'s region (AWS allows no narrower scope) |
+
+`ec2:ModifyHosts` is never granted. Launch, stop, start and terminate stay
+under the existing `provider-ec2.json`, unchanged.
+
+What IAM cannot do, and what covers it instead:
+
+- **Cap the number of hosts.** `maxHosts` does, in the controller; the AWS
+  quota `L-B90B5B66` is the hard limit behind it, so set it no higher than
+  the site is willing to pay for.
+- **Choose the host a launch lands on**: `RunInstances` has no host resource.
+  The controller names a host it tagged, and auto-placement off keeps
+  instances that name no host off banlieue's.
+
 ## Phase 0 investigation (gates the rest)
 
-`ca-central-1` only. The live items share **one** 24-hour host allocation.
+`ca-central-1` only. The live items share one 24-hour host allocation,
+except the restart on a different host, which needs a second.
 
 - [ ] Maintainer: accept the cost, and have the `L-B90B5B66` quota raised
-      to the number of build Macs wanted at once (1 is enough for phase 0).
+      to the number of build Macs wanted at once (phase 0 needs 2).
 - [ ] Maintainer: read the licence for the macOS version used, and AWS's
       terms, and confirm that building and signing an iOS app is allowed.
 - [ ] Does `GetConsoleOutput` return anything from a Mac, and can a process
@@ -121,8 +199,17 @@ To be written in phase 0. It must settle these, with the proposed answers:
       user data. Build and sign a sample iOS app over SSH.
 - [ ] Measure: launch to SSH, `stopping` to `stopped`, terminate to host
       `available`.
-- [ ] Which IAM actions and condition keys limit the runtime role to
-      launching on hosts carrying the `Provider`'s tag?
+- [ ] Run everything here under the IAM policy above, never as an
+      administrator, and confirm each condition refuses what it should
+      (another type, quantity 2, an untagged host, another tag's host).
+- [ ] Stop a Mac, then start it on a **different** host: does it boot with
+      its disk, users and Xcode intact? This needs a second host and so a
+      second 24-hour minimum; without it, `PoweredOff` stays refused.
+- [ ] Does `AllocateHosts` with a client token return the same host when
+      retried? Can a host be released while it is being scrubbed, or only
+      once `available`? What error does a zone without free Macs give?
+- [ ] Which `VirtualMachine` conditions does Flux's health check read as in
+      progress, ready and failed during a 20-minute launch?
 - [ ] Release the host at the end and confirm that nothing is left billing.
 - [ ] Write ADR-0194, update CALM, and move the ADR to Accepted.
 
@@ -131,27 +218,29 @@ To be written in phase 0. It must settle these, with the proposed answers:
 | Phase | What | Status |
 | --- | --- | --- |
 | 0 | Investigation above; ADR-0194 Accepted | ⛔ |
-| A | Client: `banlieue-aws` gains `DescribeHosts`, host placement in `RunInstances`, and `arm64_mac`; `FakeEc2` **refuses** what EC2 refuses (a Mac without a host, a second instance on a host, a launch onto a `pending` host) | ⛔ |
-| B | API: `OsFamily` `macos`; a host selector on the `Provider`'s `ec2` connection; the host ID in `EC2Machine.status`; admission refuses `tpmEnabled` and `PoweredOff` for a Mac; `regen-crds`, examples, API reference | ⛔ |
-| C | Provider: free and scrubbing hosts as capacity per zone; launch onto a chosen host, safe when two machines race for one; Mac timeouts; a macOS AMI made ready as a `Template`; IAM in `deploy/provider-ec2/iam/runtime/` | ⛔ |
-| D | Scheduler and controller: a macOS image lands only on a Mac type and a Linux image never does; a named reason for no free host | ⛔ |
-| E | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0194 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |
-| F | Live e2e in `ca-central-1`: `make ec2-mac-e2e` (launch, user data, `GuestReady`, SSH, delete, scrub, relaunch). Run by hand, never nightly, because each run costs a 24-hour minimum per newly allocated host | ⛔ |
-| G | Docs and threat model: a macOS section in `docs/src/providers/ec2.md` (allocating and releasing hosts, cost, baking an Xcode AMI, user data, keeping signing keys out of banlieue), the comparison row, a full threat-model pass, ADR-0186's graduation checklist | ⛔ |
+| A | Client: `banlieue-aws` gains `AllocateHosts`, `DescribeHosts`, `ReleaseHosts`, `ModifyInstancePlacement`, host placement in `RunInstances`, and `arm64_mac`; `FakeEc2` **refuses** what EC2 refuses (a Mac without a host, a second instance on a host, a launch onto a `pending` host, a release before 24 hours or with a running instance on it, a start in another zone) | ⛔ |
+| B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; the host ID in `EC2Machine.status`; conditions for allocating, launching and scrubbing; admission refuses `tpmEnabled` for a Mac; `regen-crds`, examples, API reference | ⛔ |
+| C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart or a deleted `Provider`; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ⛔ |
+| D | Machine, in the existing `EC2Machine` reconciler: launch onto a chosen host, safe when two machines race for one; `PoweredOff` and `PoweredOn` as decision 4; Mac timeouts; a macOS AMI made ready as a `Template` | ⛔ |
+| E | Scheduler and controller: capacity as decision 3; a macOS image lands only on a Mac type and a Linux image never does; a named reason at the host limit | ⛔ |
+| F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0194 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |
+| G | Live e2e in `ca-central-1`: `make ec2-mac-e2e` (allocate, launch, user data, `GuestReady`, SSH, power off, host released, power on elsewhere, delete, scrub, relaunch, release), and one run applied by a Flux `ResourceSet`. Run by hand, never nightly, because each run costs a 24-hour minimum per newly allocated host | ⛔ |
+| H | Docs and threat model: a macOS section in `docs/src/providers/ec2.md` (cost and `maxHosts`, baking an Xcode AMI, user data, keeping signing keys out of banlieue) with a Flux `ResourceSet` example, the comparison row, a full threat-model pass (a user who can create a `VirtualMachine` can now cause at least 24 hours of billing), ADR-0186's graduation checklist | ⛔ |
 
-Phases A to D need no Mac and no quota: they are unit tested against the
-fake. Phase E onward needs phase 0's live results.
+Phases A to E need no Mac and no quota: they are unit tested against the
+fake. Phases F and G need phase 0's live results.
 
 ## Out of scope
 
 `VirtualMachinePool` on Macs (a different use case); running the build agent
-or handling signing keys; Azure (above); Mac types outside Canadian regions;
-allocating or releasing hosts from banlieue (ADR-0194 decision 2); building
-macOS images or installing Xcode (bake an AMI outside banlieue and name it
-as a `Template`); changing System Integrity Protection; MDM enrolment; TPM
-sealing and attestation; Nitro Enclaves on a Mac (unsupported); macOS guests
-under Apple's Virtualization framework on a Mac, on EC2 or on premises,
-which would be a host-resident provider and its own roadmap.
+or handling signing keys; the self-service tool itself; hosts allocated
+outside banlieue or shared from another account; Azure (above); Mac types
+outside Canadian regions; building macOS images or installing Xcode (bake an
+AMI outside banlieue and name it as a `Template`); changing System Integrity
+Protection; MDM enrolment; TPM sealing and attestation; Nitro Enclaves on a
+Mac (unsupported); macOS guests under Apple's Virtualization framework on a
+Mac, on EC2 or on premises, which would be a host-resident provider and its
+own roadmap.
 
 ## Read first
 
