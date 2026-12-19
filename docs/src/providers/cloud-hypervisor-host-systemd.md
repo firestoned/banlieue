@@ -90,6 +90,9 @@ the provider then creates and boots the VM through that socket.
 | `PrivateIPC=yes` | Its own IPC namespace. POSIX message queues are not reached through `/dev/mqueue`, so the read-only mount does not cover them; this does, and SysV IPC too. | Two escaped VMMs could talk over a world-accessible queue or segment. |
 | `ReadWritePaths=` its run directory and the storage roots | A template cannot name the machine directory (`<storage class>/<machine UID>/`), so the storage roots are listed; each machine directory is `2770 guest:banlieue` under a `0711` root, so the guest can write only its own. | — |
 | `DevicePolicy=closed` + `DeviceAllow=/dev/kvm rw`, `/dev/net/tun rw` | Only the two devices it needs, plus the standard pseudo-devices (`/dev/null`, `/dev/urandom`, …) that `closed` always allows. | Every device node its uid can open would be open to it. |
+| `RestrictAddressFamilies=AF_UNIX` | The VMM may create unix sockets and nothing else. Everything it talks over is one: its API, the migration socket a move uses (the provider holds the connection to the other host and relays it), the vsock backend and the vTPM. It attaches to its tap through `/dev/net/tun` and sets the tap's flags through an `AF_UNIX` socket; guest frames move on the tap's file descriptor, not on a socket. | An escaped VMM could open TCP, UDP, netlink, packet or vsock sockets from the host's own addresses: reach the host's services and anything the host routes to, around the sandbox bridge's isolation and the egress gateways. |
+| `IPAddressDeny=any` | A second, independent layer: no IP packet passes a socket of the unit. Guest traffic is unaffected (it does not go through a socket of the unit). Enforced only on a unified (v2) cgroup hierarchy. | The family filter alone stands between an escaped VMM and IP. |
+| `CapabilityBoundingSet=`, `RestrictNamespaces=yes`, `ProtectKernelModules=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallArchitectures=native` | Kernel surface a VMM never uses: capabilities, new namespaces, module loading, personality changes, realtime scheduling, writable-and-executable memory, the 32-bit syscall entry points. Measured: a guest with a tap, vsock and vTPM boots, and a live migration between two VMMs completes, with all of them set. | An escaped VMM keeps those routes into the kernel. |
 
 The VMM also sandboxes itself: seccomp filters per thread (on by default) and
 **Landlock** (`landlock_enable`, set by the provider). Landlock denies reading
@@ -173,10 +176,19 @@ uid owns its machine directory and could swap a certificate there for its
 own. That directory is also how the provider knows a TPM was already made,
 so deleting its own state never gets a guest a second manufacture.
 
-Both units share the guest unit's sandbox: `NoNewPrivileges=yes`,
+Both units share the guest unit's base sandbox: `NoNewPrivileges=yes`,
 `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
 `ReadOnlyPaths=/dev`, `PrivateIPC=yes` and `DevicePolicy=closed` with no
-device allowed.
+device allowed. `banlieue-swtpm@` also has the guest unit's socket and kernel
+restrictions (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any` and the
+list after them) and, since its only channel is the control socket in the
+filesystem, `PrivateNetwork=yes`.
+
+swtpm runs as the guest's own uid, so a guest that escapes into its VMM can read
+its vTPM's state, the endorsement key's private half included, and swtpm's
+memory. Running swtpm under a separate uid per guest is designed and not built
+yet; until it is, treat a VMM escape as exposing that guest's vTPM identity (see
+the [threat model](../security/threat-model.md)).
 
 Between the two units the provider hands the state to the guest's uid,
 file by file through handles opened without following links. Power-off and
@@ -379,6 +391,14 @@ Removed after an audit on 2026-09-26, because nothing uses them:
 | Transient units | Replaced by root-owned templates: polkit cannot see what a transient unit runs. |
 
 Each comes back in the change that needs it.
+
+Never set on the guest and vTPM units, on purpose:
+
+| Setting | Why not |
+| --- | --- |
+| guest `PrivateNetwork=yes` | The tap lives in the host's network namespace and the VMM attaches to it by name, so a private namespace would hide it. `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` take its place. |
+| guest and vTPM `ProtectKernelTunables=`, `ProtectControlGroups=` | Both imply `MountAPIVFS=yes`, which mounts `/dev` afresh over `ReadOnlyPaths=/dev` and makes `/dev/shm` writable again (measured on systemd 257). For a process without capabilities they add little: `/proc/sys`, `/sys` and the cgroup tree are root's to write. |
+| guest `ProtectClock=` | It implies read access to rtc devices, and an unprivileged process cannot set the clock. |
 
 ## Inspecting a host
 

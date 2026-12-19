@@ -25,3 +25,17 @@ ReadWritePaths=@STATE_ROOT@/tpm/%i @RUN_ROOT@/%i
 ReadOnlyPaths=/dev
 PrivateIPC=yes
 DevicePolicy=closed
+# Its one channel is the control socket the VMM connects to (ADR-0194):
+# no network namespace, no socket family but AF_UNIX, no IP traffic. As in
+# the guest unit, nothing that implies MountAPIVFS (it would undo the
+# read-only /dev).
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native

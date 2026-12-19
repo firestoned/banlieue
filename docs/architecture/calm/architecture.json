@@ -825,7 +825,7 @@
       "unique-id": "service-cloud-hypervisor-vmm",
       "node-type": "service",
       "name": "Cloud Hypervisor VMM (one per guest)",
-      "description": "One cloud-hypervisor process per guest, run by systemd as banlieue-ch@<guest uid>.service (an instance of a root-owned template) under the guest's OWN host uid and private group (registered by the host installer as systemd userdb records, or, on a host whose systemd has no userdb (before 245), as files-database accounts banlieue-g<uid> created with the host's own useradd and groupadd, ADR-0139), plus kvm. No capabilities; the VMM's own seccomp filters and Landlock (widened by one read-only rule per tap on /sys/devices/virtual/net/<tap>); systemd sandbox: ProtectSystem=strict with writes only to its machine and run directories, a read-only /dev and its own IPC namespace (ADR-0063 Decision 3, amended 2026-11-16; PrivateIPC needs systemd 248, and on an older host the installer refuses unless the operator names the reduction with --accept-reduced-hardening, recorded in the host config, ADR-0139), DevicePolicy=closed with /dev/kvm and /dev/net/tun, MemoryMax and TasksMax, all inside the shared, operator-budgeted banlieue-guests.slice together with the guest's vTPM (ADR-0105). It starts with only its REST API on a Unix socket; the provider creates and boots the VM through it (ADR-0061). Pinned to v55.0 (ADR-0136 amendment 2026-12-01). A guest given a PCI device also has DeviceAllow for /dev/vfio/vfio and char-vfio and LimitMEMLOCK=infinity (ADR-0136).",
+      "description": "One cloud-hypervisor process per guest, run by systemd as banlieue-ch@<guest uid>.service (an instance of a root-owned template) under the guest's OWN host uid and private group (registered by the host installer as systemd userdb records, or, on a host whose systemd has no userdb (before 245), as files-database accounts banlieue-g<uid> created with the host's own useradd and groupadd, ADR-0139), plus kvm. No capabilities; the VMM's own seccomp filters and Landlock (widened by one read-only rule per tap on /sys/devices/virtual/net/<tap>); systemd sandbox: ProtectSystem=strict with writes only to its machine and run directories, a read-only /dev and its own IPC namespace (ADR-0063 Decision 3, amended 2026-11-16; PrivateIPC needs systemd 248, and on an older host the installer refuses unless the operator names the reduction with --accept-reduced-hardening, recorded in the host config, ADR-0139), DevicePolicy=closed with /dev/kvm and /dev/net/tun, no host network (ADR-0194: RestrictAddressFamilies=AF_UNIX, so its API, migration, vsock and vTPM sockets are its only sockets and the tap is reached through /dev/net/tun; IPAddressDeny=any; no PrivateNetwork, since the tap is in the host namespace), an empty capability bounding set, RestrictNamespaces, ProtectKernelModules, LockPersonality, RestrictRealtime, MemoryDenyWriteExecute and SystemCallArchitectures=native, MemoryMax and TasksMax, all inside the shared, operator-budgeted banlieue-guests.slice together with the guest's vTPM (ADR-0105). It starts with only its REST API on a Unix socket; the provider creates and boots the VM through it (ADR-0061). Pinned to v55.0 (ADR-0136 amendment 2026-12-01). A guest given a PCI device also has DeviceAllow for /dev/vfio/vfio and char-vfio and LimitMEMLOCK=infinity (ADR-0136).",
       "interfaces": [
         {
           "unique-id": "vmm-api-unix-socket",
@@ -885,7 +885,7 @@
       "unique-id": "service-swtpm",
       "node-type": "service",
       "name": "swtpm (one per tpmEnabled Cloud Hypervisor guest)",
-      "description": "The guest's vTPM (ADR-0065): banlieue-swtpm@<guest uid>.service, running as the guest's own uid and private group, serving TPM 2.0 on a Unix control socket in the guest's run directory, with state in its machine directory. The TPM is manufactured once, before first boot, by banlieue-swtpm-setup@<guest uid>.service running swtpm_setup as the provider's user, which signs the EK certificate with the host's swtpm_localca and writes it to a provider-only directory the provider publishes from.",
+      "description": "The guest's vTPM (ADR-0065): banlieue-swtpm@<guest uid>.service, running as the guest's own uid and private group, serving TPM 2.0 on a Unix control socket in the guest's run directory, with state in <state root>/tpm/<guest uid>/. Sandboxed like the VMM, plus PrivateNetwork=yes: its only channel is the control socket (ADR-0194). Because it shares the VMM's uid, an escaped VMM can read its state, EK private key included (threat model section 8). PROPOSED, NOT IMPLEMENTED (ADR-0195): a parallel per-guest uid banlieue-t<guest uid> runs swtpm, the state becomes banlieue-t<uid>:banlieue 2770, and the socket moves to a setgid /run/banlieue/ch/tpm/<uid>/ directory in the guest's group, reachable by the VMM through its group only. The TPM is manufactured once, before first boot, by banlieue-swtpm-setup@<guest uid>.service running swtpm_setup as the provider's user, which signs the EK certificate with the host's swtpm_localca and writes it to a provider-only directory the provider publishes from.",
       "interfaces": [
         {
           "unique-id": "swtpm-ctrl-unix-socket",
@@ -2261,6 +2261,18 @@
               "config": {
                 "framework": "NIST SP 800-53",
                 "control": "SI-10 Information Input Validation"
+              }
+            }
+          ]
+        },
+        "ch-vmm-no-host-network": {
+          "description": "IMPLEMENTED (ADR-0194). The guest VMM may create only AF_UNIX sockets (RestrictAddressFamilies=AF_UNIX, a seccomp filter it cannot remove after an escape) and no IP packet passes a socket of its unit (IPAddressDeny=any, cgroup BPF, enforced on cgroup v2); the swtpm unit has the same plus PrivateNetwork=yes. An escaped VMM therefore reaches the host and the network only through its guest's own tap, so sandbox port isolation and the egress gateways (ADR-0144) still apply. Moves relay the VMM's unix-socket migration stream through the provider, which holds the TCP connection. deploy/provider-cloud-hypervisor/host/banlieue-ch@.service, banlieue-swtpm@.service; pinned by crates/banlieue-host/src/render_tests.rs (the_guest_vmm_opens_unix_sockets_only, the_vtpm_opens_unix_sockets_only, the_guest_units_set_nothing_that_undoes_the_read_only_dev).",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53",
+                "control": "SC-7 Boundary Protection"
               }
             }
           ]

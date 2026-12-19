@@ -319,6 +319,7 @@ flowchart LR
     actor-platform-operator --> data-asset-ch-attestation-ca-pending
     actor-platform-operator --> external-attestation-pki
     actor-platform-operator --> data-asset-ch-attestation-ca
+    service-ch-attestation-signer -->|HTTPS| external-attestation-pki
     service-banlieue-host-installer --> external-attestation-pki
     service-banlieue-host-installer --> data-asset-ch-attestation-ca-pending
     service-banlieue-host-installer --> data-asset-ch-attestation-ca

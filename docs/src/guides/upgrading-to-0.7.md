@@ -449,6 +449,20 @@ incident.
   whose role is refused no longer reconciles in a tight loop. They take
   effect when the provider image is upgraded.
 
+### Cloud Hypervisor hosts in the next release
+
+- **Re-run `banlieue host cloud-hypervisor install` on each host** with the
+  new binary. It rewrites the `banlieue-ch@` and `banlieue-swtpm@` templates:
+  a guest's VMM may now create only unix sockets and sends no IP traffic
+  (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`), its vTPM has no
+  network at all, and both lose kernel surface they never use
+  ([details](../providers/cloud-hypervisor-host-systemd.md#the-guest-unit)).
+- **Running guests are not restarted.** Each VMM and swtpm keeps the sandbox
+  it started with and takes the new one at its next start (a power cycle, a
+  restart, a move). Nothing is needed from tenants.
+- On a host with a v1 cgroup hierarchy `IPAddressDeny=` is not enforced;
+  the address-family restriction still applies there.
+
 ## For developers
 
 `banlieue-api` 0.7.0 adds the EC2 types and the fields above, and makes two
