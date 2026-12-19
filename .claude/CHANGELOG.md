@@ -49,6 +49,25 @@ rolled. The last rollover moved 634 entries to
 - [ ] Config change only
 - [x] Documentation only (plus a live test and a Makefile target)
 
+## [2026-12-19 00:14] - Roadmap 28: individual build Macs, not pools
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/community/28-ec2-mac.md`, `ROADMAPS.md`, `.github/community/README.md`: macOS on EC2 Mac instances
+  covers single `VirtualMachine`s only. The pool phase, pool e2e, member recycling decision and second test host
+  are removed; the e2e and docs phases are now F and G. Adds the use case: long-lived
+  instances that build and sign iOS apps from a site AMI with Xcode, signing keys kept out of banlieue.
+
+### Why
+The Macs are individual iOS build machines, a different use case from warm pools.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-19 00:06] - Roadmap 28: macOS on EC2 Mac instances
 
 **Author:** Erick Bourgeois
