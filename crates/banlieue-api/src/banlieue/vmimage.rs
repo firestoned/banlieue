@@ -57,7 +57,9 @@ use serde::{Deserialize, Serialize};
 /// Cluster-scoped: a VMImage is shared by VirtualMachines in any namespace.
 pub struct VMImageSpec {
     /// Broad operating-system family. Coarser than `osDistribution`; lets
-    /// providers apply high-level guest handling.
+    /// providers apply high-level guest handling. `macos` is for an `ec2`
+    /// `Template` source naming a macOS AMI, and is not usable yet: no
+    /// provider runs one (ADR-0196).
     pub os_family: OsFamily,
     /// Free-form distribution string. Examples: ubuntu, rhel, debian,
     /// fedora-coreos, windows-server.
@@ -517,6 +519,10 @@ pub enum OsFamily {
     Linux,
     Windows,
     Bsd,
+    /// macOS, on EC2 Mac instances only: an `ec2` `Template` source naming a
+    /// macOS AMI made outside banlieue. Not usable yet: no provider runs one
+    /// (ADR-0196, Proposed).
+    Macos,
     Other,
 }
 

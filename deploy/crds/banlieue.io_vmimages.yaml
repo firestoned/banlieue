@@ -235,12 +235,15 @@ spec:
               osFamily:
                 description: |-
                   Broad operating-system family. Coarser than `osDistribution`; lets
-                  providers apply high-level guest handling.
+                  providers apply high-level guest handling. `macos` is for an `ec2`
+                  `Template` source naming a macOS AMI, and is not usable yet: no
+                  provider runs one (ADR-0196).
                 enum:
                 - linux
                 - windows
                 - bsd
                 - other
+                - macos
                 type: string
               osVersion:
                 description: "Free-form version string. Examples: \"22.04\", \"9.4\", \"2022\"."

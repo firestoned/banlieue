@@ -1446,6 +1446,7 @@ attestation:
                 shared: true,
             }],
             devices: Vec::new(),
+            mac_hosts: None,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(
@@ -2856,5 +2857,73 @@ attestation:
         assert_eq!(caps.lambda_microvm_size_for("sandbox"), Some(2048));
         assert_eq!(caps.lambda_microvm_size_for("odd"), None);
         assert_eq!(caps.lambda_microvm_size_for("absent"), None);
+    }
+
+    // ----------------------------------------------------------------------
+    // Mac hosts (ADR-0196 Decisions 2 and 5)
+    // ----------------------------------------------------------------------
+
+    /// Each host bills for at least a day, so no `Provider` holds one unless
+    /// its admin said how many.
+    #[test]
+    fn max_hosts_is_zero_unless_the_admin_sets_it() {
+        let conn = ec2_connection();
+        assert_eq!(conn.max_hosts(), 0);
+        let v = serde_json::to_value(&conn).unwrap();
+        assert!(v.get("maxHosts").is_none(), "{v}");
+
+        let conn: Ec2Connection =
+            serde_json::from_value(serde_json::json!({"region": "ca-central-1", "maxHosts": 2}))
+                .unwrap();
+        assert_eq!(conn.max_hosts(), 2);
+        assert_eq!(serde_json::to_value(&conn).unwrap()["maxHosts"], 2);
+    }
+
+    #[test]
+    fn max_hosts_has_no_default_and_no_negative_in_the_schema() {
+        let ec2 = connection_schema();
+        let max = &ec2["properties"]["maxHosts"];
+        assert_eq!(max["type"], "integer");
+        assert_eq!(max["minimum"].as_f64(), Some(0.0));
+        assert!(max.get("default").is_none(), "{max}");
+    }
+
+    #[test]
+    fn mac_host_capacity_round_trips_and_is_omitted_when_unpublished() {
+        let none = serde_json::to_value(FailureDomainCapacity::default()).unwrap();
+        assert!(none.get("macHosts").is_none(), "{none}");
+        let c = FailureDomainCapacity {
+            mac_hosts: Some(MacHostCapacity {
+                free: 1,
+                allocatable: 0,
+            }),
+            ..FailureDomainCapacity::default()
+        };
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"macHosts": {"free": 1, "allocatable": 0}})
+        );
+        assert_eq!(
+            serde_json::from_value::<FailureDomainCapacity>(v).unwrap(),
+            c
+        );
+    }
+
+    /// A count left out is an error, never read as zero or as unlimited.
+    #[test]
+    fn mac_host_capacity_needs_both_counts() {
+        for partial in [
+            serde_json::json!({"free": 1}),
+            serde_json::json!({"allocatable": 1}),
+        ] {
+            assert!(serde_json::from_value::<MacHostCapacity>(partial).is_err());
+        }
+    }
+
+    /// The provider writes this key and the scheduler reads it.
+    #[test]
+    fn the_mac_class_list_has_its_own_key() {
+        assert_eq!(RAW_KEY_MAC_VM_CLASSES, "macVmClasses");
     }
 }

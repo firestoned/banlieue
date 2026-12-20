@@ -316,6 +316,7 @@ spec:
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
 | `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
+| `maxHosts` | no | Accepted but not used yet. The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once; AWS bills each for at least 24 hours. Unset or 0: none |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN), an optional `kmsKeyId` for the imported snapshot and, with `credentialsRef` and `roleArn`, an optional `sessionDurationSeconds` (900 to 43200, default 3600) for the session each publish Job runs on. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`

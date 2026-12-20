@@ -868,6 +868,16 @@ pub struct Ec2Connection {
     /// (`PublisherNotConfigured`); `Template` AMIs need none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<Ec2Publisher>,
+
+    /// The most Dedicated Hosts for Mac instances this `Provider` may hold at
+    /// once, in any state, one being scrubbed after use included (ADR-0196
+    /// Decision 2). A Mac runs only on such a host, one at a time, and AWS
+    /// bills each host for at least 24 hours from its allocation, used or
+    /// not, so this is a spending limit. Unset or 0: no Macs. Lowering it
+    /// stops new allocations and evicts nothing. Not acted on yet: no host
+    /// is allocated whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hosts: Option<u32>,
 }
 
 /// The identity and staging the EC2 image publish Job uses (ADR-0162
@@ -924,6 +934,13 @@ pub struct Ec2Publisher {
 const SERVICE_QUOTAS: &str = "servicequotas";
 
 impl Ec2Connection {
+    /// The most Mac hosts this `Provider` may hold: `maxHosts`, and 0 (no
+    /// Macs) when it is unset.
+    #[must_use]
+    pub fn max_hosts(&self) -> u32 {
+        self.max_hosts.unwrap_or_default()
+    }
+
     /// `stsEndpoint`, or the region's own STS endpoint when unset.
     #[must_use]
     pub fn sts_endpoint_or_default(&self) -> String {
@@ -2102,7 +2119,34 @@ pub struct FailureDomainCapacity {
     /// publishes none can host no device request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceCapacity>,
+
+    /// Dedicated Hosts for Mac instances, on an `ec2` `Provider` whose zone
+    /// offers a Mac type (ADR-0196 Decision 5). A domain that publishes none
+    /// can host no Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_hosts: Option<MacHostCapacity>,
 }
+
+/// Hosts a failure domain has for Mac instances, which run one to a host and
+/// are not limited by `cpus` (ADR-0196 Decision 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MacHostCapacity {
+    /// Hosts in this zone a Mac can be placed on now: allocated, `available`,
+    /// empty and promised to no machine.
+    pub free: u32,
+
+    /// Hosts that may still be allocated: the smaller of the room under
+    /// `connection.ec2.maxHosts` and under the account's host quota. Shared
+    /// by every zone of the `Provider`, so it is counted once, not per zone.
+    pub allocatable: u32,
+}
+
+/// `attributes.raw` key of an `ec2` failure domain: the comma-separated
+/// `VMClass`es whose mapped type there is a Mac (ADR-0196 Decision 1). A
+/// macOS image goes only to a class in this list and any other image never
+/// does; an unpublished list refuses a macOS image.
+pub const RAW_KEY_MAC_VM_CLASSES: &str = "macVmClasses";
 
 impl FailureDomainCapacity {
     /// The devices of host class `device_class`, if the provider published

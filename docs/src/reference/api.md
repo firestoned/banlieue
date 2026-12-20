@@ -491,6 +491,7 @@ the key signs directly; set, the key calls `sts:AssumeRole` on it.
 | --- | --- | --- | --- |
 | `externalId` | string |  | `AssumeRole` only: the external ID sent with the call, for a role whose trust policy requires one. 2 to 1224 characters of letters, digits and `_ + = , . @ : / -`. It is not a secret. |
 | `kmsKeyId` | string |  | KMS key that encrypts every root volume this `Provider` creates: a key ID, key ARN, alias name or alias ARN. Unset: the account's default EBS key. Volumes are encrypted either way (ADR-0174 Decision 3). The provider's role needs `kms:CreateGrant` on it. |
+| `maxHosts` | integer |  | The most Dedicated Hosts for Mac instances this `Provider` may hold at once, in any state, one being scrubbed after use included (ADR-0196 Decision 2). A Mac runs only on such a host, one at a time, and AWS bills each host for at least 24 hours from its allocation, used or not, so this is a spending limit. Unset or 0: no Macs. Lowering it stops new allocations and evicts nothing. Not acted on yet: no host is allocated whatever this says. |
 | `publisher` | object |  | The image publisher's own identity and staging (ADR-0162 Decision 9, ADR-0159 Decision 3), separate from `roleArn`: the publish Job assumes it, and only it can import, register and delete images. Unset: no `Url` source is published to this `Provider` (`PublisherNotConfigured`); `Template` AMIs need none. |
 | `region` | string | Yes | The region, such as `ca-central-1`. Its availability zones are the failure domains (ADR-0158 Decisions 1 and 3). Only the `aws`, `aws-cn` and `aws-us-gov` partitions. |
 | `roleArn` | string |  | ARN of the IAM role the provider acts as: `arn:aws:iam::<account>:role/<path/><name>`. Its partition must be the region's. What it means depends on `connection.credentialsRef` (ADR-0185 Decision 1): |
@@ -704,6 +705,7 @@ publishes none is not filtered on capacity.
 | --- | --- | --- | --- |
 | `cpus` | integer |  | Logical CPUs guests may use. vCPUs are placed up to this times the Provider's `scheduling.cpuOvercommitRatio`. |
 | `devices` | object[] |  | Passed-through devices per host device class (ADR-0136 Decision 3). Counts are whole devices and never overcommitted. A domain that publishes none can host no device request. |
+| `macHosts` | object |  | Dedicated Hosts for Mac instances, on an `ec2` `Provider` whose zone offers a Mac type (ADR-0196 Decision 5). A domain that publishes none can host no Mac. |
 | `memoryAvailableMiB` | integer |  | Memory a new guest could take now, MiB, as the provider measured it (ADR-0128). Includes what running VMs already use, so the scheduler checks it for new placements only. Never more than `memoryMiB`. |
 | `memoryMiB` | integer |  | Memory guests may use, MiB: the host's, or a smaller budget the host declares for guests (a Cloud Hypervisor host's guests' slice, ADR-0105). Never overcommitted. |
 | `memoryOverheadMiBPerVM` | integer |  | Memory each VM costs beyond its class's `memoryMiB` (its VMM), MiB. |
@@ -721,6 +723,17 @@ publishes none can host no device request.
 | `free` | integer | Yes | Of those, the ones no machine has reserved. |
 | `total` | integer | Yes | Devices the host declares in the class and that pass its checks. |
 | `vendorDevice` | string |  | `vendor:device` of the class's devices, as `lspci -n` prints it, when they all share one. |
+
+####### `.status.failureDomains[].attributes.capacity.macHosts`
+
+Dedicated Hosts for Mac instances, on an `ec2` `Provider` whose zone
+offers a Mac type (ADR-0196 Decision 5). A domain that publishes none
+can host no Mac.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `allocatable` | integer | Yes | Hosts that may still be allocated: the smaller of the room under `connection.ec2.maxHosts` and under the account's host quota. Shared by every zone of the `Provider`, so it is counted once, not per zone. |
+| `free` | integer | Yes | Hosts in this zone a Mac can be placed on now: allocated, `available`, empty and promised to no machine. |
 
 ####### `.status.failureDomains[].attributes.capacity.storage[]`
 
@@ -2200,7 +2213,7 @@ Cluster-scoped: a VMImage is shared by VirtualMachines in any namespace.
 | `guestAgent` | string |  | Guest agent contract this image is built to support; determines how `VirtualMachine.spec.userData` is delivered. Allowed: `cloud-init`, `ignition`, `sysprep`, `none`. |
 | `isoOverlay` | object |  | Additional files overlaid onto a built ISO for `Url`-kind vSphere sources (e.g. a hand-verified `grub.cfg`). Resolved by `banlieue-imagebuilder` into the kairos-operator `OSArtifact`'s `spec.volumes[]` + `spec.artifacts.overlayISOVolume` — the same `auroraboot build-iso --overlay-iso` mechanism a hand-run ISO-build pipeline would use. See `IsoOverlaySource` and ADR-0022. Ignored for `cloudImage`-kind builds and non-`Url` sources. |
 | `osDistribution` | string | Yes | Free-form distribution string. Examples: ubuntu, rhel, debian, fedora-coreos, windows-server. |
-| `osFamily` | string | Yes | Broad operating-system family. Coarser than `osDistribution`; lets providers apply high-level guest handling. Allowed: `linux`, `windows`, `bsd`, `other`. |
+| `osFamily` | string | Yes | Broad operating-system family. Coarser than `osDistribution`; lets providers apply high-level guest handling. `macos` is for an `ec2` `Template` source naming a macOS AMI, and is not usable yet: no provider runs one (ADR-0196). Allowed: `linux`, `windows`, `bsd`, `other`, `macos`. |
 | `osVersion` | string | Yes | Free-form version string. Examples: "22.04", "9.4", "2022". |
 | `prelay` | object |  | Pre-lay the built image (ADR-0113): `banlieue-imagebuilder` boots the raw `cloudImage` once, at build time, through the Kairos recovery reset every clone would otherwise run on its first boot, so each clone boots straight into the installed system. Only for a `Url` source built as a `cloudImage`; an `iso` build is refused (`PrelayNeedsCloudImage`). The pre-lay Job runs the published `banlieue-prelay` image (`banlieue-imagebuilder --prelay-image`) and needs `/dev/kvm` on the build node. The published artifact is the pre-laid file, with a checksum the builder computed after verifying the built file against the source's `checksum`. |
 | `sources` | object[] | Yes | Per-provider source mappings — one backend binding for this catalog entry per `providerClass` you intend to schedule VMs onto ("one name, many backends", see the type-level doc comment above). |
@@ -3351,6 +3364,7 @@ launches the instance and reports CAPI-shaped status.
 | State | string | `.status.instanceState` | 0 |
 | Power | string | `.status.observedPowerState` | 0 |
 | ProviderID | string | `.spec.providerID` | 1 |
+| Host | string | `.status.hostID` | 1 |
 | Age | date | `.metadata.creationTimestamp` | 0 |
 
 ### `.spec`
@@ -3398,6 +3412,8 @@ siblings, so the controller's status mirror treats backends alike.
 | `createFailures` | integer |  | Consecutive failed creates of this generation: the provider waits `min(5 min * 2^(n - 1), 1 h)` before creating again (ADR-0173 Decision 5). Reset when the instance exists. |
 | `failureDomain` | string |  | CAPI contract field (optional): observed failure domain. |
 | `guestInstalled` | boolean |  | Sticky: the guest reported ready once on the serial console (ADR-0175, ADR-0043 Decision 5). |
+| `hostAllocationAttempt` | integer |  | Mac instances only: how many host allocations were started for this machine, written before each call. It is part of the allocation's idempotency token, so a retry after a lost response gets the same host and a later allocation gets a new one (ADR-0196 Decision 3). Never reset. |
+| `hostID` | string |  | Mac instances only: the Dedicated Host (`h-...`) assigned to this machine, written before the launch names it (ADR-0196 Decision 3). Cleared once a `PoweredOff` Mac has stopped, which frees the host. |
 | `imdsDisabled` | boolean |  | Sticky: the provider turned the instance metadata endpoint off after the guest reported ready (ADR-0174 Decision 3). Never turned back on automatically. |
 | `initialization` | object |  | CAPI contract field. |
 | `instanceId` | string |  | The instance ID (`i-...`), once `RunInstances` returned it or the provider adopted the instance by its ownership tag. |

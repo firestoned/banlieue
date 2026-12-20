@@ -33,7 +33,8 @@ pub use ec2_machine::{
     DEFAULT_ROOT_DEVICE_NAME, EC2Machine, EC2MachineSpec, EC2MachineStatus, EC2MachineTemplate,
     EC2MachineTemplateResource, EC2MachineTemplateSpec, Ec2VolumeType,
     MAX_ROOT_VOLUME_GIB as EC2_MAX_ROOT_VOLUME_GIB, MAX_USER_DATA_BYTES as EC2_MAX_USER_DATA_BYTES,
-    PROVIDER_ID_SCHEME as EC2_PROVIDER_ID_SCHEME, ec2_provider_id, parse_ec2_provider_id,
+    PROVIDER_ID_SCHEME as EC2_PROVIDER_ID_SCHEME, ec2_provider_id,
+    host_conditions as ec2_host_conditions, parse_ec2_provider_id,
 };
 pub use firecracker_machine::{
     FIRECRACKER_PROVIDER_ID_SCHEME, FcNicSpec, FirecrackerMachine, FirecrackerMachineSpec,
