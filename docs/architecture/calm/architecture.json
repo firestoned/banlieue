@@ -419,7 +419,7 @@
       "unique-id": "service-banlieue-imagebuilder",
       "node-type": "service",
       "name": "banlieue-imagebuilder",
-      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051. With --artifact-store-claim set it also publishes a gzipped copy of a cloud-hypervisor image to the artifact store through a publish Job and records it on status.buildArtifact.served (ADR-0190); it never touches the bytes itself.",
+      "description": "Provider-agnostic controller that turns a VMImage's OCI/Kairos-referenced source (spec.sources[].kind == Url) into a build artifact. Server-side-applies an OSArtifact CR (kairos-operator) requesting either a cloud image (spec.artifacts.cloudImage, for libvirt) or a bootable ISO for vSphere \u2014 spec.artifacts.iso + cloudConfigRef normally, or spec.artifacts.uki.{iso,keysVolume} instead when spec.trustedBoot is set (a Secret-backed key volume for auroraboot build-uki, ADR-0051) \u2014 watches its status.phase, and mirrors readiness into VMImage.status.buildArtifact \u2014 a typed top-level field (kind: cloudImage | iso, aligned with kairos OSArtifactKind) distinct from status.perProvider[], so this controller and each provider controller's field manager never contend over the same VMImage.status fields. When VMImage.spec.cloudConfigs[] is set it layers those cloud-config sources (Secret/ConfigMap, in order) into a single merged cloud-config passed as the OSArtifact cloudConfigRef (ADR-0037). Has no knowledge of vSphere, Proxmox, or libvirt; backend-specific conversion (e.g. raw -> VMDK) and per-zone import are each provider's own concern. See ADR-0010, ADR-0020, ADR-0037, and ADR-0051. With --artifact-store-claim set it also publishes a gzipped copy of a cloud-hypervisor image to the artifact store through a publish Job and records it on status.buildArtifact.served (ADR-0190); it never touches the bytes itself. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 4: for a VMImage with spec.enclaveImage it pulls the EIF by digest from the OCI registry into the build, measures PCR0 to PCR2 (and PCR8) from the file with banlieue's own SHA-384 EIF reader, and records them on status.enclaveMeasurements, the one writer admission allows. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 2: the EIF image is a single-architecture FROM scratch OCI image whose one layer holds exactly one regular file, usr/share/banlieue/enclave/enclave.eif; the image builder first pulls it itself by digest, refuses an index, any other layer entry and an EIF whose architecture flag differs from spec.architecture, measures it and records eifSha256 beside the PCRs, and only then adds the reference to the build's spec.artifacts.bundles after the guest helper, so the EIF is baked into the image's read-only /usr, pre-laid with it and published inside the AMI. It pulls with the build's own bundle credentials.",
       "interfaces": [
         {
           "unique-id": "banlieue-imagebuilder-health",
@@ -613,13 +613,13 @@
       "unique-id": "data-asset-vmclass-cr",
       "node-type": "data-asset",
       "name": "VMClass Custom Resource",
-      "description": "Cluster-scoped CRD (banlieue.io/v1alpha1) declaring a flavour: CPU count, memory, disk shape, network interfaces/IPAM, firmware, tpmEnabled. Like firmware, tpmEnabled is a class-level capability, not a per-VM override \u2014 the scheduler only selects a Provider/failure domain advertising the vtpm feature (Provider.spec.capabilities.features) when set (ADR-0039). Referenced by VirtualMachine.spec.classRef.name."
+      "description": "Cluster-scoped CRD (banlieue.io/v1alpha1) declaring a flavour: CPU count, memory, disk shape, network interfaces/IPAM, firmware, tpmEnabled. Like firmware, tpmEnabled is a class-level capability, not a per-VM override \u2014 the scheduler only selects a Provider/failure domain advertising the vtpm feature (Provider.spec.capabilities.features) when set (ADR-0039). Referenced by VirtualMachine.spec.classRef.name. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 1: spec.nitroEnclave (NitroEnclaveSpec: cpus >= 1, memoryMiB >= 64 and even) declares that every VM of the class is an EC2 parent with one isolated enclave of that size. A class-level capability, declared and never inferred, frozen at build like devices (keep_enclave beside keep_devices). Only the ec2 class realises it; every other class refuses it in scheduling as EnclaveUnsupported. tpmEnabled and nitroEnclave may be combined with no binding between them."
     },
     {
       "unique-id": "data-asset-vmimage-cr",
       "node-type": "data-asset",
       "name": "VMImage Custom Resource",
-      "description": "Cluster-scoped CRD (banlieue.io/v1alpha1) declaring a boot image and its source. Referenced by VirtualMachine.spec.imageRef.name; resolved by the provider against its backend's native image catalog. spec.sources[].kind == Url sources are built by banlieue-imagebuilder; status.buildArtifact (typed cloudImage | iso, set by banlieue-imagebuilder) and status.perProvider[] (set by each provider, incl. per-zone import progress in .zones[]) are separate fields owned by separate field managers. spec.cloudConfigs[] supplies an ordered, layered list of cloud-config sources baked into the built artifact (ADR-0037, supersedes the earlier single spec.cloudConfig). spec.template.installMode (immediate | deferred | manual, ADR-0021/ADR-0040) controls whether the vSphere provider installs Kairos once into the golden template (immediate, the default) or leaves the template un-installed with the ISO still attached so each clone runs the installer itself at its own first boot (deferred/manual) -- deferred is the sanctioned mode for a tpmEnabled: true VMClass, since Kairos's kcrypt only seals encryption keys to a TPM present during install, and a clone's vTPM (ADR-0039) does not exist yet when the golden template itself installs. See ADR-0010, ADR-0020, ADR-0037, and ADR-0040. DESIGNED, NOT IMPLEMENTED (ADR-0142): ImageSource gains kind OciArtifact for providerClass firecracker, whose ref is <repository>@sha256:<manifest digest> of a microvm image. It is an explicit new kind and not Url (an OCI reference is not a URL, and here the digest is the integrity); the existing kinds are unchanged and the existing providers ignore it. The host pins its repository, as ADR-0064 requires."
+      "description": "Cluster-scoped CRD (banlieue.io/v1alpha1) declaring a boot image and its source. Referenced by VirtualMachine.spec.imageRef.name; resolved by the provider against its backend's native image catalog. spec.sources[].kind == Url sources are built by banlieue-imagebuilder; status.buildArtifact (typed cloudImage | iso, set by banlieue-imagebuilder) and status.perProvider[] (set by each provider, incl. per-zone import progress in .zones[]) are separate fields owned by separate field managers. spec.cloudConfigs[] supplies an ordered, layered list of cloud-config sources baked into the built artifact (ADR-0037, supersedes the earlier single spec.cloudConfig). spec.template.installMode (immediate | deferred | manual, ADR-0021/ADR-0040) controls whether the vSphere provider installs Kairos once into the golden template (immediate, the default) or leaves the template un-installed with the ISO still attached so each clone runs the installer itself at its own first boot (deferred/manual) -- deferred is the sanctioned mode for a tpmEnabled: true VMClass, since Kairos's kcrypt only seals encryption keys to a TPM present during install, and a clone's vTPM (ADR-0039) does not exist yet when the golden template itself installs. See ADR-0010, ADR-0020, ADR-0037, and ADR-0040. DESIGNED, NOT IMPLEMENTED (ADR-0142): ImageSource gains kind OciArtifact for providerClass firecracker, whose ref is <repository>@sha256:<manifest digest> of a microvm image. It is an explicit new kind and not Url (an OCI reference is not a URL, and here the digest is the integrity); the existing kinds are unchanged and the existing providers ignore it. The host pins its repository, as ADR-0064 requires. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 4: spec.enclaveImage names one EIF by digest (data-asset-enclave-image-eif); status.enclaveMeasurements records pcr0, pcr1, pcr2, pcr8 when signed (SHA-384 hex) and image (the digest they came from), written only by the image builder's ServiceAccount (a ValidatingAdmissionPolicy on vmimages/status). banlieue publishes the measurements so a consumer can write a KMS key policy before any instance exists; it never vouches for them. An image with enclaveImage on a class without nitroEnclave is refused in scheduling as EnclaveImageWithoutEnclave. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 2: status.enclaveMeasurements also records eifSha256, the EIF file's SHA-256, which the EC2Machine request carries as imageSha256 so the guest starts only the file that was measured. An enclaveImage on a VMImage with no ec2 source is refused at admission by a CEL rule over spec.sources."
     },
     {
       "unique-id": "data-asset-osartifact-cr",
@@ -1279,7 +1279,7 @@
       "unique-id": "service-provider-ec2",
       "node-type": "service",
       "name": "banlieue-provider-ec2",
-      "description": "FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186 Decision 6, decided 2026-12-09; ADR-0174; roadmap 24 done). RUN LIVE 2026-11-30 in the production topology: an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; the 2 of about 20 first boots that failed that day were an upstream Kairos layout race, closed by publishing EC2 images pre-laid only (ADR-0175, 20 of 20 since 2026-12-01); sealing isolation, a customer managed KMS key and both NetworkPolicies live 2026-12-02, Graviton (ec2-e2e and ec2-sealed-pool-e2e on t4g.small) run by hand with the cluster's steps 2026-12-03, not by an operator-rendered workload, image deletion live 2026-12-05. Known limitations (ADR-0186): the static access key fallback has not run live through a Provider (client tier only) and is outside the stability promise; the zone retry on InsufficientInstanceCapacity is verified against FakeEc2 only; Graviton has not run in-cluster. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates in one of three modes, chosen by the Provider (ADR-0185 Decision 1; IMPLEMENTED, assume_role_with_a_static_key run live in ca-central-1 2026-12-08): no credentialsRef is web identity with roleArn required; credentialsRef without roleArn is a static key that signs directly; credentialsRef with roleArn is a static key that calls sts:AssumeRole on roleArn. Workload identity federation is the default and the one the examples show: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names (spec.connection.ec2.roleArn); in this mode it holds no static key, no Secret, and its ClusterRole grants none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). The fallback, for a deployment where federation is unworkable (no public ServiceAccount issuer and an organisation that issues IAM identities, ADR-0159 Decision 4), is a static access key: the Secret named by spec.connection.credentialsRef (accessKeyId, secretAccessKey, optional sessionToken), read through the per-Provider Role the operator renders with resourceNames set to that one Secret, held in memory only and re-read when a client is built; without roleArn the key signs EC2 and Service Quotas requests directly with no STS call; with roleArn (an AssumeRoleSource over the key, crates/banlieue-aws/src/auth.rs, sts.rs; crates/banlieue-provider-ec2/src/client.rs assume_role_config) the key signs one sts:AssumeRole call to the pinned STS endpoint and the 900 s session (spec.connection.ec2.sessionDurationSeconds, 900 to 43200, refreshed before it ends) signs the requests, with an optional roleSessionName (default <namespace>.<name>, which CloudTrail records) and externalId (ADR-0185 Decisions 2 to 4). A Provider with neither roleArn nor credentialsRef is refused at admission; roleSessionName, externalId and sessionDurationSeconds are valid only with both; stsEndpoint is refused with credentialsRef and no roleArn; publisher is refused with credentialsRef and no roleArn; no flag or environment variable selects the mode. A static-key Provider with roleArn and publisher publishes images too (ADR-0192): for each publish or delete Job the provider calls sts:AssumeRole on publisher.roleArn with the key, under an inline session policy and for publisher.sessionDurationSeconds (default 3600), and the Job receives only that session as env values, never the key. Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; puts the Provider's extra tags (spec.connection.ec2.tags) beside its own on every resource, refusing exactly the five keys banlieue sets (banlieue-owner-uid, banlieue-owner-kind, banlieue-owner-namespace, banlieue-provider, banlieue-source-sha256) and allowing any other banlieue- key (ADR-0186), and sets banlieue-source-sha256 on published images only when spec.connection.ec2.tagSourceDigest is true; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D)."
+      "description": "FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186 Decision 6, decided 2026-12-09; ADR-0174; roadmap 24 done). RUN LIVE 2026-11-30 in the production topology: an operator-rendered ec2 Provider became Ready on its first reconcile through web identity under the runtime-base.json permissions boundary (zones, instance-type offerings, vCPU headroom from Service Quotas, TPM classes, Throttled False), and the four e2e suites (machine, orphan, pool and sealed pool) passed against a real account; the 2 of about 20 first boots that failed that day were an upstream Kairos layout race, closed by publishing EC2 images pre-laid only (ADR-0175, 20 of 20 since 2026-12-01); sealing isolation, a customer managed KMS key and both NetworkPolicies live 2026-12-02, Graviton (ec2-e2e and ec2-sealed-pool-e2e on t4g.small) run by hand with the cluster's steps 2026-12-03, not by an operator-rendered workload, image deletion live 2026-12-05. Known limitations (ADR-0186): the static access key fallback has not run live through a Provider (client tier only) and is outside the stability promise; the zone retry on InsufficientInstanceCapacity is verified against FakeEc2 only; Graviton has not run in-cluster. In-cluster provider for the `ec2` class (`banlieue provider ec2`, crates/banlieue-provider-ec2), a Managed Deployment the operator renders like the Azure provider's (ADR-0158 Decision 2): one workload per Provider, one Provider per account and region. Watches its Provider, EC2Machines (in its own and its served tenant namespaces, ADR-0133) and VMImages. Talks to AWS through the first-party `banlieue-aws` client (ADR-0174 Decision 2): one reqwest client on rustls with aws-lc-rs offering X25519MLKEM768 first (ADR-0170), SigV4 written in the crate and pinned by AWS's published test vectors, typed requests for the EC2 Query API (version 2016-11-15), errors typed by AWS error code, throttling retried with capped exponential back-off and full jitter. Authenticates in one of three modes, chosen by the Provider (ADR-0185 Decision 1; IMPLEMENTED, assume_role_with_a_static_key run live in ca-central-1 2026-12-08): no credentialsRef is web identity with roleArn required; credentialsRef without roleArn is a static key that signs directly; credentialsRef with roleArn is a static key that calls sts:AssumeRole on roleArn. Workload identity federation is the default and the one the examples show: its projected ServiceAccount token (audience sts.amazonaws.com, 600 s, mounted at /var/run/secrets/aws/tokens/aws-identity-token) is exchanged by AssumeRoleWithWebIdentity for a fifteen-minute session of the role the Provider names (spec.connection.ec2.roleArn); in this mode it holds no static key, no Secret, and its ClusterRole grants none (ADR-0159, deploy/provider-ec2/rbac/clusterrole.yaml). The fallback, for a deployment where federation is unworkable (no public ServiceAccount issuer and an organisation that issues IAM identities, ADR-0159 Decision 4), is a static access key: the Secret named by spec.connection.credentialsRef (accessKeyId, secretAccessKey, optional sessionToken), read through the per-Provider Role the operator renders with resourceNames set to that one Secret, held in memory only and re-read when a client is built; without roleArn the key signs EC2 and Service Quotas requests directly with no STS call; with roleArn (an AssumeRoleSource over the key, crates/banlieue-aws/src/auth.rs, sts.rs; crates/banlieue-provider-ec2/src/client.rs assume_role_config) the key signs one sts:AssumeRole call to the pinned STS endpoint and the 900 s session (spec.connection.ec2.sessionDurationSeconds, 900 to 43200, refreshed before it ends) signs the requests, with an optional roleSessionName (default <namespace>.<name>, which CloudTrail records) and externalId (ADR-0185 Decisions 2 to 4). A Provider with neither roleArn nor credentialsRef is refused at admission; roleSessionName, externalId and sessionDurationSeconds are valid only with both; stsEndpoint is refused with credentialsRef and no roleArn; publisher is refused with credentialsRef and no roleArn; no flag or environment variable selects the mode. A static-key Provider with roleArn and publisher publishes images too (ADR-0192): for each publish or delete Job the provider calls sts:AssumeRole on publisher.roleArn with the key, under an inline session policy and for publisher.sessionDurationSeconds (default 3600), and the Job receives only that session as env values, never the key. Publishes one failure domain per zone offering a mapped type (zone name and ID, vmClasses, tpmVmClasses, amd64VmClasses, arm64VmClasses; ADR-0160); reads a Template VMImage's AMI with DescribeImages and records its architecture, root device, boot mode and TPM support on the image's perProvider row; reads GuestReady from the guest's console line through GetConsoleOutput (ADR-0174 Decision 3, ADR-0175); reads the NitroTPM EK public keys host-side with GetInstanceTpmEkPub (ADR-0167); disables IMDS once the guest is ready; runs the tag-scoped orphan sweep (ADR-0158 Decision 5); publishes On-Demand vCPU quota headroom as capacity (Service Quotas GetServiceQuota) and a Throttled condition; puts the Provider's extra tags (spec.connection.ec2.tags) beside its own on every resource, refusing exactly the five keys banlieue sets (banlieue-owner-uid, banlieue-owner-kind, banlieue-owner-namespace, banlieue-provider, banlieue-source-sha256) and allowing any other banlieue- key (ADR-0186), and sets banlieue-source-sha256 on published images only when spec.connection.ec2.tagSourceDigest is true; deletes a terminated machine's leftover tagged volumes; and creates the publish Job that turns a Url VMImage into an AMI (roadmap 24 phases C and D). DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 2: publishes a fourth per-zone list, enclaveVmClasses (classes whose mapped type reports NitroEnclavesSupport=supported), and the mapped types' DefaultVCpus, DefaultThreadsPerCore and MemoryInfo.SizeInMiB, so the scheduler does the sizing arithmetic and the provider keeps its RBAC (it never reads VMClass). Never sends HibernationOptions and never calls ModifyInstanceAttribute for enclaves. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decisions 1 and 3: for an EC2Machine with spec.nitroEnclave it wraps the user data at RunInstances in a multipart/mixed envelope (first part application/vnd.banlieue.enclave-request.v1 with cpus, memoryMiB and imageSha256; second part the user's bytes unchanged; boundary derived from the user data's SHA-256, so a retry sends the same bytes); a machine without an enclave gets the user's bytes exactly as today. For enclave machines it keeps reading the console after GuestReady, once per STEADY_REQUEUE, and sets the EnclaveRunning condition from the latest enclave line naming its own instance. No tag, no InstanceMetadataTags and no IAM change."
     },
     {
       "unique-id": "service-cloud-provider-layer",
@@ -1385,13 +1385,13 @@
       "unique-id": "data-asset-ec2-machine-cr",
       "node-type": "data-asset",
       "name": "EC2Machine Custom Resource",
-      "description": "IMPLEMENTED, RUN LIVE 2026-11-30, FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186: then under its stability promise within v1alpha1, a field deprecated in the upgrading guide before it is removed or changes meaning; ADR-0174 Decision 1; crates/banlieue-api/src/infrastructure/ec2_machine.rs). infrastructure.banlieue.io/v1alpha1 InfraMachine for the ec2 class (short name ec2m; deliberately not CAPA's AWSMachine), with EC2MachineTemplate. CAPI v1beta2 contract: providerID aws:///<zone-name>/<instance-id>, addresses (the primary private IPv4 as InternalIP and the private DNS name as InternalDNS, no public or Elastic IP), failureDomain (the zone name, with the zone ID recorded in status), initialization.provisioned. Status carries tpmEndorsementPublicKeys: the instance's NitroTPM EK public keys (RSA-2048 and ECC P-384, PEM SubjectPublicKeyInfo) read host-side by the provider with GetInstanceTpmEkPub and mirrored to the VirtualMachine and a bound VirtualMachineClaim; tpmEndorsementCertificates stays empty on EC2 and an ec2 Provider's ekTrustBundle is refused at admission (ADR-0167). spec.zone and spec.failureDomain are immutable (self == oldSelf, deploy/crds/infrastructure.banlieue.io_ec2machines.yaml; ADR-0125 amended 2026-11-30): a machine is placed once, so its spec cannot name a zone its instance is not in. PROPOSED (ADR-0196), API fields only, no controller uses them yet: for a Mac instance type, status.hostID names the Dedicated Host assigned to the machine and status.hostAllocationAttempt numbers its allocations, both written before the AWS call they cover; the Provider's connection.ec2.maxHosts caps the hosts held, and a failure domain publishes capacity.macHosts."
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30, FIRST-CLASS FROM THE RELEASE AFTER v0.7.4 (ADR-0186: then under its stability promise within v1alpha1, a field deprecated in the upgrading guide before it is removed or changes meaning; ADR-0174 Decision 1; crates/banlieue-api/src/infrastructure/ec2_machine.rs). infrastructure.banlieue.io/v1alpha1 InfraMachine for the ec2 class (short name ec2m; deliberately not CAPA's AWSMachine), with EC2MachineTemplate. CAPI v1beta2 contract: providerID aws:///<zone-name>/<instance-id>, addresses (the primary private IPv4 as InternalIP and the private DNS name as InternalDNS, no public or Elastic IP), failureDomain (the zone name, with the zone ID recorded in status), initialization.provisioned. Status carries tpmEndorsementPublicKeys: the instance's NitroTPM EK public keys (RSA-2048 and ECC P-384, PEM SubjectPublicKeyInfo) read host-side by the provider with GetInstanceTpmEkPub and mirrored to the VirtualMachine and a bound VirtualMachineClaim; tpmEndorsementCertificates stays empty on EC2 and an ec2 Provider's ekTrustBundle is refused at admission (ADR-0167). spec.zone and spec.failureDomain are immutable (self == oldSelf, deploy/crds/infrastructure.banlieue.io_ec2machines.yaml; ADR-0125 amended 2026-11-30): a machine is placed once, so its spec cannot name a zone its instance is not in. PROPOSED (ADR-0196), API fields only, no controller uses them yet: for a Mac instance type, status.hostID names the Dedicated Host assigned to the machine and status.hostAllocationAttempt numbers its allocations, both written before the AWS call they cover; the Provider's connection.ec2.maxHosts caps the hosts held, and a failure domain publishes capacity.macHosts. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 1: spec.enclaveEnabled, sent as RunInstances EnclaveOptions.Enabled and immutable through a spec-level CEL rule; status.enclaveEnabled read back from DescribeInstances and mirrored to the VirtualMachine and a bound VirtualMachineClaim (status mirrors infra). DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decisions 1 and 3: spec.nitroEnclave (cpus, memoryMiB, optional imageSha256) is a frozen copy of the class's request, immutable through a spec-level CEL rule and present exactly when enclaveEnabled is true; spec.userData stays the user's bytes. EC2MachineSpec::validate refuses user data whose envelope would exceed EC2's 16,384 bytes (InvalidSpec). A new condition, EnclaveRunning (True, or False with reason EnclaveStopped), is mirrored to the VirtualMachine and a bound VirtualMachineClaim; GuestReady stays sticky and the aggregate Ready does not change."
     },
     {
       "unique-id": "system-ec2-guest",
       "node-type": "system",
       "name": "EC2 NitroTPM guest",
-      "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, crates/banlieue-guest-disk/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile."
+      "description": "GUEST LAYER IMPLEMENTED AND BOOTED LIVE 2026-11-30 (ADR-0175; ADR-0167): on the recovery boot userdata had nothing to do and Kairos reset and rebooted; on the active boot user data was applied and the GuestReady line appeared 20 s into the boot, after which the provider turned IMDS off. Sealing isolation on EC2 is not yet run. A UEFI instance with a NitroTPM booted from a banlieue-published AMI of the pre-laid disk (ADR-0113): no EK certificate, the EK public key reported by the EC2 API instead (ADR-0167). Every build of a VMImage with an ec2 source carries the EC2 guest layer (crates/banlieue-imagebuilder/src/ec2_guest.rs, merged after the sealing and Azure layers) and the banlieue-ec2-guest helper (crates/banlieue-guest-ec2, a static musl binary delivered as a digest-pinned bundle in the OSArtifact's bundles, Dockerfile.ec2-guest, installed at /usr/bin; crates/banlieue-imagebuilder/src/reconciler/vmimage.rs refuses the build with Ec2GuestImageUnset when --ec2-guest-image is unset, and it must be digest-pinned), every step gated on the Amazon EC2 DMI identity so the image is unchanged on other backends. In the initramfs stage it masks systemd-networkd-wait-online and runs `userdata`: an IMDSv2 token, then GET /latest/user-data within 16 KiB, only a #cloud-config document, written to /oem/91_ec2_userdata.yaml 0600 atomically, so the same boot applies it; IMDS turned off on later boots is not an error, the copy on COS_OEM is applied. In the boot stage `grow` (crates/banlieue-guest-ec2/src/grow.rs, crates/banlieue-guest-disk/src/grow.rs, gpt.rs) extends COS_PERSISTENT to the volume: the GPT rewritten in Rust with CRC-32 (backup first), the kernel told by BLKPG_RESIZE_PARTITION, then cryptsetup resize on its LUKS mapping and resize2fs when the ext4 superblock is smaller than its device, both executed directly from fixed directories with an empty environment, never through a shell. banlieue-ec2-ready.service, after cos-setup-network.service on active or passive boots only, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3, which reaches the serial console even on a quiet boot. User data is never logged. No public IP and no instance profile. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decisions 3 and 5: on a parent with an enclave request the helper gains two steps, enclave (service-ec2-guest-enclave-carve) and enclave-run (service-ec2-guest-enclave-run), no-ops without a request; ready writes GuestReady only once the enclave's heartbeat was echoed. NitroTPM and an enclave on one instance were booted together in phase 0; they stay separate trust paths. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 1: userdata recognises banlieue's envelope and only that, writes the enclave request to /oem/.banlieue-enclave-request (a dot file Kairos never applies) by temporary file, fsync and rename, and applies its existing rules to the user's part alone; later boots, with IMDS off, read the request from COS_OEM. enclave and enclave-run run only when that file exists."
     },
     {
       "unique-id": "service-provider-lambda-microvms",
@@ -1457,6 +1457,52 @@
       "interfaces": [
         {
           "unique-id": "openbao-oidc-publication-https",
+          "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/http-endpoint.json",
+          "config": {
+            "port": 443,
+            "protocol": "HTTPS"
+          }
+        }
+      ]
+    },
+    {
+      "unique-id": "system-ec2-nitro-enclave",
+      "node-type": "system",
+      "name": "Nitro Enclave (one per enclave-class EC2 parent)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27). An isolated VM the Nitro hypervisor carves out of an EC2 instance whose VMClass sets spec.nitroEnclave (cpus, memoryMiB): whole cores excluding CPU 0's and hugepage-backed memory the parent gives up. It has no persistent storage, no interactive access and no network; its only channel is a vsock to its parent (CID 3). It runs one EIF, the VMImage's digest-pinned spec.enclaveImage, started by banlieue-ec2-guest enclave-run in production mode only, with a CID of 4 or more fixed by the helper, and ends when enclave-run exits or the parent stops. One enclave per parent (AWS allows four; a separate CRD is the decision to revisit). Its Nitro Secure Module returns attestation documents (COSE_Sign1, ES384) carrying PCR0 to PCR4 and PCR8, chained to the AWS Nitro Enclaves root. What runs inside it, and everything it talks to over vsock (a KMS proxy on the parent, an application protocol), is the image owner's: banlieue starts the EIF and never runs, configures or proxies for the application."
+    },
+    {
+      "unique-id": "service-ec2-guest-enclave-carve",
+      "node-type": "service",
+      "name": "banlieue-ec2-guest enclave (carving oneshot)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 3. A subcommand of the digest-pinned banlieue-ec2-guest helper (crates/banlieue-guest-ec2), run as a oneshot as early as possible on an EC2 parent, ordered on the /dev/nitro_enclaves device that udev creates when it loads the nitro_enclaves driver by PCI alias. Runs only when banlieue's enclave request is present (/oem/.banlieue-enclave-request, copied by userdata from banlieue's part of the user data envelope, ADR-0197 Decision 1); fails with a named reason and no GuestReady when the request is present but the device is not, or when the parent would keep less than 1 GiB of MemTotal. Validates the request, reserves 1 GiB then 2 MiB hugepages on the planned NUMA node through the per-node nr_hugepages files, writes ne_cpus (whole cores, never CPU 0's core) and rolls the hugepages back if that write fails. Never touches the pool while an enclave runs; idempotent. A driver reporting ne_cpus as dynamic gets no CPU list. Rust, replacing AWS's bash allocator. Off EC2 or without a request it does nothing."
+    },
+    {
+      "unique-id": "service-ec2-guest-enclave-run",
+      "node-type": "service",
+      "name": "banlieue-ec2-guest enclave-run (enclave launcher)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 5. A long-lived service in the EC2 parent that, when the image declares an EIF, starts it after carving with the class's CPUs and memory through the driver's five ioctls on /dev/nitro_enclaves (NE_CREATE_VM to NE_START_ENCLAVE; no nitro-cli is bundled), and holds the enclave's file descriptor, so the enclave's lifetime is the service's. The start ioctl is always called with flags=0 and the debug constant is never defined. Waits for the enclave's heartbeat (vsock port 9000, byte 0xB7) within nitro-cli's boot timeout formula before ready writes GuestReady; an enclave that stops is never restarted behind the consumer's back. Console lines go to ttyS0 directly, never /dev/console. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decisions 2 and 3: when the request carries imageSha256 it refuses, with a named reason and no GuestReady, an EIF missing from usr/share/banlieue/enclave/enclave.eif or hashing differently; without it it never starts a file it finds there. It writes `banlieue-ec2-guest: EnclaveRunning instance=<id> boot=<boot-id>` to ttyS0 once the heartbeat is echoed, and `banlieue-ec2-guest: EnclaveStopped instance=<id> boot=<boot-id> reason=<word>` when the enclave's descriptor closes or the enclave exits, repeated on a fixed interval while it stays stopped so the line stays in the console tail."
+    },
+    {
+      "unique-id": "data-asset-enclave-image-eif",
+      "node-type": "data-asset",
+      "name": "Enclave image file (EIF, digest-pinned OCI reference)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 4. One EIF named by VMImage.spec.enclaveImage as <repository>@sha256:<digest>, held in the operator's OCI registry. banlieue-imagebuilder pulls it by digest into the image build at a fixed path, so nothing is fetched at boot and the AMI's own source digest covers it. Its OCI shape (ADR-0197 Decision 2, DESIGNED, NOT IMPLEMENTED): a single-architecture FROM scratch image whose one layer (tar or tar+gzip) holds exactly one regular file, usr/share/banlieue/enclave/enclave.eif, and at most its parent directories; anything else (another file, a link, a device, a whiteout) is refused, so the field cannot change the OS image it is unpacked into. kairos-operator unpacks it as a bundle into the pre-laid build, and the image builder measures the same digest first, recording eifSha256 beside the PCRs. The image builder measures the file itself (PCR0, PCR1, PCR2 and PCR8 when signed, SHA-384) with banlieue's own EIF section reader; producer annotations are a cross-check at most, since the PCRs depend on the build toolchain as well as on the container image. banlieue does not sign EIFs."
+    },
+    {
+      "unique-id": "external-aws-nitro-attestation-pki",
+      "node-type": "service",
+      "name": "AWS Nitro Attestation PKI (external, consumer-verified)",
+      "description": "External to banlieue and owned by AWS. The PKI under the AWS Nitro Enclaves root certificate (an ECDSA P-384 key valid 2019-10-28 to 2049-10-28) that signs every enclave's attestation document (COSE_Sign1, ES384, SHA-384), through the Nitro Secure Module inside the enclave. CONSUMER-OWNED USE (ADR-0097, ADR-0187 Decision 6): banlieue never requests, verifies or relays an attestation document; the consumer's verifier, or KMS, checks the document against the pinned root. Its signature is classical, a third-party key banlieue does not choose (ADR-0181), recorded as a threat model section 8 exception with Revisit when AWS offers an ML-DSA or composite attestation signature."
+    },
+    {
+      "unique-id": "network-aws-kms",
+      "node-type": "network",
+      "name": "AWS Key Management Service (external, consumer-owned)",
+      "description": "External to banlieue. CONSUMER-OWNED (ADR-0097, ADR-0187 Decision 6): the usual relying party for an enclave. Decrypt, GenerateDataKey and related calls take a Recipient (the attestation document) and return the result encrypted to the enclave's public key (RSAES_OAEP_SHA_256, content as CMS with AES-256-CBC); a key policy can require kms:RecipientAttestation:ImageSha384 (PCR0) or PCR<n> to equal the values banlieue publishes on VMImage.status.enclaveMeasurements. banlieue never calls KMS with a recipient, never writes a key policy and holds no grant for an enclave key; the provider's IAM gains nothing. KMS offers and prefers X25519MLKEM768 but accepts classical groups and authenticates with RSA-2048, so the group is the enclave image's choice; the RSA recipient and the TLS group are threat model section 8 exceptions.",
+      "interfaces": [
+        {
+          "unique-id": "aws-kms-https",
           "definition-url": "https://calm.finos.org/release/1.2/prototype/interface/http-endpoint.json",
           "config": {
             "port": 443,
@@ -5064,7 +5110,7 @@
     },
     {
       "unique-id": "rel-ec2-guest-imds-userdata",
-      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0175 Decision 5; crates/banlieue-guest-ec2/src/userdata.rs, imds.rs, http.rs): banlieue-ec2-guest userdata, in the initramfs stage of an active or passive boot, waits up to 60 s for a route to 169.254.169.254, PUTs /latest/api/token (TTL 60 s) and GETs /latest/user-data with that token, within 16 KiB and only a #cloud-config document; it also records the instance ID and the boot ID on COS_OEM (/oem/.banlieue-ec2-guest.state, 0600) for the ready line. A 403 or a refused connection is IMDS turned off and is not waited for; after the first boot an IMDS that does not answer is treated the same. Plain HTTP on a link-local address, as AWS designs it; no TLS stack in the helper. After the first GuestReady the provider disables IMDS, and later boots apply the copy already on COS_OEM.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (ADR-0175 Decision 5; crates/banlieue-guest-ec2/src/userdata.rs, imds.rs, http.rs): banlieue-ec2-guest userdata, in the initramfs stage of an active or passive boot, waits up to 60 s for a route to 169.254.169.254, PUTs /latest/api/token (TTL 60 s) and GETs /latest/user-data with that token, within 16 KiB and only a #cloud-config document; it also records the instance ID and the boot ID on COS_OEM (/oem/.banlieue-ec2-guest.state, 0600) for the ready line. A 403 or a refused connection is IMDS turned off and is not waited for; after the first boot an IMDS that does not answer is treated the same. Plain HTTP on a link-local address, as AWS designs it; no TLS stack in the helper. After the first GuestReady the provider disables IMDS, and later boots apply the copy already on COS_OEM. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 1: on an enclave machine the user data is banlieue's multipart/mixed envelope; userdata splits it, keeps banlieue's enclave request on COS_OEM and handles the user's part under its existing rules. Anything that is not banlieue's envelope is handled exactly as today.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -5117,7 +5163,7 @@
     },
     {
       "unique-id": "rel-ec2-guest-console-ready",
-      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (the line appeared 20 s into the active boot; ADR-0175 Decision 5, ADR-0174 Decision 3; crates/banlieue-guest-ec2/src/ready.rs, crates/banlieue-aws/src/console.rs): banlieue-ec2-guest ready, run by banlieue-ec2-ready.service after cos-setup-network.service so user data has applied, only on an active or passive boot and only when userdata recorded this boot, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3; it reaches the serial console (console=ttyS0) even on a quiet boot, and EC2 captures it. The provider reads it through the EC2 API with GetConsoleOutput Latest (refreshed roughly every 30 s) and accepts it only with its own instance's ID. The guest only writes to its own console; it receives nothing back, and banlieue's side is read-only.",
+      "description": "IMPLEMENTED, RUN LIVE 2026-11-30 (the line appeared 20 s into the active boot; ADR-0175 Decision 5, ADR-0174 Decision 3; crates/banlieue-guest-ec2/src/ready.rs, crates/banlieue-aws/src/console.rs): banlieue-ec2-guest ready, run by banlieue-ec2-ready.service after cos-setup-network.service so user data has applied, only on an active or passive boot and only when userdata recorded this boot, writes `banlieue-ec2-guest: GuestReady instance=<instance-id>` to /dev/kmsg at level 3; it reaches the serial console (console=ttyS0) even on a quiet boot, and EC2 captures it. The provider reads it through the EC2 API with GetConsoleOutput Latest (refreshed roughly every 30 s) and accepts it only with its own instance's ID. The guest only writes to its own console; it receives nothing back, and banlieue's side is read-only. DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 5: on a parent whose image declares an EIF, ready writes the line only after enclave-run echoed the enclave's heartbeat. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 3: on an enclave machine enclave-run also writes EnclaveRunning and EnclaveStopped lines naming the instance and boot; the provider reads the console on every pass for those machines, including after GuestReady, and reports them as the EnclaveRunning condition. A pool reaps and refills an unclaimed member whose EnclaveRunning is False (DeleteReason EnclaveStopped, counted as a failure); a claimed member or a single VirtualMachine is reported and left running.",
       "relationship-type": {
         "connects": {
           "source": {
@@ -5156,6 +5202,22 @@
                   "SI-10"
                 ],
                 "evidence": "docs/adr/0175-ec2-guest-layer.md"
+              }
+            }
+          ]
+        },
+        "ec2-enclave-stop-reported-never-restarted": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27): a stopped enclave is reported, never restarted behind the consumer's back and never hidden behind a sticky GuestReady; the provider accepts only lines naming its own instance, and a forged stopped line can only get its own unclaimed pool member reaped. It gates pool hygiene, not identity: the attestation document stays the proof that an enclave runs.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SI-4",
+                  "SI-10"
+                ],
+                "evidence": "docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md"
               }
             }
           ]
@@ -5572,6 +5634,308 @@
       },
       "protocol": "HTTPS",
       "controls": {}
+    },
+    {
+      "unique-id": "rel-ec2-guest-hosts-nitro-enclave",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27). The enclave steps run in the EC2 parent, and the enclave is carved out of the parent's own vCPUs and memory by the Nitro hypervisor: it is a separate VM, not a process, but it has no existence apart from its parent and ends with it.",
+      "relationship-type": {
+        "deployed-in": {
+          "container": "system-ec2-guest",
+          "nodes": [
+            "service-ec2-guest-enclave-carve",
+            "service-ec2-guest-enclave-run",
+            "system-ec2-nitro-enclave"
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-controller-schedules-nitro-enclave-class",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decisions 1 and 2 (crates/banlieue-controller/src/reconciler/scheduler.rs, ec2_reject, step 3d): the controller joins a class with nitroEnclave to the ec2 Provider's published enclaveVmClasses and type sizing facts. A class fits a type when cpus is a multiple of DefaultThreadsPerCore and at most DefaultVCpus less DefaultThreadsPerCore, and memoryMiB is at most SizeInMiB less 1024. A failure domain whose list omits the class, or whose type it does not fit, is refused as NitroEnclavesUnsupported; an unpublished list refuses; a non-ec2 class refuses as EnclaveUnsupported; an image with an EIF on a class without an enclave refuses as EnclaveImageWithoutEnclave. On placement it freezes the class's enclave into EC2Machine spec.enclaveEnabled.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "service-banlieue-controller",
+          "nodes": [
+            "data-asset-vmclass-cr",
+            "data-asset-vmimage-cr",
+            "data-asset-provider-cr",
+            "data-asset-ec2-machine-cr"
+          ]
+        }
+      },
+      "controls": {
+        "nitro-enclave-declared-never-assumed": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): an enclave is declared on the VMClass and placed only where the Provider published it; an unpublished enclaveVmClasses refuses rather than assumes, and no other class silently drops the request, so a VM that asked for an isolated enclave never gets a plain VM. The scheduler's filter is the only guard, since EC2's refusal of an unsupported type does not move the machine to another zone.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "CM-2",
+                  "SC-3"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-provider-ec2-ec2-enclave-parent",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decisions 1 and 2 (crates/banlieue-aws, crates/banlieue-provider-ec2): DescribeInstanceTypes read for NitroEnclavesSupport and the sizing facts; RunInstances with EnclaveOptions.Enabled from spec.enclaveEnabled and never HibernationOptions (EC2 refuses the pair with InvalidParameterCombination, which FakeEc2 refuses first); DescribeInstances enclaveOptions.enabled read back into status. Never ModifyInstanceAttribute. No new IAM action. SigV4 over the existing hybrid post-quantum TLS link. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 1: RunInstances for an enclave machine carries the multipart/mixed user data envelope built from EC2Machine.spec.nitroEnclave; it is the only carrier of the request (no tag, no InstanceMetadataTags).",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-provider-ec2"
+          },
+          "destination": {
+            "node": "network-aws-ec2",
+            "interfaces": [
+              "aws-ec2-https"
+            ]
+          }
+        }
+      },
+      "protocol": "HTTPS"
+    },
+    {
+      "unique-id": "rel-imagebuilder-pulls-enclave-image",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 4: banlieue-imagebuilder pulls the EIF named by VMImage.spec.enclaveImage from the operator's registry by manifest digest and verifies the manifest and the layer against their digests before placing the file at a fixed path in the build. Nothing about the EIF is fetched at boot. DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 2: the pull is a one-layer, one-file FROM scratch image (an index or any other layer entry is refused, the manifest digest, layer digest and a size bound checked); kairos-operator then unpacks the same digest as a bundle after the guest helper, with the build's own bundle credentials.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-banlieue-imagebuilder"
+          },
+          "destination": {
+            "node": "service-oci-registry",
+            "interfaces": [
+              "oci-distribution-https"
+            ]
+          }
+        }
+      },
+      "protocol": "HTTPS",
+      "controls": {
+        "enclave-image-digest-pinned": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): spec.enclaveImage must be <repository>@sha256:<digest>; the digest is the integrity, not the registry, and the EIF is baked into the AMI whose source digest covers it, so the enclave that boots is the one whose measurements were published.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SR-4",
+                  "SI-7",
+                  "CM-14"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        },
+        "enclave-image-one-file-layer": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27): the enclave image's layer may hold only usr/share/banlieue/enclave/enclave.eif and its parent directories; any other file, link, device or whiteout is refused before the build, so spec.enclaveImage cannot be used to change the OS image it is unpacked into.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "CM-14",
+                  "SI-7"
+                ],
+                "evidence": "docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-oci-registry-holds-enclave-image",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): the operator's OCI registry holds the EIF artifact; banlieue only reads it.",
+      "relationship-type": {
+        "composed-of": {
+          "container": "service-oci-registry",
+          "nodes": [
+            "data-asset-enclave-image-eif"
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-imagebuilder-measures-enclave-image",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 4: the image builder computes the EIF's PCR0, PCR1, PCR2 (and PCR8 when signed) with banlieue's own section reader on SHA-384, applying the header-flag fold into PCR0, and writes them with the source digest to VMImage.status.enclaveMeasurements through the Kubernetes API (rel-imagebuilder-kube-api). aws-nitro-enclaves-image-format is not used (it pulls OpenSSL). DESIGNED, NOT IMPLEMENTED (ADR-0197, roadmap 27) Decision 2: the same single pass also yields eifSha256, recorded with the PCRs for the build they belong to; an EIF whose architecture flag differs from spec.architecture is refused and never added to the build.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "service-banlieue-imagebuilder",
+          "nodes": [
+            "data-asset-enclave-image-eif",
+            "data-asset-vmimage-cr"
+          ]
+        }
+      },
+      "controls": {
+        "enclave-measurements-from-the-eif": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): measurements come from the EIF file alone, never from a producer's OCI annotations or a container digest (the toolchain changes PCR0 and PCR2), and never from a guest-reported value. banlieue publishes them and does not vouch for them; the attestation document stays the runtime proof.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SI-7",
+                  "SR-4"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        },
+        "enclave-measurements-single-writer": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): every provider can patch vmimages/status, so a ValidatingAdmissionPolicy lets only the image builder's ServiceAccount write status.enclaveMeasurements, and a compromised provider cannot publish PCRs a consumer's KMS policy would then trust.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "AC-3",
+                  "AC-6"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-ec2-enclave-carve-reserves-resources",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 3: before the enclave exists, the carving step reserves its hugepages and writes the driver's ne_cpus pool on the parent (sysfs only; measured 104 to 279 ms the first time, under 0.4 ms on a re-run). The pool is frozen while any enclave runs, so carving never runs after enclave-run started one.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-ec2-guest-enclave-carve"
+          },
+          "destination": {
+            "node": "system-ec2-nitro-enclave"
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-ec2-enclave-run-starts-enclave",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 5: enclave-run copies the EIF raw into the carved hugepage memory and starts it through the driver's ioctls on /dev/nitro_enclaves, with a fixed CID of 4 or more (never 1 to 3, never U32_MAX). Closing the enclave file descriptor stops the enclave; there is no terminate ioctl.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "service-ec2-guest-enclave-run"
+          },
+          "destination": {
+            "node": "system-ec2-nitro-enclave"
+          }
+        }
+      },
+      "controls": {
+        "nitro-enclave-production-mode-only": {
+          "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27): the start ioctl is always called with flags=0 and the debug constant is not defined in the helper (unit-tested), so banlieue never starts a debug-mode enclave, whose PCRs are all zeros and whose console the parent can read. A consumer that sees GuestReady has a measured, isolated enclave or no enclave at all.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "SC-39",
+                  "SI-7",
+                  "CM-7"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-nitro-enclave-heartbeat-vsock",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187, roadmap 27) Decision 5: the enclave's boot sends its heartbeat byte 0xB7 over AF_VSOCK to the parent (CID 3, port 9000); enclave-run echoes it, and only then may ready write GuestReady, so a warm pool member is warm with its enclave. Vsock is the enclave's only channel; it has no network interface.",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "system-ec2-nitro-enclave"
+          },
+          "destination": {
+            "node": "service-ec2-guest-enclave-run"
+          }
+        }
+      },
+      "protocol": "TCP"
+    },
+    {
+      "unique-id": "rel-nitro-enclave-attestation-document",
+      "description": "AWS's, not banlieue's (ADR-0187 Decision 6). Inside the enclave the Nitro Secure Module returns an attestation document signed under the AWS Nitro Attestation PKI (ES384), carrying the enclave's live PCRs plus an optional public key, user data and nonce the enclave chooses. The consumer's code in the enclave requests it; banlieue never requests, verifies or relays one.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "system-ec2-nitro-enclave",
+          "nodes": [
+            "external-aws-nitro-attestation-pki"
+          ]
+        }
+      }
+    },
+    {
+      "unique-id": "rel-nitro-enclave-kms-recipient",
+      "description": "CONSUMER-OWNED (ADR-0097, ADR-0187 Decision 6), not built by banlieue. The consumer's enclave image calls KMS with a Recipient attestation document through a vsock proxy on the parent that relays TCP and does not terminate TLS, so the enclave's own TLS client picks the key exchange (KMS prefers X25519MLKEM768; measured from inside an enclave with rustls on aws-lc-rs). KMS checks the document against the AWS root and the key policy's PCR conditions and returns the result encrypted to the enclave's RSA key, which the parent relays but cannot read; a recording of it is exposed to harvest now, decrypt later (threat model section 8).",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "system-ec2-nitro-enclave"
+          },
+          "destination": {
+            "node": "network-aws-kms",
+            "interfaces": [
+              "aws-kms-https"
+            ]
+          }
+        }
+      },
+      "protocol": "HTTPS"
+    },
+    {
+      "unique-id": "rel-consumer-pins-enclave-pcrs-in-kms",
+      "description": "CONSUMER-OWNED (ADR-0097, ADR-0187 Decision 6). The consumer reads VMImage.status.enclaveMeasurements, writes a KMS key policy that names them, and verifies attestation documents against the pinned AWS Nitro Enclaves root. The provider guide shows how, and warns that a verifier early in a Hadron boot must wait for time sync. banlieue's part ends at publishing the measurements.",
+      "relationship-type": {
+        "interacts": {
+          "actor": "actor-vm-consumer",
+          "nodes": [
+            "data-asset-vmimage-cr",
+            "network-aws-kms",
+            "external-aws-nitro-attestation-pki"
+          ]
+        }
+      },
+      "controls": {
+        "nitro-enclave-pcr-policy": {
+          "description": "CONSUMER-OWNED, DOCUMENTED BY BANLIEUE (ADR-0187 Decision 4 and 6): a KMS key policy pins kms:RecipientAttestation:ImageSha384 (PCR0), or PCR1 and PCR2 together, never PCR1 alone (it moves when AWS updates its kernel and bootstrap blobs), so only an enclave booted from the published EIF in production mode decrypts, and the parent is refused. banlieue enforces nothing here; it supplies the values and the guide.",
+          "requirements": [
+            {
+              "requirement-url": "https://csrc.nist.gov/pubs/sp/800/53/r5/upd1/final",
+              "config": {
+                "framework": "NIST SP 800-53 Rev. 5",
+                "controls": [
+                  "AC-3",
+                  "SC-12",
+                  "IA-3"
+                ],
+                "evidence": "docs/adr/0187-nitro-enclaves-on-ec2.md"
+              }
+            }
+          ]
+        }
+      }
     }
   ],
   "flows": [
@@ -6801,6 +7165,58 @@
           "description": "With another placement, the controller writes status.scheduled and deletes the EC2Machine; the provider's finalizer removes leftovers by owner tag, and the next pass applies a fresh machine in the new zone. With none, the machine stays and the provider retries in place after its back-off."
         }
       ]
+    },
+    {
+      "unique-id": "flow-start-nitro-enclave-ec2",
+      "name": "Build an enclave image into a VMImage and start its enclave on an EC2 parent (ADR-0187)",
+      "description": "DESIGNED, NOT IMPLEMENTED (ADR-0187 and ADR-0197, roadmap 27). From a digest-pinned EIF to a ready parent with its enclave running, and the consumer's use of it. Steps 1 to 8 are banlieue's; step 9 is the consumer's.",
+      "transitions": [
+        {
+          "relationship-unique-id": "rel-imagebuilder-pulls-enclave-image",
+          "sequence-number": 1,
+          "description": "The image builder pulls VMImage.spec.enclaveImage, a one-file FROM scratch image, by digest; kairos-operator bakes the EIF into the pre-laid build as a bundle."
+        },
+        {
+          "relationship-unique-id": "rel-imagebuilder-measures-enclave-image",
+          "sequence-number": 2,
+          "description": "It measures PCR0 to PCR2 (and PCR8) and the file's SHA-256 from the EIF and records them on VMImage.status.enclaveMeasurements."
+        },
+        {
+          "relationship-unique-id": "rel-controller-schedules-nitro-enclave-class",
+          "sequence-number": 3,
+          "description": "The controller places a VM whose class sets nitroEnclave on a zone listing it in enclaveVmClasses and whose type fits it, and applies an EC2Machine with spec.enclaveEnabled and spec.nitroEnclave."
+        },
+        {
+          "relationship-unique-id": "rel-provider-ec2-ec2-enclave-parent",
+          "sequence-number": 4,
+          "description": "The provider calls RunInstances with EnclaveOptions.Enabled and the enclave request in a multipart/mixed user data envelope, and reads enclaveOptions.enabled back into status."
+        },
+        {
+          "relationship-unique-id": "rel-ec2-enclave-carve-reserves-resources",
+          "sequence-number": 5,
+          "description": "In the parent, banlieue-ec2-guest enclave reserves hugepages and writes ne_cpus once /dev/nitro_enclaves exists."
+        },
+        {
+          "relationship-unique-id": "rel-ec2-enclave-run-starts-enclave",
+          "sequence-number": 6,
+          "description": "enclave-run starts the EIF through the driver's ioctls in production mode."
+        },
+        {
+          "relationship-unique-id": "rel-nitro-enclave-heartbeat-vsock",
+          "sequence-number": 7,
+          "description": "The enclave sends its heartbeat over vsock and enclave-run echoes it."
+        },
+        {
+          "relationship-unique-id": "rel-ec2-guest-console-ready",
+          "sequence-number": 8,
+          "description": "ready writes GuestReady and enclave-run writes EnclaveRunning to the serial console; the provider reads both with GetConsoleOutput, and keeps reading for EnclaveStopped after GuestReady."
+        },
+        {
+          "relationship-unique-id": "rel-nitro-enclave-kms-recipient",
+          "sequence-number": 9,
+          "description": "Consumer-owned: the enclave's application calls KMS with its attestation document, and a key policy naming the published PCR0 decrypts for it."
+        }
+      ]
     }
   ],
   "controls": {
@@ -7403,6 +7819,8 @@
     "docs/adr/0168-lambda-microvms-as-a-sandbox-pool-backend.md",
     "docs/adr/0169-the-lambda-microvm-inframachine.md",
     "docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md",
-    "docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md"
+    "docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md",
+    "docs/adr/0187-nitro-enclaves-on-ec2.md",
+    "docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md"
   ]
 }

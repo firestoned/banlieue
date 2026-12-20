@@ -124,6 +124,12 @@ flowchart LR
     data-asset-lambda-microvm-machine-cr["LambdaMicrovmMachine Custom Resource"]
     service-openbao-oidc-signer["OpenBao identity engine as federation assertion signer (internal, operator-run)"]
     network-openbao-oidc-publication["Published OpenBao OIDC documents (operator-provided)"]
+    system-ec2-nitro-enclave["Nitro Enclave (one per enclave-class EC2 parent)"]
+    service-ec2-guest-enclave-carve["banlieue-ec2-guest enclave (carving oneshot)"]
+    service-ec2-guest-enclave-run["banlieue-ec2-guest enclave-run (enclave launcher)"]
+    data-asset-enclave-image-eif["Enclave image file (EIF, digest-pinned OCI reference)"]
+    external-aws-nitro-attestation-pki["AWS Nitro Attestation PKI (external, consumer-verified)"]
+    network-aws-kms["AWS Key Management Service (external, consumer-owned)"]
     subgraph sg_system-banlieue-binary [System Banlieue Binary]
         service-banlieue-controller
         service-banlieue-operator
@@ -363,6 +369,30 @@ flowchart LR
     service-lambda-microvms-image-publisher -->|HTTPS| network-aws-sts
     service-lambda-microvms-image-publisher -->|HTTPS| network-aws-s3-staging
     network-aws-lambda-microvms -->|HTTPS| network-aws-s3-staging
+    subgraph sg_system-ec2-guest [System Ec2 Guest]
+        service-ec2-guest-enclave-carve
+        service-ec2-guest-enclave-run
+        system-ec2-nitro-enclave
+    end
+    service-banlieue-controller --> data-asset-vmclass-cr
+    service-banlieue-controller --> data-asset-vmimage-cr
+    service-banlieue-controller --> data-asset-provider-cr
+    service-banlieue-controller --> data-asset-ec2-machine-cr
+    service-provider-ec2 -->|HTTPS| network-aws-ec2
+    service-banlieue-imagebuilder -->|HTTPS| service-oci-registry
+    subgraph sg_service-oci-registry [Service Oci Registry]
+        data-asset-enclave-image-eif
+    end
+    service-banlieue-imagebuilder --> data-asset-enclave-image-eif
+    service-banlieue-imagebuilder --> data-asset-vmimage-cr
+    service-ec2-guest-enclave-carve --> system-ec2-nitro-enclave
+    service-ec2-guest-enclave-run --> system-ec2-nitro-enclave
+    system-ec2-nitro-enclave -->|TCP| service-ec2-guest-enclave-run
+    system-ec2-nitro-enclave --> external-aws-nitro-attestation-pki
+    system-ec2-nitro-enclave -->|HTTPS| network-aws-kms
+    actor-vm-consumer --> data-asset-vmimage-cr
+    actor-vm-consumer --> network-aws-kms
+    actor-vm-consumer --> external-aws-nitro-attestation-pki
 ```
 
 <sub>Source: nodes and relationships in `architecture.json`.</sub>
