@@ -402,6 +402,7 @@ mod tests {
             tags: Default::default(),
             instance_type: instance_type.into(),
             lifecycle: lifecycle.map(Into::into),
+            host_id: None,
         }
     }
 

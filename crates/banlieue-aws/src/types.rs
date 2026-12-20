@@ -151,6 +151,9 @@ pub struct Instance {
     /// `instanceLifecycle`: `spot` or `scheduled`; `None` for an On-Demand
     /// instance, the only kind the On-Demand vCPU quota counts.
     pub lifecycle: Option<String>,
+    /// `placement/hostId`: the Dedicated Host the instance is on, or is
+    /// pinned to while stopped; `None` on shared hardware.
+    pub host_id: Option<String>,
 }
 
 impl Instance {
@@ -200,6 +203,8 @@ struct RawState {
 struct RawPlacement {
     #[serde(rename = "availabilityZone", default)]
     availability_zone: String,
+    #[serde(rename = "hostId", default)]
+    host_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -259,6 +264,7 @@ impl RawInstance {
                 .collect(),
             instance_type: self.instance_type.trim().to_string(),
             lifecycle: non_empty(self.instance_lifecycle),
+            host_id: non_empty(self.placement.host_id),
         })
     }
 }
@@ -642,6 +648,19 @@ const ROOT_DEVICE_TYPE_EBS: &str = "ebs";
 /// Decision 5).
 const TPM_SUPPORT_V2: &str = "v2.0";
 
+/// EC2's architecture of an Apple silicon Mac and its AMIs.
+pub const ARCH_ARM64_MAC: &str = "arm64_mac";
+/// EC2's architecture of an Intel Mac and its AMIs.
+pub const ARCH_X86_64_MAC: &str = "x86_64_mac";
+
+/// Whether EC2's `architecture` (of an AMI or an instance type) is a Mac's.
+/// `arm64_mac` is not Linux's `arm64`: neither boots on the other's
+/// hardware (ADR-0196 Decision 1).
+#[must_use]
+pub fn is_mac_architecture(architecture: &str) -> bool {
+    [ARCH_ARM64_MAC, ARCH_X86_64_MAC].contains(&architecture)
+}
+
 /// What banlieue reads of an AMI, from `DescribeImages`. The owner account
 /// is deliberately not kept.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -650,7 +669,7 @@ pub struct ImageInfo {
     pub image_id: String,
     /// `imageState`: `available`, `pending`, `failed`, `deregistered`, ...
     pub state: String,
-    /// `architecture`: `x86_64`, `arm64`, `i386`, ...
+    /// `architecture`: `x86_64`, `arm64`, `arm64_mac`, `i386`, ...
     pub architecture: String,
     /// `rootDeviceName`, such as `/dev/xvda` or `/dev/sda1`.
     pub root_device_name: String,

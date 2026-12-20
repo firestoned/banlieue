@@ -186,6 +186,7 @@ pub async fn launch_owned(fake: &banlieue_aws::FakeEc2, uid: &str, namespace: &s
         instance_tags: tags.clone(),
         volume_tags: tags.clone(),
         network_interface_tags: tags,
+        host_id: None,
     };
     let id = fake.run_instance(&request).await.expect("launches");
     for _ in 0..=banlieue_aws::fake::DEFAULT_VISIBILITY_DELAY {

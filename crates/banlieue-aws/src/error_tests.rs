@@ -272,4 +272,48 @@ mod tests {
         let e = Error::Transport("connection refused".into());
         assert_eq!(e.status_message(), e.to_string());
     }
+
+    /// Dedicated Hosts (ADR-0196 Decision 3): the zone, the account and the
+    /// one host are three different answers.
+    #[test]
+    fn dedicated_host_codes_are_told_apart() {
+        for code in ["InsufficientHostCapacity", "UnsupportedHostConfiguration"] {
+            assert!(classify(fault(400, code)).is_zone_unavailable(), "{code}");
+        }
+        assert!(matches!(
+            classify(fault(400, "HostLimitExceeded")),
+            Error::QuotaExceeded(_)
+        ));
+        for code in [
+            "InsufficientCapacityOnHost",
+            "IncompatibleHostRequirements",
+            "InvalidHostState",
+        ] {
+            let e = classify(fault(400, code));
+            assert!(e.is_host_unavailable(), "{code}");
+            assert!(!e.is_zone_unavailable(), "{code}");
+            assert!(e.fault().is_some(), "{code}");
+        }
+        assert!(classify(fault(400, "InvalidHostID.NotFound")).is_not_found());
+        assert!(classify(fault(400, "InvalidHost.Occupied")).is_conflict());
+    }
+
+    /// Another host may do, so it is not counted as a failed create and
+    /// never re-places the machine.
+    #[test]
+    fn an_unavailable_host_is_a_transient_create_failure() {
+        use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
+        assert!(matches!(
+            classify(fault(400, "InsufficientCapacityOnHost")).create_failure(),
+            CreateFailureClass::Transient
+        ));
+    }
+
+    /// EC2 prefixes some codes with the side at fault, as in a refused
+    /// release's `Client.InvalidHost.Occupied`.
+    #[test]
+    fn a_client_or_server_prefix_does_not_hide_the_code() {
+        assert!(classify(fault(400, "Client.InvalidHost.Occupied")).is_conflict());
+        assert!(classify(fault(500, "Server.InsufficientInstanceCapacity")).is_zone_unavailable());
+    }
 }

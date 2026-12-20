@@ -41,6 +41,7 @@ mod tests {
             ]),
             instance_type: "t3.small".into(),
             lifecycle: None,
+            host_id: None,
         }
     }
 

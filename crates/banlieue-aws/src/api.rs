@@ -16,6 +16,7 @@
 use async_trait::async_trait;
 
 use crate::error::Result;
+use crate::host::{AllocateHostRequest, Host};
 use crate::instance::{EkKeyType, RunInstancesRequest};
 use crate::publish::ImageSummary;
 use crate::quotas::ServiceQuota;
@@ -168,6 +169,47 @@ pub trait Ec2Api: Send + Sync {
     /// [`crate::Error::Invalid`] for a code that is not `L-<8 hex>`, before
     /// anything is sent; any Service Quotas error but not-found.
     async fn ec2_service_quota(&self, quota_code: &str) -> Result<Option<ServiceQuota>>;
+
+    /// `AllocateHosts` for one Dedicated Host; returns its ID. **Billing
+    /// starts here**, for at least 24 hours. A retry with the same client
+    /// token and parameters returns the same host (ADR-0196 Decision 3).
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] before anything is sent for a request with
+    /// a missing field or no `banlieue-provider` tag; zone unavailable when
+    /// the zone has no host to give; [`crate::Error::QuotaExceeded`] at the
+    /// account's host limit, which a host just released may still count
+    /// against for a few minutes; any other EC2 error.
+    async fn allocate_host(&self, request: &AllocateHostRequest) -> Result<String>;
+
+    /// `DescribeHosts` for the hosts tagged `<key>=<value>`. Recently
+    /// released hosts are included: check
+    /// [`crate::host::HostState::is_released`].
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an empty key or value, before anything
+    /// is sent; any EC2 error.
+    async fn find_hosts_by_tag(&self, key: &str, value: &str) -> Result<Vec<Host>>;
+
+    /// `ReleaseHosts` for one host, which ends its billing. `Ok` only when
+    /// EC2 says the host was released.
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an ID that is not `h-<hex>`, before
+    /// anything is sent; [`crate::Error::Conflict`] for an occupied host;
+    /// [`crate::Error::InvalidRequest`] for one under 24 hours old (the code
+    /// is undocumented); [`crate::Error::NotFound`] for an unknown one; any
+    /// other EC2 error.
+    async fn release_host(&self, host_id: &str) -> Result<()>;
+
+    /// `ModifyInstancePlacement` pinning a **stopped** instance to a host in
+    /// its zone, where its next start goes (ADR-0196 Decision 6).
+    ///
+    /// # Errors
+    /// [`crate::Error::Invalid`] for an ID that is not `h-<hex>`, before
+    /// anything is sent; any EC2 error, an instance that is not `stopped`
+    /// included.
+    async fn set_instance_host(&self, instance_id: &str, host_id: &str) -> Result<()>;
 
     /// Whether AWS has throttled this client persistently: at least
     /// [`crate::retry::SUSTAINED_THROTTLE_COUNT`] throttled answers within

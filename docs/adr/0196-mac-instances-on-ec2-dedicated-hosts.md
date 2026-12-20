@@ -98,7 +98,10 @@ second tool is involved.
   UID. The instance sweep judges only `EC2Machine` owners, so it never
   touches one.
 - **The settings are fixed**: quantity 1, auto-placement off (an instance
-  that names no host can never land on ours), host recovery off.
+  that names no host can never land on ours), host recovery off, and host
+  maintenance off, since either of the last two lets AWS move a Mac to a
+  replacement host that banlieue did not choose. IAM has no condition key for
+  host maintenance, so only the client enforces that one.
 - **A host without this `Provider`'s tags is never used or released**,
   whatever a status says.
 - Lowering `maxHosts` stops new allocations. It never evicts a machine.
@@ -111,7 +114,8 @@ machine that needs a host goes through these steps:
 1. Take the `Provider`'s host lock, held in the leader process. Steps 2 and
    3 happen under it, so two machines cannot take one host and the count
    cannot overshoot.
-2. Read the hosts with `DescribeHosts`. A host is **free** when it is ours,
+2. Read the hosts with `DescribeHosts`, which filters on a tag's key only, so
+   the client compares the value. A host is **free** when it is ours,
    `available`, carries no instance, and no live `EC2Machine` names it.
 3. Assign a free host in the machine's zone. If there is none and the
    `Provider` holds fewer than `maxHosts`, allocate one. Write `hostID` to
@@ -142,7 +146,9 @@ empty, unassigned, and at least 24 hours past the allocation time AWS
 reports. It schedules itself for that moment instead of waiting for a slow
 poll, and works from `DescribeHosts` alone, so a restart loses nothing.
 Until then an empty host may take another machine. No host is kept warm on
-purpose.
+purpose. `ReleaseHosts` answers HTTP 200 for a host it did not release and
+gives the reason in the body, so only an answer that lists the host as
+released counts.
 
 **A `Provider` that holds hosts cannot finish being deleted.** The EC2
 provider puts its own finalizer, `banlieue.io/ec2-hosts`, on the `Provider`
@@ -287,7 +293,11 @@ Each item names the decision it can change.
 4. Does `AllocateHosts` return the same host for a repeated client token,
    and for how long? (Decision 3)
 5. Which error codes mean "no Macs in this zone", "host quota reached" and
-   "host already taken"? `banlieue-aws` knows none of them. (Decision 3)
+   "host already taken"? `banlieue-aws` now maps the documented ones
+   (`InsufficientHostCapacity`, `HostLimitExceeded`,
+   `InsufficientCapacityOnHost`, `InvalidHostState`), which a live run must
+   confirm. AWS documents no code for a release before 24 hours or for a Mac
+   launched without a host. (Decision 3)
 6. Can a host be released while it is being scrubbed? If so, Decision 4
    need not wait for `available`.
 7. Does a Mac instance count against the On-Demand vCPU quota? Decision 5

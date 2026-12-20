@@ -338,6 +338,7 @@ pub fn run_request(
         instance_tags: tags.clone(),
         volume_tags: tags.clone(),
         network_interface_tags: tags,
+        host_id: None,
     };
     request.validate()?;
     Ok(request)

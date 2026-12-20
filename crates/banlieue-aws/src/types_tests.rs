@@ -467,11 +467,43 @@ mod tests {
             tags: BTreeMap::from([("k".to_string(), "v".to_string())]),
             instance_type: String::new(),
             lifecycle: None,
+            host_id: None,
         };
         assert_eq!(instance.tag("k"), Some("v"));
         assert_eq!(instance.created(), Some(launched));
         assert!(!Tagged::is_gone(&instance));
         instance.state = InstanceState::ShuttingDown;
         assert!(Tagged::is_gone(&instance));
+    }
+
+    #[test]
+    fn an_instance_reports_the_host_it_is_on() {
+        let on = |placement: &str| {
+            let body = format!(
+                "<DescribeInstancesResponse><reservationSet><item><instancesSet><item>\
+                 <instanceId>i-1234567890abcdef0</instanceId>\
+                 <placement>{placement}</placement>\
+                 </item></instancesSet></item></reservationSet></DescribeInstancesResponse>"
+            );
+            parse_describe_instances(&body)
+                .expect("parses")
+                .remove(0)
+                .host_id
+        };
+        assert_eq!(
+            on("<tenancy>host</tenancy><hostId>h-012a3456b7890cdef</hostId>").as_deref(),
+            Some("h-012a3456b7890cdef")
+        );
+        assert_eq!(on("<tenancy>default</tenancy>"), None);
+        assert_eq!(on("<hostId/>"), None);
+    }
+
+    /// `arm64_mac` is not Linux's `arm64` (ADR-0196 Decision 1).
+    #[test]
+    fn mac_architectures_are_their_own() {
+        assert!(is_mac_architecture("arm64_mac"));
+        assert!(is_mac_architecture("x86_64_mac"));
+        assert!(!is_mac_architecture("arm64"));
+        assert!(!is_mac_architecture("x86_64"));
     }
 }

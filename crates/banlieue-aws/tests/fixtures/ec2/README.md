@@ -4,10 +4,10 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # EC2, STS and S3 response fixtures
 
-Loaded by `src/types_tests.rs` with `include_str!`. Each file is either a
+Loaded by the `src/*_tests.rs` files with `include_str!`. Each file is either a
 sample response copied from AWS's own API reference, or, where the reference
 has no sample, a minimal response built from the documented element names.
-Every source was read on 2026-11-26.
+Every source was read on 2026-11-26, the Dedicated Host ones on 2026-12-20.
 
 ## Copied from the AWS reference
 
@@ -35,3 +35,7 @@ Every source was read on 2026-11-26.
 | `error-s3.xml` | The S3 error page did not render for fetching. | [S3 error responses](https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html): `<Error><Code><Message><Resource><RequestId>`. |
 | `describe-volumes.xml` | The page's sample shows one attached volume without tags; banlieue reads tags and state. | [DescribeVolumes](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeVolumes.html) (`volumeSet`), [Volume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Volume.html) (`volumeId`, `status`, `availabilityZone`, `attachmentSet`, `tagSet`), [VolumeAttachment](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_VolumeAttachment.html) (`instanceId`, `status`, `deleteOnTermination`). The IDs and the owner UID are placeholders. |
 | `delete-volume.xml` | The response carries only `return`. | [DeleteVolume](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DeleteVolume.html) (`requestId`, `return`). |
+| `allocate-hosts.xml` | The sample with a placeholder host ID. | [AllocateHosts](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_AllocateHosts.html) (`hostIdSet`) |
+| `describe-hosts.xml` | banlieue needs an occupied `mac2-m2.metal` host, a released one and their tags together; placeholder IDs. To be confirmed against a live response. | [DescribeHosts](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_DescribeHosts.html) (`hostSet`), [Host](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Host.html) (`hostId`, `state`, `allocationTime`, `releaseTime`, `availabilityZone`, `hostProperties`, `instances`, `tagSet`), [HostInstance](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_HostInstance.html) |
+| `release-hosts.xml`, `release-hosts-occupied.xml` | A release that worked and one refused inside an HTTP 200; placeholder IDs. | [ReleaseHosts](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ReleaseHosts.html) (`successful`, `unsuccessful`) |
+| `modify-instance-placement.xml` | The response carries only `return`. | [ModifyInstancePlacement](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_ModifyInstancePlacement.html) (`requestId`, `return`) |

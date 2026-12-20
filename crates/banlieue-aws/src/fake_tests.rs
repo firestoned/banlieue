@@ -56,6 +56,7 @@ mod tests {
             instance_tags: tags.clone(),
             volume_tags: tags.clone(),
             network_interface_tags: tags,
+            host_id: None,
         }
     }
 

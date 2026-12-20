@@ -7,6 +7,30 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 04:35] - feat(aws): Dedicated Host calls for Mac instances (ADR-0196, roadmap 28 phase A)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `banlieue-aws` `host.rs`: `AllocateHosts` (always one host, auto-placement, recovery and maintenance off, refused without the `banlieue-provider` tag), `DescribeHosts` by tag, `ReleaseHosts` (a refusal inside an HTTP 200 is an error), `ModifyInstancePlacement`, allocation tokens per attempt, host quota codes. Four new `Ec2Api` methods.
+- `RunInstancesRequest.host_id` and `Instance.host_id`; `client_token_for_host`; a Mac type without a host is refused before anything is sent; `arm64_mac` and `x86_64_mac` recognized.
+- `FakeEc2::ca_central_1_with_macs`: hosts with a quota, scrubbing, the 24-hour minimum and one instance each. It refuses what AWS documents as refused; assumed refusals are listed in `fake.rs`.
+
+### Changed
+- `error.rs`: the Dedicated Host codes are classified. `HostLimitExceeded` is a quota, `InsufficientHostCapacity` and `UnsupportedHostConfiguration` are zone failures, and a host that cannot take an instance is the new `HostUnavailable`, a transient create failure. A `Client.` or `Server.` prefix no longer hides a code.
+- ADR-0196: host maintenance off, how `DescribeHosts` filters, how `ReleaseHosts` reports a refusal, and the documented error codes under question 5.
+
+### Why
+The host is what AWS bills, so the client and the fake have to be right about allocation and release before a controller drives them.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+No behaviour change: nothing calls the host methods yet, and nothing has run against AWS.
+
 ## [2026-12-19 21:45] - test(pool): three-host Cloud Hypervisor e2e of spread, scale and the spread report (ADR-0046, ADR-0182)
 
 **Author:** Erick Bourgeois
