@@ -40,13 +40,17 @@ pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 /// `RemainAfterExit` and the sandbox options `LockPersonality`,
 /// `MemoryDenyWriteExecute`, `PrivateNetwork`, `Protect{ControlGroups,
 /// KernelModules,KernelTunables}`, `RestrictAddressFamilies`,
-/// `SystemCallArchitectures` and `SystemCallFilter`. Those were checked
-/// against systemd v239's source, not run on a 239 host: each is in v239's
-/// unit-file parser (`src/core/load-fragment-gperf.gperf.m4`), and v239's
-/// `@system-service` group exists and includes `@chown` (`fchownat`) and
-/// `@file-system` (`fchmodat`, `openat`), every call the grant makes
-/// (`src/shared/seccomp-util.c`).
-pub const BASELINE_DIRECTIVES: [&str; 41] = [
+/// `SystemCallArchitectures` and `SystemCallFilter`, and those the guest
+/// VMM and vTPM units added (ADR-0194): `IPAddressDeny` (235),
+/// `RestrictNamespaces` (233) and `RestrictRealtime` (231). Those were
+/// checked against systemd v239's source, not run on a 239 host: each is in
+/// v239's unit-file parser (`src/core/load-fragment-gperf.gperf.m4`), and
+/// v239's `@system-service` group exists and includes `@chown` (`fchownat`)
+/// and `@file-system` (`fchmodat`, `openat`), every call the grant makes
+/// (`src/shared/seccomp-util.c`). `IPAddressDeny` is enforced only on a
+/// unified (v2) cgroup hierarchy; on v1 `RestrictAddressFamilies` carries
+/// the VMM's network restriction alone.
+pub const BASELINE_DIRECTIVES: [&str; 44] = [
     "After",
     "AmbientCapabilities",
     "AssertPathExists",
@@ -61,6 +65,7 @@ pub const BASELINE_DIRECTIVES: [&str; 41] = [
     "ExecStart",
     "ExecStop",
     "Group",
+    "IPAddressDeny",
     "KillMode",
     "LimitMEMLOCK",
     "LockPersonality",
@@ -79,6 +84,8 @@ pub const BASELINE_DIRECTIVES: [&str; 41] = [
     "Restart",
     "RestartSec",
     "RestrictAddressFamilies",
+    "RestrictNamespaces",
+    "RestrictRealtime",
     "Slice",
     "SupplementaryGroups",
     "SystemCallArchitectures",

@@ -7,6 +7,32 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-19 06:00] - fix(cloud-hypervisor): the guest VMM and its vTPM have no host network (ADR-0194, ADR-0195)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0194-cloud-hypervisor-guest-vmm-has-no-host-network.md` (Accepted): an escaped VMM had unfiltered sockets on the host's addresses, around sandbox port isolation and the egress gateways. The VMM may now create only `AF_UNIX` sockets and no IP packet passes its unit; swtpm likewise, plus `PrivateNetwork=yes`.
+- `docs/adr/0195-the-vtpm-runs-under-its-own-uid-not-the-guests.md` (Proposed): swtpm under a parallel per-guest uid `banlieue-t<uid>`, state closed to the guest uid, socket in a setgid directory of the guest's group, with the upgrade path for running guests and a step-by-step implementation plan. Not implemented.
+- `crates/banlieue-host/src/render_tests.rs`: `the_guest_vmm_opens_unix_sockets_only`, `the_guest_vmm_keeps_the_host_network_namespace_and_its_devices`, `the_vtpm_opens_unix_sockets_only`, `the_guest_units_set_nothing_that_undoes_the_read_only_dev`.
+- CALM: control `ch-vmm-no-host-network` on the provider to VMM relationship; the VMM and swtpm node descriptions name the new sandbox and ADR-0195 as proposed.
+
+### Changed
+- `deploy/provider-cloud-hypervisor/host/banlieue-ch@.service`: `RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`, an empty `CapabilityBoundingSet=`, `RestrictNamespaces=yes`, `ProtectKernelModules=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallArchitectures=native`.
+- `deploy/provider-cloud-hypervisor/host/banlieue-swtpm@.service`: the same, plus `PrivateNetwork=yes`.
+- `crates/banlieue-host/src/hardening.rs`: `IPAddressDeny`, `RestrictNamespaces` and `RestrictRealtime` join the systemd 239 baseline (checked against v239's unit-file parser); no new versioned directive, so no new `--accept-reduced-hardening` name.
+- `docs/src/providers/cloud-hypervisor-host-systemd.md`, `docs/src/guides/upgrading-to-0.7.md`: the new settings, what is deliberately left out and why, and the host upgrade note.
+- `docs/src/security/threat-model.md`: full pass, last full pass advanced to ADR-0195. TB-9 gains the host-network row (controlled) and the vTPM-secrets row (not controlled, §8); the kernel-surface options join the "writes anywhere else" row; TB-19 gains the escaped-VMM-skips-the-segment row; the Compromised VMM actor and A-6 (corrected path: `<state root>/tpm/<uid>/`) say what the VMM can and cannot reach; §7.11 asks operators not to widen the guest templates in a drop-in; §8 records the vTPM-secrets risk until ADR-0195 is built. No new component, boundary or diagram change. `docs/src/architecture/system.md` regenerated (it also picks up an attestation-signer edge an earlier change left out).
+
+### Why
+Cloud Hypervisor's own seccomp and Landlock were the only things between an escaped VMM and ordinary sockets on the host. Measured on systemd 257 with transient units and a throwaway uid: a guest with a tap, vsock and vTPM boots and keeps its network under the new set, a unix-socket migration between two such VMMs completes, and TCP, UDP, `AF_INET6`, `AF_NETLINK`, `AF_PACKET` and `AF_VSOCK` are refused from the same sandbox (allowed before). `ProtectKernelTunables=` and `ProtectControlGroups=` were tried and dropped: each remounts `/dev` writable over `ReadOnlyPaths=/dev`. VFIO and hugepages were not run live.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-run `banlieue host cloud-hypervisor install` on each Cloud Hypervisor host; running guests take the new sandbox at their next start)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 00:30] - Pools: live test of scale-down, the scale subresource and the spread report; threat model pass (ADR-0182)
 
 **Author:** Erick Bourgeois

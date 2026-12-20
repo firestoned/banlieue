@@ -474,6 +474,110 @@ mod tests {
         }
     }
 
+    // ------------------------------------------- VMM sandbox (ADR-0194)
+
+    /// What ADR-0194 adds to the guest VMM and to its swtpm: the escaped
+    /// process keeps only `AF_UNIX`, and no IP socket of the unit passes
+    /// the cgroup filter.
+    const NO_NETWORK_SANDBOX: [&str; 10] = [
+        "RestrictAddressFamilies=AF_UNIX",
+        "IPAddressDeny=any",
+        "RestrictNamespaces=yes",
+        "ProtectKernelModules=yes",
+        "LockPersonality=yes",
+        "RestrictRealtime=yes",
+        "MemoryDenyWriteExecute=yes",
+        "SystemCallArchitectures=native",
+        "CapabilityBoundingSet=",
+        "PrivateIPC=yes",
+    ];
+
+    /// An escaped VMM has no IP, netlink, packet or vsock socket on the
+    /// host (ADR-0194 Decision 1): the tap is a character device and every
+    /// other channel it has (API, migration, vsock, vTPM) is a unix socket.
+    #[test]
+    fn the_guest_vmm_opens_unix_sockets_only() {
+        let text = rendered("banlieue-ch@.service");
+        let l = lines(&text);
+        for want in NO_NETWORK_SANDBOX {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+        let families: Vec<&&str> = l
+            .iter()
+            .filter(|x| x.starts_with("RestrictAddressFamilies="))
+            .collect();
+        assert_eq!(
+            families,
+            [&"RestrictAddressFamilies=AF_UNIX"],
+            "one list, unix only"
+        );
+        assert!(
+            !l.iter().any(|x| x.starts_with("IPAddressAllow")),
+            "no address is let back in"
+        );
+    }
+
+    /// The tap lives in the host's network namespace and Cloud Hypervisor
+    /// attaches to it by name, so the VMM cannot have a private one
+    /// (ADR-0194 Decision 2); it needs the tap, kvm and vfio devices and
+    /// nothing a sandbox option would add.
+    #[test]
+    fn the_guest_vmm_keeps_the_host_network_namespace_and_its_devices() {
+        let text = rendered("banlieue-ch@.service");
+        let l = lines(&text);
+        assert!(!l.iter().any(|x| x.starts_with("PrivateNetwork")), "{l:?}");
+        assert!(!l.iter().any(|x| x.starts_with("PrivateUsers")), "{l:?}");
+        assert!(!l.iter().any(|x| x.starts_with("ProtectClock")), "{l:?}");
+        let devices: Vec<&&str> = l.iter().filter(|x| x.starts_with("DeviceAllow")).collect();
+        assert_eq!(
+            devices,
+            [
+                &"DeviceAllow=/dev/kvm rw",
+                &"DeviceAllow=/dev/net/tun rw",
+                &"DeviceAllow=/dev/vfio/vfio rw",
+                &"DeviceAllow=char-vfio rw",
+            ]
+        );
+    }
+
+    /// `ProtectKernelTunables=`, `ProtectControlGroups=` and `MountAPIVFS=`
+    /// mount `/dev` afresh over `ReadOnlyPaths=/dev`, so `/dev/shm` is
+    /// writable again and two escaped VMMs could share files there (measured
+    /// on systemd 257, ADR-0194 Decision 3). `PrivateDevices=` would take
+    /// away `/dev/kvm` and `/dev/net/tun`.
+    #[test]
+    fn the_guest_units_set_nothing_that_undoes_the_read_only_dev() {
+        for name in ["banlieue-ch@.service", "banlieue-swtpm@.service"] {
+            let text = rendered(name);
+            let l = lines(&text);
+            assert!(l.contains(&"ReadOnlyPaths=/dev"), "{name}");
+            for key in [
+                "ProtectKernelTunables",
+                "ProtectControlGroups",
+                "MountAPIVFS",
+                "PrivateDevices",
+            ] {
+                assert!(!l.iter().any(|x| x.starts_with(key)), "{name} sets {key}");
+            }
+        }
+    }
+
+    /// The guest's swtpm talks to its VMM over one unix socket and nothing
+    /// else (ADR-0194 Decision 3).
+    #[test]
+    fn the_vtpm_opens_unix_sockets_only() {
+        let text = rendered("banlieue-swtpm@.service");
+        let l = lines(&text);
+        for want in NO_NETWORK_SANDBOX {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+        assert!(l.contains(&"PrivateNetwork=yes"), "{l:?}");
+        assert!(
+            !l.iter().any(|x| x.starts_with("DeviceAllow")),
+            "swtpm opens no device"
+        );
+    }
+
     /// The provider may only start, stop and reset the grant, for a uid in
     /// the guest range; never set a property on it.
     #[test]

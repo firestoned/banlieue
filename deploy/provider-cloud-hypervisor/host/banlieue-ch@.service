@@ -50,3 +50,27 @@ DeviceAllow=/dev/net/tun rw
 # uid's. A guest with no device owns no group node and can open none.
 DeviceAllow=/dev/vfio/vfio rw
 DeviceAllow=char-vfio rw
+# No host network for an escaped VMM (ADR-0194). Every channel it has is a
+# unix socket: its API, the migration socket a move relays (the provider,
+# not the VMM, holds the TCP connection), the vsock backend and the vTPM.
+# The tap is /dev/net/tun plus ioctls on an AF_UNIX datagram socket, and
+# guest frames are read and written on that fd, not on a socket, so
+# neither line below touches guest traffic. The tap is in the host's
+# network namespace and is attached by name, so the unit cannot have a
+# private one (PrivateNetwork would hide it).
+RestrictAddressFamilies=AF_UNIX
+IPAddressDeny=any
+# Nothing below is used by a VMM; the set was proven with a guest booted
+# with a tap, vsock and vTPM, and a local migration (ADR-0194). Each is
+# known to systemd 239 (ADR-0139). ProtectClock is left out: it would allow
+# rtc devices, and an unprivileged process cannot set the clock anyway.
+# ProtectKernelTunables and ProtectControlGroups are left out on purpose:
+# both imply MountAPIVFS, which mounts /dev afresh over ReadOnlyPaths=/dev
+# and makes /dev/shm writable again (measured on systemd 257).
+CapabilityBoundingSet=
+RestrictNamespaces=yes
+ProtectKernelModules=yes
+LockPersonality=yes
+RestrictRealtime=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
