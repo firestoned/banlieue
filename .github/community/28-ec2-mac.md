@@ -17,11 +17,13 @@
 > then lands on it, or banlieue releases it once its 24 hours are over. No
 > host is left billing with no machine, and no VM is created outside Canada.
 >
-> **Status (2026-12-19): not started.** Feasible on AWS, not on Azure (next
-> section). Depends on roadmap 24 (done).
+> **Status (2026-12-19): ADR-0196 Proposed; nothing built or run live.**
+> Feasible on AWS, not on Azure (next section). Depends on roadmap 24 (done).
 
-Baseline when written: `3c1b148a` (2026-12-19). This roadmap reserves
-**ADR-0194**, written in phase 0.
+Baseline when written: `3c1b148a` (2026-12-19). The decision is
+[ADR-0196](../../docs/adr/0196-mac-instances-on-ec2-dedicated-hosts.md),
+Proposed until phase 0's live answers are in. (This roadmap first reserved
+ADR-0194, which another decision took.)
 
 ## Use case
 
@@ -115,41 +117,24 @@ a 730-hour month, per host, before EBS.
 **Quota.** `Running Dedicated mac2-m2 Hosts` (`L-B90B5B66`) is **0** on the
 test account and adjustable. Nothing live can run until it is raised.
 
-## Decisions (one ADR)
+## Decisions
 
-### ADR-0194: Mac instances on EC2 Dedicated Hosts
+[ADR-0196](../../docs/adr/0196-mac-instances-on-ec2-dedicated-hosts.md)
+holds them and their reasons. In short:
 
-To be written in phase 0. It must settle these, with the proposed answers:
-
-1. **Capability or class?** Proposed: a capability of `ec2`, as NitroTPM
-   (ADR-0167) and Nitro Enclaves (ADR-0187) are. The API, credentials,
-   volumes and network are the same; only placement and the guest differ.
-2. **Who owns hosts?** Proposed: **banlieue does**, as part of reconciling
-   the machine.
-   - With no free host, it allocates one; a host left empty is released once
-     its 24 hours are over, and may take another machine until then.
-   - A required `maxHosts` on the `Provider` caps the spend, since each
-     mistaken allocation bills at least 24 hours. Unset means no Macs.
-   - `AllocateHosts` and `ReleaseHosts` live in a separate IAM policy, so a
-     site without Macs never grants them.
-   - Ownership is a tag on the host and its age is read from AWS, so the
-     controller keeps no state. It never uses or releases a host it did not
-     allocate.
-3. **What is capacity?** Proposed: free hosts in state `available`, plus
-   the room left under `maxHosts` and the account's quota. A `pending` host
-   is reported as scrubbing, not as an error, and counts against the limit.
-4. **What does `PoweredOff` do?** Proposed: it parks the Mac. The instance
-   is stopped and keeps its disk, its host is released once empty and past 24
-   hours, and only EBS is billed from then on. `PoweredOn` finds or allocates
-   a host **in the same zone** (the disk cannot leave it), points the stopped
-   instance at it with `ModifyInstancePlacement` and starts it. If that zone
-   has no Mac free, the machine waits with a reason and is never re-created
-   elsewhere. A parked Mac holds no host, so it does not count against
-   `maxHosts`, and `PoweredOn` can therefore wait at the limit.
-5. **What reports `GuestReady`?** Phase 0 finds out. Proposed order: a
-   console line if `GetConsoleOutput` works on a Mac, which keeps ADR-0163's
-   contract; otherwise the EC2 reachability check, recorded as weaker since
-   it does not prove that user data ran.
+1. A Mac is a capability of the `ec2` class: no new class, controller or CRD.
+2. banlieue owns the hosts, tagged as the `Provider`'s, up to a required
+   `maxHosts`.
+3. Hosts are assigned under one lock and recorded in status before a launch;
+   the launch token also covers the host.
+4. Empty hosts are released once 24 hours old. A `Provider` that holds hosts
+   cannot finish being deleted until they are released.
+5. Capacity is hosts, and Macs are left out of the vCPU quota arithmetic.
+6. `PoweredOff` parks the Mac and frees its host; `PoweredOn` finds a host in
+   the same zone or waits, and never re-creates the machine.
+7. `GuestReady` is the console line if a Mac has one, otherwise a weaker,
+   separately named signal.
+8. Host permissions live in their own IAM policy (next section).
 
 ## IAM: the least the controller needs
 
@@ -211,19 +196,22 @@ except the restart on a different host, which needs a second.
 - [ ] Which `VirtualMachine` conditions does Flux's health check read as in
       progress, ready and failed during a 20-minute launch?
 - [ ] Release the host at the end and confirm that nothing is left billing.
-- [ ] Write ADR-0194, update CALM, and move the ADR to Accepted.
+- [ ] Does a Mac instance count against the On-Demand vCPU quota? Which error
+      codes mean no Macs in the zone, host quota reached, and host taken?
+- [x] Write ADR-0196 (Proposed, 2026-12-19).
+- [ ] Amend ADR-0196 with the answers, update CALM, and move it to Accepted.
 
 ## Phases
 
 | Phase | What | Status |
 | --- | --- | --- |
-| 0 | Investigation above; ADR-0194 Accepted | ⛔ |
+| 0 | Investigation above; ADR-0196 Accepted | 🔶 ADR Proposed; nothing run live |
 | A | Client: `banlieue-aws` gains `AllocateHosts`, `DescribeHosts`, `ReleaseHosts`, `ModifyInstancePlacement`, host placement in `RunInstances`, and `arm64_mac`; `FakeEc2` **refuses** what EC2 refuses (a Mac without a host, a second instance on a host, a launch onto a `pending` host, a release before 24 hours or with a running instance on it, a start in another zone) | ⛔ |
-| B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; the host ID in `EC2Machine.status`; conditions for allocating, launching and scrubbing; admission refuses `tpmEnabled` for a Mac; `regen-crds`, examples, API reference | ⛔ |
-| C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart or a deleted `Provider`; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ⛔ |
+| B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; `macHosts` and `macVmClasses` on the failure domain; `hostID` and the allocation attempt in `EC2Machine.status`; conditions for allocating, launching and scrubbing; `regen-crds`, examples, API reference | ⛔ |
+| C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart; a `Provider` finalizer while hosts are held, which the operator waits for before removing the workload; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ⛔ |
 | D | Machine, in the existing `EC2Machine` reconciler: launch onto a chosen host, safe when two machines race for one; `PoweredOff` and `PoweredOn` as decision 4; Mac timeouts; a macOS AMI made ready as a `Template` | ⛔ |
-| E | Scheduler and controller: capacity as decision 3; a macOS image lands only on a Mac type and a Linux image never does; a named reason at the host limit | ⛔ |
-| F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0194 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |
+| E | Scheduler and controller: capacity as decision 3; Macs left out of the vCPU arithmetic; a zone with a free host preferred over spreading; a macOS image lands only on a Mac type and a Linux image never does; a test that a `tpmEnabled` class is refused on a Mac type (`tpmVmClasses` already does it); a named reason at the host limit | ⛔ |
+| F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0196 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |
 | G | Live e2e in `ca-central-1`: `make ec2-mac-e2e` (allocate, launch, user data, `GuestReady`, SSH, power off, host released, power on elsewhere, delete, scrub, relaunch, release), and one run applied by a Flux `ResourceSet`. Run by hand, never nightly, because each run costs a 24-hour minimum per newly allocated host | ⛔ |
 | H | Docs and threat model: a macOS section in `docs/src/providers/ec2.md` (cost and `maxHosts`, baking an Xcode AMI, user data, keeping signing keys out of banlieue) with a Flux `ResourceSet` example, the comparison row, a full threat-model pass (a user who can create a `VirtualMachine` can now cause at least 24 hours of billing), ADR-0186's graduation checklist | ⛔ |
 
@@ -258,6 +246,6 @@ Azure: [Microsoft Q&A, macOS on Azure](https://learn.microsoft.com/en-us/answers
 
 - [ ] Stop condition verified live in `ca-central-1` (no account, host or
       resource ID committed), and every test host released.
-- [ ] ADR-0194 Accepted and implemented, with its threat-model pass.
+- [ ] ADR-0196 Accepted and implemented, with its threat-model pass.
 - [ ] ADR-0186's graduation criteria met for the Mac capability.
 - [ ] Provider guide, comparison and `ROADMAPS.md` updated.
