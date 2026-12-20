@@ -392,12 +392,12 @@ Removed after an audit on 2026-09-26, because nothing uses them:
 
 Each comes back in the change that needs it.
 
-Never set on the guest and vTPM units, on purpose:
+Never set on the guest, vTPM and VFIO grant units, on purpose:
 
 | Setting | Why not |
 | --- | --- |
 | guest `PrivateNetwork=yes` | The tap lives in the host's network namespace and the VMM attaches to it by name, so a private namespace would hide it. `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` take its place. |
-| guest and vTPM `ProtectKernelTunables=`, `ProtectControlGroups=` | Both imply `MountAPIVFS=yes`, which mounts `/dev` afresh over `ReadOnlyPaths=/dev` and makes `/dev/shm` writable again (measured on systemd 257). For a process without capabilities they add little: `/proc/sys`, `/sys` and the cgroup tree are root's to write. |
+| guest, vTPM and VFIO grant `ProtectKernelTunables=`, `ProtectControlGroups=` | Both imply `MountAPIVFS=yes`, which mounts `/dev` afresh over `ReadOnlyPaths=/dev` and makes `/dev/shm` writable again (measured on systemd 257). For a process without capabilities they add little: `/proc/sys`, `/sys` and the cgroup tree are root's to write. The VFIO grant is root, so its unit makes `/sys` and `/proc` read-only mounts instead (`ReadOnlyPaths=/dev /sys /proc`). |
 | guest `ProtectClock=` | It implies read access to rtc devices, and an unprivileged process cannot set the clock. |
 
 ## Inspecting a host

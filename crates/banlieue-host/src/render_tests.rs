@@ -408,7 +408,9 @@ mod tests {
 
     /// The grant runs as root on a request the provider writes: nothing the
     /// provider controls may reach its environment, and it holds only what
-    /// changing an owner needs (ADR-0136 Decision 5).
+    /// changing an owner needs (ADR-0136 Decision 5). Root writes `/sys` and
+    /// `/proc/sys` without a capability, so they are read-only mounts
+    /// beside `/dev` (ADR-0136, amended 2026-12-20).
     #[test]
     fn the_vfio_grant_unit_is_root_hardened_and_takes_no_environment() {
         let text = rendered("banlieue-vfio@.service");
@@ -431,15 +433,13 @@ mod tests {
             "PrivateNetwork=yes",
             "PrivateIPC=yes",
             "RestrictAddressFamilies=AF_UNIX",
-            "ProtectKernelTunables=yes",
             "ProtectKernelModules=yes",
-            "ProtectControlGroups=yes",
             "LockPersonality=yes",
             "MemoryDenyWriteExecute=yes",
             "SystemCallArchitectures=native",
             "SystemCallFilter=@system-service",
             "DevicePolicy=closed",
-            "ReadOnlyPaths=/dev",
+            "ReadOnlyPaths=/dev /sys /proc",
             "ReadWritePaths=/dev/vfio",
         ] {
             assert!(l.contains(&want), "missing {want:?}");
@@ -544,13 +544,24 @@ mod tests {
     /// mount `/dev` afresh over `ReadOnlyPaths=/dev`, so `/dev/shm` is
     /// writable again and two escaped VMMs could share files there (measured
     /// on systemd 257, ADR-0194 Decision 3). `PrivateDevices=` would take
-    /// away `/dev/kvm` and `/dev/net/tun`.
+    /// away `/dev/kvm` and `/dev/net/tun`. The VFIO grant runs as root with
+    /// `CAP_CHOWN` and `CAP_FOWNER`: with a fresh `/dev` it could re-own and
+    /// write any node there, not only `/dev/vfio` (ADR-0136, amended
+    /// 2026-12-20).
     #[test]
     fn the_guest_units_set_nothing_that_undoes_the_read_only_dev() {
-        for name in ["banlieue-ch@.service", "banlieue-swtpm@.service"] {
+        for name in [
+            "banlieue-ch@.service",
+            "banlieue-swtpm@.service",
+            "banlieue-vfio@.service",
+        ] {
             let text = rendered(name);
             let l = lines(&text);
-            assert!(l.contains(&"ReadOnlyPaths=/dev"), "{name}");
+            let mut read_only = l
+                .iter()
+                .filter_map(|x| x.strip_prefix("ReadOnlyPaths="))
+                .flat_map(|v| v.split_whitespace());
+            assert!(read_only.any(|p| p == "/dev"), "{name}");
             for key in [
                 "ProtectKernelTunables",
                 "ProtectControlGroups",

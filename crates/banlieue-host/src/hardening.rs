@@ -38,9 +38,9 @@ pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 /// systemd 239 and checked for its effect there (ADR-0139, Context), except
 /// those the VFIO grant unit added (ADR-0136): `ExecStop`, `LimitMEMLOCK`,
 /// `RemainAfterExit` and the sandbox options `LockPersonality`,
-/// `MemoryDenyWriteExecute`, `PrivateNetwork`, `Protect{ControlGroups,
-/// KernelModules,KernelTunables}`, `RestrictAddressFamilies`,
-/// `SystemCallArchitectures` and `SystemCallFilter`, and those the guest
+/// `MemoryDenyWriteExecute`, `PrivateNetwork`, `ProtectKernelModules`,
+/// `RestrictAddressFamilies`, `SystemCallArchitectures` and
+/// `SystemCallFilter`, and those the guest
 /// VMM and vTPM units added (ADR-0194): `IPAddressDeny` (235),
 /// `RestrictNamespaces` (233) and `RestrictRealtime` (231). Those were
 /// checked against systemd v239's source, not run on a 239 host: each is in
@@ -50,7 +50,7 @@ pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 /// (`src/shared/seccomp-util.c`). `IPAddressDeny` is enforced only on a
 /// unified (v2) cgroup hierarchy; on v1 `RestrictAddressFamilies` carries
 /// the VMM's network restriction alone.
-pub const BASELINE_DIRECTIVES: [&str; 44] = [
+pub const BASELINE_DIRECTIVES: [&str; 42] = [
     "After",
     "AmbientCapabilities",
     "AssertPathExists",
@@ -73,10 +73,8 @@ pub const BASELINE_DIRECTIVES: [&str; 44] = [
     "NoNewPrivileges",
     "PrivateNetwork",
     "PrivateTmp",
-    "ProtectControlGroups",
     "ProtectHome",
     "ProtectKernelModules",
-    "ProtectKernelTunables",
     "ProtectSystem",
     "ReadOnlyPaths",
     "ReadWritePaths",
