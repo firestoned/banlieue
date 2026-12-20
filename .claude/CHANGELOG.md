@@ -7,6 +7,28 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-19 21:45] - test(pool): three-host Cloud Hypervisor e2e of spread, scale and the spread report (ADR-0046, ADR-0182)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-cloud-hypervisor/tests/e2e_pool_spread.rs`: a pool across several Cloud Hypervisor hosts, end to end. One warm member per host lands one on each host, with every host in `status.failureDomains` and `Spread=True AllDomainsSchedulable`; the scale subresource reads `.status.available` and writes `.spec.warmReplicas`, and the shrink removes real guests; a scale-down while members are still provisioning (a `GuestReady` pool on a stock cloud image, every guest already running on its host) deletes the surplus at once and the half-built guests leave their hosts; a cordoned host is reported (`Spread=False DomainsExcluded`, the scheduler's reason on its entry) and takes no member, and is uncordoned in teardown even after a failure. Runs from anywhere with a kubeconfig: every assertion is on API objects, and a machine is gone only once its provider removed the guest.
+- `Makefile`: `ch-pool-spread-e2e`.
+
+### Verified
+- Three hosts, one Provider each (kind cluster, controller and operator as local binaries on their own ServiceAccounts, the admission policies applied, each host provider under the operator-rendered Role with production's systemd sandbox, a guest uid range disjoint from the production provider beside it): 3 passed in 57 s. No unit, run directory or tap was left on any host.
+- Against the controller from before ADR-0046 Decision 12 and ADR-0182 (3c1b148a), the same suite fails all three: the surplus is still there after 60 s, `status.failureDomains` is empty, and `Spread` never appears.
+- The first version of the scale-down case passed against that old controller too: on `InfrastructureReady` the members were ready about 5 s after placement, so the surplus was ready, and ready surplus was always removed. It now waits on `GuestReady`, which a stock image never reports.
+
+### Why
+The live API-server test proves the decisions with hand-written Provider status and nothing behind it. This proves them where the findings came from: measured capacity, real guests, and deletion that waits for the host.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-19 20:41] - ADR-0196 (Proposed): Mac instances on EC2 Dedicated Hosts
 
 **Author:** Erick Bourgeois

@@ -1021,6 +1021,18 @@ ch-pool-claim-e2e: ## Cloud Hypervisor: pool -> warm guests -> claim -> release 
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_claim -- \
 	  --ignored --nocapture --test-threads=1
 
+ch-pool-spread-e2e: ## Cloud Hypervisor: a pool across several hosts spreads, scales through the subresource, sheds provisioning surplus at once, reports a cordoned host (LOCAL ONLY, never CI)
+	@# ADR-0046 Decisions 12 and 13, ADR-0182. Assumes the controller and one
+	@# provider per host are running, each Provider Ready with one failure
+	@# domain (tests/e2e_pool_spread.rs module docs). Cordons and uncordons the
+	@# first Provider named.
+	@test -n "$$BANLIEUE_E2E_PROVIDERS" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDERS (comma-separated, one per host), BANLIEUE_E2E_IMAGE"; \
+	  echo "and BANLIEUE_E2E_CLASS (see tests/e2e_pool_spread.rs)."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_spread -- \
+	  --ignored --nocapture --test-threads=1
+
 azure-pool-claim-e2e: ## Azure: pool -> VMs across zones -> claim -> release leaves nothing at ARM; prints warm-up, refill and release times (LOCAL ONLY, never CI)
 	@# Roadmap 23 phase F (ADR-0046/0047, ADR-0164). Assumes the controller and
 	@# the Provider's azure provider are running; ARM is read as the provider's
