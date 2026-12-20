@@ -9,7 +9,10 @@ SPDX-License-Identifier: Apache-2.0
 - **Proposed:** 2026-11-16
 - **Implemented:** 2026-12-01, all three milestones in one change, and run
   live on a GPU host (see *Amendment 2026-12-01*).
-- **Amended:** 2026-12-04 (after review: devices fixed at creation, one
+- **Amended:** 2026-12-20 (Decision 5: the grant unit drops
+  `ProtectKernelTunables=` and `ProtectControlGroups=`, which undid its
+  read-only `/dev`, and makes `/sys` and `/proc` read-only in their place);
+  2026-12-04 (after review: devices fixed at creation, one
   mapping per host class, reservations out of `free`, every group node
   counted, the grant re-checked before each start, orphan release retried,
   moves of device guests refused); 2026-12-01 (Decision 7: the pin moved to Cloud Hypervisor
@@ -245,13 +248,15 @@ The VMM runs as the guest's uid under `DevicePolicy=closed`, Landlock and
   `User=root`, `CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER`,
   `NoNewPrivileges=yes`, `ProtectSystem=strict`, `ProtectHome=yes`,
   `PrivateTmp=yes`, `PrivateNetwork=yes`, `RestrictAddressFamilies=none`,
-  `ProtectKernelTunables=yes` (sysfs stays readable), `ProtectKernelModules=yes`,
-  `ProtectControlGroups=yes`, `LockPersonality=yes`,
+  `ProtectKernelModules=yes`, `LockPersonality=yes`,
   `MemoryDenyWriteExecute=yes`, `SystemCallArchitectures=native`,
   `SystemCallFilter=@system-service`, `DevicePolicy=closed` with no
   `DeviceAllow=` (changing a node's owner does not open it),
-  `ReadOnlyPaths=/dev` with `ReadWritePaths=/dev/vfio <run root>/vfio`, and
+  `ReadOnlyPaths=/dev /sys /proc` with `ReadWritePaths=/dev/vfio <run root>/vfio`, and
   nothing else writable. A unit test pins these lines.
+  `ProtectKernelTunables=` and `ProtectControlGroups=` are deliberately
+  absent: both imply `MountAPIVFS=`, which mounts `/dev` afresh over
+  `ReadOnlyPaths=/dev` (see *Amendment 2026-12-20*).
 - The provider cannot do this itself: `/dev` is read-only to it (Decision 6
   of ADR-0063, amended). Root, re-checking against root's own config, is the
   only writer of a group node's owner.
@@ -562,6 +567,41 @@ A review of the implementation found these, each fixed as stated:
   as sets; and the grant unit's directives were checked against systemd
   v239's source (`@system-service` there includes `@chown` and
   `@file-system`, every call the grant makes).
+
+## Amendment 2026-12-20: the grant's `/dev` is read-only
+
+Decision 5 gave the grant unit `ReadOnlyPaths=/dev` with only `/dev/vfio`
+writable, and also `ProtectKernelTunables=yes` and
+`ProtectControlGroups=yes`. Both of those imply `MountAPIVFS=yes`, and on
+systemd 257 that mounts `/dev` afresh over `ReadOnlyPaths=/dev`, so the
+unit's `/dev` and `/dev/shm` were writable. ADR-0194 found the same
+interaction in the guest VMM and vTPM units and left both directives out
+there. The grant is root with `CAP_CHOWN` and `CAP_FOWNER`, so the read-only
+`/dev` is what confines it to `/dev/vfio`.
+
+- **Both directives are removed** from `banlieue-vfio@.service`, with a
+  comment in the unit saying why, and **`/sys` and `/proc` join `/dev` as
+  read-only mounts**: `ReadOnlyPaths=/dev /sys /proc`, with
+  `ReadWritePaths=/dev/vfio` unchanged. Root writes `/sys` (a PCI device's
+  `remove`, `/sys/power/state`) and `/proc/sys` without any capability, and
+  `ProtectSystem=strict` covers neither, so dropping
+  `ProtectKernelTunables=` alone would have opened them. This is the
+  provider unit's own arrangement (ADR-0063, amended 2026-11-16). The grant
+  reads sysfs and `/proc/devices` and writes nothing under either;
+  `/sys/fs/cgroup` is read-only with the rest of `/sys`.
+- **Pinned:** `render_tests.rs::the_guest_units_set_nothing_that_undoes_the_read_only_dev`
+  now covers `banlieue-vfio@.service` as well as `banlieue-ch@` and
+  `banlieue-swtpm@`, and `the_vfio_grant_unit_is_root_hardened_and_takes_no_environment`
+  expects `ReadOnlyPaths=/dev /sys /proc` and no longer the two lines. They leave `hardening.rs`'s baseline,
+  which no unit uses any more.
+- **Measured** on systemd 257, in a transient root unit with the unit's
+  properties: with the two directives, `/dev` was a read-write mount and
+  files could be created in `/dev` and `/dev/shm`. With `ReadOnlyPaths=/dev`
+  alone, `/dev` and `/dev/shm` refused new files but `/sys` and `/proc/sys`
+  accepted writes. With `ReadOnlyPaths=/dev /sys /proc` all of them refuse,
+  `/sys/kernel/iommu_groups` stays readable, and the grant's own sequence on
+  a scratch file under `/dev/vfio` (an `O_PATH | O_NOFOLLOW` handle, chmod
+  through `/proc/self/fd`, `fchownat` with `AT_EMPTY_PATH`) still works.
 
 ## Alternatives considered
 

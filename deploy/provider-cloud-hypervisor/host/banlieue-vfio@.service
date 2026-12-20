@@ -36,13 +36,18 @@ PrivateTmp=yes
 PrivateNetwork=yes
 PrivateIPC=yes
 RestrictAddressFamilies=AF_UNIX
-ProtectKernelTunables=yes
 ProtectKernelModules=yes
-ProtectControlGroups=yes
 LockPersonality=yes
 MemoryDenyWriteExecute=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 DevicePolicy=closed
-ReadOnlyPaths=/dev
+# Root may write /dev, /sys and /proc/sys without any capability, so all
+# three are read-only mounts here and only /dev/vfio is writable: the grant
+# reads sysfs and /proc/devices and writes nothing else. Not
+# ProtectKernelTunables or ProtectControlGroups: both imply MountAPIVFS,
+# which mounts /dev afresh over ReadOnlyPaths=/dev, and with CAP_CHOWN and
+# CAP_FOWNER the grant could then re-own and write any node there
+# (measured on systemd 257).
+ReadOnlyPaths=/dev /sys /proc
 ReadWritePaths=/dev/vfio

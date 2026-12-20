@@ -30,6 +30,32 @@ The host lifecycle (phase C), the machine (phase D) and the scheduler (phase E) 
 
 No behaviour change: no controller reads or writes the new fields yet, so setting `maxHosts` allocates nothing.
 
+## [2026-12-20 05:30] - fix(host): the VFIO grant unit's /dev, /sys and /proc are read-only (ADR-0136)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-cloud-hypervisor/host/banlieue-vfio@.service`: drops `ProtectKernelTunables=yes` and `ProtectControlGroups=yes` and sets `ReadOnlyPaths=/dev /sys /proc` (was `/dev`), with `ReadWritePaths=/dev/vfio` unchanged. A comment in the unit says why.
+- `crates/banlieue-host/src/render_tests.rs`: `the_guest_units_set_nothing_that_undoes_the_read_only_dev` now covers `banlieue-vfio@.service` (and accepts a `ReadOnlyPaths=` line naming more than `/dev`); `the_vfio_grant_unit_is_root_hardened_and_takes_no_environment` expects `ReadOnlyPaths=/dev /sys /proc` and no longer the two directives. Written first and seen failing (`banlieue-vfio@.service sets ProtectKernelTunables`).
+- `crates/banlieue-host/src/hardening.rs`: `ProtectControlGroups` and `ProtectKernelTunables` leave `BASELINE_DIRECTIVES` (44 to 42), since no unit uses them any more.
+- `docs/adr/0136-...`: Decision 5's hardening list updated, *Amendment 2026-12-20* added.
+- `docs/src/providers/cloud-hypervisor-host-systemd.md`: the "never set" row covers the grant unit.
+
+### Why
+Both directives imply `MountAPIVFS=yes`, which mounts `/dev` afresh over `ReadOnlyPaths=/dev`. The grant is root with `CAP_CHOWN` and `CAP_FOWNER`, so its `/dev` and `/dev/shm` were writable and it could re-own any node there, not only under `/dev/vfio`. ADR-0194 already left both out of the guest VMM and vTPM units for the same reason. Dropping `ProtectKernelTunables=` alone would have made `/sys` and `/proc/sys` writable to root, so they become read-only mounts as in the provider unit.
+
+### Verified
+- Measured on systemd 257 in a transient root unit with the unit's properties. Old set: `/dev` mounted read-write, files created in `/dev` and `/dev/shm`. `ReadOnlyPaths=/dev` alone: `/dev` read-only but `/sys` and `/proc/sys` writable. New set: `/dev`, `/dev/shm`, `/sys` and `/proc/sys` all refuse writes; `/sys/kernel/iommu_groups` readable; the grant's chmod through `/proc/self/fd` and `fchownat(AT_EMPTY_PATH)` on an `O_PATH` handle to a scratch file under `/dev/vfio` still work. Nothing left behind on the host.
+- Threat model pass: no new component, identity, credential or boundary; TB-27 gains a row for the grant writing outside `/dev/vfio` (control: the read-only mounts, pinned by the two tests above), the §2 actor row and the §7 drop-in guidance name the grant unit; §8 unchanged. Last full pass advanced to 2026-12-20, still against ADR-0001 to ADR-0195 (ADR-0196 is Proposed).
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+Hosts pick up the unit on the next `banlieue host cloud-hypervisor install`.
+
 ## [2026-12-20 04:35] - feat(aws): Dedicated Host calls for Mac instances (ADR-0196, roadmap 28 phase A)
 
 **Author:** Erick Bourgeois
