@@ -7,6 +7,25 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-19 20:41] - ADR-0196 (Proposed): Mac instances on EC2 Dedicated Hosts
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0196-mac-instances-on-ec2-dedicated-hosts.md` (Proposed, not implemented): the EC2 provider allocates and releases the hosts up to `maxHosts`; assignment, launch and allocation that survive races and restarts; hosts as capacity; `PoweredOff` parks a Mac; the `GuestReady` fallback; a separate IAM policy; the eight questions phase 0 must answer before it is Accepted.
+
+### Changed
+- `.github/community/28-ec2-mac.md`, `ROADMAPS.md`: the decision is ADR-0196 (the reserved ADR-0194 was taken by the Cloud Hypervisor host network decision); the proposals now live in the ADR. Phase C gains a `Provider` finalizer, because the operator deletes the provider's workload as soon as a `Provider` is deleted, which would leave a host billing. `tpmEnabled` on a Mac is refused by scheduling, not admission, which cannot see the type mapping.
+
+### Why
+A Mac's cost follows its host, not its instance, so who allocates, caps and releases hosts has to be decided before any code.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-19 06:00] - fix(cloud-hypervisor): the guest VMM and its vTPM have no host network (ADR-0194, ADR-0195)
 
 **Author:** Erick Bourgeois
