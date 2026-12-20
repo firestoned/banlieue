@@ -266,6 +266,8 @@ pub enum TagResourceType {
     Image,
     /// `import-snapshot-task`
     ImportSnapshotTask,
+    /// `dedicated-host`
+    DedicatedHost,
 }
 
 impl TagResourceType {
@@ -279,6 +281,7 @@ impl TagResourceType {
             Self::Snapshot => "snapshot",
             Self::Image => "image",
             Self::ImportSnapshotTask => "import-snapshot-task",
+            Self::DedicatedHost => "dedicated-host",
         }
     }
 }

@@ -26,6 +26,8 @@
 //! - [`sts`]: `AssumeRoleWithWebIdentity`'s request and response.
 //! - [`volume`]: `DescribeVolumes` and `DeleteVolume`, the leftover-volume
 //!   check after a terminate.
+//! - [`host`]: Dedicated Hosts, which Macs run on: allocate, describe,
+//!   release, and point a stopped instance at one (ADR-0196).
 //! - [`quotas`]: Service Quotas `GetServiceQuota` over AWS JSON 1.1, and
 //!   the instance family to vCPU quota code mapping (ADR-0161).
 //!
@@ -62,6 +64,7 @@ pub mod fake;
 pub mod fake_images;
 pub mod fake_lambda_microvms;
 pub mod fake_s3;
+pub mod host;
 pub mod instance;
 pub mod lambda_api;
 pub mod lambda_client;

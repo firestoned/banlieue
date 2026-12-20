@@ -34,6 +34,7 @@ mod tests {
             instance_tags: tags(&[("Name", "vm-a"), ("banlieue-owner-uid", "u-1")]),
             volume_tags: tags(&[("banlieue-owner-uid", "u-1")]),
             network_interface_tags: tags(&[("banlieue-owner-uid", "u-1")]),
+            host_id: None,
         }
     }
 
@@ -538,5 +539,90 @@ mod tests {
             );
         }
         describe_image("ami-0123abcd").expect("8 hex digits");
+    }
+
+    // ----- Dedicated Hosts (ADR-0196) ------------------------------------
+
+    const HOST: &str = "h-0123456789abcdef0";
+
+    fn mac() -> RunInstancesRequest {
+        RunInstancesRequest {
+            instance_type: "mac2-m2.metal".to_string(),
+            host_id: Some(HOST.to_string()),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn a_launch_on_a_host_names_it_and_keeps_the_hardening() {
+        let params = mac().to_params().expect("valid");
+        assert!(has(&params, "Placement.Tenancy", "host"));
+        assert!(has(&params, "Placement.HostId", HOST));
+        assert!(has(&params, "Placement.Affinity", "host"));
+        for (key, value) in HARDENING {
+            assert!(has(&params, key, value), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_launch_without_a_host_sends_no_host_placement() {
+        let params = request().to_params().expect("valid");
+        for key in [
+            "Placement.Tenancy",
+            "Placement.HostId",
+            "Placement.Affinity",
+        ] {
+            assert_eq!(get(&params, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_mac_needs_a_host_and_a_host_needs_a_host_id() {
+        let no_host = RunInstancesRequest {
+            host_id: None,
+            ..mac()
+        };
+        assert!(matches!(no_host.validate(), Err(Error::Invalid(_))));
+        for bad in ["", "i-0123456789abcdef0", "h-xyz"] {
+            let broken = RunInstancesRequest {
+                host_id: Some(bad.to_string()),
+                ..mac()
+            };
+            assert!(
+                matches!(broken.validate(), Err(Error::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mac_types_are_known_by_name() {
+        for mac in [
+            "mac1.metal",
+            "mac2.metal",
+            "mac2-m2.metal",
+            "mac-m4pro.metal",
+        ] {
+            assert!(is_mac_type(mac), "{mac}");
+        }
+        for other in ["m7i.large", "machine.large", "mac", "", "m2.metal"] {
+            assert!(!is_mac_type(other), "{other}");
+        }
+    }
+
+    /// The same machine on another host is another request (ADR-0196
+    /// Decision 3).
+    #[test]
+    fn the_host_is_part_of_the_launch_token() {
+        let uid = "6f1c2a9e-0b8d-4c3e-9a51-2f7d8e4b1c0a";
+        let zone = "ca-central-1a";
+        let token = client_token_for_host(uid, zone, HOST);
+        assert_eq!(token, client_token_for_host(uid, zone, HOST));
+        assert_ne!(
+            token,
+            client_token_for_host(uid, zone, "h-0fedcba9876543210")
+        );
+        assert_ne!(token, client_token_for(uid, zone));
+        assert!(token.len() <= MAX_CLIENT_TOKEN_LEN && token.is_ascii());
     }
 }

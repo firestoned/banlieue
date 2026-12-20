@@ -1,0 +1,7 @@
+<ReleaseHostsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>d4904fd9-82c2-4ea5-adfe-a9cc3EXAMPLE</requestId>
+    <unsuccessful/>
+    <successful>
+        <item>h-012a3456b7890cdef</item>
+    </successful>
+</ReleaseHostsResponse>

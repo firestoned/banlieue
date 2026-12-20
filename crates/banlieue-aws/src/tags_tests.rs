@@ -269,6 +269,7 @@ mod tests {
             TagResourceType::ImportSnapshotTask.as_str(),
             "import-snapshot-task"
         );
+        assert_eq!(TagResourceType::DedicatedHost.as_str(), "dedicated-host");
         assert_eq!(TagResourceType::Volume.to_string(), "volume");
     }
 

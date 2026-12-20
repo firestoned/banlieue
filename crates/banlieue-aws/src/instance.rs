@@ -15,6 +15,8 @@
 //! - the root volume encrypted and deleted with the instance;
 //! - one network interface, no public IPv4, deleted with the instance;
 //! - exactly one instance per call (`MinCount=MaxCount=1`);
+//! - on a Dedicated Host only when [`RunInstancesRequest::host_id`] names it,
+//!   and then pinned to it; a Mac type without one is refused (ADR-0196);
 //! - **no instance profile**: there is no `IamInstanceProfile` parameter,
 //!   and no field to add one.
 //!
@@ -28,6 +30,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 
 use crate::error::{Error, Result};
+use crate::host::{PLACEMENT_HOST, require_host_id};
 use crate::tags::{TagResourceType, tag_filter_name, tag_specification_params};
 
 /// EC2's limit on user data, counted on the raw bytes **before** base64
@@ -69,6 +72,9 @@ const RESOURCE_ID_HEX_LENS: [usize; 2] = [8, 17];
 /// `DescribeImages` names one image.
 const P_IMAGE_ID_1: &str = "ImageId.1";
 
+/// What every EC2 Mac family starts with, before its generation (`mac2`) or
+/// chip (`mac-m4`).
+const MAC_FAMILY_PREFIX: &str = "mac";
 const CLIENT_TOKEN_PREFIX: &str = "banlieue-";
 /// Separates UID and zone in the hashed token input; neither may contain it.
 const TOKEN_INPUT_SEPARATOR: u8 = 0;
@@ -96,7 +102,7 @@ const FILTER_INSTANCE_STATE_NAME: &str = "instance-state-name";
 /// headroom published errs low rather than high.
 pub const ACTIVE_INSTANCE_STATES: [&str; 3] = ["pending", "running", "stopping"];
 
-const P_INSTANCE_ID: &str = "InstanceId";
+pub(crate) const P_INSTANCE_ID: &str = "InstanceId";
 const P_INSTANCE_ID_1: &str = "InstanceId.1";
 const P_NIC: &str = "NetworkInterface.1";
 const P_ROOT: &str = "BlockDeviceMapping.1";
@@ -229,6 +235,9 @@ pub struct RunInstancesRequest {
     pub volume_tags: BTreeMap<String, String>,
     /// Tags on the network interface, already validated.
     pub network_interface_tags: BTreeMap<String, String>,
+    /// The Dedicated Host to launch on, such as `h-012a3456b7890cdef`;
+    /// required for a Mac type (ADR-0196). `None` for shared tenancy.
+    pub host_id: Option<String>,
 }
 
 impl RunInstancesRequest {
@@ -239,7 +248,8 @@ impl RunInstancesRequest {
     /// a root volume of 0 GiB, user data over [`MAX_USER_DATA_BYTES`]
     /// before encoding, a client token that is not 1 to
     /// [`MAX_CLIENT_TOKEN_LEN`] ASCII characters, throughput on a type
-    /// other than `gp3`, or `io1`/`io2` without IOPS.
+    /// other than `gp3`, `io1`/`io2` without IOPS, a host ID that is not one,
+    /// or a Mac type without a host.
     pub fn validate(&self) -> Result<()> {
         require("image ID", &self.image_id)?;
         require("instance type", &self.instance_type)?;
@@ -263,6 +273,16 @@ impl RunInstancesRequest {
             )));
         }
         validate_client_token(&self.client_token)?;
+        match &self.host_id {
+            Some(host_id) => require_host_id(host_id)?,
+            None if is_mac_type(&self.instance_type) => {
+                return Err(Error::Invalid(format!(
+                    "{} runs only on a Dedicated Host; none is named",
+                    self.instance_type
+                )));
+            }
+            None => {}
+        }
         if self.throughput.is_some() && !self.volume_type.accepts_throughput() {
             return Err(Error::Invalid(format!(
                 "throughput applies to gp3 only, not {}",
@@ -298,6 +318,11 @@ impl RunInstancesRequest {
             );
         }
         push(&mut p, "Placement.AvailabilityZone", &self.zone_name);
+        if let Some(host_id) = &self.host_id {
+            push(&mut p, "Placement.Tenancy", PLACEMENT_HOST);
+            push(&mut p, "Placement.HostId", host_id);
+            push(&mut p, "Placement.Affinity", PLACEMENT_HOST);
+        }
         self.push_network_interface(&mut p);
         push(&mut p, "MetadataOptions.HttpTokens", IMDS_TOKENS_REQUIRED);
         push(
@@ -404,10 +429,40 @@ pub fn client_token_for(uid: &str, zone_name: &str) -> String {
     if is_kubernetes_uid(uid) && is_zone_name(zone_name) && readable.len() <= MAX_CLIENT_TOKEN_LEN {
         return readable;
     }
-    let mut input = Vec::with_capacity(uid.len() + 1 + zone_name.len());
-    input.extend_from_slice(uid.as_bytes());
-    input.push(TOKEN_INPUT_SEPARATOR);
-    input.extend_from_slice(zone_name.as_bytes());
+    hashed_token(&[uid, zone_name])
+}
+
+/// The `ClientToken` for the object with `uid` launched in `zone_name` on
+/// the Dedicated Host `host_id`. The host is part of it for the reason the
+/// zone is ([`client_token_for`]): a second try on another host is a
+/// different request (ADR-0196 Decision 3).
+#[must_use]
+pub fn client_token_for_host(uid: &str, zone_name: &str, host_id: &str) -> String {
+    hashed_token(&[uid, zone_name, host_id])
+}
+
+/// Whether `instance_type` is an EC2 Mac, which runs only on a Dedicated
+/// Host: `mac2-m2.metal`, `mac1.metal`, `mac-m4.metal`.
+#[must_use]
+pub fn is_mac_type(instance_type: &str) -> bool {
+    let Some((family, _size)) = instance_type.split_once('.') else {
+        return false;
+    };
+    family
+        .strip_prefix(MAC_FAMILY_PREFIX)
+        .and_then(|rest| rest.bytes().next())
+        .is_some_and(|b| b.is_ascii_digit() || b == b'-')
+}
+
+/// `banlieue-` and the leading hex digits of the SHA-256 of `parts`, a NUL
+/// between each two, within [`MAX_CLIENT_TOKEN_LEN`].
+pub(crate) fn hashed_token(parts: &[&str]) -> String {
+    let separator = [TOKEN_INPUT_SEPARATOR];
+    let input = parts
+        .iter()
+        .map(|p| p.as_bytes())
+        .collect::<Vec<_>>()
+        .join(separator.as_slice());
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &input);
     let room = MAX_CLIENT_TOKEN_LEN - CLIENT_TOKEN_PREFIX.len();
     let hex: String = digest
@@ -476,7 +531,13 @@ pub fn describe_instance(instance_id: &str) -> Result<Ec2Request> {
 /// EC2 issues (the same rule as `banlieue_api::aws::is_ami_id`).
 #[must_use]
 pub fn is_ami_id(image_id: &str) -> bool {
-    image_id.strip_prefix(AMI_ID_PREFIX).is_some_and(|hex| {
+    is_resource_id(AMI_ID_PREFIX, image_id)
+}
+
+/// Whether `id` is `prefix` and 8 or 17 lowercase hex digits, the shape of
+/// every EC2 resource ID.
+pub(crate) fn is_resource_id(prefix: &str, id: &str) -> bool {
+    id.strip_prefix(prefix).is_some_and(|hex| {
         RESOURCE_ID_HEX_LENS.contains(&hex.len())
             && hex
                 .bytes()
@@ -633,7 +694,7 @@ fn require_types<S: AsRef<str>>(instance_types: &[S]) -> Result<()> {
     Ok(())
 }
 
-fn validate_client_token(token: &str) -> Result<()> {
+pub(crate) fn validate_client_token(token: &str) -> Result<()> {
     if !token.is_ascii() {
         return Err(invalid("client token must be ASCII"));
     }

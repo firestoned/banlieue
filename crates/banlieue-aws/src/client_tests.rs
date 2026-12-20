@@ -319,6 +319,7 @@ mod tests {
             instance_tags: std::collections::BTreeMap::new(),
             volume_tags: std::collections::BTreeMap::new(),
             network_interface_tags: std::collections::BTreeMap::new(),
+            host_id: None,
         };
         let id = client(&endpoint).run_instance(&request).await.unwrap();
         assert_eq!(id, expected);
@@ -829,5 +830,85 @@ mod tests {
         .expect("client");
         let err = c.ec2_service_quota("L-12").await.unwrap_err();
         assert!(matches!(err, Error::Invalid(_)), "{err}");
+    }
+
+    // ----- Dedicated Hosts (ADR-0196) ------------------------------------
+
+    const HOSTS: &str = include_str!("../tests/fixtures/ec2/describe-hosts.xml");
+    const ALLOCATE_HOSTS: &str = include_str!("../tests/fixtures/ec2/allocate-hosts.xml");
+    const RELEASE_HOSTS: &str = include_str!("../tests/fixtures/ec2/release-hosts.xml");
+    const HOST_OCCUPIED: &str = include_str!("../tests/fixtures/ec2/release-hosts-occupied.xml");
+    const PLACEMENT: &str = include_str!("../tests/fixtures/ec2/modify-instance-placement.xml");
+    const HOST: &str = "h-012a3456b7890cdef";
+    const HOST_OWNER: &str = "banlieue-system.aws-ca-central-1";
+
+    #[tokio::test]
+    async fn a_host_is_allocated_and_its_id_returned() {
+        let (endpoint, server) = serve(vec![ok(ALLOCATE_HOSTS)]).await;
+        let request = crate::host::AllocateHostRequest {
+            instance_type: "mac2-m2.metal".to_string(),
+            zone_name: "ca-central-1a".to_string(),
+            client_token: "banlieue-test".to_string(),
+            tags: std::collections::BTreeMap::from([(
+                crate::tags::TAG_PROVIDER.to_string(),
+                HOST_OWNER.to_string(),
+            )]),
+        };
+        let id = client(&endpoint).allocate_host(&request).await.unwrap();
+        assert_eq!(id, HOST);
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "Action").as_deref(),
+            Some("AllocateHosts")
+        );
+        assert_eq!(form_value(&body, "Quantity").as_deref(), Some("1"));
+    }
+
+    /// EC2 filters on the key alone; another Provider's host in the answer
+    /// must not get through.
+    #[tokio::test]
+    async fn hosts_are_matched_on_the_tags_value_too() {
+        let (endpoint, server) = serve(vec![ok(HOSTS)]).await;
+        let hosts = client(&endpoint)
+            .find_hosts_by_tag(crate::tags::TAG_PROVIDER, HOST_OWNER)
+            .await
+            .unwrap();
+        let ids: Vec<&str> = hosts.iter().map(|h| h.host_id.as_str()).collect();
+        assert_eq!(ids, [HOST]);
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "Filter.1.Name").as_deref(),
+            Some("tag-key")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_is_released() {
+        let (endpoint, server) = serve(vec![ok(RELEASE_HOSTS)]).await;
+        client(&endpoint).release_host(HOST).await.unwrap();
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(form_value(&body, "HostId.1").as_deref(), Some(HOST));
+    }
+
+    #[tokio::test]
+    async fn a_refused_release_is_an_error_although_http_says_200() {
+        let (endpoint, _server) = serve(vec![ok(HOST_OCCUPIED)]).await;
+        let err = client(&endpoint).release_host(HOST).await.unwrap_err();
+        assert!(err.is_conflict(), "{err}");
+    }
+
+    #[tokio::test]
+    async fn an_instance_is_pointed_at_a_host() {
+        let (endpoint, server) = serve(vec![ok(PLACEMENT)]).await;
+        client(&endpoint)
+            .set_instance_host(INSTANCE, HOST)
+            .await
+            .unwrap();
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "Action").as_deref(),
+            Some("ModifyInstancePlacement")
+        );
+        assert_eq!(form_value(&body, "HostId").as_deref(), Some(HOST));
     }
 }

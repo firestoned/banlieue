@@ -95,6 +95,25 @@
 //!   [`crate::retry::SUSTAINED_THROTTLE_COUNT`] of them within the window;
 //!   [`FakeEc2::reset_throttling`] stands for the window passing.
 //!
+//! - **Dedicated Hosts** (ADR-0196): AWS's documented codes, none of them
+//!   seen live yet. `AllocateHosts` answers `HostLimitExceeded` at the quota
+//!   of [`crate::host::host_quota_code`], `InsufficientHostCapacity` (500)
+//!   in a zone out of capacity, `UnsupportedHostConfiguration` where the
+//!   type is not offered, and `UnauthorizedOperation` for anything but one
+//!   tagged `mac2-m2.metal` host with auto-placement and recovery off. A
+//!   launch or a start on a host answers `InsufficientCapacityOnHost` when it
+//!   is taken, `InvalidHostState` while it is scrubbed,
+//!   `IncompatibleHostRequirements` for another type or zone and
+//!   `InvalidHostID.NotFound` once released. A stop or a terminate leaves the
+//!   host `pending` ([`FakeEc2::set_host_scrub_describes`]). `ReleaseHosts`
+//!   refuses an occupied host, a scrubbed one and one under 24 hours old
+//!   ([`FakeEc2::age_host`]). **Assumed, for roadmap 28's phase 0 to
+//!   confirm**: the code for the 24 hours and for a Mac launched without a
+//!   host, that a host cannot be released while scrubbed, that a move to
+//!   another zone is refused by `ModifyInstancePlacement` and not by the
+//!   start, and that Macs use no vCPU quota. Simpler than EC2: a released
+//!   host stops counting against the quota at once.
+//!
 //! What EC2 allows, the fake allows: terminating an instance that is
 //! already terminating, terminated or gone (`Ok(None)` once it has
 //! vanished); stopping a `stopping` or `stopped` instance; disabling the
@@ -127,7 +146,8 @@ use base64::Engine as _;
 use crate::api::Ec2Api;
 use crate::console::READY_MARKER;
 use crate::error::{AwsFault, Error, Result, classify};
-use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest};
+use crate::host::{self, AllocateHostRequest, Host};
+use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest, is_mac_type};
 use crate::publish::ImageSummary;
 use crate::quotas::{EC2_SERVICE_CODE, QUOTA_STANDARD, ServiceQuota, get_service_quota};
 use crate::retry::Throttling;
@@ -137,6 +157,9 @@ use crate::types::{
     TpmEkPub,
 };
 use crate::volume::{self, Volume, VolumeAttachment, VolumeState};
+
+#[path = "fake_hosts.rs"]
+mod hosts;
 
 /// Describes that answer `InvalidInstanceID.NotFound` for a fresh instance
 /// (seen once in the trial).
@@ -176,6 +199,7 @@ const P_MAX_COUNT: &str = "MaxCount";
 const P_CLIENT_TOKEN: &str = "ClientToken";
 const P_USER_DATA: &str = "UserData";
 const P_ZONE: &str = "Placement.AvailabilityZone";
+const P_HOST_ID: &str = "Placement.HostId";
 const P_HTTP_TOKENS: &str = "MetadataOptions.HttpTokens";
 const P_HOP_LIMIT: &str = "MetadataOptions.HttpPutResponseHopLimit";
 const P_HTTP_ENDPOINT: &str = "MetadataOptions.HttpEndpoint";
@@ -298,6 +322,8 @@ struct FakeInstance {
     imds_enabled: bool,
     /// EK reads left that answer not found since the last launch or start.
     ek_not_found_left: u32,
+    /// The Dedicated Host it is on, or pinned to while stopped.
+    host_id: Option<String>,
 }
 
 impl FakeInstance {
@@ -314,6 +340,7 @@ impl FakeInstance {
             tags: self.tags.clone(),
             instance_type: self.instance_type.clone(),
             lifecycle: None,
+            host_id: self.host_id.clone(),
         }
     }
 
@@ -321,12 +348,14 @@ impl FakeInstance {
         self.state.is_gone()
     }
 
-    /// Whether the instance counts against the vCPU quota.
+    /// Whether the instance counts against the vCPU quota: not on a host,
+    /// which has its own.
     fn holds_vcpus(&self) -> bool {
-        matches!(
-            self.state,
-            InstanceState::Pending | InstanceState::Running | InstanceState::Stopping
-        )
+        self.host_id.is_none()
+            && matches!(
+                self.state,
+                InstanceState::Pending | InstanceState::Running | InstanceState::Stopping
+            )
     }
 }
 
@@ -366,6 +395,10 @@ struct State {
     next_instance: u64,
     next_host: u32,
     next_request: u64,
+    hosts: BTreeMap<String, hosts::FakeHost>,
+    host_tokens: BTreeMap<String, hosts::HostTokenUse>,
+    scrub_describes: u32,
+    next_dedicated_host: u64,
 }
 
 impl State {
@@ -498,6 +531,10 @@ impl State {
         self.next_instance += 1;
         let host = FIRST_HOST_OCTET + self.next_host % (MAX_HOST_OCTET - FIRST_HOST_OCTET + 1);
         self.next_host += 1;
+        let host_id = params.get(P_HOST_ID).cloned();
+        if let Some(host_id) = &host_id {
+            self.occupy_host(host_id, &id);
+        }
         let imds_enabled = params.get(P_HTTP_ENDPOINT).is_none_or(|v| v != DISABLED);
         self.instances.insert(
             id.clone(),
@@ -515,6 +552,7 @@ impl State {
                 console_ready: false,
                 imds_enabled,
                 ek_not_found_left: self.ek_not_found_reads,
+                host_id,
             },
         );
         let root = FakeVolume {
@@ -725,10 +763,19 @@ fn check_parameters(s: &mut State, params: &BTreeMap<String, String>) -> Result<
     Ok(())
 }
 
-/// Offering, capacity and quota for a new instance.
+/// Offering, capacity and quota for a new instance, or the host it names.
 fn check_placement(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
     let zone = param(params, P_ZONE).to_string();
     let instance_type = param(params, P_INSTANCE_TYPE).to_string();
+    if let Some(host_id) = params.get(P_HOST_ID) {
+        return s.check_host(host_id, &instance_type, &zone);
+    }
+    if is_mac_type(&instance_type) {
+        return Err(s.bad_request(
+            CODE_INVALID_PARAMETER_VALUE,
+            &format!("(fake) {instance_type} runs only on a Dedicated Host"),
+        ));
+    }
     let offered_in: Vec<String> = s
         .zones
         .iter()
@@ -792,6 +839,7 @@ impl FakeEc2 {
             state: Mutex::new(State {
                 visibility_delay: DEFAULT_VISIBILITY_DELAY,
                 terminated_describes: DEFAULT_TERMINATED_DESCRIBES,
+                scrub_describes: hosts::DEFAULT_SCRUB_DESCRIBES,
                 throttling: Throttling::default(),
                 ..State::default()
             }),
@@ -1151,13 +1199,21 @@ impl Ec2Api for FakeEc2 {
         let instance = s.instance(instance_id)?;
         let state = instance.state.clone();
         let instance_type = instance.instance_type.clone();
+        let zone_name = instance.zone_name.clone();
+        let host_id = instance.host_id.clone();
         match state {
             InstanceState::Pending => return Ok(InstanceState::Pending),
             InstanceState::Running => return Ok(InstanceState::Running),
             InstanceState::Stopped => {}
             _ => return Err(s.incorrect_state(instance_id, "started")),
         }
-        s.check_quota(&instance_type)?;
+        match &host_id {
+            Some(host_id) => {
+                s.check_host(host_id, &instance_type, &zone_name)?;
+                s.occupy_host(host_id, instance_id);
+            }
+            None => s.check_quota(&instance_type)?,
+        }
         let transition = s.transition_describes;
         let ek_not_found = s.ek_not_found_reads;
         let instance = s.instance(instance_id)?;
@@ -1403,6 +1459,26 @@ impl Ec2Api for FakeEc2 {
             return Ok(None);
         }
         Err(err)
+    }
+
+    async fn allocate_host(&self, request: &AllocateHostRequest) -> Result<String> {
+        self.allocate_host_params(&request.to_request()?.params)
+    }
+
+    async fn find_hosts_by_tag(&self, key: &str, value: &str) -> Result<Vec<Host>> {
+        host::describe_hosts_by_tag_key(key)?;
+        instance::require("tag value", value)?;
+        Ok(self.call()?.find_hosts(key, value))
+    }
+
+    async fn release_host(&self, host_id: &str) -> Result<()> {
+        host::release_host(host_id)?;
+        self.call()?.release(host_id)
+    }
+
+    async fn set_instance_host(&self, instance_id: &str, host_id: &str) -> Result<()> {
+        host::modify_instance_host(instance_id, host_id)?;
+        self.call()?.place(instance_id, host_id)
     }
 
     fn throttling_sustained(&self) -> bool {

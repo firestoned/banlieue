@@ -530,6 +530,25 @@ mod tests {
         ) -> banlieue_aws::Result<Option<banlieue_aws::quotas::ServiceQuota>> {
             self.inner.ec2_service_quota(q).await
         }
+        async fn allocate_host(
+            &self,
+            r: &banlieue_aws::host::AllocateHostRequest,
+        ) -> banlieue_aws::Result<String> {
+            self.inner.allocate_host(r).await
+        }
+        async fn find_hosts_by_tag(
+            &self,
+            k: &str,
+            v: &str,
+        ) -> banlieue_aws::Result<Vec<banlieue_aws::host::Host>> {
+            self.inner.find_hosts_by_tag(k, v).await
+        }
+        async fn release_host(&self, h: &str) -> banlieue_aws::Result<()> {
+            self.inner.release_host(h).await
+        }
+        async fn set_instance_host(&self, i: &str, h: &str) -> banlieue_aws::Result<()> {
+            self.inner.set_instance_host(i, h).await
+        }
         fn throttling_sustained(&self) -> bool {
             self.inner.throttling_sustained()
         }
