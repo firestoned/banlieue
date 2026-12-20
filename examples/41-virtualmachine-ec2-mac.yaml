@@ -1,0 +1,113 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# One macOS instance on Amazon EC2, such as a machine that builds iOS apps
+# (ADR-0196, roadmap 28).
+#
+# NOT USABLE YET. The API accepts this, and nothing more: no host is
+# allocated and the image is refused. It shows the shape to write tooling
+# against, such as a Flux ResourceSet that renders the VirtualMachine.
+#
+# COST, once it works: a Mac runs only on a Dedicated Host, and AWS bills each
+# host for at least 24 hours from its allocation, even if the VirtualMachine is
+# deleted after a minute. maxHosts below caps how many can bill at once.
+#
+#   desiredPowerState: PoweredOff   stops the Mac and keeps its disk; the host
+#                                   is released once it is 24 hours old.
+#   desiredPowerState: PoweredOn    starts it again on any free host in its
+#                                   zone, which can take hours at the limit.
+#
+# Every identifier is a placeholder. The Provider's role, network and image
+# set-up are explained in examples/33-virtualmachine-ec2.yaml.
+---
+apiVersion: banlieue.io/v1alpha1
+kind: Provider
+metadata:
+  name: ec2-mac
+  namespace: banlieue-system
+  labels:
+    env: aws-mac
+spec:
+  providerClassRef:
+    name: ec2
+  connection:
+    endpoint: https://ec2.ca-central-1.amazonaws.com
+    ec2:
+      region: ca-central-1
+      roleArn: arn:aws:iam::111122223333:role/banlieue-provider
+      # At most this many hosts at once, one being scrubbed included. Unset
+      # or 0: no Macs.
+      maxHosts: 1
+  capabilities:
+    storageClasses:
+      - name: ssd
+        target:
+          volumeType: gp3
+    networkClasses:
+      - name: lan
+        perZone:
+          # mac2-m2.metal is offered in these two zones of ca-central-1.
+          - zone: ca-central-1a
+            target:
+              subnetId: subnet-0123456789abcdef0
+              securityGroupIds: sg-0123456789abcdef0
+          - zone: ca-central-1b
+            target:
+              subnetId: subnet-0fedcba9876543210
+              securityGroupIds: sg-0123456789abcdef0
+    instanceSizes:
+      - vmClass: mac-m2
+        size: mac2-m2.metal
+---
+# A macOS AMI you made: banlieue does not build macOS images. Bake in what the
+# machine needs, such as Xcode and an SSH key.
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: macos-xcode
+spec:
+  osFamily: macos
+  osDistribution: macos
+  osVersion: "15"
+  architecture: arm64
+  guestAgent: none
+  sources:
+    - providerClass: ec2
+      kind: Template
+      ref: ami-0123456789abcdef0
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: mac-m2
+spec:
+  hardware:
+    # mac2-m2.metal: 8 vCPUs, 24 GiB. The instance type decides, not these.
+    cpus: 8
+    memoryMiB: 24576
+    disks:
+      - name: os
+        sizeGiB: 200
+        storageClass: ssd
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VirtualMachine
+metadata:
+  name: ios-build-01
+  namespace: banlieue-system
+spec:
+  classRef:
+    name: mac-m2
+  imageRef:
+    name: macos-xcode
+  placement:
+    providerSelector:
+      matchLabels:
+        env: aws-mac
+  desiredPowerState: PoweredOn
+  migrationPolicy: never

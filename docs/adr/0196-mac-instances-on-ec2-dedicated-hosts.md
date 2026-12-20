@@ -125,6 +125,11 @@ machine that needs a host goes through these steps:
 A scrubbing host does not delay a machine while there is room for another.
 At the limit, the machine waits.
 
+The machine's `HostAssigned` condition says where it is: `AllocatingHost`,
+`HostScrubbing` (at the limit, with a host in the zone being scrubbed),
+`AwaitingHost` (at the limit, every host in use) or `True`. The launch itself
+stays on `VMCreated`, as for every other instance.
+
 - **The launch token covers the UID, the zone and the host.** With today's
   token, a second try on another host would be refused as a mismatch. The
   lookup by ownership tag still runs first, so a lost response is adopted
@@ -163,9 +168,9 @@ the instance and volumes are gone, as today.
 
 ### 5. Capacity is hosts, not vCPUs
 
-- Each failure domain that offers a Mac type publishes `macHosts.free`, the
-  free hosts in that zone, and `macHosts.allocatable`, how many more may be
-  allocated: the smaller of the room under `maxHosts` and the room under the
+- Each failure domain that offers a Mac type publishes, in its `capacity`,
+  `macHosts.free`, the free hosts in that zone, and `macHosts.allocatable`,
+  how many more may be allocated: the smaller of the room under `maxHosts` and the room under the
   AWS quota. The second figure is shared by all zones and counted once.
 - **Macs are left out of the vCPU arithmetic on both sides**: the provider
   does not count Mac instances against the On-Demand quota, and the
@@ -250,7 +255,8 @@ raise the quota no further than they are willing to pay for.
   The guide recommends one longer-lived Mac over one per build.
 - Additions: `osFamily: macos`, `maxHosts`, `macHosts` and `macVmClasses` on
   the failure domain, `hostID` and the attempt number in `EC2Machine.status`,
-  three reasons, one finalizer, one IAM policy.
+  the `HostAssigned` condition, the reasons `MacHostLimitReached` and
+  `InstanceReachable`, one finalizer, one IAM policy.
 - The live suite is run by hand: each newly allocated host costs a day.
 
 ## Alternatives considered

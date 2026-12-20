@@ -941,3 +941,61 @@ fn lambda_microvm_machine_example_matches_the_type() {
     assert_no_dropped_keys(doc.get("spec").expect("spec"), &m.spec);
     assert_eq!(m.spec.validate(), Ok(()));
 }
+
+/// Example 41 (ADR-0196): one Mac. The `Provider` says how many hosts may
+/// bill, sizes the class as a Mac type, and the image is a macOS AMI.
+#[test]
+fn ec2_mac_example_matches_the_types() {
+    use banlieue_api::aws;
+    use banlieue_api::banlieue::{ImageSourceKind, OsFamily, VMClass, VMImage, VirtualMachine};
+
+    let path = format!("{EXAMPLES}/41-virtualmachine-ec2-mac.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut seen = Vec::new();
+
+    for text in yaml_documents(&text) {
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).expect("valid YAML");
+        let kind = doc["kind"].as_str().expect("kind").to_string();
+        let spec = doc["spec"].clone();
+        match kind.as_str() {
+            "Provider" => {
+                let p: Provider = serde_json::from_value(doc).expect("Provider");
+                assert_no_dropped_keys(&spec, &p.spec);
+                let ec2 = p.spec.connection.ec2.as_ref().expect("connection.ec2");
+                assert_eq!(ec2.validate(&p.spec.connection.endpoint), Ok(()));
+                assert_eq!(ec2.max_hosts(), 1);
+                let sizes = &p.spec.capabilities.instance_sizes;
+                assert_eq!(sizes.len(), 1);
+                assert_eq!(sizes[0].vm_class, "mac-m2");
+                assert_eq!(
+                    spec["capabilities"]["instanceSizes"][0]["size"],
+                    "mac2-m2.metal"
+                );
+            }
+            "VMImage" => {
+                let i: VMImage = serde_json::from_value(doc).expect("VMImage");
+                assert_no_dropped_keys(&spec, &i.spec);
+                assert_eq!(i.spec.os_family, OsFamily::Macos);
+                assert!(
+                    i.spec.sources.iter().all(|s| s.provider_class == "ec2"
+                        && s.kind == ImageSourceKind::Template
+                        && aws::is_ami_id(&s.reference)),
+                    "a macOS image is an AMI made outside banlieue"
+                );
+            }
+            "VMClass" => {
+                let c: VMClass = serde_json::from_value(doc).expect("VMClass");
+                assert_no_dropped_keys(&spec, &c.spec);
+            }
+            "VirtualMachine" => {
+                let vm: VirtualMachine = serde_json::from_value(doc).expect("VirtualMachine");
+                assert_no_dropped_keys(&spec, &vm.spec);
+                assert_eq!(vm.spec.class_ref.name, "mac-m2");
+                assert_eq!(vm.spec.image_ref.name, "macos-xcode");
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+        seen.push(kind);
+    }
+    assert_eq!(seen, ["Provider", "VMImage", "VMClass", "VirtualMachine"]);
+}

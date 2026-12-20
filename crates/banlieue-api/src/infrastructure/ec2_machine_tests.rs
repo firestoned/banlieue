@@ -368,6 +368,7 @@ mod tests {
                 "State",
                 "Power",
                 "ProviderID",
+                "Host",
                 "Age"
             ]
         );
@@ -450,5 +451,47 @@ mod tests {
             let rules = &spec["properties"][field]["x-kubernetes-validations"];
             assert_eq!(rules[0]["rule"], "self == oldSelf", "{field}: got {spec}");
         }
+    }
+
+    // ---- Mac hosts (ADR-0196) ------------------------------------------
+
+    #[test]
+    fn the_host_fields_round_trip_and_are_omitted_when_unset() {
+        let empty = serde_json::to_value(EC2MachineStatus::default()).unwrap();
+        for absent in ["hostID", "hostAllocationAttempt"] {
+            assert!(empty.get(absent).is_none(), "{absent} in {empty}");
+        }
+        let status = EC2MachineStatus {
+            host_id: Some("h-012a3456b7890cdef".to_string()),
+            host_allocation_attempt: 2,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["hostID"], "h-012a3456b7890cdef");
+        assert_eq!(value["hostAllocationAttempt"], 2);
+        let back: EC2MachineStatus = serde_json::from_value(value).unwrap();
+        assert_eq!(back, status);
+    }
+
+    /// Dropped by the API server if the schema lacks them, and then every
+    /// pass would allocate another host.
+    #[test]
+    fn the_host_fields_are_in_the_crd_status_schema() {
+        let crd = EC2Machine::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        let status = &root["properties"]["status"]["properties"];
+        assert_eq!(status["hostID"]["type"], "string");
+        assert_eq!(status["hostAllocationAttempt"]["type"], "integer");
+    }
+
+    #[test]
+    fn host_condition_strings_are_stable() {
+        use host_conditions::*;
+        assert_eq!(HOST_ASSIGNED, "HostAssigned");
+        assert_eq!(REASON_ASSIGNED, "HostAssigned");
+        assert_eq!(REASON_ALLOCATING, "AllocatingHost");
+        assert_eq!(REASON_SCRUBBING, "HostScrubbing");
+        assert_eq!(REASON_AWAITING, "AwaitingHost");
     }
 }

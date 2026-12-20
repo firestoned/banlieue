@@ -117,6 +117,7 @@ mod tests {
                             memory_available_mi_b: Some(free_mi_b),
                             storage: Vec::new(),
                             devices: Vec::new(),
+                            mac_hosts: None,
                         }),
                     },
                 }],

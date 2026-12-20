@@ -45,6 +45,7 @@ mod tests {
             (OsFamily::Linux, "linux"),
             (OsFamily::Windows, "windows"),
             (OsFamily::Bsd, "bsd"),
+            (OsFamily::Macos, "macos"),
             (OsFamily::Other, "other"),
         ] {
             let json = serde_json::to_value(&variant).unwrap();
@@ -56,7 +57,7 @@ mod tests {
 
     #[test]
     fn os_family_rejects_unknown_variant() {
-        let err = serde_json::from_str::<OsFamily>(r#""macos""#);
+        let err = serde_json::from_str::<OsFamily>(r#""solaris""#);
         assert!(err.is_err());
     }
 

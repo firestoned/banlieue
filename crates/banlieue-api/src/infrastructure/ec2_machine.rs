@@ -73,6 +73,24 @@ pub fn parse_ec2_provider_id(provider_id: &str) -> Option<(&str, &str)> {
     Some((zone, instance_id))
 }
 
+/// The condition on a Mac `EC2Machine` about its Dedicated Host, and its
+/// reasons (ADR-0196 Decision 3). A machine of any other type never has it.
+/// The launch that follows is reported by `VMCreated`, as on every machine.
+pub mod host_conditions {
+    /// Condition type: whether a host is assigned (`status.hostID`).
+    pub const HOST_ASSIGNED: &str = "HostAssigned";
+    /// `True`: `status.hostID` names the machine's host.
+    pub const REASON_ASSIGNED: &str = "HostAssigned";
+    /// `False`: a host is being allocated for this machine.
+    pub const REASON_ALLOCATING: &str = "AllocatingHost";
+    /// `False`: at the host limit, and a host in the zone is being scrubbed
+    /// after its last Mac, which can take hours.
+    pub const REASON_SCRUBBING: &str = "HostScrubbing";
+    /// `False`: at the host limit and every host is in use. Also the reason
+    /// on `Ready` while a parked Mac waits to start (Decision 6).
+    pub const REASON_AWAITING: &str = "AwaitingHost";
+}
+
 fn default_root_device_name() -> String {
     DEFAULT_ROOT_DEVICE_NAME.to_string()
 }
@@ -126,6 +144,7 @@ impl Ec2VolumeType {
     printcolumn = r#"{"name":"State","type":"string","jsonPath":".status.instanceState"}"#,
     printcolumn = r#"{"name":"Power","type":"string","jsonPath":".status.observedPowerState"}"#,
     printcolumn = r#"{"name":"ProviderID","type":"string","jsonPath":".spec.providerID","priority":1}"#,
+    printcolumn = r#"{"name":"Host","type":"string","jsonPath":".status.hostID","priority":1}"#,
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
 #[serde(rename_all = "camelCase")]
@@ -475,6 +494,20 @@ pub struct EC2MachineStatus {
     /// Decision 5). Reset when the instance exists.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub create_failures: u32,
+
+    /// Mac instances only: the Dedicated Host (`h-...`) assigned to this
+    /// machine, written before the launch names it (ADR-0196 Decision 3).
+    /// Cleared once a `PoweredOff` Mac has stopped, which frees the host.
+    #[serde(default, skip_serializing_if = "Option::is_none", rename = "hostID")]
+    pub host_id: Option<String>,
+
+    /// Mac instances only: how many host allocations were started for this
+    /// machine, written before each call. It is part of the allocation's
+    /// idempotency token, so a retry after a lost response gets the same
+    /// host and a later allocation gets a new one (ADR-0196 Decision 3).
+    /// Never reset.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub host_allocation_attempt: u32,
 
     /// The instance's last observed run state (`stopped` reads
     /// `PoweredOff`).

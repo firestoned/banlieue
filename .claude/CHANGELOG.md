@@ -7,6 +7,29 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 15:23] - feat(api): fields for Mac instances and their hosts (ADR-0196, roadmap 28 phase B)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `VMImage.spec.osFamily: macos`; `Provider.spec.connection.ec2.maxHosts` (no default, unset is 0); `capacity.macHosts` (`free`, `allocatable`) on a failure domain; the `macVmClasses` raw key, defined once for the provider and the scheduler.
+- `EC2Machine.status.hostID` and `hostAllocationAttempt`, a `Host` column in wide output, and the `HostAssigned` condition's type and reasons.
+- `examples/41-virtualmachine-ec2-mac.yaml`, marked not usable yet.
+
+### Changed
+- ADR-0196 names the `HostAssigned` condition and its reasons. CALM's `EC2Machine` entry notes the proposed fields. CRDs and the API reference are regenerated.
+
+### Why
+The host lifecycle (phase C), the machine (phase D) and the scheduler (phase E) all need these fields to be stored before they can be built.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the `providers`, `vmimages` and `ec2machines` CRDs)
+- [ ] Config change only
+- [ ] Documentation only
+
+No behaviour change: no controller reads or writes the new fields yet, so setting `maxHosts` allocates nothing.
+
 ## [2026-12-20 04:35] - feat(aws): Dedicated Host calls for Mac instances (ADR-0196, roadmap 28 phase A)
 
 **Author:** Erick Bourgeois
