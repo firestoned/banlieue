@@ -42,6 +42,8 @@ mod tests {
             tpm_enabled: false,
             user_data: None,
             desired_power_state: PowerState::PoweredOn,
+            enclave_enabled: false,
+            nitro_enclave: None,
         }
     }
 

@@ -513,6 +513,49 @@ fn an_expired_member_counts_against_neither_surge_nor_capacity() {
     assert_eq!(p.blocked_on_capacity, 0);
 }
 
+/// ADR-0197 Decision 3: an unclaimed member whose enclave stopped is reaped
+/// at once and refilled, like an expired one: a warm member must not be
+/// handed out without its enclave.
+#[test]
+fn an_enclave_stopped_member_is_deleted_and_refilled_at_once() {
+    let m = vec![
+        member("dead", MemberPhase::EnclaveStopped, 900, REV),
+        member("a", MemberPhase::Ready, 900, REV),
+        member("b", MemberPhase::Ready, 900, REV),
+    ];
+    let p = plan(&inputs(), &m);
+    assert_eq!(
+        p.delete,
+        vec![("dead".to_string(), DeleteReason::EnclaveStopped)]
+    );
+    assert_eq!(p.create.len(), 1, "refilled in the same pass");
+}
+
+/// It holds neither a surge slot nor a place under `max_replicas`.
+#[test]
+fn an_enclave_stopped_member_counts_against_neither_surge_nor_capacity() {
+    let mut i = inputs();
+    i.max_replicas = 3;
+    i.max_surge = 1;
+    let m = vec![
+        member("x1", MemberPhase::EnclaveStopped, 900, REV),
+        member("x2", MemberPhase::EnclaveStopped, 900, REV),
+        member("a", MemberPhase::Ready, 900, REV),
+    ];
+    let p = plan(&i, &m);
+    assert_eq!(deleted(&p), vec!["x1", "x2"]);
+    assert_eq!(p.create.len(), 1, "bounded by max_surge");
+    assert_eq!(p.blocked_on_capacity, 0);
+}
+
+/// Unlike expiry, a stopped enclave is a failure: the member was built to
+/// carry one and lost it.
+#[test]
+fn a_stopped_enclave_counts_as_a_failure() {
+    assert!(DeleteReason::EnclaveStopped.is_failure());
+    assert_eq!(DeleteReason::EnclaveStopped.as_str(), "EnclaveStopped");
+}
+
 /// Expiry is not a failure: it is a reason of its own, never
 /// `ProvisioningTimeout`, the one reason that means a member was poisoned.
 #[test]
@@ -534,6 +577,7 @@ fn delete_reasons_have_distinct_labels() {
         DeleteReason::ScaleDown,
         DeleteReason::Expired,
         DeleteReason::LifetimeExhausted,
+        DeleteReason::EnclaveStopped,
     ];
     let labels: BTreeSet<&str> = all.iter().map(|r| r.as_str()).collect();
     assert_eq!(labels.len(), all.len());

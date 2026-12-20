@@ -309,6 +309,28 @@ mod tests {
         assert!(json.get("virtual_machine_ref").is_none());
     }
 
+    /// ADR-0187 Decision 1: whether the bound member's instance has Nitro
+    /// Enclaves enabled, mirrored from its `VirtualMachine`; omitted when
+    /// false, so the empty status stays phase only.
+    #[test]
+    fn enclave_enabled_is_mirrored_camel_case_and_omitted_when_false() {
+        let st = VirtualMachineClaimStatus {
+            phase: ClaimPhase::Bound,
+            enclave_enabled: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&st).unwrap();
+        assert_eq!(json["enclaveEnabled"], true);
+        let back: VirtualMachineClaimStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, st);
+        let off = VirtualMachineClaimStatus {
+            phase: ClaimPhase::Bound,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&off).unwrap();
+        assert!(json.get("enclaveEnabled").is_none(), "{json}");
+    }
+
     /// ADR-0143 Decision 3: mirrored beside the EK certificates, absent
     /// (not null) for a member that has no attestation subject.
     #[test]

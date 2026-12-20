@@ -33,6 +33,11 @@ const OFF: &str = "off";
 const ONE: &str = "1";
 const MAC_ZONES: [&str; 2] = ["ca-central-1a", "ca-central-1b"];
 const MAC_VCPUS: u32 = 8;
+/// One thread per core: the M2's eight cores are its eight vCPUs.
+const MAC_CORES: u32 = 8;
+const MAC_THREADS_PER_CORE: u32 = 1;
+/// 24 GiB, as `DescribeInstanceTypes` reports for `mac2-m2.metal`.
+const MAC_MEMORY_MIB: u64 = 24_576;
 /// What the preset's account may allocate, as requested for roadmap 28.
 const MAC_HOST_QUOTA: f64 = 2.0;
 
@@ -328,10 +333,15 @@ impl FakeEc2 {
         fake.add_instance_type(InstanceTypeInfo {
             instance_type: MAC2_M2_METAL.to_string(),
             default_vcpus: MAC_VCPUS,
+            default_cores: MAC_CORES,
+            default_threads_per_core: MAC_THREADS_PER_CORE,
+            memory_mib: MAC_MEMORY_MIB,
             architectures: vec![crate::types::ARCH_ARM64_MAC.to_string()],
             nitro_tpm_supported: false,
             nitro_tpm_versions: Vec::new(),
             boot_modes: Vec::new(),
+            // Mac instances do not support Nitro Enclaves.
+            nitro_enclaves_supported: false,
         });
         for zone in MAC_ZONES {
             fake.set_offered(zone, MAC2_M2_METAL, true);

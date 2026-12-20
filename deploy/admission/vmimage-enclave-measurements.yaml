@@ -1,0 +1,70 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Only the image builder sets, changes or clears a VMImage's
+# status.enclaveMeasurements (ADR-0187 Decision 4).
+#
+# Those are the PCR0, PCR1, PCR2 (and PCR8) of the Nitro Enclave image file
+# named by spec.enclaveImage, computed by banlieue-imagebuilder from the EIF
+# itself at build time. A consumer writes KMS key policies from them
+# (kms:RecipientAttestation:ImageSha384 is PCR0) before any instance exists,
+# so whoever writes them chooses which enclave a key opens for. vmimages/status
+# is writable by far more than the image builder: every provider's ClusterRole
+# grants it (each writes its own perProvider row), and so do the controller's
+# and the operator's. This policy narrows the measurements to the one identity
+# that measures the EIF.
+#
+# The image builder's identity is the ServiceAccount `banlieue-imagebuilder`
+# (deploy/imagebuilder/rbac/serviceaccount.yaml, and the name the operator's
+# `bootstrap imagebuilder` gives it, crates/banlieue-operator/src/bootstrap.rs).
+# The namespace is the install's choice, so any namespace matches; the name
+# is matched whole, so a lookalike such as `banlieue-imagebuilder-x` and the
+# publisher Jobs' ServiceAccounts in banlieue-imagebuild do not.
+#
+# Every other status write is admitted when it leaves the measurements as
+# they were (absent stays absent). The providers, the controller and the
+# operator patch rows and conditions of their own, never the measurements,
+# so they lose nothing.
+#
+# Offline test: make enclave-measurements-policy-test.
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-vmimage-enclave-measurements
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["vmimages/status"]
+  matchConditions:
+    # The image builder writes the measurements; everyone else is checked below.
+    - name: not-the-imagebuilder
+      expression: "!request.userInfo.username.matches('^system:serviceaccount:[^:]+:banlieue-imagebuilder$')"
+  validations:
+    - expression: >-
+        (has(object.status) && has(object.status.enclaveMeasurements))
+          == (has(oldObject.status) && has(oldObject.status.enclaveMeasurements))
+        && (!has(object.status) || !has(object.status.enclaveMeasurements)
+          || object.status.enclaveMeasurements == oldObject.status.enclaveMeasurements)
+      message: >-
+        status.enclaveMeasurements is set only by banlieue-imagebuilder, which
+        measures the enclave image file (ADR-0187 Decision 4)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-vmimage-enclave-measurements
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-vmimage-enclave-measurements
+  validationActions: ["Deny"]

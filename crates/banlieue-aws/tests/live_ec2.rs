@@ -58,6 +58,19 @@
 //! leftover-volume check). Nothing printed names an account, an ARN or a
 //! whole instance ID.
 //!
+//! `reads_nitro_enclaves_support` (roadmap 27 phase A, ADR-0187) reads
+//! `nitroEnclavesSupport` of two real types, read only: one EC2 reports
+//! `supported` (`AWS_ENCLAVE_INSTANCE_TYPE`, default `m7i.xlarge`) and one
+//! it reports `unsupported` (`AWS_NO_ENCLAVE_INSTANCE_TYPE`, default
+//! `t3.small`, a family that never has enclaves). It launches nothing.
+//!
+//! ```sh
+//! AWS_REGION=ca-central-1 AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... \
+//! AWS_SESSION_TOKEN=... \
+//!   cargo test -p banlieue-aws --test live_ec2 reads_nitro_enclaves_support \
+//!   -- --ignored
+//! ```
+//!
 //! **Cost guard** (ADR-0158 Decision 8): before it launches anything,
 //! `run_observe_terminate` lists the instances and volumes an earlier run
 //! left, by the tags this test sets (the `banlieue-provider` value above
@@ -93,6 +106,12 @@ const ENV_ASSUME_ROLE_ARN: &str = "AWS_ASSUME_ROLE_ARN";
 const ENV_ASSUME_ROLE_EXTERNAL_ID: &str = "AWS_ASSUME_ROLE_EXTERNAL_ID";
 
 const DEFAULT_INSTANCE_TYPE: &str = "t3.small";
+const ENV_ENCLAVE_INSTANCE_TYPE: &str = "AWS_ENCLAVE_INSTANCE_TYPE";
+const ENV_NO_ENCLAVE_INSTANCE_TYPE: &str = "AWS_NO_ENCLAVE_INSTANCE_TYPE";
+/// Reported `nitroEnclavesSupport=supported` in `ca-central-1` (2026-12-18).
+const DEFAULT_ENCLAVE_INSTANCE_TYPE: &str = "m7i.xlarge";
+/// The `t` family never supports Nitro Enclaves.
+const DEFAULT_NO_ENCLAVE_INSTANCE_TYPE: &str = "t3.small";
 const DEFAULT_ROOT_DEVICE: &str = "/dev/xvda";
 const DEFAULT_ROOT_GIB: u32 = 10;
 const DEFAULT_SESSION_NAME: &str = "banlieue-system.aws-ca-central-1";
@@ -278,13 +297,47 @@ async fn reads_zones_offerings_and_instance_types() {
     assert!(info.default_vcpus > 0, "{info:?}");
     assert!(!info.architectures.is_empty(), "{info:?}");
     println!(
-        "{instance_type}: {} vCPUs, {:?}, NitroTPM {} {:?}, boot modes {:?}",
+        "{instance_type}: {} vCPUs, {:?}, NitroTPM {} {:?}, boot modes {:?}, Nitro Enclaves {}",
         info.default_vcpus,
         info.architectures,
         info.nitro_tpm_supported,
         info.nitro_tpm_versions,
-        info.boot_modes
+        info.boot_modes,
+        info.nitro_enclaves_supported
     );
+    assert!(!client.throttling_sustained());
+}
+
+/// `DescribeInstanceTypes` reads `nitroEnclavesSupport` of a real type
+/// each way (roadmap 27 phase A). Read only: nothing is launched.
+#[tokio::test]
+#[ignore = "talks to EC2; see module docs"]
+async fn reads_nitro_enclaves_support() {
+    let client = client();
+    let supported = env_or(ENV_ENCLAVE_INSTANCE_TYPE, DEFAULT_ENCLAVE_INSTANCE_TYPE);
+    let unsupported = env_or(
+        ENV_NO_ENCLAVE_INSTANCE_TYPE,
+        DEFAULT_NO_ENCLAVE_INSTANCE_TYPE,
+    );
+    let infos = client
+        .instance_types(&[supported.clone(), unsupported.clone()])
+        .await
+        .expect("DescribeInstanceTypes");
+    for (instance_type, expected) in [(&supported, true), (&unsupported, false)] {
+        let info = infos
+            .iter()
+            .find(|i| &i.instance_type == instance_type)
+            .unwrap_or_else(|| panic!("{instance_type} is not described"));
+        println!(
+            "{instance_type}: {} vCPUs, {:?}, Nitro Enclaves {}",
+            info.default_vcpus, info.architectures, info.nitro_enclaves_supported
+        );
+        assert_eq!(
+            info.nitro_enclaves_supported, expected,
+            "{instance_type}: nitroEnclavesSupport read as {}, expected {expected}",
+            info.nitro_enclaves_supported
+        );
+    }
     assert!(!client.throttling_sustained());
 }
 
@@ -385,6 +438,7 @@ fn run_request(uid: &str) -> RunInstancesRequest {
         volume_tags: tags.clone(),
         network_interface_tags: tags,
         host_id: None,
+        enclave_enabled: false,
     }
 }
 

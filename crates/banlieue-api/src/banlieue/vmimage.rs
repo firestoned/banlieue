@@ -11,6 +11,7 @@ use crate::aws;
 use crate::common::{
     CloudConfigSource, DiskProvisioning, Firmware, FirstBootSealing, LocalObjectReference, is_false,
 };
+use crate::infrastructure::ec2_machine::PROVIDER_CLASS as EC2_PROVIDER_CLASS;
 use crate::infrastructure::lambda_microvm_machine::PROVIDER_CLASS as LAMBDA_MICROVMS_PROVIDER_CLASS;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use kube::CustomResource;
@@ -33,6 +34,10 @@ use serde::{Deserialize, Serialize};
     printcolumn = r#"{"name":"Age","type":"date","jsonPath":".metadata.creationTimestamp"}"#
 )]
 #[serde(rename_all = "camelCase")]
+#[schemars(extend("x-kubernetes-validations" = [{
+    "rule": ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE,
+    "message": "enclaveImage needs an ec2 source: only an ec2 build carries the enclave image",
+}]))]
 /// VMImage — a cluster-scoped, backend-agnostic catalog entry for a bootable
 /// guest image.
 ///
@@ -165,6 +170,83 @@ pub struct VMImageSpec {
     /// the source's `checksum`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prelay: Option<PrelaySpec>,
+
+    /// The Nitro Enclave image (EIF) this image's `ec2` build carries
+    /// (ADR-0187 Decision 4): an OCI reference pinned by digest,
+    /// `<repository>@sha256:<64 lowercase hex>`, never a tag. The image
+    /// builder pulls it by digest into the build, so nothing is fetched at
+    /// boot, measures the EIF and records its PCRs in
+    /// `status.enclaveMeasurements`; a VM of this image starts it, in
+    /// production mode only, in the enclave its `VMClass`'s `nitroEnclave`
+    /// declares. A class without `nitroEnclave` cannot run an image that
+    /// sets this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        length(max = MAX_OCI_REFERENCE_LEN),
+        pattern(OCI_DIGEST_REFERENCE_PATTERN),
+        extend("x-kubernetes-validations" = [{
+            "rule": NO_SCHEME_RULE,
+            "message": "enclaveImage is an OCI reference, <repository>@sha256:<digest>, not a URL",
+        }])
+    )]
+    pub enclave_image: Option<String>,
+}
+
+/// An OCI repository pinned by digest, `<repository>@sha256:<64 lowercase
+/// hex>`, as the API server checks it; `!self.contains('://')` beside it
+/// refuses a URL. The Rust check is [`VMImageSpec::validate_enclave_image`].
+pub const OCI_DIGEST_REFERENCE_PATTERN: &str = r"^[^@\s]+@sha256:[0-9a-f]{64}$";
+
+/// Longest OCI reference accepted: a 255-character repository name, its
+/// registry host, and the digest, with room to spare.
+pub const MAX_OCI_REFERENCE_LEN: usize = 512;
+
+/// Refuses `enclaveImage` on an image with no `ec2` source: only an `ec2`
+/// build carries the EIF (ADR-0197 Decision 2), so on any other image the
+/// field would be silently ignored. Spec-level, since it reads
+/// `spec.sources`, whose `providerClass` names each source's class.
+/// [`VMImageSpec::validate_enclave_image`] holds the same rule.
+pub const ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE: &str =
+    "!has(self.enclaveImage) || self.sources.exists(s, s.providerClass == 'ec2')";
+
+/// The CEL rule that keeps a scheme out of an OCI reference.
+const NO_SCHEME_RULE: &str = "!self.contains('://')";
+
+/// Hex digits of a SHA-384 digest, the hash of every Nitro Enclaves PCR.
+pub const SHA384_HEX_LEN: usize = 96;
+
+/// A SHA-384 digest in lowercase hex, as the API server checks a PCR.
+pub const SHA384_HEX_PATTERN: &str = r"^[0-9a-f]{96}$";
+
+impl VMImageSpec {
+    /// Checks `enclaveImage`, when set, is an OCI repository pinned by
+    /// digest: `<repository>@sha256:<64 lowercase hex>`, no scheme, no
+    /// whitespace, never a tag (ADR-0187 Decision 4), on an image with an
+    /// `ec2` source, the only build that carries it (ADR-0197 Decision 2).
+    /// The schema states the same rules.
+    ///
+    /// # Errors
+    /// A human-readable reason naming `enclaveImage`.
+    pub fn validate_enclave_image(&self) -> Result<(), String> {
+        let Some(reference) = &self.enclave_image else {
+            return Ok(());
+        };
+        if reference.len() > MAX_OCI_REFERENCE_LEN || !is_oci_digest_reference(reference) {
+            return Err(format!(
+                "enclaveImage {reference:?} must be pinned by digest: <repository>@sha256:<64 lowercase hex> (never a tag)"
+            ));
+        }
+        if !self
+            .sources
+            .iter()
+            .any(|s| s.provider_class == EC2_PROVIDER_CLASS)
+        {
+            return Err(format!(
+                "enclaveImage needs a source with providerClass {EC2_PROVIDER_CLASS}: only an {EC2_PROVIDER_CLASS} build carries the enclave image"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Smallest disk a Kairos image can be pre-laid for: the reset lays out
@@ -613,7 +695,20 @@ const UNPINNED_BASE_IMAGE_VERSION: &str = "latest";
 const SHA256_PREFIX: &str = "sha256:";
 
 /// Hex digits of a SHA-256 digest.
-const SHA256_HEX_LEN: usize = 64;
+pub const SHA256_HEX_LEN: usize = 64;
+
+/// A SHA-256 digest in lowercase hex with no algorithm prefix, as the API
+/// server checks an EIF's digest. The Rust check is [`is_sha256_hex`].
+pub const SHA256_HEX_PATTERN: &str = r"^[0-9a-f]{64}$";
+
+/// Whether `s` is a SHA-256 digest in lowercase hex, with no prefix: what
+/// [`SHA256_HEX_PATTERN`] states.
+#[must_use]
+pub fn is_sha256_hex(s: &str) -> bool {
+    s.len() == SHA256_HEX_LEN
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
 
 /// `@sha256:`, between an OCI repository and its digest.
 const OCI_DIGEST_SEPARATOR: &str = "@sha256:";
@@ -683,12 +778,7 @@ pub struct MicrovmHooks {
 
 /// Whether `s` is `sha256:` and 64 lowercase hex digits.
 fn is_sha256_digest(s: &str) -> bool {
-    s.strip_prefix(SHA256_PREFIX).is_some_and(|hex| {
-        hex.len() == SHA256_HEX_LEN
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+    s.strip_prefix(SHA256_PREFIX).is_some_and(is_sha256_hex)
 }
 
 /// Whether `reference` is an OCI repository pinned by digest:
@@ -911,6 +1001,98 @@ pub struct VMImageStatus {
     /// `GuestReady` is the guest's own sealing report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_boot_sealing: Option<FirstBootSealingProvenance>,
+
+    /// The measurements of the EIF named by `spec.enclaveImage`, computed by
+    /// `banlieue-imagebuilder` from the EIF file at build time (ADR-0187
+    /// Decision 4), never predicted from a container digest and never read
+    /// from a guest. What a KMS key policy names before any instance exists.
+    /// banlieue publishes them and vouches for nothing: a consumer still
+    /// verifies the enclave's attestation document, which carries its live
+    /// PCRs, against the AWS Nitro Enclaves root. Written only by the image
+    /// builder's ServiceAccount (an admission policy refuses every other
+    /// writer). Absent when no EIF is declared or it has not been measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enclave_measurements: Option<EnclaveMeasurements>,
+}
+
+/// The build-time measurements of an enclave image file (EIF), SHA-384 in
+/// lowercase hex (ADR-0187 Decision 4), with the digest-pinned reference
+/// they were computed from, so a consumer can tell which EIF they belong to
+/// after `spec.enclaveImage` changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct EnclaveMeasurements {
+    /// The `enclaveImage` these were computed from,
+    /// `<repository>@sha256:<digest>`.
+    #[schemars(length(max = MAX_OCI_REFERENCE_LEN), pattern(OCI_DIGEST_REFERENCE_PATTERN))]
+    pub image: String,
+    /// PCR0: the enclave image file, as KMS's
+    /// `kms:RecipientAttestation:ImageSha384` names it.
+    #[schemars(pattern(SHA384_HEX_PATTERN))]
+    pub pcr0: String,
+    /// PCR1: the Linux kernel and bootstrap. Fixed by AWS's blobs, so a key
+    /// policy that pins PCR1 alone breaks when AWS updates them.
+    #[schemars(pattern(SHA384_HEX_PATTERN))]
+    pub pcr1: String,
+    /// PCR2: the application.
+    #[schemars(pattern(SHA384_HEX_PATTERN))]
+    pub pcr2: String,
+    /// PCR8: the EIF's signing certificate, present only when the EIF is
+    /// signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(SHA384_HEX_PATTERN))]
+    pub pcr8: Option<String>,
+    /// SHA-256 of the EIF file itself, in lowercase hex (ADR-0197
+    /// Decision 2). The image builder computes it in the same pass as the
+    /// PCRs; a machine's enclave request carries it as `imageSha256`, and
+    /// the guest refuses to start an EIF that hashes differently.
+    #[schemars(pattern(SHA256_HEX_PATTERN))]
+    pub eif_sha256: String,
+}
+
+/// Whether `s` is a SHA-384 digest in lowercase hex.
+fn is_sha384_hex(s: &str) -> bool {
+    s.len() == SHA384_HEX_LEN
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl EnclaveMeasurements {
+    /// Checks each PCR is a SHA-384 digest in lowercase hex, `eifSha256` a
+    /// SHA-256 one, and `image` is pinned by digest, the shapes the schema
+    /// states, so the image builder
+    /// never writes a status the API server would refuse.
+    ///
+    /// # Errors
+    /// A human-readable reason naming the first field that is malformed.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.image.len() > MAX_OCI_REFERENCE_LEN || !is_oci_digest_reference(&self.image) {
+            return Err(format!(
+                "image {:?} must be pinned by digest: <repository>@sha256:<64 lowercase hex>",
+                self.image
+            ));
+        }
+        let pcrs = [
+            ("pcr0", Some(&self.pcr0)),
+            ("pcr1", Some(&self.pcr1)),
+            ("pcr2", Some(&self.pcr2)),
+            ("pcr8", self.pcr8.as_ref()),
+        ];
+        if let Some((name, _)) = pcrs
+            .iter()
+            .find(|(_, value)| value.is_some_and(|v| !is_sha384_hex(v)))
+        {
+            return Err(format!(
+                "{name} must be a SHA-384 digest: {SHA384_HEX_LEN} lowercase hex digits"
+            ));
+        }
+        if !is_sha256_hex(&self.eif_sha256) {
+            return Err(format!(
+                "eifSha256 must be a SHA-256 digest: {SHA256_HEX_LEN} lowercase hex digits"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// How banlieue knows an image seals itself on first boot (ADR-0088).

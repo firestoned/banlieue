@@ -15,16 +15,18 @@ pub mod zone_skip;
 pub use provider::{
     AzureConnection, AzureImageGallery, AzureOpenBao, AzurePublisherIdentity,
     DEFAULT_CPU_OVERCOMMIT_RATIO, DEFAULT_STORAGE_RESERVE_PERCENT, DeviceCapacity,
-    DeviceClassMapping, DeviceClassTarget, Ec2Connection, Ec2Publisher, FEATURE_MOVE,
-    FailureDomain, FailureDomainAttributes, FailureDomainCapacity, FailureDomainNameOverride,
-    Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE,
+    DeviceClassMapping, DeviceClassTarget, Ec2Connection, Ec2Publisher, EnclaveTypeSizing,
+    FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
+    FailureDomainNameOverride, Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE,
     LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY, LambdaMicrovmsConnection, LambdaMicrovmsIdlePolicy,
     LambdaMicrovmsPublisher, MAX_CPU_OVERCOMMIT_RATIO, MAX_STORAGE_RESERVE_PERCENT,
     MIN_CPU_OVERCOMMIT_RATIO, MIN_LAMBDA_MICROVM_MAX_IDLE_SECONDS, MacHostCapacity,
     NetworkClassMapping, Provider, ProviderCapabilities, ProviderConnection, ProviderScheduling,
-    ProviderSpec, ProviderStatus, ProviderWorkloadStatus, RAW_CPU_MODEL, RAW_KEY_MAC_VM_CLASSES,
+    ProviderSpec, ProviderStatus, ProviderWorkloadStatus, RAW_CPU_MODEL,
+    RAW_EC2_ENCLAVE_VM_CLASS_SIZES, RAW_EC2_ENCLAVE_VM_CLASSES, RAW_KEY_MAC_VM_CLASSES,
     RAW_MOVE_ENDPOINT, RAW_STORAGE_WITHOUT_REFLINK, RAW_VMM, ScopedSubnet, ScopedTarget,
     StorageCapacity, StorageClassMapping, SubnetShape, WorkloadMode, ZonedInstanceSize,
+    format_enclave_class_sizes, parse_enclave_class_sizes,
 };
 pub use providerclass::{
     DEFAULT_PROVIDER_REPLICAS, ImagePullPolicy, LoggingSpec, ProviderClass, ProviderClassSpec,
@@ -56,15 +58,17 @@ pub use virtualmachinepool::{
     pool_condition_reasons, pool_condition_types,
 };
 pub use vmclass::{
-    DeviceSpec, DiskSpec, HardwareSpec, NetworkInterfaceSpec, NetworkSpec, VMClass, VMClassSpec,
+    DeviceSpec, DiskSpec, HardwareSpec, NetworkInterfaceSpec, NetworkSpec, NitroEnclaveSpec,
+    VMClass, VMClassSpec,
 };
 pub use vmimage::{
     Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, DiskController,
-    EC2_BOOT_MODE_UEFI, EC2_TPM_SUPPORT_V2, Ec2ImageAttributes, FirstBootSealingProvenance,
-    GuestAgent, ImagePerProviderStatus, ImageSource, ImageSourceKind, InstallMode, IsoOverlayFile,
-    IsoOverlaySource, LAMBDA_MICROVMS_VM_IMAGE_FINALIZER, LambdaMicrovmImage, LambdaMicrovmImages,
-    MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB, MicrovmBuildSpec, MicrovmHooks, NicAdapter,
-    OciArtifactPhase, OciArtifactStatus, OsFamily, PrelaySpec, ServedArtifactPhase,
-    ServedArtifactStatus, TrustedBootSource, VMImage, VMImageSpec, VMImageStatus, VMImageTemplate,
-    VMImageTemplateDisk, VMImageTemplateNic, ZoneImageStatus, vmimage_condition_types,
+    EC2_BOOT_MODE_UEFI, EC2_TPM_SUPPORT_V2, Ec2ImageAttributes, EnclaveMeasurements,
+    FirstBootSealingProvenance, GuestAgent, ImagePerProviderStatus, ImageSource, ImageSourceKind,
+    InstallMode, IsoOverlayFile, IsoOverlaySource, LAMBDA_MICROVMS_VM_IMAGE_FINALIZER,
+    LambdaMicrovmImage, LambdaMicrovmImages, MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB,
+    MicrovmBuildSpec, MicrovmHooks, NicAdapter, OciArtifactPhase, OciArtifactStatus, OsFamily,
+    PrelaySpec, ServedArtifactPhase, ServedArtifactStatus, TrustedBootSource, VMImage, VMImageSpec,
+    VMImageStatus, VMImageTemplate, VMImageTemplateDisk, VMImageTemplateNic, ZoneImageStatus,
+    vmimage_condition_types,
 };

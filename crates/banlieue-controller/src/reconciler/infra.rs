@@ -26,11 +26,11 @@ use banlieue_api::common::{FirstBootSealing, IpamShape, IpamSpec, StaticIpamConf
 use banlieue_api::infrastructure::{
     AzureVirtualMachine, AzureVirtualMachineSpec, ChBootSource, ChBootSourceKind, ChCpuSpec,
     ChDeviceSpec, ChMemorySpec, ChNicSpec, CloudHypervisorMachine, CloudHypervisorMachineSpec,
-    DEFAULT_ROOT_DEVICE_NAME, EC2Machine, EC2MachineSpec, Ec2VolumeType, LibvirtBootSource,
-    LibvirtBootSourceKind, LibvirtDiskBus, LibvirtDiskSpec, LibvirtMachine, LibvirtMachineSpec,
-    LibvirtNicSource, LibvirtNicSourceKind, LibvirtNicSpec, ProxmoxDataDisk, ProxmoxMachine,
-    ProxmoxMachineSpec, ProxmoxNicModel, ProxmoxNicSpec, VSphereDiskSpec, VSphereMachine,
-    VSphereMachineSpec, VSphereNicSpec,
+    DEFAULT_ROOT_DEVICE_NAME, EC2Machine, EC2MachineSpec, Ec2NitroEnclave, Ec2VolumeType,
+    LibvirtBootSource, LibvirtBootSourceKind, LibvirtDiskBus, LibvirtDiskSpec, LibvirtMachine,
+    LibvirtMachineSpec, LibvirtNicSource, LibvirtNicSourceKind, LibvirtNicSpec, ProxmoxDataDisk,
+    ProxmoxMachine, ProxmoxMachineSpec, ProxmoxNicModel, ProxmoxNicSpec, VSphereDiskSpec,
+    VSphereMachine, VSphereMachineSpec, VSphereNicSpec,
 };
 use kube::ResourceExt;
 use kube::api::ObjectMeta;
@@ -156,6 +156,24 @@ fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBui
     })
 }
 
+/// Refuse a class that asks for a Nitro Enclave on a backend other than
+/// `ec2`, the only one that realises it (ADR-0187 Decision 1). The scheduler
+/// refuses such a placement first (`EnclaveUnsupported`); this guards a
+/// Provider or class edited between the two, so a VM that asked for an
+/// isolated enclave never comes up as a plain VM.
+fn refuse_enclave(class: &VMClass, backend: &'static str) -> Result<(), InfraBuildError> {
+    if class.spec.nitro_enclave.is_none() {
+        return Ok(());
+    }
+    Err(InfraBuildError::Refused {
+        provider_class: backend,
+        field: format!("VMClass {} sets nitroEnclave", class.name_any()),
+        why: format!(
+            "only the {PROVIDER_CLASS_EC2} provider class realises a Nitro Enclave (ADR-0187 Decision 1)"
+        ),
+    })
+}
+
 /// The class to build a VM's infra CR from. A machine's devices are fixed
 /// when it is created (`CloudHypervisorMachine.spec.devices` is immutable,
 /// ADR-0136 Decision 4), so once the infra CR exists it is built from the
@@ -164,14 +182,46 @@ fn refuse_devices(class: &VMClass, backend: &'static str) -> Result<(), InfraBui
 /// running VM on a backend that cannot pass a device through. The existing
 /// machine keeps the devices it has ([`keep_devices`]); a class's devices
 /// apply to machines created after the edit.
+///
+/// A class's `nitroEnclave` is frozen the same way (ADR-0187 Decision 1):
+/// `EC2Machine.spec.enclaveEnabled` and `nitroEnclave` are immutable, so an
+/// existing machine is built from the class without its enclave and keeps
+/// the one it was launched with ([`keep_enclave`]). The same freeze keeps a
+/// running machine from waiting on its image's enclave measurements.
 #[must_use]
 pub fn class_for_build(class: &VMClass, infra_exists: bool) -> std::borrow::Cow<'_, VMClass> {
-    if !infra_exists || class.spec.hardware.devices.is_empty() {
+    if !infra_exists
+        || (class.spec.hardware.devices.is_empty() && class.spec.nitro_enclave.is_none())
+    {
         return std::borrow::Cow::Borrowed(class);
     }
     let mut c = class.clone();
     c.spec.hardware.devices.clear();
+    c.spec.nitro_enclave = None;
     std::borrow::Cow::Owned(c)
+}
+
+/// Keep an existing EC2 machine's enclave on its rebuilt spec: `existing`
+/// is the machine as it is now (`None` for a new machine, which keeps what
+/// it was built with). The rebuilt spec was built from
+/// [`class_for_build`]'s class without an enclave, so its
+/// `enclaveEnabled` and `nitroEnclave` are replaced by the live ones, and a
+/// class edit never changes a machine's enclave (ADR-0187 Decision 1).
+///
+/// # Errors
+/// [`InfraBuildError::InvalidSpec`] when the kept enclave makes the spec
+/// invalid (user data over the enclave envelope's budget, ADR-0197
+/// Decision 1), so it is reported rather than refused by the API server.
+pub fn keep_enclave(
+    infra: &mut EC2Machine,
+    existing: Option<&EC2Machine>,
+) -> Result<(), InfraBuildError> {
+    let Some(existing) = existing else {
+        return Ok(());
+    };
+    infra.spec.enclave_enabled = existing.spec.enclave_enabled;
+    infra.spec.nitro_enclave = existing.spec.nitro_enclave.clone();
+    infra.spec.validate().map_err(InfraBuildError::InvalidSpec)
 }
 
 /// Keep an existing Cloud Hypervisor machine's devices on its rebuilt spec
@@ -332,6 +382,19 @@ pub enum InfraBuildError {
         connection: &'static str,
     },
 
+    /// The `VMImage` declares an enclave image file (`enclaveImage`) and the
+    /// image builder has not recorded its measurements yet, or recorded them
+    /// for another `enclaveImage` (ADR-0197 Decision 2). The machine's
+    /// enclave request must carry the measured EIF's digest, so the VM waits,
+    /// as for an image not yet published into the `Provider`.
+    #[error(
+        "VMImage {image} declares enclaveImage {enclave_image} but has no status.enclaveMeasurements for it yet; the VirtualMachine waits until the image builder records them"
+    )]
+    MissingEnclaveMeasurements {
+        image: String,
+        enclave_image: String,
+    },
+
     /// The `VMImage`'s row for the chosen `lambda-microvms` `Provider` is not
     /// ready, or records no MicroVM image of the class's size yet
     /// (ADR-0169 Decision 5). The VM waits, as for a missing published
@@ -344,6 +407,23 @@ pub enum InfraBuildError {
         provider: String,
         size: u32,
     },
+}
+
+impl InfraBuildError {
+    /// Whether the build waits for the image to finish something (publish
+    /// into the `Provider`, record a MicroVM image or its enclave
+    /// measurements) rather than failing on the VM's own spec. A machine
+    /// that is already provisioned does not need any of it, so such an
+    /// error leaves it running (see the VM reconciler).
+    #[must_use]
+    pub fn waits_for_image(&self) -> bool {
+        matches!(
+            self,
+            Self::MissingResolvedImageRef { .. }
+                | Self::MissingMicrovmImage { .. }
+                | Self::MissingEnclaveMeasurements { .. }
+        )
+    }
 }
 
 /// The name of the infrastructure machine `vm` owns (ADR-0127 Decision 4): the one its
@@ -486,6 +566,7 @@ pub fn build_vsphere_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<VSphereMachine, InfraBuildError> {
+    refuse_enclave(class, PROVIDER_CLASS_VSPHERE)?;
     refuse_devices(class, PROVIDER_CLASS_VSPHERE)?;
     let datacenter = fd_raw(decision, FD_RAW_VSPHERE_DATACENTER)?;
     let cluster = fd_raw(decision, FD_RAW_VSPHERE_CLUSTER)?;
@@ -739,6 +820,7 @@ pub fn build_libvirt_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<LibvirtMachine, InfraBuildError> {
+    refuse_enclave(class, PROVIDER_CLASS_LIBVIRT)?;
     refuse_devices(class, PROVIDER_CLASS_LIBVIRT)?;
     // The OS disk's resolved backend id is the storage pool.
     let pool = decision
@@ -883,6 +965,7 @@ pub fn build_cloud_hypervisor_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<CloudHypervisorMachine, InfraBuildError> {
+    refuse_enclave(class, PROVIDER_CLASS_CLOUD_HYPERVISOR)?;
     let devices = resolve_ch_devices(class, provider)?;
     let hardware_override = vm.spec.hardware_override.as_ref();
 
@@ -1022,6 +1105,7 @@ pub fn build_proxmox_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<ProxmoxMachine, InfraBuildError> {
+    refuse_enclave(class, PROVIDER_CLASS_PROXMOX)?;
     refuse_devices(class, PROVIDER_CLASS_PROXMOX)?;
     let node = fd_raw(decision, FD_RAW_PROXMOX_NODE)?;
 
@@ -1196,6 +1280,7 @@ pub fn build_azure_virtual_machine(
     provider: &Provider,
     rendered_user_data: Option<&str>,
 ) -> Result<AzureVirtualMachine, InfraBuildError> {
+    refuse_enclave(class, PROVIDER_CLASS_AZURE)?;
     refuse_devices(class, PROVIDER_CLASS_AZURE)?;
     let unsupported = |what: String| InfraBuildError::Unsupported {
         backend: PROVIDER_CLASS_AZURE,
@@ -1442,6 +1527,11 @@ const EC2_VOLUME_TYPES: [Ec2VolumeType; 4] = [
 /// - **`subnetId` / `securityGroupIds`**: the single NIC's network class
 ///   target in the zone (`securityGroupIds` comma-separated).
 /// - **`tpmEnabled`**: the class's `tpmEnabled` (NitroTPM, ADR-0167).
+/// - **`enclaveEnabled`** / **`nitroEnclave`**: the class's `nitroEnclave`
+///   (ADR-0187 Decision 1), with `imageSha256` the `VMImage`'s measured
+///   `eifSha256` when it declares `enclaveImage` (ADR-0197 Decisions 1 and
+///   2). Frozen once the machine exists ([`class_for_build`],
+///   [`keep_enclave`]).
 ///
 /// # Errors
 /// [`InfraBuildError::Unsupported`] for an install-media image (ADR-0162
@@ -1454,10 +1544,13 @@ const EC2_VOLUME_TYPES: [Ec2VolumeType; 4] = [
 /// [`InfraBuildError::InvalidImageReference`] for the image, and
 /// [`InfraBuildError::MissingResolvedImageRef`] for a `Url` image not yet
 /// published into this `Provider` for its current build;
+/// [`InfraBuildError::MissingEnclaveMeasurements`] for an enclave class on an
+/// image that declares an EIF not measured yet;
 /// [`InfraBuildError::MissingTarget`] / [`InfraBuildError::InvalidTarget`]
 /// for a storage or network target; and [`InfraBuildError::InvalidSpec`]
 /// when the result fails [`EC2MachineSpec::validate`] (an identifier of the
-/// wrong shape, user data over EC2's 16,384 bytes).
+/// wrong shape, user data over EC2's 16,384 bytes, or over the smaller
+/// budget the enclave envelope leaves).
 pub fn build_ec2_machine(
     vm: &VirtualMachine,
     class: &VMClass,
@@ -1547,6 +1640,7 @@ pub fn build_ec2_machine(
         .to_string();
 
     let image_id = ec2_image_id(image, decision)?;
+    let nitro_enclave = ec2_nitro_enclave(class, image)?;
 
     let storage_target = capabilities
         .storage_classes
@@ -1602,6 +1696,8 @@ pub fn build_ec2_machine(
         subnet_id,
         security_group_ids,
         tpm_enabled: class.spec.tpm_enabled,
+        enclave_enabled: nitro_enclave.is_some(),
+        nitro_enclave,
         user_data: rendered_user_data.map(str::to_string),
         desired_power_state: vm.spec.desired_power_state.clone(),
     };
@@ -1612,6 +1708,39 @@ pub fn build_ec2_machine(
         spec,
         status: None,
     })
+}
+
+/// The enclave request for a machine of `class` booting `image` (ADR-0197
+/// Decision 1): `None` for a class without `nitroEnclave`; otherwise the
+/// class's sizes, with the measured EIF's SHA-256 when the image declares
+/// `enclaveImage` (Decision 2, point 5).
+///
+/// # Errors
+/// [`InfraBuildError::MissingEnclaveMeasurements`] when the image declares
+/// an EIF and the image builder has recorded no measurements for that
+/// exact reference: building without the digest would let the guest start
+/// an EIF nobody measured, or report ready with none.
+fn ec2_nitro_enclave(
+    class: &VMClass,
+    image: &VMImage,
+) -> Result<Option<Ec2NitroEnclave>, InfraBuildError> {
+    let Some(enclave) = &class.spec.nitro_enclave else {
+        return Ok(None);
+    };
+    let Some(enclave_image) = &image.spec.enclave_image else {
+        return Ok(Some(Ec2NitroEnclave::from_class(enclave, None)));
+    };
+    let eif_sha256 = image
+        .status
+        .as_ref()
+        .and_then(|s| s.enclave_measurements.as_ref())
+        .filter(|m| &m.image == enclave_image)
+        .map(|m| m.eif_sha256.clone())
+        .ok_or_else(|| InfraBuildError::MissingEnclaveMeasurements {
+            image: image.name_any(),
+            enclave_image: enclave_image.clone(),
+        })?;
+    Ok(Some(Ec2NitroEnclave::from_class(enclave, Some(eif_sha256))))
 }
 
 /// The root device name of the image's AMI on the decision's `Provider`, as

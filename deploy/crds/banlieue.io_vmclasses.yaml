@@ -301,6 +301,37 @@ spec:
                 required:
                 - interfaces
                 type: object
+              nitroEnclave:
+                description: |-
+                  An AWS Nitro Enclave of this size on every VM of this class
+                  (ADR-0187 Decision 1): the VM is a parent instance with one isolated
+                  enclave carved from its own vCPUs and memory. A class-level
+                  capability, like `tpmEnabled`, and declared, never inferred. Only the
+                  `ec2` class realises it: every other class refuses a class that sets
+                  it, so a VM that asked for an enclave never gets a plain VM. Combines
+                  with `tpmEnabled` when the mapped instance type supports both.
+                  `hardware.cpus` and `hardware.memoryMiB` stay the instance type's;
+                  the enclave is carved out of them. A class edit applies to new VMs
+                  and pool members, never to a machine that exists.
+                nullable: true
+                properties:
+                  cpus:
+                    description: |-
+                      vCPUs carved from the parent for the enclave. On an instance type with
+                      two threads per core this is an even number (whole cores).
+                    minimum: 1.0
+                    type: integer
+                  memoryMiB:
+                    description: |-
+                      Memory carved from the parent for the enclave, in MiB: at least
+                      64 and a multiple of 2, backed by hugepages.
+                    minimum: 64.0
+                    multipleOf: 2.0
+                    type: integer
+                required:
+                - cpus
+                - memoryMiB
+                type: object
               tpmEnabled:
                 description: |-
                   Attach a virtual TPM (vTPM) device to every VM of this class

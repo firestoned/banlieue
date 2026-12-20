@@ -7,6 +7,107 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 22:00] - feat(api,controller): Nitro Enclaves API and scheduling, ADR-0197 Accepted (roadmap 27 phases B and D)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md`: Proposed and Accepted 2026-12-20, as written. It settles the three follow-ups ADR-0187 left open. (1) The class's enclave request is frozen on `EC2Machine.spec.nitroEnclave` and sent to the guest as the first part of a MIME multipart user data envelope the provider builds at `RunInstances`, for enclave machines only; the user's bytes go unchanged as the second part, and the guest helper saves the request to `COS_OEM` for later boots. (2) `VMImage.spec.enclaveImage` names a single-architecture `FROM scratch` image with exactly one file at `/usr/share/banlieue/enclave/enclave.eif`; the image builder measures it from a digest-pinned pull (`eifSha256`, PCR0 to PCR2) before adding it to the build's kairos-operator bundles, and the guest checks the file's SHA-256 before starting it. (3) The guest writes `EnclaveRunning` and `EnclaveStopped` lines to the serial console; the provider keeps reading the console after `GuestReady` and sets an `EnclaveRunning` condition, mirrored to the VM and claim. The points marked for the maintainer are decided: the EIF is pulled with the build's own bundle credentials (the ADR's leading option, since it gave no recommendation), the aggregate `Ready` does not change when an enclave stops, and the console cadence is `STEADY_REQUEUE`. An `enclaveImage` on a `VMImage` with no `ec2` source is refused at admission by a CEL rule over `spec.sources`.
+- `docs/architecture/calm/architecture.json`: Nitro Enclaves on EC2 modelled per ADR-0187 and ADR-0197. Six nodes (system-ec2-nitro-enclave, service-ec2-guest-enclave-carve, service-ec2-guest-enclave-run, data-asset-enclave-image-eif, external-aws-nitro-attestation-pki, network-aws-kms, the last two external and consumer-owned under ADR-0097); twelve relationships (the enclave in its EC2 parent, scheduling against `enclaveVmClasses`, `RunInstances` with `EnclaveOptions`, the image builder pulling and measuring the EIF, carving, production-mode start, the vsock heartbeat, the attestation document, the consumer's KMS call and PCR key policy); eight controls (nitro-enclave-declared-never-assumed, enclave-image-digest-pinned, enclave-measurements-from-the-eif, enclave-measurements-single-writer, nitro-enclave-production-mode-only, nitro-enclave-pcr-policy, ec2-enclave-stop-reported-never-restarted, enclave-image-one-file-layer); one flow, flow-start-nitro-enclave-ec2. The VMClass, VMImage, EC2Machine, ec2 provider, image builder and EC2 guest descriptions say what each decision adds, marked designed and not implemented where phases C and E have not landed. ADR-0197 added to `adrs`.
+- `crates/banlieue-api/src/banlieue/vmclass.rs`: `VMClass.spec.nitroEnclave` (`NitroEnclaveSpec { cpus, memoryMiB }`), `cpus` at least 1, `memoryMiB` at least 64 and a multiple of 2.
+- `crates/banlieue-api/src/infrastructure/ec2_machine.rs`: `EC2Machine.spec.enclaveEnabled`, immutable by a spec-level CEL rule that reads an absent field as false on both sides, and `status.enclaveEnabled`. `spec.nitroEnclave` (`Ec2NitroEnclave`: `cpus`, `memoryMiB`, optional `imageSha256`), with the class's floors; two more spec-level CEL rules make it present exactly when `enclaveEnabled` is true and immutable. `EC2MachineTemplate` carries all three rules. `validate` refuses a mismatched or malformed request and limits an enclave machine's user data to 15,800 bytes: EC2's 16,384 less `ENCLAVE_ENVELOPE_OVERHEAD_BYTES` (584), derived from the worst-case envelope (70-character boundary, CRLF, `text/cloud-config-archive` label), with a test that renders that envelope and checks the constant. Adds `PROVIDER_CLASS`, the enclave request media type and line keys, and `Ec2NitroEnclave::from_class`.
+- `crates/banlieue-api/src/banlieue/vmimage.rs`: `VMImage.spec.enclaveImage`, pinned by digest (`OCI_DIGEST_REFERENCE_PATTERN`, at most 512 characters, CEL refuses a scheme), refused without an `ec2` source (`ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE`, `validate_enclave_image`); `status.enclaveMeasurements` (`image`, `eifSha256` required as 64 lowercase hex, `pcr0` to `pcr2`, optional `pcr8` as SHA-384 hex; `EnclaveMeasurements::validate`); `SHA256_HEX_PATTERN` and `is_sha256_hex`.
+- `crates/banlieue-api/src/common.rs`: condition type `EnclaveRunning`, reason `EnclaveStopped`.
+- `crates/banlieue-api/src/banlieue/provider.rs`: raw failure-domain keys `enclaveVmClasses` and `enclaveVmClassSizes` (`<class>=<DefaultVCpus>/<DefaultThreadsPerCore>/<SizeInMiB>`), with a strict codec the provider and scheduler share (`EnclaveTypeSizing`, `format_enclave_class_sizes`, `parse_enclave_class_sizes`: any malformed entry is an error, never a partial map). The Provider CRD schema is unchanged.
+- `crates/banlieue-api/src/banlieue/virtualmachine.rs`, `virtualmachineclaim.rs`: the mirror field `status.enclaveEnabled`. `banlieue::mod.rs` re-exports `NitroEnclaveSpec` and `EnclaveMeasurements`.
+- `crates/banlieue-controller/src/reconciler/scheduler.rs`: step 3d places a `nitroEnclave` class only where `enclaveVmClasses` lists it and `enclaveVmClassSizes` fits it: `cpus` whole cores, leaving the parent a full core, and `memoryMiB` at most `SizeInMiB` less `ENCLAVE_PARENT_FLOOR_MIB` (1024). An unpublished or malformed list refuses (`NitroEnclavesUnsupported`), as `tpmVmClasses` does; a TPM and enclave class needs both lists. An image with `enclaveImage` on an `ec2` class without `nitroEnclave` is refused (`EnclaveImageWithoutEnclave`). New step 3g refuses a `nitroEnclave` class on every other provider class (`EnclaveUnsupported`). All apply to new placements only.
+- `crates/banlieue-controller/src/reconciler/infra.rs`, `virtualmachine.rs`: `build_ec2_machine` sets `enclaveEnabled` and `spec.nitroEnclave` from the class, with `imageSha256` from the image's measured `eifSha256`. An EIF not measured yet, or measured for another reference, waits (`MissingEnclaveMeasurements`, reported like a missing published image; a provisioned machine is left running). `class_for_build`, the new `keep_enclave` and `builds_frozen` freeze an existing machine's enclave, only from a machine actually read back, so a machine deleted between the existence check and the read is built fresh from the class rather than as a plain machine. The vsphere, libvirt, cloud-hypervisor, proxmox and azure builders and the Lambda MicroVM fit refuse a `nitroEnclave` class.
+- `crates/banlieue-controller/src/reconciler/status_mirror.rs`: `EC2Machine.status.enclaveEnabled` mirrored to the VM; `EnclaveRunning` mirrored verbatim, and removed when the machine reports none, so a stale `False` cannot reap a fresh member; `Ready` unchanged by it.
+- `crates/banlieue-controller/src/reconciler/claim.rs`, `claim_plan.rs`: a bound claim gets `enclaveEnabled`, written explicitly true or false, and the member's `EnclaveRunning` beside `Bound` (`hold_status_body`).
+- `crates/banlieue-controller/src/reconciler/pool.rs`, `pool_plan.rs`, `metrics.rs`: an unclaimed member whose `EnclaveRunning` is `False` is reaped at once under `DeleteReason::EnclaveStopped` (a failure, `removal_cause` `Failure`). Claimed members and single VMs are reported, never deleted.
+- `crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs`: `run_request` refuses an `EC2Machine` with `enclaveEnabled` (`CreateRefused`) before any AWS call, so neither banlieue nor Cluster API gets a plain instance in place of an enclave parent. Phase C replaces this guard with `EnclaveOptions` and the envelope.
+- `deploy/admission/vmimage-enclave-measurements.yaml`: only the `banlieue-imagebuilder` ServiceAccount may set, change or clear `VMImage.status.enclaveMeasurements` (including `eifSha256`), on the status subresource; fails closed. Tested offline as CEL (`scripts/test-vmimage-enclave-measurements-policy.py`, `make enclave-measurements-policy-test`, 24 cases) and structurally (`crates/banlieue-operator/tests/admission_policies.rs`); listed in `deploy/admission/README.md` and the policy table in `docs/src/guides/core-controller.md`.
+- `examples/41-vmclass-ec2-nitro-enclave.yaml`: an enclave class and a `VMImage` with a digest-pinned EIF and an `ec2` source; `examples/33-virtualmachine-ec2.yaml` maps `ec2-enclave` to `c6a.xlarge`; `crates/banlieue-api/tests/examples.rs` checks example 41.
+
+### Changed
+- `docs/adr/0187-nitro-enclaves-on-ec2.md`: the Related line and Consequences say ADR-0197 (Accepted) decides the three follow-ups; no decision changed.
+- `deploy/crds/` (vmclasses, vmimages, virtualmachines, virtualmachineclaims, ec2machines, ec2machinetemplates), `docs/src/reference/api.md`, `docs/src/architecture/system.md` and `flows.md`: regenerated (`make crds`, `make calm-diagrams`). The diagrams also pick up an existing ADR-0193 edge that had not been rendered before.
+- Code that builds these structs in the controller, provider-sdk, provider-ec2, provider-vsphere and provider-libvirt sets the new fields to their defaults.
+- `.github/community/27-nitro-enclaves.md`, `ROADMAPS.md` row 27: ADR-0197 Accepted; phases B and D done together; phase C notes the provider's interim refusal.
+
+### Review
+- Adversarial review of phases B and D against ADR-0187 and ADR-0197, with the API server's own validation code (k8s.io/apiextensions-apiserver OpenAPI and CEL, including transition rules): 90 of 90 checks, among them the tie and immutability rules on `EC2Machine` and `EC2MachineTemplate` in every direction, the floors and digest shapes, and the `ec2`-source rule (case-sensitive, lookalikes and updates); the six CRDs pass create validation including CEL cost; examples 32, 33, 37 and 41 are admitted. Two defects found and fixed, each with a test seen failing first: the enclave freeze race (`builds_frozen`) and the provider launching an `enclaveEnabled` machine without its enclave.
+
+### Why
+Roadmap 27: the class declares the enclave, the machine carries the launch flag and the frozen request, the image carries the EIF and its build-time measurements, and only the image builder may publish those measurements, since every provider can write `vmimages/status` and a consumer writes KMS key policies from them. There is no `debugMode` field anywhere. The maintainer accepted ADR-0197 as written on 2026-12-20 and decided that phase B ships with phase D, so a `nitroEnclave` class is never placed as a plain VM. Until phase C publishes the enclave facts, every enclave class is refused on `ec2` by design: an enclave is never assumed.
+
+### Checks
+fmt, clippy (`-D warnings`, all features) and `cargo test --workspace` pass; a second `make crds` gives identical output; `make calm-validate` passes; offline admission policy test 24 of 24 (10 of 24 with no policy).
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (re-apply the six changed CRDs and the new admission policy, and roll out the controller)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-20 10:00] - docs(adr): accept ADR-0187, Nitro Enclaves on EC2 (roadmap 27 phase 0)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/adr/0187-nitro-enclaves-on-ec2.md`: Proposed (2026-12-09) to Accepted (2026-12-19). The maintainer accepted phase 0's answers to all ten open questions, now a "Resolved questions" section: the class field is `nitroEnclave` (Nitro-specific rules, not a neutral confidential-VM shape); the allocator and the EIF launcher are Rust in `banlieue-ec2-guest`, through the driver's sysfs and five ioctls, with no AWS allocator and no `nitro-cli` bundle; production mode holds by construction (start flags 0); one enclave per parent; PCR0 to PCR2 are computed by banlieue from the EIF, never taken from annotations; NitroTPM and an enclave may share a class (the class must be in both `tpmVmClasses` and `enclaveVmClasses`); parent floor 1 GiB of MemTotal, with the scheduler doing the sizing from per-type facts the provider publishes (no new provider RBAC); ACM for Nitro Enclaves out of scope; `ca-central-1` is enough for graduation; `enclaveEnabled` is immutable (a spec-level CEL rule) and frozen at build on a class edit. Context and decisions corrected by the measurements below. Three follow-ups take ADR-0197 before phase E: how the enclave request reaches the guest, the EIF's OCI shape, and how a stopped enclave is reported after `GuestReady`.
+- `.github/community/27-nitro-enclaves.md`: every phase 0 item ticked with what was found; phase 0 done, phase A done; mapping table and phase rows use the accepted names.
+- `ROADMAPS.md`: row 27 updated (in progress overall).
+- `docs/architecture/calm/architecture.json`: ADR-0187 added to the `adrs` list, as ADR-0033 (Accepted, not implemented) is; enclave nodes and relationships are modelled before the phase C and E code. `make calm-validate` passes.
+
+### Phase 0, second live trial (`ca-central-1`)
+- NitroTPM and an enclave on one instance: `RunInstances` accepted the pair on `c6g.large` and `c6a.xlarge`; `/dev/tpmrm0` and `/dev/nitro_enclaves` both present from boot, and the TPM answered while an enclave ran, on Kairos Hadron arm64 and Debian 13 arm64 and amd64. Hadron's first-boot sealing to the NitroTPM unlocked again after a reboot with enclaves enabled.
+- Hadron 7.3 and Debian 6.12 carry the mainline static-pool driver (no `dynamic` CPU pool default, which Amazon Linux 2023's newer driver has); udev autoloads it on both. The allocator therefore writes the pool; `dynamic` reads as "no pool to set up".
+- Same EIFs, same PCR0 to PCR2 on all three; KMS decrypt with a recipient inside the enclave over `X25519MLKEM768`, parent refused. Enclave create to heartbeat 0.43 s (Hadron arm64), 0.44 s (Debian arm64), 1.33 s (Debian amd64); a Hadron parent is ready about 32 s after `RunInstances`, Debian (cloud-init) about 46 to 51 s.
+- Found: on arm64 the allocator reserved 32 MiB hugepages the launcher does not map; the ADR now limits both to 2 MiB and 1 GiB pages (code in phase E).
+- Every resource of the trial, including its test AMIs and snapshots, was torn down and verified gone by an independent sweep.
+
+### Why
+ADD: the decision is recorded and Accepted, with its open questions answered by measurement, before the API (phase B) is designed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
+## [2026-12-19 20:30] - feat(aws): Nitro Enclaves in the EC2 client and fake (roadmap 27 phase A)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-aws/src/types.rs`: `InstanceTypeInfo` reads `nitroEnclavesSupport` (`nitro_enclaves_supported`; only `supported` counts, anything else is no support), `vCpuInfo/defaultCores`, `vCpuInfo/defaultThreadsPerCore` and `memoryInfo/sizeInMiB` (`default_cores`, `default_threads_per_core`, `memory_mib`; absent reads as 0) from `DescribeInstanceTypes`. `Instance` reads `enclaveOptions/enabled` from `DescribeInstances` (`enclave_enabled`; absent is false, a value that is not a boolean is a decode error).
+- `crates/banlieue-aws/src/instance.rs`: `RunInstancesRequest::enclave_enabled` sends `EnclaveOptions.Enabled=true`. When false no `EnclaveOptions` parameter is sent, so an existing machine's parameters and client token are unchanged. The request never sends `HibernationOptions`.
+- `crates/banlieue-aws/src/fake.rs`: `FakeEc2` refuses what EC2 refused at `RunInstances --dry-run` in `ca-central-1`: enclaves with hibernation (`InvalidParameterCombination`, checked first, so it wins even on an unsupported type), then enclaves on a type that does not report support (`InvalidParameterValue`, EC2's message). A launched instance keeps the option across stop and start, and describes show it; `peek_enclave_enabled` reads it without a describe. The `ca_central_1` preset's types report no enclave support (as EC2 does) and now carry cores, threads per core and memory.
+- `crates/banlieue-aws/tests/live_ec2.rs`: `#[ignore]` `reads_nitro_enclaves_support`, read only: a supported type (`AWS_ENCLAVE_INSTANCE_TYPE`, default `m7i.xlarge`) must read `supported` and an unsupported one (`AWS_NO_ENCLAVE_INSTANCE_TYPE`, default `t3.small`) must not. It fails loudly without credentials. Passed against real EC2 in `ca-central-1`.
+- Tests (written first): `client_tests.rs` (the parameter on the wire), `instance_tests.rs`, `types_tests.rs`, `fake_tests.rs`. `banlieue-aws` 545 passed (20 new), `banlieue-provider-ec2` 239 passed.
+
+### Changed
+- `crates/banlieue-aws/tests/fixtures/ec2/describe-instance-types.xml`, its `README.md`: the fixture marked `m6i.large` as enclave-capable, which EC2 does not (testing rule 1: a fake must not be more permissive than the real thing). `m6i.large` is now `unsupported`, and `m6i.xlarge` (4 vCPUs, 2 cores, 2 threads per core, 16384 MiB, `supported`) is added, with the values EC2 reported on 2026-12-18.
+- `crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs`, `test_support.rs`, `instances_tests.rs`, `provider_tests.rs`: the new fields in struct literals; `enclave_enabled` is false until phase C maps the class.
+
+### Phase 0 investigation (offline, and a first live trial in `ca-central-1`)
+- Instance types: 571 of 835 types in `ca-central-1` report Nitro Enclaves (391 `x86_64`, 180 `arm64`). No single-core size, no `.metal`, no `t*` and no `-flex` type does: the first supported size is the first with two physical cores (`.xlarge` on SMT x86, `.large` on Graviton and on non-SMT x86 such as `r8a.large`). EC2 folds the parent's floor into the type flag, so the fake needs no separate vCPU check. `ca-west-1` could not be read: the test account's organisation policy refuses even read-only EC2 there.
+- Kairos Hadron v0.6.3 (kernel 7.3) ships `CONFIG_NITRO_ENCLAVES=m` and vsock as modules on both architectures, autoloaded by PCI id; the image needs nothing added.
+- An EIF boots from Rust through five ioctls on `/dev/nitro_enclaves`, with no `nitro-cli` (which pulls `openssl-sys` and links glibc dynamically), on both architectures: create to heartbeat in about 0.46 s (1 vCPU, 512 MiB, Graviton) and 1.3 s (2 vCPUs, x86); `RunInstances` to a running enclave about 15 s without a human in the loop. The allocator's work in a static Rust binary took 114 to 188 ms, and a re-run under 1 ms. Closing the enclave fd stops the enclave; the CPU pool cannot change while an enclave runs (EPERM). These timings are from an Amazon Linux 2023 parent; the Hadron driver is not yet run on Nitro.
+- PCR0 to PCR2 are reproducible across two builds of one digest-pinned image, computable from the EIF alone by a small sha2-only reader, and matched the attestation documents on real hardware on both architectures. They depend on the build toolchain, so banlieue measures the EIF rather than predicting it from the container digest.
+- Attestation documents (COSE_Sign1, ES384) verified against the pinned AWS Nitro root. A KMS key whose policy names the EIF's PCR0 decrypted for the enclave (RSAES_OAEP_SHA_256 recipient, RSA-4096 key) and refused the parent with the same role; one changed PCR0 digit refused the enclave too. The enclave's TLS to KMS through the parent's vsock relay negotiated `X25519MLKEM768` (measured from inside the enclave).
+- Every live resource was tagged, torn down and verified gone. NitroTPM together with an enclave is accepted by `RunInstances --dry-run` but not yet booted.
+
+### Why
+Phase A gives the provider (phase C) and the scheduler (phase D) the per-type facts they filter on and the launch parameter they send, with a fake that refuses what EC2 refuses. Phase 0 answered most of ADR-0187's questions with measurements before any API is designed.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 15:23] - feat(api): fields for Mac instances and their hosts (ADR-0196, roadmap 28 phase B)
 
 **Author:** Erick Bourgeois

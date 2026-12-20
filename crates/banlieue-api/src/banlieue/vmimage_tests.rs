@@ -32,6 +32,7 @@ mod tests {
             trusted_boot: None,
             first_boot_sealing: None,
             prelay: None,
+            enclave_image: None,
         }
     }
 
@@ -1587,5 +1588,313 @@ mod tests {
         for name in ["served", "rawSha256", "compressedSha256", "Publishing"] {
             assert!(text.contains(name), "CRD lacks {name}");
         }
+    }
+
+    // ----------------------------------------------------------------------
+    // Nitro Enclaves: enclaveImage and enclaveMeasurements (ADR-0187
+    // Decision 4)
+    // ----------------------------------------------------------------------
+
+    const EIF_REF: &str = "ghcr.io/firestoned/enclave-demo@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    const EIF_SHA256: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+
+    fn pcr(fill: char) -> String {
+        std::iter::repeat_n(fill, SHA384_HEX_LEN).collect()
+    }
+
+    fn measurements() -> EnclaveMeasurements {
+        EnclaveMeasurements {
+            image: EIF_REF.to_string(),
+            pcr0: pcr('a'),
+            pcr1: pcr('b'),
+            pcr2: pcr('c'),
+            pcr8: None,
+            eif_sha256: EIF_SHA256.to_string(),
+        }
+    }
+
+    fn spec_properties() -> serde_json::Value {
+        let crd = serde_json::to_value(VMImage::crd()).unwrap();
+        crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]
+            .clone()
+    }
+
+    fn status_properties() -> serde_json::Value {
+        let crd = serde_json::to_value(VMImage::crd()).unwrap();
+        crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["status"]
+            ["properties"]
+            .clone()
+    }
+
+    #[test]
+    fn enclave_image_is_omitted_when_absent() {
+        let json = serde_json::to_value(minimal_vmimage_spec()).unwrap();
+        assert!(json.get("enclaveImage").is_none(), "{json}");
+    }
+
+    #[test]
+    fn enclave_image_round_trips_in_camel_case() {
+        let spec = VMImageSpec {
+            enclave_image: Some(EIF_REF.to_string()),
+            ..minimal_vmimage_spec()
+        };
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["enclaveImage"], EIF_REF);
+        let back: VMImageSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back, spec);
+    }
+
+    #[test]
+    fn enclave_image_must_be_digest_pinned() {
+        let ok = VMImageSpec {
+            sources: vec![sample_image_source(EC2_PROVIDER_CLASS)],
+            enclave_image: Some(EIF_REF.to_string()),
+            ..minimal_vmimage_spec()
+        };
+        assert_eq!(ok.validate_enclave_image(), Ok(()));
+        assert_eq!(minimal_vmimage_spec().validate_enclave_image(), Ok(()));
+        let with_port = VMImageSpec {
+            enclave_image: Some(EIF_REF.replace("ghcr.io", "registry.internal:5000")),
+            ..ok.clone()
+        };
+        assert_eq!(with_port.validate_enclave_image(), Ok(()));
+    }
+
+    #[test]
+    fn enclave_image_refuses_a_tag_or_a_malformed_digest() {
+        let short = EIF_REF.trim_end_matches('f');
+        let upper = EIF_REF.replace("abcdef0123", "ABCDEF0123");
+        let scheme = format!("https://{EIF_REF}");
+        let spaced = EIF_REF.replace("enclave-demo", "enclave demo");
+        let sha512 = EIF_REF.replace("@sha256:", "@sha512:");
+        for bad in [
+            "ghcr.io/firestoned/enclave-demo:v1",
+            "ghcr.io/firestoned/enclave-demo",
+            short,
+            upper.as_str(),
+            scheme.as_str(),
+            spaced.as_str(),
+            sha512.as_str(),
+            "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            let spec = VMImageSpec {
+                sources: vec![sample_image_source(EC2_PROVIDER_CLASS)],
+                enclave_image: Some(bad.to_string()),
+                ..minimal_vmimage_spec()
+            };
+            let err = spec.validate_enclave_image().expect_err(bad);
+            assert!(err.contains("enclaveImage"), "{bad}: {err}");
+            assert!(err.contains("digest"), "{bad}: {err}");
+        }
+    }
+
+    /// The API server refuses a tag too, with the same shape the Rust check
+    /// uses, and a scheme by CEL.
+    #[test]
+    fn enclave_image_is_digest_pinned_in_the_crd() {
+        let p = spec_properties();
+        let field = &p["enclaveImage"];
+        assert_eq!(field["pattern"], OCI_DIGEST_REFERENCE_PATTERN, "{field}");
+        assert_eq!(
+            field["maxLength"].as_u64(),
+            Some(MAX_OCI_REFERENCE_LEN as u64)
+        );
+        assert_eq!(
+            field["x-kubernetes-validations"][0]["rule"],
+            "!self.contains('://')"
+        );
+        assert!(OCI_DIGEST_REFERENCE_PATTERN.starts_with('^'));
+        assert!(OCI_DIGEST_REFERENCE_PATTERN.ends_with("@sha256:[0-9a-f]{64}$"));
+    }
+
+    #[test]
+    fn vmimage_status_omits_enclave_measurements_when_absent() {
+        let json = serde_json::to_value(VMImageStatus::default()).unwrap();
+        assert!(json.get("enclaveMeasurements").is_none());
+    }
+
+    #[test]
+    fn enclave_measurements_round_trip_and_omit_pcr8_when_unsigned() {
+        let status = VMImageStatus {
+            enclave_measurements: Some(measurements()),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&status).unwrap();
+        let m = &json["enclaveMeasurements"];
+        assert_eq!(m["image"], EIF_REF);
+        assert_eq!(m["pcr0"], pcr('a'));
+        assert_eq!(m["pcr1"], pcr('b'));
+        assert_eq!(m["pcr2"], pcr('c'));
+        assert!(m.get("pcr8").is_none(), "{m}");
+        let back: VMImageStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, status);
+
+        let signed = EnclaveMeasurements {
+            pcr8: Some(pcr('d')),
+            ..measurements()
+        };
+        let json = serde_json::to_value(&signed).unwrap();
+        assert_eq!(json["pcr8"], pcr('d'));
+    }
+
+    #[test]
+    fn enclave_measurements_are_sha384_hex_from_a_pinned_image() {
+        assert_eq!(SHA384_HEX_LEN, 96);
+        assert_eq!(measurements().validate(), Ok(()));
+        let signed = EnclaveMeasurements {
+            pcr8: Some(pcr('d')),
+            ..measurements()
+        };
+        assert_eq!(signed.validate(), Ok(()));
+
+        let short = EnclaveMeasurements {
+            pcr0: pcr('a')[1..].to_string(),
+            ..measurements()
+        };
+        assert!(short.validate().unwrap_err().contains("pcr0"));
+        let upper = EnclaveMeasurements {
+            pcr1: pcr('A'),
+            ..measurements()
+        };
+        assert!(upper.validate().unwrap_err().contains("pcr1"));
+        let not_hex = EnclaveMeasurements {
+            pcr2: pcr('g'),
+            ..measurements()
+        };
+        assert!(not_hex.validate().unwrap_err().contains("pcr2"));
+        let bad_pcr8 = EnclaveMeasurements {
+            pcr8: Some(pcr('z')),
+            ..measurements()
+        };
+        assert!(bad_pcr8.validate().unwrap_err().contains("pcr8"));
+        let tagged = EnclaveMeasurements {
+            image: "ghcr.io/firestoned/enclave-demo:v1".to_string(),
+            ..measurements()
+        };
+        assert!(tagged.validate().unwrap_err().contains("image"));
+    }
+
+    /// The API server holds the same shapes, so a status patch with a
+    /// truncated PCR or a tag is refused when stored.
+    #[test]
+    fn enclave_measurements_carry_their_patterns_in_the_crd() {
+        let p = status_properties();
+        let m = &p["enclaveMeasurements"];
+        for pcr in ["pcr0", "pcr1", "pcr2", "pcr8"] {
+            assert_eq!(m["properties"][pcr]["pattern"], SHA384_HEX_PATTERN, "{pcr}");
+        }
+        assert_eq!(
+            m["properties"]["image"]["pattern"],
+            OCI_DIGEST_REFERENCE_PATTERN
+        );
+        let required: Vec<&str> = m["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        for field in ["image", "pcr0", "pcr1", "pcr2"] {
+            assert!(required.contains(&field), "{field} not required");
+        }
+        assert!(!required.contains(&"pcr8"));
+    }
+
+    /// Debug mode zeroes the PCRs and opens the console to the parent, so
+    /// banlieue offers no way to ask for it (ADR-0187 Decision 5).
+    #[test]
+    fn vmimage_crd_has_no_debug_mode() {
+        let text = serde_json::to_value(VMImage::crd()).unwrap().to_string();
+        assert!(!text.to_lowercase().contains("debugmode"));
+    }
+
+    // ---- ADR-0197 Decision 2: the EIF's own digest ----------------------
+
+    #[test]
+    fn enclave_measurements_carry_the_eif_sha256() {
+        let json = serde_json::to_value(measurements()).unwrap();
+        assert_eq!(json["eifSha256"], EIF_SHA256);
+        let back: EnclaveMeasurements = serde_json::from_value(json).unwrap();
+        assert_eq!(back, measurements());
+        assert_eq!(SHA256_HEX_LEN, 64);
+        assert!(is_sha256_hex(EIF_SHA256));
+    }
+
+    #[test]
+    fn enclave_measurements_refuse_a_malformed_eif_sha256() {
+        let upper = EIF_SHA256.to_uppercase();
+        let prefixed = format!("sha256:{EIF_SHA256}");
+        for bad in [upper.as_str(), &EIF_SHA256[1..], prefixed.as_str(), ""] {
+            let m = EnclaveMeasurements {
+                eif_sha256: bad.to_string(),
+                ..measurements()
+            };
+            assert!(m.validate().unwrap_err().contains("eifSha256"), "{bad}");
+        }
+    }
+
+    #[test]
+    fn enclave_measurements_require_the_eif_sha256_in_the_crd() {
+        let p = status_properties();
+        let m = &p["enclaveMeasurements"];
+        assert_eq!(m["properties"]["eifSha256"]["pattern"], SHA256_HEX_PATTERN);
+        assert!(
+            m["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == "eifSha256"),
+            "{m}"
+        );
+        assert_eq!(SHA256_HEX_PATTERN, "^[0-9a-f]{64}$");
+    }
+
+    // ---- Maintainer decision 2026-12-20: an EIF needs an ec2 source -----
+
+    fn spec_rules() -> Vec<serde_json::Value> {
+        let crd = serde_json::to_value(VMImage::crd()).unwrap();
+        crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]
+            ["x-kubernetes-validations"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Only an `ec2` build carries the EIF, so an `enclaveImage` on an image
+    /// with no `ec2` source is refused when the object is stored.
+    #[test]
+    fn enclave_image_needs_an_ec2_source_in_the_crd() {
+        let rules = spec_rules();
+        let rule = rules
+            .iter()
+            .find(|r| r["rule"] == ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE)
+            .expect("a spec-level enclaveImage rule");
+        assert!(rule["message"].as_str().unwrap().contains("ec2"));
+        assert!(ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE.contains("!has(self.enclaveImage)"));
+        assert!(ENCLAVE_IMAGE_NEEDS_EC2_SOURCE_RULE.contains(&format!(
+            "self.sources.exists(s, s.providerClass == '{EC2_PROVIDER_CLASS}')"
+        )));
+        assert_eq!(EC2_PROVIDER_CLASS, "ec2");
+    }
+
+    #[test]
+    fn enclave_image_needs_an_ec2_source_in_rust() {
+        let ec2 = VMImageSpec {
+            sources: vec![
+                sample_image_source("vsphere"),
+                sample_image_source(EC2_PROVIDER_CLASS),
+            ],
+            enclave_image: Some(EIF_REF.to_string()),
+            ..minimal_vmimage_spec()
+        };
+        assert_eq!(ec2.validate_enclave_image(), Ok(()));
+        let no_ec2 = VMImageSpec {
+            enclave_image: Some(EIF_REF.to_string()),
+            ..minimal_vmimage_spec()
+        };
+        let err = no_ec2.validate_enclave_image().unwrap_err();
+        assert!(err.contains("ec2") && err.contains("enclaveImage"), "{err}");
+        // No EIF, no rule.
+        assert_eq!(minimal_vmimage_spec().validate_enclave_image(), Ok(()));
     }
 }

@@ -1,0 +1,86 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# AWS Nitro Enclaves on EC2 (ADR-0187, roadmap 27): a VMClass whose every VM
+# is an enclave parent, and a VMImage whose build carries the enclave image
+# file (EIF) the VM starts.
+#
+# NOT YET HONOURED END TO END. This is the API roadmap 27 phase B adds; the
+# scheduler's enclave filter, the provider's EnclaveOptions and the guest's
+# carving and start come in later phases. Until they land, do not rely on a
+# VM of this class having an enclave: status.enclaveEnabled on the
+# VirtualMachine says whether EC2 launched the instance with enclaves.
+#
+# Pairs with examples/33-virtualmachine-ec2.yaml (Provider, storage and
+# network classes) and examples/32-vmimage-kairos-ec2.yaml (the rest of an
+# ec2 build: cloud-config, pre-lay). What it needs from them:
+#
+#   - the Provider maps `ec2-enclave` to an instance type that supports Nitro
+#     Enclaves and leaves the parent room: c6a.xlarge (4 vCPUs, 2 threads per
+#     core, 8 GiB) gives the enclave 2 vCPUs and keeps 2 for the parent. No
+#     single-core size, no t*, no .metal and no -flex type supports enclaves;
+#   - nitroEnclave.cpus is a whole number of cores on that type (even on a
+#     two-thread type) and leaves the parent at least one full core;
+#     nitroEnclave.memoryMiB leaves the parent at least 1 GiB.
+#
+# The EIF is measured by the image builder, never trusted from the producer:
+# status.enclaveMeasurements carries its PCR0, PCR1 and PCR2 (SHA-384), which
+# is what a KMS key policy names (kms:RecipientAttestation:ImageSha384 is
+# PCR0), and eifSha256, the file's own SHA-256. Each EC2Machine of this class
+# carries spec.nitroEnclave (the class's cpus and memoryMiB, frozen when the
+# machine is built, and that SHA-256), and the guest refuses to start an EIF
+# that hashes differently. Enclaves always start in production mode; there is
+# no debug mode.
+#
+# An enclaveImage is refused on a VMImage with no ec2 source: only the ec2
+# build carries it. An enclave machine's user data also leaves room for the
+# enclave request banlieue sends beside it, a few hundred bytes short of
+# EC2's 16 KiB.
+#
+# Every identifier is a placeholder: pin your own images by digest.
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: ec2-enclave
+spec:
+  hardware:
+    # c6a.xlarge: 4 vCPUs, 8 GiB. The enclave is carved out of these.
+    cpus: 4
+    memoryMiB: 8192
+    disks:
+      - name: os
+        sizeGiB: 10
+        storageClass: ssd
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}
+  # One enclave per VM: 2 vCPUs (one whole core on c6a) and 2 GiB of
+  # hugepage-backed memory. Every other provider class refuses this class.
+  nitroEnclave:
+    cpus: 2
+    memoryMiB: 2048
+---
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: kairos-hadron-ec2-enclave
+spec:
+  osFamily: linux
+  osDistribution: hadron
+  osVersion: "0.6.3"
+  architecture: amd64
+  guestAgent: cloud-init
+  sources:
+    - providerClass: ec2
+      kind: Url
+      ref: unused-for-url-sources # required by the schema; ignored for kind: Url
+      importFrom: ghcr.io/firestoned/kairos-hadron:v0.6.3-ec2@sha256:0000000000000000000000000000000000000000000000000000000000000000 # placeholder: pin your own image's digest
+  prelay:
+    diskSizeGiB: 10
+  # The EIF, pinned by digest (a tag is refused). Pulled into the build, so
+  # nothing is fetched at boot, and started in the enclave the class declares.
+  # Needs the ec2 source above.
+  enclaveImage: ghcr.io/firestoned/enclave-demo@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef # placeholder

@@ -360,6 +360,54 @@ mod tests {
         assert_eq!(v.phase, MemberPhase::Claimed);
     }
 
+    // --- A stopped enclave (ADR-0197 Decision 3) -------------------------
+
+    fn enclave(status: &str, reason: &str) -> Condition {
+        cond_at("EnclaveRunning", status, reason, NOW - 10)
+    }
+
+    fn guest_ready() -> Condition {
+        cond_at("GuestReady", "True", "GuestReported", NOW - 600)
+    }
+
+    /// An unclaimed member whose enclave the guest reported stopped is
+    /// failed, warm or not: it is never handed out without its enclave.
+    #[test]
+    fn an_unclaimed_member_whose_enclave_stopped_is_enclave_stopped() {
+        for conditions in [
+            vec![guest_ready(), enclave("False", "EnclaveStopped")],
+            vec![enclave("False", "EnclaveStopped")],
+        ] {
+            let vm = mortal_vm(&[(LABEL_POOL, "p1")], conditions);
+            let v = member_view(&vm, PoolReadiness::GuestReady, now());
+            assert_eq!(v.phase, MemberPhase::EnclaveStopped);
+        }
+    }
+
+    /// A claimed member is the claim's: reported, never deleted.
+    #[test]
+    fn a_claimed_member_whose_enclave_stopped_stays_claimed() {
+        let vm = mortal_vm(
+            &[(LABEL_POOL, "p1"), (LABEL_CLAIM, "c1")],
+            vec![guest_ready(), enclave("False", "EnclaveStopped")],
+        );
+        let v = member_view(&vm, PoolReadiness::GuestReady, now());
+        assert_eq!(v.phase, MemberPhase::Claimed);
+    }
+
+    /// A running enclave, or none reported, changes nothing.
+    #[test]
+    fn a_running_or_unreported_enclave_leaves_the_member_ready() {
+        for conditions in [
+            vec![guest_ready(), enclave("True", "EnclaveRunning")],
+            vec![guest_ready()],
+        ] {
+            let vm = mortal_vm(&[(LABEL_POOL, "p1")], conditions);
+            let v = member_view(&vm, PoolReadiness::GuestReady, now());
+            assert_eq!(v.phase, MemberPhase::Ready);
+        }
+    }
+
     #[test]
     fn remaining_life_is_expires_at_less_now() {
         let mut vm = mortal_vm(

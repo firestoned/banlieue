@@ -63,6 +63,7 @@ mod tests {
             volume_tags: tags.clone(),
             network_interface_tags: tags,
             host_id: host.map(ToString::to_string),
+            enclave_enabled: false,
         }
     }
 

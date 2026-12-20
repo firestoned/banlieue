@@ -13,7 +13,7 @@
 //!
 //! [`VirtualMachinePool`]: super::VirtualMachinePool
 
-use crate::common::{LabelSelector, LocalObjectReference, MachineAddress};
+use crate::common::{LabelSelector, LocalObjectReference, MachineAddress, is_false};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
 use kube::CustomResource;
 use schemars::JsonSchema;
@@ -272,6 +272,11 @@ pub struct VirtualMachineClaimStatus {
     /// Public and carrying no authorization, so a consumer needs one GET.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation_subject: Option<String>,
+    /// Whether the bound member's instance has Nitro Enclaves enabled,
+    /// mirrored from its `VirtualMachine.status` (ADR-0187 Decision 1), which
+    /// mirrors what EC2 reports. `false` (omitted) for every other member.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enclave_enabled: bool,
     /// Deprecated, never set since v0.4.14. It was a per-claim value for
     /// ADR-0049's quote-over-nonce handshake, which SPIRE's TPM node
     /// attestation superseded (ADR-0049, amended 2026-11-05). Kept so an

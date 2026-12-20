@@ -5,12 +5,14 @@
 //! `provider-connection.yaml`, `provider-ec2-governance.yaml`,
 //! `provider-attestation-ektrustbundle.yaml`,
 //! `ec2machine-attestation-keys.yaml`,
+//! `vmimage-enclave-measurements.yaml` (ADR-0187 Decision 4),
 //! `vmimage-cloud-install-mode.yaml`,
 //! `azurevirtualmachine-custom-data.yaml` (ADR-0164 Decision 5) and the
 //! lambda-microvms policies (ADR-0169), offline. What the ec2 rules decide is
 //! evaluated as CEL by `make provider-connection-policy-test` and
 //! `make ec2-governance-policy-test` and
-//! `make ec2-attestation-keys-policy-test`.
+//! `make ec2-attestation-keys-policy-test` and
+//! `make enclave-measurements-policy-test`.
 //!
 //! What a policy *decides* can only be checked against a real API server (CEL
 //! is evaluated there; no CEL evaluator is linked into this workspace); that
@@ -42,6 +44,9 @@ const PROVIDER_EK_TRUST_BUNDLE: &str =
     include_str!("../../../deploy/admission/provider-attestation-ektrustbundle.yaml");
 const EC2_ATTESTATION_KEYS: &str =
     include_str!("../../../deploy/admission/ec2machine-attestation-keys.yaml");
+const ENCLAVE_MEASUREMENTS: &str =
+    include_str!("../../../deploy/admission/vmimage-enclave-measurements.yaml");
+const IMAGEBUILDER_SA: &str = include_str!("../../../deploy/imagebuilder/rbac/serviceaccount.yaml");
 const AZURE_CUSTOM_DATA: &str =
     include_str!("../../../deploy/admission/azurevirtualmachine-custom-data.yaml");
 const LAMBDA_GOVERNANCE: &str =
@@ -105,6 +110,7 @@ fn every_binding_names_a_policy_in_the_same_file_and_denies() {
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
+        ENCLAVE_MEASUREMENTS,
         AZURE_CUSTOM_DATA,
         LAMBDA_GOVERNANCE,
         LAMBDA_MACHINE_SPEC,
@@ -145,6 +151,7 @@ fn the_policies_fail_closed() {
         PROVIDER_EC2_GOVERNANCE,
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
+        ENCLAVE_MEASUREMENTS,
         AZURE_CUSTOM_DATA,
         LAMBDA_GOVERNANCE,
         LAMBDA_MACHINE_SPEC,
@@ -1174,6 +1181,75 @@ fn only_an_ec2_provider_identity_may_change_the_ek_keys() {
     // Another backend's provider shares the prefix only up to the class.
     let azure = banlieue_provider_sdk::naming::workload_name("azure", "ec2");
     assert!(!azure.starts_with("banlieue-provider-ec2"), "{azure}");
+}
+
+/// The identity `vmimage-enclave-measurements.yaml` lets change a
+/// `VMImage`'s enclave measurements (ADR-0187 Decision 4): the image
+/// builder's ServiceAccount, in any namespace, matched whole.
+const IMAGEBUILDER_IDENTITY_PATTERN: &str = "^system:serviceaccount:[^:]+:banlieue-imagebuilder$";
+
+/// The measurements are written on the status subresource, which every
+/// provider may patch, so the policy must match it on update, and the CRD
+/// must serve it or a write to the main resource could carry them.
+#[test]
+fn the_enclave_measurements_policy_matches_the_vmimage_status_subresource_on_update() {
+    let crd = serde_saphyr::from_str::<Value>(VMIMAGE_CRD).expect("crd parses");
+    for version in crd["spec"]["versions"].as_array().expect("versions") {
+        assert!(
+            version["subresources"]["status"].is_object(),
+            "VMImage must serve the status subresource, or status writes bypass the policy"
+        );
+        assert!(
+            version["schema"]["openAPIV3Schema"]["properties"]["status"]["properties"]
+                ["enclaveMeasurements"]
+                .is_object(),
+            "the CRD must know status.enclaveMeasurements (run make crds)"
+        );
+    }
+    let all = docs(ENCLAVE_MEASUREMENTS);
+    let policies = of_kind(&all, "ValidatingAdmissionPolicy");
+    assert_eq!(policies.len(), 1);
+    let rules = policies[0]["spec"]["matchConstraints"]["resourceRules"]
+        .as_array()
+        .expect("rules");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["apiGroups"], serde_json::json!(["banlieue.io"]));
+    assert_eq!(
+        rules[0]["resources"],
+        serde_json::json!(["vmimages/status"])
+    );
+    assert_eq!(rules[0]["operations"], serde_json::json!(["UPDATE"]));
+}
+
+/// Only the image builder is exempt, under the name both a static install
+/// and the operator give its ServiceAccount.
+#[test]
+fn only_the_imagebuilder_identity_may_change_the_enclave_measurements() {
+    let all = docs(ENCLAVE_MEASUREMENTS);
+    let policy = of_kind(&all, "ValidatingAdmissionPolicy")[0];
+    let conds = policy["spec"]["matchConditions"].as_array().expect("conds");
+    assert_eq!(conds.len(), 1, "one exemption");
+    let cond = squash(conds[0]["expression"].as_str().expect("expression"));
+    assert!(
+        cond.contains(&format!(
+            "!request.userInfo.username.matches('{IMAGEBUILDER_IDENTITY_PATTERN}')"
+        )),
+        "the exemption must be exactly the image builder identity pattern: {cond}"
+    );
+    let sa = docs(IMAGEBUILDER_SA);
+    let account = of_kind(&sa, "ServiceAccount");
+    assert_eq!(account.len(), 1);
+    assert_eq!(name(account[0]), "banlieue-imagebuilder");
+    assert_eq!(
+        banlieue_operator::bootstrap::InstallRole::Imagebuilder.name(),
+        "banlieue-imagebuilder",
+        "the operator's imagebuilder ServiceAccount must match the exemption"
+    );
+    let (expr, _) = validations(policy)
+        .into_iter()
+        .next()
+        .expect("a validation");
+    assert!(expr.contains("enclaveMeasurements"), "{expr}");
 }
 
 /// The admission limit on an Azure machine's user data is the one

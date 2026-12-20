@@ -785,6 +785,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: None,
         };
@@ -943,6 +944,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: None,
         };
@@ -992,6 +994,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: None,
         }
@@ -1307,6 +1310,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: None,
         };

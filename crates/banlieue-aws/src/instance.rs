@@ -18,12 +18,15 @@
 //! - on a Dedicated Host only when [`RunInstancesRequest::host_id`] names it,
 //!   and then pinned to it; a Mac type without one is refused (ADR-0196);
 //! - **no instance profile**: there is no `IamInstanceProfile` parameter,
-//!   and no field to add one.
+//!   and no field to add one;
+//! - **no hibernation**: there is no `HibernationOptions` parameter, so
+//!   [`RunInstancesRequest::enclave_enabled`] can never meet the one option
+//!   EC2 refuses it with (ADR-0187).
 //!
 //! Every query name was checked against the EC2 API reference
 //! (`RunInstances`, `InstanceNetworkInterfaceSpecification`,
 //! `EbsBlockDevice`, `TagSpecification`, `ModifyInstanceMetadataOptions`,
-//! and each other action's page).
+//! `EnclaveOptionsRequest`, and each other action's page).
 
 use std::collections::BTreeMap;
 
@@ -106,6 +109,8 @@ pub(crate) const P_INSTANCE_ID: &str = "InstanceId";
 const P_INSTANCE_ID_1: &str = "InstanceId.1";
 const P_NIC: &str = "NetworkInterface.1";
 const P_ROOT: &str = "BlockDeviceMapping.1";
+/// `RunInstances` `EnclaveOptions.Enabled` (`EnclaveOptionsRequest`).
+pub const P_ENCLAVE_ENABLED: &str = "EnclaveOptions.Enabled";
 const INSTANCE_ID_FIELD: &str = "instance ID";
 
 /// An EC2 Query call: the action and its own parameters, in a fixed order.
@@ -238,6 +243,14 @@ pub struct RunInstancesRequest {
     /// The Dedicated Host to launch on, such as `h-012a3456b7890cdef`;
     /// required for a Mac type (ADR-0196). `None` for shared tenancy.
     pub host_id: Option<String>,
+    /// Launch with Nitro Enclaves (`EnclaveOptions.Enabled=true`,
+    /// ADR-0187). The type must report `nitroEnclavesSupport=supported`, or
+    /// EC2 refuses the launch with `InvalidParameterValue`. Fixed at launch:
+    /// banlieue recreates rather than toggling it on a stopped instance.
+    /// When false, no `EnclaveOptions` parameter is sent at all, so an
+    /// existing machine's parameters (and what its client token stands for)
+    /// are unchanged.
+    pub enclave_enabled: bool,
 }
 
 impl RunInstancesRequest {
@@ -298,7 +311,9 @@ impl RunInstancesRequest {
         Ok(())
     }
 
-    /// The `RunInstances` parameters, hardening included, in a fixed order.
+    /// The `RunInstances` parameters, hardening included, in a fixed order;
+    /// `EnclaveOptions.Enabled=true` after the metadata options when
+    /// [`Self::enclave_enabled`].
     ///
     /// # Errors
     /// As [`Self::validate`].
@@ -331,6 +346,9 @@ impl RunInstancesRequest {
             IMDS_HOP_LIMIT,
         );
         push(&mut p, "MetadataOptions.HttpEndpoint", ENABLED);
+        if self.enclave_enabled {
+            push(&mut p, P_ENCLAVE_ENABLED, TRUE);
+        }
         self.push_root_volume(&mut p);
         self.push_tag_specifications(&mut p);
         Ok(p)

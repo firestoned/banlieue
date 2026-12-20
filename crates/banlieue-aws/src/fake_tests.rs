@@ -27,6 +27,9 @@ mod tests {
     const T3: &str = "t3.small";
     const M7I: &str = "m7i.large";
     const NO_TPM_TYPE: &str = "t2.micro";
+    const ENCLAVE_TYPE: &str = "m7i.xlarge";
+    const P_ENCLAVE: &str = "EnclaveOptions.Enabled";
+    const P_HIBERNATION: &str = "HibernationOptions.Configured";
 
     // ----- helpers -------------------------------------------------------
 
@@ -57,6 +60,7 @@ mod tests {
             volume_tags: tags.clone(),
             network_interface_tags: tags,
             host_id: None,
+            enclave_enabled: false,
         }
     }
 
@@ -111,6 +115,15 @@ mod tests {
             .state
     }
 
+    /// Whether a describe shows enclaves enabled.
+    async fn state_enclave(fake: &FakeEc2, id: &str) -> bool {
+        fake.describe_instance(id)
+            .await
+            .expect("describes")
+            .expect("visible")
+            .enclave_enabled
+    }
+
     fn code(err: &Error) -> (u16, &str) {
         let fault = err.fault().expect("an AWS fault");
         (fault.status, fault.code.as_str())
@@ -120,11 +133,49 @@ mod tests {
         InstanceTypeInfo {
             instance_type: NO_TPM_TYPE.to_string(),
             default_vcpus: 1,
+            default_cores: 1,
+            default_threads_per_core: 1,
+            memory_mib: 1024,
             architectures: vec!["x86_64".to_string()],
             nitro_tpm_supported: false,
             nitro_tpm_versions: Vec::new(),
             boot_modes: vec!["legacy-bios".to_string()],
+            nitro_enclaves_supported: false,
         }
+    }
+
+    /// `m7i.xlarge` as `DescribeInstanceTypes` reported it in `ca-central-1`
+    /// (2026-12-18): 4 vCPUs (2 cores, 2 threads each), 16 GiB, enclaves
+    /// supported.
+    fn enclave_type() -> InstanceTypeInfo {
+        InstanceTypeInfo {
+            instance_type: ENCLAVE_TYPE.to_string(),
+            default_vcpus: 4,
+            default_cores: 2,
+            default_threads_per_core: 2,
+            memory_mib: 16384,
+            architectures: vec!["x86_64".to_string()],
+            nitro_tpm_supported: true,
+            nitro_tpm_versions: vec!["2.0".to_string()],
+            boot_modes: vec!["legacy-bios".to_string(), "uefi".to_string()],
+            nitro_enclaves_supported: true,
+        }
+    }
+
+    /// The preset with [`enclave_type`] offered in every zone.
+    fn enclave_fake() -> FakeEc2 {
+        let fake = fake();
+        fake.add_instance_type(enclave_type());
+        for zone in [ZONE_A, ZONE_B, ZONE_D] {
+            fake.set_offered(zone, ENCLAVE_TYPE, true);
+        }
+        fake
+    }
+
+    fn enclave_request(uid: &str, instance_type: &str) -> RunInstancesRequest {
+        let mut request = request_for(uid, ZONE_A, instance_type);
+        request.enclave_enabled = true;
+        request
     }
 
     // ----- 1. idempotency ------------------------------------------------
@@ -865,6 +916,139 @@ mod tests {
             .await
             .expect_err("unknown");
         assert!(err.is_not_found());
+    }
+
+    // ----- 12b. Nitro Enclaves -------------------------------------------
+
+    #[tokio::test]
+    async fn an_enclave_on_a_type_without_support_is_refused() {
+        // Live dry-run, ca-central-1, 2026-12-18: t3.small and m7i.large.
+        let fake = fake();
+        for instance_type in [T3, M7I] {
+            let err = fake
+                .run_instance(&enclave_request(UID, instance_type))
+                .await
+                .expect_err("no Nitro Enclaves on this type");
+            assert!(matches!(err, Error::InvalidRequest(_)));
+            assert_eq!(code(&err), (400, "InvalidParameterValue"));
+            let message = &err.fault().expect("fault").message;
+            assert_eq!(
+                message,
+                &format!(
+                    "You cannot enable Nitro Enclaves for \"{instance_type}\" instance types. Specify a supported instance type and try again."
+                )
+            );
+        }
+        assert_eq!(fake.instance_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_enclave_on_a_supported_type_launches_and_is_described_enabled() {
+        let fake = enclave_fake();
+        let id = fake
+            .run_instance(&enclave_request(UID, ENCLAVE_TYPE))
+            .await
+            .expect("an enclave-capable type launches");
+        assert!(visible(&fake, &id).await.enclave_enabled);
+    }
+
+    #[tokio::test]
+    async fn an_instance_launched_without_an_enclave_is_described_disabled() {
+        let fake = enclave_fake();
+        let id = launch(&fake, &request_for(UID, ZONE_A, ENCLAVE_TYPE)).await;
+        assert!(!state_enclave(&fake, &id).await);
+    }
+
+    #[tokio::test]
+    async fn enclaves_survive_a_stop_and_start() {
+        let fake = enclave_fake();
+        let id = launch(&fake, &enclave_request(UID, ENCLAVE_TYPE)).await;
+        state(&fake, &id).await;
+        fake.stop_instance(&id).await.expect("stops");
+        state(&fake, &id).await;
+        fake.start_instance(&id).await.expect("starts");
+        assert!(state_enclave(&fake, &id).await);
+    }
+
+    #[test]
+    fn an_enclave_with_hibernation_is_an_invalid_parameter_combination() {
+        // Live dry-run: refused before the type is looked at, so even on a
+        // type without enclave support this is the answer.
+        let fake = enclave_fake();
+        for instance_type in [ENCLAVE_TYPE, T3] {
+            let p = with(
+                params(&enclave_request(UID, instance_type)),
+                P_HIBERNATION,
+                "true",
+            );
+            let err = fake
+                .run_instance_params(&p)
+                .expect_err("enclaves and hibernation");
+            assert!(matches!(err, Error::InvalidRequest(_)));
+            assert_eq!(code(&err), (400, "InvalidParameterCombination"));
+            assert_eq!(
+                err.fault().expect("fault").message,
+                "You cannot enable Nitro Enclaves and hibernation on the same instance. Disable either Nitro Enclaves or hibernation and try again."
+            );
+        }
+        assert_eq!(fake.instance_count(), 0);
+    }
+
+    #[test]
+    fn hibernation_or_a_disabled_enclave_alone_is_allowed() {
+        // What EC2 allows, the fake allows: both passed a live dry-run.
+        let fake = enclave_fake();
+        let hibernating = with(
+            params(&request_for(&uid(1), ZONE_A, ENCLAVE_TYPE)),
+            P_HIBERNATION,
+            "true",
+        );
+        fake.run_instance_params(&hibernating)
+            .expect("hibernation without an enclave");
+        let disabled = with(
+            params(&request_for(&uid(2), ZONE_A, T3)),
+            P_ENCLAVE,
+            "false",
+        );
+        let id = fake
+            .run_instance_params(&disabled)
+            .expect("Enabled=false on any type");
+        assert_eq!(fake.instance_count(), 2);
+        assert_eq!(fake.peek_enclave_enabled(&id), Some(false));
+    }
+
+    #[tokio::test]
+    async fn a_token_reused_with_and_without_an_enclave_is_a_mismatch() {
+        let fake = enclave_fake();
+        let first = fake
+            .run_instance(&enclave_request(UID, ENCLAVE_TYPE))
+            .await
+            .expect("launches");
+        let again = fake
+            .run_instance(&enclave_request(UID, ENCLAVE_TYPE))
+            .await
+            .expect("an idempotent retry");
+        assert_eq!(first, again);
+        let err = fake
+            .run_instance(&request_for(UID, ZONE_A, ENCLAVE_TYPE))
+            .await
+            .expect_err("same token, enclave dropped");
+        assert!(matches!(err, Error::IdempotentParameterMismatch(_)));
+    }
+
+    #[tokio::test]
+    async fn the_preset_types_do_not_support_enclaves() {
+        // As EC2 reports them: the t family never, m7i.large is excluded.
+        let types = fake()
+            .instance_types(&[T3.to_string(), M7I.to_string()])
+            .await
+            .expect("types");
+        assert!(types.iter().all(|t| !t.nitro_enclaves_supported));
+    }
+
+    #[test]
+    fn peek_enclave_enabled_is_none_for_an_unknown_instance() {
+        assert_eq!(fake().peek_enclave_enabled("i-0123456789abcdef0"), None);
     }
 
     // ----- 13. IMDS ------------------------------------------------------

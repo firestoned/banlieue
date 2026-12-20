@@ -29,13 +29,18 @@
 //!    its machine ends `Expired`, counting against neither surge nor
 //!    capacity, and an unclaimed one is recycled surge-style (invariant 5)
 //!    once its remaining life is under `min_remaining_lifetime_secs`.
-//!    Neither is a failure: only `ProvisioningTimeout` is.
+//!    Neither is a failure: only `ProvisioningTimeout` and `EnclaveStopped`
+//!    are.
 //! 8. A provisioning member is kept only while the pool needs it: at most
 //!    `warm_replicas` less the fresh Ready members kept, and at most what
 //!    `max_replicas` leaves beside the claimed and fresh Ready members. The
 //!    surplus is deleted at once, unplaced members first, then the
 //!    youngest (ADR-0046 Decision 12), rather than waiting out
 //!    `provisioning_timeout_secs`.
+//! 9. An unclaimed member whose Nitro Enclave stopped (ADR-0197 Decision 3)
+//!    is reaped at once, like an expired one, counting against neither
+//!    surge nor capacity, and the removal is a failure. A claimed one is
+//!    left to its claim (invariant 1).
 
 use std::collections::BTreeSet;
 use std::net::Ipv4Addr;
@@ -59,6 +64,11 @@ pub enum MemberPhase {
     /// maximum lifetime (`Expired`, ADR-0169 Decision 8). Never coming
     /// back: reaped and refilled at once, and not a failure.
     Expired,
+    /// Unclaimed, and the guest reported its Nitro Enclave stopped
+    /// (`EnclaveRunning=False`, ADR-0197 Decision 3). banlieue never
+    /// restarts an enclave, so the member can never be handed out: reaped
+    /// and refilled at once, as a failure.
+    EnclaveStopped,
 }
 
 /// One existing member, as the planner needs to see it.
@@ -134,6 +144,9 @@ pub enum DeleteReason {
     /// `min_remaining_lifetime_secs`: recycled before it is too old to hand
     /// out (ADR-0169 Decision 8). Not a failure.
     LifetimeExhausted,
+    /// Unclaimed, and its Nitro Enclave stopped (ADR-0197 Decision 3). A
+    /// failure: the member was built to carry an enclave and lost it.
+    EnclaveStopped,
 }
 
 impl DeleteReason {
@@ -148,15 +161,17 @@ impl DeleteReason {
             Self::ScaleDown => "ScaleDown",
             Self::Expired => "Expired",
             Self::LifetimeExhausted => "LifetimeExhausted",
+            Self::EnclaveStopped => "EnclaveStopped",
         }
     }
 
-    /// Whether the removal means the member failed. Only a member poisoned
-    /// in provisioning did; a pool of MicroVMs churns every few hours by
-    /// design, and that churn must read apart from failures (ADR-0169).
+    /// Whether the removal means the member failed: one poisoned in
+    /// provisioning, or one whose enclave stopped (ADR-0197 Decision 3). A
+    /// pool of MicroVMs churns every few hours by design, and that churn
+    /// must read apart from failures (ADR-0169).
     #[must_use]
     pub fn is_failure(self) -> bool {
-        self == Self::ProvisioningTimeout
+        matches!(self, Self::ProvisioningTimeout | Self::EnclaveStopped)
     }
 }
 
@@ -191,6 +206,15 @@ pub fn plan(inputs: &PoolInputs, members: &[MemberView]) -> PoolPlan {
     // hold neither a surge slot nor a place under `max_replicas`.
     for m in members.iter().filter(|m| m.phase == MemberPhase::Expired) {
         out.delete.push((m.name.clone(), DeleteReason::Expired));
+    }
+    // So do members whose enclave stopped: never restarted, never handed
+    // out (ADR-0197 Decision 3).
+    for m in members
+        .iter()
+        .filter(|m| m.phase == MemberPhase::EnclaveStopped)
+    {
+        out.delete
+            .push((m.name.clone(), DeleteReason::EnclaveStopped));
     }
     let mut live_provisioning: Vec<&MemberView> = Vec::new();
     for m in members

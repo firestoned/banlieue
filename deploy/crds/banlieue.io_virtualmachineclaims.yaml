@@ -264,6 +264,12 @@ spec:
                   - type
                   type: object
                 type: array
+              enclaveEnabled:
+                description: |-
+                  Whether the bound member's instance has Nitro Enclaves enabled,
+                  mirrored from its `VirtualMachine.status` (ADR-0187 Decision 1), which
+                  mirrors what EC2 reports. `false` (omitted) for every other member.
+                type: boolean
               expiresAt:
                 description: "`bound_at + spec.ttlSeconds`. The member is deleted at this instant."
                 format: date-time

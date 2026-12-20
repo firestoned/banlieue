@@ -38,6 +38,7 @@ mod tests {
             firmware: Firmware::default(),
             features: Vec::new(),
             tpm_enabled: false,
+            nitro_enclave: None,
         }
     }
 
@@ -236,6 +237,7 @@ mod tests {
             firmware: Firmware::EfiSecure,
             features: vec!["efiSecureBoot".to_string()],
             tpm_enabled: true,
+            nitro_enclave: None,
         };
         let json = serde_json::to_value(&s).unwrap();
         let back: VMClassSpec = serde_json::from_value(json).unwrap();
@@ -333,6 +335,96 @@ mod tests {
         let devices =
             &root["properties"]["spec"]["properties"]["hardware"]["properties"]["devices"];
         assert_eq!(devices["maxItems"], 1, "got {devices}");
+    }
+
+    // ----------------------------------------------------------------------
+    // nitroEnclave (ADR-0187 Decision 1)
+    // ----------------------------------------------------------------------
+
+    fn nitro_enclave_schema() -> serde_json::Value {
+        use kube::CustomResourceExt;
+        let crd = VMClass::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        root["properties"]["spec"]["properties"]["nitroEnclave"].clone()
+    }
+
+    /// A class without an enclave serializes as before ADR-0187, and a
+    /// class written before it still parses.
+    #[test]
+    fn vmclass_spec_nitro_enclave_is_omitted_when_absent() {
+        let s = minimal_vmclass_spec();
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("nitroEnclave").is_none(), "{json}");
+        let back: VMClassSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back.nitro_enclave, None);
+    }
+
+    #[test]
+    fn vmclass_spec_nitro_enclave_round_trips_with_memory_mib() {
+        let s = VMClassSpec {
+            nitro_enclave: Some(NitroEnclaveSpec {
+                cpus: 2,
+                memory_mi_b: 2048,
+            }),
+            ..minimal_vmclass_spec()
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["nitroEnclave"]["cpus"], 2);
+        assert_eq!(json["nitroEnclave"]["memoryMiB"], 2048);
+        let back: VMClassSpec = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
+    }
+
+    #[test]
+    fn nitro_enclave_spec_needs_both_sizes() {
+        for missing in [r#"{"cpus":2}"#, r#"{"memoryMiB":2048}"#] {
+            assert!(
+                serde_json::from_str::<NitroEnclaveSpec>(missing).is_err(),
+                "{missing}"
+            );
+        }
+    }
+
+    /// The API server refuses an enclave with no vCPU, under the driver's
+    /// 64 MiB floor, or of an odd number of MiB.
+    #[test]
+    fn vmclass_crd_schema_declares_the_nitro_enclave_floors() {
+        let enclave = nitro_enclave_schema();
+        let p = &enclave["properties"];
+        assert_eq!(p["cpus"]["minimum"].as_f64(), Some(1.0), "{enclave}");
+        assert_eq!(
+            p["memoryMiB"]["minimum"].as_f64(),
+            Some(f64::from(MIN_NITRO_ENCLAVE_MEMORY_MIB)),
+            "{enclave}"
+        );
+        assert_eq!(
+            p["memoryMiB"]["multipleOf"].as_f64(),
+            Some(f64::from(NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB)),
+            "{enclave}"
+        );
+        let required: Vec<&str> = enclave["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert_eq!(required, ["cpus", "memoryMiB"]);
+    }
+
+    #[test]
+    fn nitro_enclave_floors_are_the_drivers() {
+        assert_eq!(MIN_NITRO_ENCLAVE_MEMORY_MIB, 64);
+        assert_eq!(NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB, 2);
+    }
+
+    /// Debug mode zeroes the PCRs and opens the console to the parent, so
+    /// banlieue offers no way to ask for it (ADR-0187 Decision 5).
+    #[test]
+    fn vmclass_crd_has_no_debug_mode() {
+        use kube::CustomResourceExt;
+        let text = serde_json::to_value(VMClass::crd()).unwrap().to_string();
+        assert!(!text.to_lowercase().contains("debugmode"));
     }
 
     // ----------------------------------------------------------------------

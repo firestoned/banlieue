@@ -158,6 +158,7 @@ mod tests {
             trusted_boot: None,
             first_boot_sealing: Some(banlieue_api::common::FirstBootSealing::default()),
             prelay: None,
+            enclave_image: None,
         }
     }
 

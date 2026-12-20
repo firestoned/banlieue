@@ -42,7 +42,23 @@
 //!    `TpmSupport=v2.0` and `BootMode=uefi` or the type lacks NitroTPM
 //!    (`tpmVmClasses`). A list the provider did not publish is unknown and
 //!    filters nothing, except `tpmVmClasses`: a TPM is never assumed. On ec2
-//!    this replaces step 8's `vtpm` feature.
+//!    this replaces step 8's `vtpm` feature. Nitro Enclaves (ADR-0187
+//!    Decision 2): an image that declares an EIF (`enclaveImage`) on a class
+//!    without `nitroEnclave` is refused (`EnclaveImageWithoutEnclave`), and a
+//!    class with `nitroEnclave` is placed only where `enclaveVmClasses` lists
+//!    it and the type's published sizing facts (`enclaveVmClassSizes`) fit
+//!    it: `cpus` a multiple of `DefaultThreadsPerCore` and at most
+//!    `DefaultVCpus - DefaultThreadsPerCore` (the parent keeps a full core),
+//!    `memoryMiB` at most `SizeInMiB` less [`ENCLAVE_PARENT_FLOOR_MIB`]. An
+//!    unpublished or malformed list refuses, like `tpmVmClasses`: an
+//!    enclave is never assumed. A class with both `tpmEnabled` and
+//!    `nitroEnclave` needs both lists.
+//!    3g. Enclaves elsewhere (ADR-0187 Decision 1): on every Provider that
+//!    is not `ec2`, a new placement of a class with `nitroEnclave` is refused
+//!    (`EnclaveUnsupported`): a VM that asked for an isolated enclave never
+//!    gets a plain VM. Judged right after image readiness, before any
+//!    backend-specific step, so the refusal names the enclave rather than a
+//!    size or a Lambda MicroVM rule.
 //!    3f. lambda-microvms (ADR-0169 Decision 4): on a `lambda-microvms`
 //!    Provider, a new placement is refused for anything the class refuses
 //!    ([`super::lambda_microvm::lambda_microvm_fit`]): a `tpmEnabled` class,
@@ -122,8 +138,10 @@ use banlieue_api::banlieue::{
     AffinityMode, AntiAffinityRule, Architecture, DEFAULT_CPU_OVERCOMMIT_RATIO,
     DEFAULT_STORAGE_RESERVE_PERCENT, DeviceClassMapping, Ec2ImageAttributes, FailureDomain,
     FailureDomainCapacity, Heartbeat, ImageSourceKind, LABEL_POOL, LABEL_UNSCHEDULABLE,
-    NetworkClassMapping, PoolFailureDomain, Provider, ProviderCapabilities, ProviderScheduling,
+    NetworkClassMapping, NitroEnclaveSpec, PoolFailureDomain, Provider, ProviderCapabilities,
+    ProviderScheduling, RAW_EC2_ENCLAVE_VM_CLASS_SIZES, RAW_EC2_ENCLAVE_VM_CLASSES,
     ResolvedResource, StorageClassMapping, VMClass, VMImage, VirtualMachine,
+    parse_enclave_class_sizes,
 };
 use banlieue_api::common::{Firmware, LabelSelector};
 
@@ -156,6 +174,19 @@ pub const FD_RAW_EC2_TPM_VM_CLASSES: &str = "tpmVmClasses";
 pub const FD_RAW_EC2_AMD64_VM_CLASSES: &str = "amd64VmClasses";
 /// Raw key: those whose type runs `arm64` (an `arm64` image).
 pub const FD_RAW_EC2_ARM64_VM_CLASSES: &str = "arm64VmClasses";
+/// Raw key: those whose type supports Nitro Enclaves (ADR-0187
+/// Decision 2). The same key as [`RAW_EC2_ENCLAVE_VM_CLASSES`], which the
+/// provider writes.
+pub const FD_RAW_EC2_ENCLAVE_VM_CLASSES: &str = RAW_EC2_ENCLAVE_VM_CLASSES;
+/// Raw key: the sizing facts of each enclave class's type, read with
+/// [`parse_enclave_class_sizes`] (ADR-0187 Decision 2).
+pub const FD_RAW_EC2_ENCLAVE_VM_CLASS_SIZES: &str = RAW_EC2_ENCLAVE_VM_CLASS_SIZES;
+/// Memory, in MiB, a Nitro Enclave parent keeps of its type's nominal
+/// `SizeInMiB` (ADR-0187 Decision 3). The scheduler sees only the nominal
+/// figure, which overstates what the guest's kernel sees, so this is an
+/// upper bound; the guest refuses a request that would leave it less than
+/// 1 GiB of `MemTotal`.
+pub const ENCLAVE_PARENT_FLOOR_MIB: u64 = 1024;
 /// Separator of a list-valued raw attribute.
 const RAW_LIST_SEPARATOR: char = ',';
 
@@ -313,6 +344,33 @@ pub enum ScheduleError {
     /// names the object, the field and the class.
     #[error("{0}")]
     LambdaMicrovmsRefused(String),
+
+    /// Every candidate failure domain was rejected because the class sets
+    /// `nitroEnclave` and the zone does not list it in `enclaveVmClasses`,
+    /// did not publish the list or its sizing facts, or its type cannot hold
+    /// the enclave beside a parent (ADR-0187 Decision 2). Carries the
+    /// `VMClass` name.
+    #[error(
+        "VMClass {0} sets nitroEnclave, but its instance type supports no Nitro Enclave of that size on any candidate ec2 failure domain (ADR-0187 Decision 2)"
+    )]
+    NitroEnclavesUnsupported(String),
+
+    /// Every candidate was a Provider of a class other than `ec2` and the
+    /// class sets `nitroEnclave`, which only `ec2` realises (ADR-0187
+    /// Decision 1). Carries the `VMClass` name.
+    #[error(
+        "VMClass {0} sets nitroEnclave, which only the ec2 provider class realises; no candidate is an ec2 failure domain (ADR-0187 Decision 1)"
+    )]
+    EnclaveUnsupported(String),
+
+    /// Every candidate was an `ec2` failure domain and the image declares an
+    /// enclave image file (`enclaveImage`) while the class sets no
+    /// `nitroEnclave`, so the EIF would never start (ADR-0187 Decision 2).
+    /// Carries the `VMImage` name.
+    #[error(
+        "VMImage {0} declares enclaveImage, but the VMClass sets no nitroEnclave to start it in (ADR-0187 Decision 2)"
+    )]
+    EnclaveImageWithoutEnclave(String),
 }
 
 /// Stable condition reasons. Mapped onto the `Scheduled` condition.
@@ -354,6 +412,15 @@ pub mod reasons {
     pub const ARCHITECTURE_MISMATCH: &str = "ArchitectureMismatch";
     /// The `lambda-microvms` class refuses the VM (ADR-0169 Decision 4).
     pub const LAMBDA_MICROVMS_REFUSED: &str = "LambdaMicrovmsRefused";
+    /// `nitroEnclave` on an ec2 type that cannot hold it (ADR-0187
+    /// Decision 2).
+    pub const NITRO_ENCLAVES_UNSUPPORTED: &str = "NitroEnclavesUnsupported";
+    /// `nitroEnclave` on a provider class other than ec2 (ADR-0187
+    /// Decision 1).
+    pub const ENCLAVE_UNSUPPORTED: &str = "EnclaveUnsupported";
+    /// An image with `enclaveImage` on an ec2 class without `nitroEnclave`
+    /// (ADR-0187 Decision 2).
+    pub const ENCLAVE_IMAGE_WITHOUT_ENCLAVE: &str = "EnclaveImageWithoutEnclave";
 }
 
 impl ScheduleError {
@@ -377,6 +444,9 @@ impl ScheduleError {
             ScheduleError::TrustedBootUnsupported => reasons::TRUSTED_BOOT_UNSUPPORTED,
             ScheduleError::ArchitectureMismatch { .. } => reasons::ARCHITECTURE_MISMATCH,
             ScheduleError::LambdaMicrovmsRefused(_) => reasons::LAMBDA_MICROVMS_REFUSED,
+            ScheduleError::NitroEnclavesUnsupported(_) => reasons::NITRO_ENCLAVES_UNSUPPORTED,
+            ScheduleError::EnclaveUnsupported(_) => reasons::ENCLAVE_UNSUPPORTED,
+            ScheduleError::EnclaveImageWithoutEnclave(_) => reasons::ENCLAVE_IMAGE_WITHOUT_ENCLAVE,
         }
     }
 }
@@ -578,6 +648,7 @@ fn place(
     let mut ec2_rejects = Ec2RejectCounts::default();
     let mut lambda_rejects: usize = 0;
     let mut first_lambda_refusal: Option<String> = None;
+    let mut enclave_unsupported_rejects: usize = 0;
     let class_name = class.name_any();
     let mut survivors: Vec<(&Provider, &FailureDomain)> = Vec::new();
 
@@ -625,6 +696,21 @@ fn place(
                     provider.name_any(),
                     fd.name,
                     image.name_any(),
+                ));
+                continue;
+            }
+
+            // Step 3g: an enclave on any class but ec2 (ADR-0187 Decision 1).
+            // New placements only, as 3c: a class edit never refuses a VM
+            // that already runs.
+            if !here && !is_ec2(provider) && class.spec.nitro_enclave.is_some() {
+                enclave_unsupported_rejects += 1;
+                reject_reasons.push(format!(
+                    "{}/{}: VMClass '{}' sets nitroEnclave, which provider class {} does not realise (only ec2 does)",
+                    provider.name_any(),
+                    fd.name,
+                    class_name,
+                    provider.spec.provider_class_ref.name,
                 ));
                 continue;
             }
@@ -928,6 +1014,9 @@ fn place(
         }
         if let Some(err) = ec2_rejects.sole_cause(reject_reasons.len(), &class_name, image) {
             return Err(err);
+        }
+        if enclave_unsupported_rejects > 0 && enclave_unsupported_rejects == reject_reasons.len() {
+            return Err(ScheduleError::EnclaveUnsupported(class_name));
         }
         if lambda_rejects > 0
             && lambda_rejects == reject_reasons.len()
@@ -1771,6 +1860,56 @@ fn is_ec2(provider: &Provider) -> bool {
     provider.spec.provider_class_ref.name == PROVIDER_CLASS_EC2
 }
 
+/// Why a class with `nitroEnclave` does not fit an `ec2` failure domain
+/// (ADR-0187 Decision 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnclaveMiss {
+    /// `enclaveVmClasses` is published and omits the class.
+    NotListed,
+    /// `enclaveVmClasses` is not published: an enclave is never assumed.
+    Unpublished,
+    /// `enclaveVmClassSizes` is not published, malformed, or has no entry
+    /// for the class: the fit cannot be judged.
+    NoSizing,
+    /// `cpus` is not a multiple of the type's threads per core.
+    CpusNotWholeCores { cpus: u32, threads_per_core: u32 },
+    /// `cpus` would leave the parent less than one full core.
+    CpusOverParent { cpus: u32, max: u32 },
+    /// `memoryMiB` would leave the parent less than
+    /// [`ENCLAVE_PARENT_FLOOR_MIB`] of the type's nominal memory.
+    MemoryOverParent { memory_mi_b: u64, max: u64 },
+}
+
+impl EnclaveMiss {
+    /// The per-candidate detail, after "nitroEnclave requested but".
+    fn describe(self, class_name: &str) -> String {
+        match self {
+            Self::NotListed => format!(
+                "VMClass '{class_name}' is not in this zone's enclaveVmClasses (its type has no Nitro Enclaves here)"
+            ),
+            Self::Unpublished => {
+                "this zone's enclaveVmClasses is not published, and an enclave is never assumed"
+                    .to_string()
+            }
+            Self::NoSizing => format!(
+                "this zone publishes no enclaveVmClassSizes entry for VMClass '{class_name}', so the fit cannot be judged"
+            ),
+            Self::CpusNotWholeCores {
+                cpus,
+                threads_per_core,
+            } => format!(
+                "cpus {cpus} is not whole cores on VMClass '{class_name}''s type ({threads_per_core} threads per core)"
+            ),
+            Self::CpusOverParent { cpus, max } => format!(
+                "cpus {cpus} would leave the parent no full core on VMClass '{class_name}''s type (at most {max})"
+            ),
+            Self::MemoryOverParent { memory_mi_b, max } => format!(
+                "memoryMiB {memory_mi_b} would leave the parent less than {ENCLAVE_PARENT_FLOOR_MIB} MiB on VMClass '{class_name}''s type (at most {max})"
+            ),
+        }
+    }
+}
+
 /// Why step 3d refused an `ec2` failure domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ec2Reject {
@@ -1784,6 +1923,11 @@ pub(crate) enum Ec2Reject {
     AmiTpm,
     /// The class sets `tpmEnabled` and its type lacks NitroTPM.
     NitroTpm,
+    /// The image declares `enclaveImage` and the class sets no
+    /// `nitroEnclave` (ADR-0187 Decision 2).
+    EnclaveImage,
+    /// The class sets `nitroEnclave` and the zone's type cannot hold it.
+    NitroEnclaves(EnclaveMiss),
 }
 
 impl Ec2Reject {
@@ -1805,6 +1949,13 @@ impl Ec2Reject {
             Self::NitroTpm => format!(
                 "tpmEnabled requested but VMClass '{class_name}' instance type has no NitroTPM here"
             ),
+            Self::EnclaveImage => format!(
+                "image '{}' declares enclaveImage but VMClass '{class_name}' sets no nitroEnclave",
+                image.name_any()
+            ),
+            Self::NitroEnclaves(miss) => {
+                format!("nitroEnclave requested but {}", miss.describe(class_name))
+            }
         }
     }
 }
@@ -1817,6 +1968,8 @@ struct Ec2RejectCounts {
     architecture: usize,
     ami_tpm: usize,
     nitro_tpm: usize,
+    enclave_image: usize,
+    nitro_enclaves: usize,
     /// The architecture last refused, for the error.
     refused_architecture: Option<Architecture>,
 }
@@ -1829,6 +1982,8 @@ impl Ec2RejectCounts {
             Ec2Reject::Architecture => &mut self.architecture,
             Ec2Reject::AmiTpm => &mut self.ami_tpm,
             Ec2Reject::NitroTpm => &mut self.nitro_tpm,
+            Ec2Reject::EnclaveImage => &mut self.enclave_image,
+            Ec2Reject::NitroEnclaves(_) => &mut self.nitro_enclaves,
         };
         *slot += 1;
     }
@@ -1863,6 +2018,14 @@ impl Ec2RejectCounts {
         }
         if self.nitro_tpm == total {
             return Some(ScheduleError::NitroTpmUnsupported(class_name.to_string()));
+        }
+        if self.enclave_image == total {
+            return Some(ScheduleError::EnclaveImageWithoutEnclave(image.name_any()));
+        }
+        if self.nitro_enclaves == total {
+            return Some(ScheduleError::NitroEnclavesUnsupported(
+                class_name.to_string(),
+            ));
         }
         None
     }
@@ -1942,9 +2105,11 @@ pub(crate) fn azure_size_not_usable(class_name: &str, fd: &FailureDomain) -> boo
 /// Step 3d for one `ec2` failure domain (roadmap 24 phase E): the first
 /// reason it cannot take a new VM of `class` and `image`, or `None`.
 ///
-/// Every list but `tpmVmClasses` filters only when published: a provider
-/// that did not say is not taken to have said no. A TPM is never assumed,
-/// so an unpublished `tpmVmClasses` refuses a `tpmEnabled` class.
+/// Every list but `tpmVmClasses` and `enclaveVmClasses` filters only when
+/// published: a provider that did not say is not taken to have said no. A
+/// TPM and an enclave are never assumed, so an unpublished `tpmVmClasses`
+/// refuses a `tpmEnabled` class and an unpublished `enclaveVmClasses` (or
+/// its sizing facts) a class with `nitroEnclave` (ADR-0187 Decision 2).
 ///
 /// The AMI's architecture and TPM support come from the `ec2` attributes the
 /// provider recorded with `DescribeImages` on the image's row for this
@@ -1960,6 +2125,9 @@ pub(crate) fn ec2_reject(
     let class_name = class.name_any();
     if image.spec.trusted_boot.is_some() {
         return Some(Ec2Reject::TrustedBoot);
+    }
+    if image.spec.enclave_image.is_some() && class.spec.nitro_enclave.is_none() {
+        return Some(Ec2Reject::EnclaveImage);
     }
     if raw_list_contains(fd, FD_RAW_EC2_VM_CLASSES, &class_name) == Some(false) {
         return Some(Ec2Reject::NotOffered);
@@ -1977,6 +2145,60 @@ pub(crate) fn ec2_reject(
         && raw_list_contains(fd, FD_RAW_EC2_TPM_VM_CLASSES, &class_name) != Some(true)
     {
         return Some(Ec2Reject::NitroTpm);
+    }
+    if let Some(enclave) = &class.spec.nitro_enclave
+        && let Some(miss) = enclave_miss(enclave, &class_name, fd)
+    {
+        return Some(Ec2Reject::NitroEnclaves(miss));
+    }
+    None
+}
+
+/// Whether `fd` can hold `class_name`'s enclave (ADR-0187 Decision 2): the
+/// class is in `enclaveVmClasses`, its type's sizing facts are published,
+/// and `enclave` fits them beside a parent that keeps one full core and
+/// [`ENCLAVE_PARENT_FLOOR_MIB`]. `None` when it fits.
+pub(crate) fn enclave_miss(
+    enclave: &NitroEnclaveSpec,
+    class_name: &str,
+    fd: &FailureDomain,
+) -> Option<EnclaveMiss> {
+    match raw_list_contains(fd, FD_RAW_EC2_ENCLAVE_VM_CLASSES, class_name) {
+        None => return Some(EnclaveMiss::Unpublished),
+        Some(false) => return Some(EnclaveMiss::NotListed),
+        Some(true) => {}
+    }
+    // A malformed value is never read in part: it is as good as unpublished.
+    let Some(sizing) = fd
+        .attributes
+        .raw
+        .get(FD_RAW_EC2_ENCLAVE_VM_CLASS_SIZES)
+        .and_then(|value| parse_enclave_class_sizes(value).ok())
+        .and_then(|sizes| sizes.get(class_name).copied())
+    else {
+        return Some(EnclaveMiss::NoSizing);
+    };
+    let threads_per_core = sizing.default_threads_per_core;
+    if !enclave.cpus.is_multiple_of(threads_per_core) {
+        return Some(EnclaveMiss::CpusNotWholeCores {
+            cpus: enclave.cpus,
+            threads_per_core,
+        });
+    }
+    let max_cpus = sizing.default_vcpus.saturating_sub(threads_per_core);
+    if enclave.cpus > max_cpus {
+        return Some(EnclaveMiss::CpusOverParent {
+            cpus: enclave.cpus,
+            max: max_cpus,
+        });
+    }
+    let max_memory = sizing.memory_mi_b.saturating_sub(ENCLAVE_PARENT_FLOOR_MIB);
+    let memory = u64::from(enclave.memory_mi_b);
+    if memory > max_memory {
+        return Some(EnclaveMiss::MemoryOverParent {
+            memory_mi_b: memory,
+            max: max_memory,
+        });
     }
     None
 }
