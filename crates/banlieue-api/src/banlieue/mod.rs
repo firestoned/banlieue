@@ -15,8 +15,8 @@ pub mod zone_skip;
 pub use provider::{
     AzureConnection, AzureImageGallery, AzureOpenBao, AzurePublisherIdentity,
     DEFAULT_CPU_OVERCOMMIT_RATIO, DEFAULT_STORAGE_RESERVE_PERCENT, DeviceCapacity,
-    DeviceClassMapping, DeviceClassTarget, Ec2Connection, Ec2Publisher, EnclaveTypeSizing,
-    FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
+    DeviceClassMapping, DeviceClassTarget, EC2_HOSTS_FINALIZER, Ec2Connection, Ec2Publisher,
+    EnclaveTypeSizing, FEATURE_MOVE, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
     FailureDomainNameOverride, Heartbeat, InstanceSizeMapping, LABEL_UNSCHEDULABLE, LABEL_ZONE,
     LAMBDA_MICROVM_NETWORK_CONNECTOR_ARN_KEY, LambdaMicrovmsConnection, LambdaMicrovmsIdlePolicy,
     LambdaMicrovmsPublisher, MAX_CPU_OVERCOMMIT_RATIO, MAX_STORAGE_RESERVE_PERCENT,

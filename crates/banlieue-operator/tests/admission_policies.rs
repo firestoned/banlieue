@@ -6,13 +6,15 @@
 //! `provider-attestation-ektrustbundle.yaml`,
 //! `ec2machine-attestation-keys.yaml`,
 //! `vmimage-enclave-measurements.yaml` (ADR-0187 Decision 4),
+//! `provider-ec2-hosts-finalizer.yaml` (ADR-0196 Decision 4),
 //! `vmimage-cloud-install-mode.yaml`,
 //! `azurevirtualmachine-custom-data.yaml` (ADR-0164 Decision 5) and the
 //! lambda-microvms policies (ADR-0169), offline. What the ec2 rules decide is
 //! evaluated as CEL by `make provider-connection-policy-test` and
 //! `make ec2-governance-policy-test` and
 //! `make ec2-attestation-keys-policy-test` and
-//! `make enclave-measurements-policy-test`.
+//! `make enclave-measurements-policy-test` and
+//! `make ec2-hosts-finalizer-policy-test`.
 //!
 //! What a policy *decides* can only be checked against a real API server (CEL
 //! is evaluated there; no CEL evaluator is linked into this workspace); that
@@ -46,6 +48,10 @@ const EC2_ATTESTATION_KEYS: &str =
     include_str!("../../../deploy/admission/ec2machine-attestation-keys.yaml");
 const ENCLAVE_MEASUREMENTS: &str =
     include_str!("../../../deploy/admission/vmimage-enclave-measurements.yaml");
+const EC2_HOSTS_FINALIZER_POLICY: &str =
+    include_str!("../../../deploy/admission/provider-ec2-hosts-finalizer.yaml");
+const PROVIDER_EC2_CLUSTER_ROLE: &str =
+    include_str!("../../../deploy/provider-ec2/rbac/clusterrole.yaml");
 const IMAGEBUILDER_SA: &str = include_str!("../../../deploy/imagebuilder/rbac/serviceaccount.yaml");
 const AZURE_CUSTOM_DATA: &str =
     include_str!("../../../deploy/admission/azurevirtualmachine-custom-data.yaml");
@@ -111,6 +117,7 @@ fn every_binding_names_a_policy_in_the_same_file_and_denies() {
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
         ENCLAVE_MEASUREMENTS,
+        EC2_HOSTS_FINALIZER_POLICY,
         AZURE_CUSTOM_DATA,
         LAMBDA_GOVERNANCE,
         LAMBDA_MACHINE_SPEC,
@@ -152,6 +159,7 @@ fn the_policies_fail_closed() {
         PROVIDER_EK_TRUST_BUNDLE,
         EC2_ATTESTATION_KEYS,
         ENCLAVE_MEASUREMENTS,
+        EC2_HOSTS_FINALIZER_POLICY,
         AZURE_CUSTOM_DATA,
         LAMBDA_GOVERNANCE,
         LAMBDA_MACHINE_SPEC,
@@ -1250,6 +1258,133 @@ fn only_the_imagebuilder_identity_may_change_the_enclave_measurements() {
         .next()
         .expect("a validation");
     assert!(expr.contains("enclaveMeasurements"), "{expr}");
+}
+
+/// The identities `provider-ec2-hosts-finalizer.yaml` confines to the
+/// `banlieue.io/ec2-hosts` finalizer (ADR-0196 Decision 4): every provider
+/// ServiceAccount, in any namespace, under any class name.
+const PROVIDER_IDENTITY_PATTERN: &str = "^system:serviceaccount:[^:]+:banlieue-provider(-[^:]+)?$";
+
+/// The finalizer is patched on the main resource, so the policy matches it on
+/// update, and not the status subresource, which every provider writes for
+/// its own conditions. The CRD must serve status, or a main-resource write
+/// could carry status too.
+#[test]
+fn the_ec2_hosts_finalizer_policy_matches_provider_updates_on_the_main_resource() {
+    let crd = serde_saphyr::from_str::<Value>(PROVIDER_CRD).expect("crd parses");
+    for version in crd["spec"]["versions"].as_array().expect("versions") {
+        assert!(
+            version["subresources"]["status"].is_object(),
+            "Provider must serve the status subresource"
+        );
+    }
+    let policy = only_policy(EC2_HOSTS_FINALIZER_POLICY);
+    let rules = policy["spec"]["matchConstraints"]["resourceRules"]
+        .as_array()
+        .expect("rules");
+    assert_eq!(rules.len(), 1);
+    assert_eq!(rules[0]["apiGroups"], serde_json::json!(["banlieue.io"]));
+    assert_eq!(rules[0]["resources"], serde_json::json!(["providers"]));
+    assert_eq!(rules[0]["operations"], serde_json::json!(["UPDATE"]));
+}
+
+/// Every provider ServiceAccount is matched, not only those whose name holds
+/// `ec2`: the name carries the ProviderClass's name, which the install
+/// chooses, while the ClusterRole follows the class's backend. Every name the
+/// operator (truncated with a hash or not) or a static install gives an EC2
+/// provider has the shape the pattern matches; the operator does not.
+#[test]
+fn the_ec2_hosts_finalizer_policy_matches_every_provider_identity() {
+    let policy = only_policy(EC2_HOSTS_FINALIZER_POLICY);
+    let conds = policy["spec"]["matchConditions"].as_array().expect("conds");
+    assert_eq!(conds.len(), 1, "one match condition");
+    let cond = squash(conds[0]["expression"].as_str().expect("expression"));
+    assert_eq!(
+        cond,
+        format!("request.userInfo.username.matches('{PROVIDER_IDENTITY_PATTERN}')"),
+        "the match must be exactly the provider identity pattern"
+    );
+
+    let static_install = banlieue_operator::bootstrap::InstallRole::Provider("ec2".to_string());
+    let long = banlieue_provider_sdk::naming::workload_name("ec2", &"x".repeat(200));
+    assert!(
+        long.len() <= banlieue_provider_sdk::naming::MAX_NAME_LEN,
+        "{long}"
+    );
+    for generated in [
+        static_install.name().to_string(),
+        banlieue_provider_sdk::naming::workload_name("ec2", "mac-fleet"),
+        banlieue_provider_sdk::naming::workload_name("aws", "mac-fleet"),
+        long,
+    ] {
+        let matched = generated == "banlieue-provider"
+            || (generated.starts_with("banlieue-provider-")
+                && generated.len() > "banlieue-provider-".len());
+        assert!(
+            matched && !generated.contains(':'),
+            "{generated} must be matched by the policy"
+        );
+    }
+    let operator = banlieue_operator::bootstrap::InstallRole::Operator.name();
+    assert!(!operator.starts_with("banlieue-provider"), "{operator}");
+}
+
+/// The rules compare spec, labels, annotations and ownerReferences, and allow
+/// the finalizer lists to differ only by the provider's own finalizer.
+#[test]
+fn the_ec2_hosts_finalizer_policy_freezes_everything_but_its_finalizer() {
+    let policy = only_policy(EC2_HOSTS_FINALIZER_POLICY);
+    let all: Vec<String> = validations(&policy).into_iter().map(|(e, _)| e).collect();
+    let joined = all.join(" ");
+    for field in [
+        "object.spec == oldObject.spec",
+        "object.metadata.labels",
+        "object.metadata.annotations",
+        "object.metadata.ownerReferences",
+        "object.metadata.finalizers",
+    ] {
+        assert!(joined.contains(field), "no rule reads {field}");
+    }
+    let finalizers = all
+        .iter()
+        .find(|e| e.contains("metadata.finalizers"))
+        .expect("a finalizer rule");
+    assert!(
+        finalizers.contains(&format!(
+            "'{}'",
+            banlieue_api::banlieue::EC2_HOSTS_FINALIZER
+        )),
+        "{finalizers}"
+    );
+    assert!(!joined.contains("status"), "status is not writable here");
+}
+
+/// The EC2 provider's ClusterRole grants `patch` (not `update`) on Providers,
+/// for the finalizer only, and nothing on `providers/finalizers`.
+#[test]
+fn the_ec2_provider_patches_providers_only_for_its_finalizer() {
+    let role = serde_saphyr::from_str::<Value>(PROVIDER_EC2_CLUSTER_ROLE).expect("role parses");
+    let mut verbs: Vec<String> = Vec::new();
+    for rule in role["rules"].as_array().expect("rules") {
+        let resources = rule["resources"].as_array().expect("resources");
+        assert!(
+            !resources.contains(&serde_json::json!("providers/finalizers")),
+            "no providers/finalizers"
+        );
+        if rule["apiGroups"] == serde_json::json!(["banlieue.io"])
+            && resources.contains(&serde_json::json!("providers"))
+        {
+            for verb in rule["verbs"].as_array().expect("verbs") {
+                verbs.push(verb.as_str().expect("verb").to_string());
+            }
+        }
+    }
+    verbs.sort();
+    assert_eq!(verbs, ["get", "list", "patch", "watch"]);
+    assert!(
+        PROVIDER_EC2_CLUSTER_ROLE.contains("provider-ec2-hosts-finalizer.yaml"),
+        "the grant must point at the policy that confines it"
+    );
 }
 
 /// The admission limit on an Azure machine's user data is the one

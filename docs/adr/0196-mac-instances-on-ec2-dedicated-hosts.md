@@ -123,7 +123,17 @@ machine that needs a host goes through these steps:
 4. Launch onto that host by ID, with the existing hardening unchanged.
 
 A scrubbing host does not delay a machine while there is room for another.
-At the limit, the machine waits.
+At the limit, the machine waits. Of several free hosts, the most recently
+allocated is used, so the older ones stay empty and reach their release
+sooner.
+
+Two gaps close under the same lock. EC2 lists a new host a moment after
+`AllocateHosts` returns, so the lock remembers the hosts it allocated until
+`DescribeHosts` lists them, in any state, and counts them as held. A machine
+writes `hostID` a moment after it is given a host, so the lock also counts a
+host it handed out as assigned for ten minutes, or until a machine's status
+names it. Without the first a second machine could pass `maxHosts`; without
+the second a release pass could take the host in between.
 
 The machine's `HostAssigned` condition says where it is: `AllocatingHost`,
 `HostScrubbing` (at the limit, with a host in the zone being scrubbed),
@@ -166,12 +176,29 @@ host would bill with nothing left to release it.
 A machine's own deletion does not wait for its host. Its finalizer ends when
 the instance and volumes are gone, as today.
 
+Adding the finalizer needs `patch` on `providers`, and the EC2 provider's
+ClusterRole is bound cluster-wide. An admission policy,
+`deploy/admission/provider-ec2-hosts-finalizer.yaml`, therefore lets a
+provider's ServiceAccount change nothing on a `Provider` but this one
+finalizer. The finalizer is added from a fresh read before each allocation,
+and removed from a fresh read once no host is held, so a stale copy can
+neither skip it nor put back a finalizer another component removed. A pass
+that cannot list the `EC2Machine`s releases nothing, since every assignment
+missing from the list would read as free.
+
 ### 5. Capacity is hosts, not vCPUs
 
 - Each failure domain that offers a Mac type publishes, in its `capacity`,
   `macHosts.free`, the free hosts in that zone, and `macHosts.allocatable`,
   how many more may be allocated: the smaller of the room under `maxHosts` and the room under the
   AWS quota. The second figure is shared by all zones and counted once.
+  The room under the quota subtracts only this `Provider`'s hosts:
+  `DescribeHosts` is read by tag, so hosts others hold in the account are
+  not seen, and an allocation AWS then refuses is reported as
+  `QuotaExceeded` on the machine.
+- A Mac zone whose hosts are not read (`maxHosts` 0, or the read failed)
+  publishes `macHosts` 0 and 0, never nothing, so it is never read as
+  unbounded.
 - **Macs are left out of the vCPU arithmetic on both sides**: the provider
   does not count Mac instances against the On-Demand quota, and the
   scheduler does not charge a Mac VM's vCPUs to `capacity.cpus`. Otherwise
@@ -256,7 +283,10 @@ raise the quota no further than they are willing to pay for.
 - Additions: `osFamily: macos`, `maxHosts`, `macHosts` and `macVmClasses` on
   the failure domain, `hostID` and the attempt number in `EC2Machine.status`,
   the `HostAssigned` condition, the reasons `MacHostLimitReached` and
-  `InstanceReachable`, one finalizer, one IAM policy.
+  `InstanceReachable`, one finalizer, one IAM policy, the `DedicatedHosts`
+  condition and `banlieue_ec2_dedicated_hosts` gauge on the `Provider`, and
+  `patch` on `providers` for the EC2 provider, confined by an admission
+  policy to that finalizer.
 - The live suite is run by hand: each newly allocated host costs a day.
 
 ## Alternatives considered

@@ -57,21 +57,40 @@
 //!
 //! The pass also triggers the orphan sweep (ADR-0158 Decision 5) on its own
 //! slower clock ([`super::instances::SWEEP_INTERVAL`]).
+//!
+//! **Mac Dedicated Hosts** (ADR-0196, [`super::hosts`]). Every failure domain
+//! publishes `macVmClasses`, the classes whose mapped type there is a Mac
+//! (`arm64_mac` or `x86_64_mac`), possibly empty. A zone with one gets
+//! `capacity.macHosts`: its free hosts, and how many more the `Provider` may
+//! allocate. Macs never count against `capacity.cpus` (their family has no
+//! On-Demand vCPU quota). When `connection.ec2.maxHosts` is above 0, or the
+//! `Provider` still carries [`EC2_HOSTS_FINALIZER`], the pass also reads its
+//! hosts under the `Provider`'s host lock, releases each empty, unassigned
+//! host once 24 hours old (and requeues itself for the next such moment),
+//! removes the finalizer once no host is held, and reports the hosts in the
+//! `DedicatedHosts` condition and the `banlieue_ec2_dedicated_hosts` gauge.
+//! A pass that cannot list the `EC2Machine`s releases nothing, since every
+//! assignment missing from the list would read as free. With `maxHosts` 0
+//! and no finalizer, no host is read (no host IAM is needed) and a Mac zone
+//! publishes `macHosts` 0 and 0.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use banlieue_api::banlieue::{
-    FailureDomain, FailureDomainAttributes, FailureDomainCapacity, InstanceSizeMapping, Provider,
-    ProviderStatus,
+    EC2_HOSTS_FINALIZER, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
+    InstanceSizeMapping, MacHostCapacity, Provider, ProviderStatus, RAW_KEY_MAC_VM_CLASSES,
 };
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::Ec2Api;
+use banlieue_aws::host::host_quota_code;
 use banlieue_aws::instance::MAX_DESCRIBE_INSTANCE_TYPES;
 use banlieue_aws::quotas::vcpu_quota_code;
 use banlieue_aws::retry::{SUSTAINED_THROTTLE_COUNT, SUSTAINED_THROTTLE_WINDOW};
-use banlieue_aws::types::{AvailabilityZone, Instance, InstanceTypeInfo, InstanceTypeOffering};
+use banlieue_aws::types::{
+    AvailabilityZone, Instance, InstanceTypeInfo, InstanceTypeOffering, is_mac_architecture,
+};
 use banlieue_provider_sdk::naming::truncate_with_hash;
 use banlieue_provider_sdk::reconciler::{requeue_long, requeue_on_error};
 use banlieue_provider_sdk::scope::ProviderScope;
@@ -88,6 +107,7 @@ use tracing::{info, warn};
 use crate::client::ec2_connection;
 use crate::context::Context;
 use crate::error::{Error, Result};
+use crate::reconciler::hosts::{self, HostView, ReleaseReport};
 use crate::reconciler::instances::{SWEEP_INTERVAL, sweep};
 
 /// The `ProviderClass` name this provider serves.
@@ -138,6 +158,11 @@ const LIST_SEPARATOR: &str = ",";
 /// (ADR-0174 Decision 2).
 pub const THROTTLED_CONDITION: &str = "Throttled";
 
+/// Condition type: the Mac Dedicated Hosts this `Provider` holds (ADR-0196
+/// Decision 4). `True` while it holds any, `False` when none, `Unknown` when
+/// they could not be read. Present only when the `Provider` manages hosts.
+pub const HOSTS_CONDITION: &str = "DedicatedHosts";
+
 /// Stable `reason` strings.
 pub mod reasons {
     /// `Throttled=True`: sustained throttling.
@@ -156,6 +181,15 @@ pub mod reasons {
     pub const UNAUTHORIZED: &str = "Unauthorized";
     /// `spec.connection.ec2` is missing or unusable.
     pub const CONNECTION_INVALID: &str = "ConnectionInvalid";
+    /// `DedicatedHosts=True`: hosts are held.
+    pub const HOSTS_HELD: &str = "HostsHeld";
+    /// `DedicatedHosts=False`: no host is held.
+    pub const NO_HOSTS_HELD: &str = "NoHostsHeld";
+    /// `DedicatedHosts=True` on a deleting `Provider`: its deletion waits for
+    /// these hosts to be released.
+    pub const AWAITING_RELEASE: &str = "AwaitingHostRelease";
+    /// `DedicatedHosts=Unknown`: the hosts or the machines could not be read.
+    pub const HOSTS_UNREADABLE: &str = "HostsUnreadable";
 }
 
 /// The stable reason for a failure, so operators can match on it.
@@ -247,6 +281,28 @@ pub struct RegionView {
     /// Why the quota could not be read, when it could not: no `capacity` is
     /// published then.
     pub quota_error: Option<String>,
+    /// The `Provider`'s Mac hosts, when it manages any ([`MacHosts`]);
+    /// `None` publishes `macHosts` 0 and 0 in a Mac zone and no
+    /// `DedicatedHosts` condition.
+    pub mac: Option<MacHosts>,
+}
+
+/// What a pass found and did about the `Provider`'s Mac hosts.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacHosts {
+    /// The hosts after this pass's releases.
+    pub view: HostView,
+    /// `connection.ec2.maxHosts`.
+    pub max_hosts: u32,
+    /// The account's host quota for the mapped Mac type, when read.
+    pub quota: Option<u32>,
+    /// What the release pass did.
+    pub release: ReleaseReport,
+    /// Why the hosts (or the machines) could not be read: the view is empty
+    /// and `macHosts` is 0 and 0.
+    pub error: Option<String>,
+    /// Whether the `Provider` is being deleted.
+    pub deleting: bool,
 }
 
 impl RegionView {
@@ -379,6 +435,12 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
             .filter(|(_, t)| region.info(t).is_some_and(supports_nitro_tpm))
             .map(|(class, _)| *class)
             .collect();
+        let mac_classes: Vec<&str> = usable
+            .iter()
+            .filter(|(_, t)| region.info(t).is_some_and(is_mac_type))
+            .map(|(class, _)| *class)
+            .collect();
+        let capacity = mac_capacity(capacity, !mac_classes.is_empty(), region, &zone.name);
         classes_seen.extend(vm_classes.iter().map(|c| (*c).to_string()));
 
         let storage: Vec<String> = caps
@@ -418,6 +480,10 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
             (
                 RAW_KEY_TPM_VM_CLASSES.to_string(),
                 tpm_classes.join(LIST_SEPARATOR),
+            ),
+            (
+                RAW_KEY_MAC_VM_CLASSES.to_string(),
+                mac_classes.join(LIST_SEPARATOR),
             ),
         ]);
         if let Some((amd64, arm64)) = architecture_lists(region, &usable) {
@@ -506,6 +572,10 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         );
     }
 
+    if let Some(mac) = &region.mac {
+        set_hosts_condition(&mut conditions, mac, generation);
+    }
+
     ProviderStatus {
         failure_domains: domains,
         conditions,
@@ -516,6 +586,115 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         // Decision 2, wired for EC2 by ADR-0158 Decision 7).
         zone_skips: Vec::new(),
     }
+}
+
+/// Whether `info` is a Mac type (`arm64_mac` or `x86_64_mac`).
+fn is_mac_type(info: &InstanceTypeInfo) -> bool {
+    info.architectures.iter().any(|a| is_mac_architecture(a))
+}
+
+/// `capacity` with `macHosts` for `zone` when it offers a Mac class
+/// (ADR-0196 Decision 5): from the hosts when read, else 0 and 0, so the
+/// scheduler never reads a Mac zone as unbounded.
+fn mac_capacity(
+    capacity: Option<FailureDomainCapacity>,
+    offers_mac: bool,
+    region: &RegionView,
+    zone: &str,
+) -> Option<FailureDomainCapacity> {
+    if !offers_mac {
+        return capacity;
+    }
+    let hosts = match &region.mac {
+        Some(mac) if mac.error.is_none() => mac.view.capacity(zone, mac.max_hosts, mac.quota),
+        _ => MacHostCapacity {
+            free: 0,
+            allocatable: 0,
+        },
+    };
+    let mut capacity = capacity.unwrap_or_default();
+    capacity.mac_hosts = Some(hosts);
+    Some(capacity)
+}
+
+/// Sets `DedicatedHosts` from `mac` (ADR-0196 Decision 4): what is held, in
+/// use, scrubbing and empty, when each empty host can be released, and, on a
+/// deleting `Provider`, what its deletion waits for.
+pub fn set_hosts_condition(conditions: &mut Vec<Condition>, mac: &MacHosts, generation: i64) {
+    if let Some(error) = &mac.error {
+        set_condition(
+            conditions,
+            HOSTS_CONDITION,
+            condition_status::UNKNOWN,
+            reasons::HOSTS_UNREADABLE,
+            format!("hosts not read, none released this pass: {error}"),
+            generation,
+        );
+        return;
+    }
+    let counts = mac.view.counts();
+    if counts.held() == 0 {
+        set_condition(
+            conditions,
+            HOSTS_CONDITION,
+            condition_status::FALSE,
+            reasons::NO_HOSTS_HELD,
+            format!("no Dedicated Host held (maxHosts {})", mac.max_hosts),
+            generation,
+        );
+        return;
+    }
+    let mut message = format!(
+        "{} of maxHosts {} held: {} in use, {} empty, {} scrubbing",
+        counts.held(),
+        mac.max_hosts,
+        counts.in_use,
+        counts.empty,
+        counts.scrubbing
+    );
+    if counts.other > 0 {
+        message.push_str(&format!(", {} in another state", counts.other));
+    }
+    if counts.unseen > 0 {
+        message.push_str(&format!(", {} not listed by EC2 yet", counts.unseen));
+    }
+    if let Some(next) = mac.release.next {
+        message.push_str(&format!("; next release at {next}"));
+    }
+    let undated = mac.view.undated_free();
+    if !undated.is_empty() {
+        message.push_str(&format!(
+            "; EC2 gave no allocation time for {}, so they are not released",
+            undated.join(", ")
+        ));
+    }
+    if !mac.release.failed.is_empty() {
+        let failed: Vec<String> = mac
+            .release
+            .failed
+            .iter()
+            .map(|(id, why)| format!("{id} ({why})"))
+            .collect();
+        message.push_str(&format!("; release failed for {}", failed.join(", ")));
+    }
+    let reason = if mac.deleting {
+        let ids: Vec<&str> = mac.view.hosts.iter().map(|h| h.host_id.as_str()).collect();
+        message = format!(
+            "deletion waits for {} to be released; {message}",
+            ids.join(", ")
+        );
+        reasons::AWAITING_RELEASE
+    } else {
+        reasons::HOSTS_HELD
+    };
+    set_condition(
+        conditions,
+        HOSTS_CONDITION,
+        condition_status::TRUE,
+        reason,
+        message,
+        generation,
+    );
 }
 
 /// The status while EC2 throttles the provider: the last failure domains,
@@ -585,6 +764,7 @@ pub async fn read_region(
         types: infos,
         quota_headroom,
         quota_error,
+        mac: None,
     })
 }
 
@@ -647,10 +827,154 @@ pub async fn probe(
     api: &dyn Ec2Api,
     provider: &Provider,
     generation: i64,
+    mac: Option<MacHosts>,
 ) -> Result<ProviderStatus> {
     ec2_connection(&provider.spec.connection)?;
-    let region = read_region(api, provider).await?;
+    let mut region = read_region(api, provider).await?;
+    region.mac = mac;
     Ok(compute_status(provider, &region, generation))
+}
+
+/// Whether the `Provider` manages Mac hosts this pass: `maxHosts` above 0,
+/// or the finalizer still on it (hosts may remain after `maxHosts` was
+/// lowered to 0).
+#[must_use]
+pub fn manages_hosts(provider: &Provider) -> bool {
+    let max_hosts = provider
+        .spec
+        .connection
+        .ec2
+        .as_ref()
+        .map_or(0, banlieue_api::banlieue::Ec2Connection::max_hosts);
+    max_hosts > 0 || has_hosts_finalizer(provider)
+}
+
+fn has_hosts_finalizer(provider: &Provider) -> bool {
+    provider
+        .finalizers()
+        .iter()
+        .any(|f| f == EC2_HOSTS_FINALIZER)
+}
+
+/// How long until `next`, from `now`; zero when it has passed.
+#[must_use]
+pub fn until(next: jiff::Timestamp, now: jiff::Timestamp) -> Duration {
+    Duration::try_from(next.duration_since(now)).unwrap_or(Duration::ZERO)
+}
+
+/// One pass over the `Provider`'s Mac hosts (ADR-0196 Decision 4), `None`
+/// when it manages none ([`manages_hosts`]). Reads the hosts under the
+/// `Provider`'s lock, releases what is due, and removes the finalizer once
+/// none is held. Never fails the reconcile: what could not be done is in the
+/// result's `error` and the release report.
+pub async fn host_pass(
+    ctx: &Context,
+    api: &dyn Ec2Api,
+    provider: &Provider,
+    now: jiff::Timestamp,
+) -> Option<MacHosts> {
+    if !manages_hosts(provider) {
+        return None;
+    }
+    let mut mac = MacHosts {
+        max_hosts: provider
+            .spec
+            .connection
+            .ec2
+            .as_ref()
+            .map_or(0, banlieue_api::banlieue::Ec2Connection::max_hosts),
+        deleting: provider.metadata.deletion_timestamp.is_some(),
+        ..MacHosts::default()
+    };
+    let home = provider.namespace().unwrap_or_default();
+    let assigned = match assigned_host_ids(ctx, &home).await {
+        Ok(assigned) => assigned,
+        Err(e) => {
+            warn!(error = %e, "Mac hosts not read: cannot list EC2Machines");
+            mac.error = Some(format!("cannot list EC2Machines: {}", e.status_message()));
+            return Some(mac);
+        }
+    };
+    let key = hosts::provider_key(provider);
+    let lock = ctx.host_locks.for_provider(&key);
+    let mut ledger = lock.lock().await;
+    let view = match hosts::read_view(api, provider, assigned, &mut ledger, now).await {
+        Ok(view) => view,
+        Err(e) => {
+            warn!(error = %e, "Mac hosts not read");
+            mac.error = Some(e.status_message());
+            return Some(mac);
+        }
+    };
+    let release = hosts::release_due(api, &view, now).await;
+    for host_id in &release.released {
+        info!(host = %host_id, "released an empty Dedicated Host past its 24 hours");
+    }
+    for (host_id, why) in &release.failed {
+        warn!(host = %host_id, error = %why, "Dedicated Host release failed; retried next pass");
+    }
+    let mut view = view;
+    view.hosts
+        .retain(|h| !release.released.contains(&h.host_id));
+    if view.held() == 0
+        && has_hosts_finalizer(provider)
+        && let Err(e) = remove_hosts_finalizer(ctx, provider).await
+    {
+        warn!(error = %e, "no host held, but the hosts finalizer could not be removed");
+    }
+    drop(ledger);
+    mac.quota = read_host_quota(api, provider).await;
+    ctx.host_metrics.record(&key, &view.counts());
+    mac.view = view;
+    mac.release = release;
+    Some(mac)
+}
+
+/// Removes [`EC2_HOSTS_FINALIZER`] from a fresh read of the `Provider`, so a
+/// stale copy cannot put back a finalizer another component removed.
+async fn remove_hosts_finalizer(ctx: &Context, provider: &Provider) -> Result<()> {
+    let api: Api<Provider> = Api::namespaced(
+        ctx.client.clone(),
+        &provider.namespace().unwrap_or_default(),
+    );
+    let Some(fresh) = api.get_opt(&provider.name_any()).await? else {
+        return Ok(());
+    };
+    banlieue_provider_sdk::finalizer::remove_finalizer(&api, &fresh, EC2_HOSTS_FINALIZER).await?;
+    info!("no Dedicated Host held; removed the hosts finalizer");
+    Ok(())
+}
+
+/// The account's host quota for the `Provider`'s mapped Mac type, in whole
+/// hosts; `None` when no mapped type has one or it could not be read (the
+/// room under `maxHosts` alone is published then).
+async fn read_host_quota(api: &dyn Ec2Api, provider: &Provider) -> Option<u32> {
+    let code = mapped_types(&provider.spec.capabilities.instance_sizes)
+        .iter()
+        .find_map(|t| host_quota_code(t))?;
+    match api.ec2_service_quota(code).await {
+        Ok(quota) => quota.map(|q| q.whole_units()),
+        Err(e) => {
+            warn!(error = %e, "host quota not read; allocatable is the room under maxHosts");
+            None
+        }
+    }
+}
+
+/// Every host ID a live `EC2Machine` this provider can see names in
+/// `status.hostID`, deleting machines included.
+async fn assigned_host_ids(ctx: &Context, home: &str) -> Result<BTreeSet<String>> {
+    let api: Api<EC2Machine> = match ctx.scope() {
+        Some(scope) => scope.api(&ctx.client),
+        None => Api::namespaced(ctx.client.clone(), home),
+    };
+    let listed = api.list(&ListParams::default()).await?;
+    Ok(listed
+        .items
+        .iter()
+        .filter_map(|m| m.status.as_ref()?.host_id.clone())
+        .filter(|id| !id.is_empty())
+        .collect())
 }
 
 /// Reconcile one `Provider` of class `ec2`.
@@ -680,7 +1004,10 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
         }
     };
 
-    let probed = probe(api.as_ref(), &provider, generation).await;
+    let now = jiff::Timestamp::now();
+    let mac = host_pass(&ctx, api.as_ref(), &provider, now).await;
+    let next_release = mac.as_ref().and_then(|m| m.release.next);
+    let probed = probe(api.as_ref(), &provider, generation, mac).await;
     // Read after the probe, whose own calls count too.
     let sustained = api.throttling_sustained();
     match probed {
@@ -708,7 +1035,10 @@ pub async fn reconcile(provider: Arc<Provider>, ctx: Arc<Context>) -> Result<Act
     if ctx.sweep_clock.due(&key, Instant::now(), SWEEP_INTERVAL) {
         run_sweep(&ctx, api.as_ref(), &namespace, &key).await;
     }
-    Ok(Action::requeue(provider_requeue(sustained)))
+    let requeue = provider_requeue(sustained);
+    Ok(Action::requeue(
+        next_release.map_or(requeue, |next| requeue.min(until(next, now))),
+    ))
 }
 
 /// When the `Provider` is read again: soon while throttling is sustained,

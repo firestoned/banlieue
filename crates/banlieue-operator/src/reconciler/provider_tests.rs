@@ -371,4 +371,24 @@ mod gate_tests {
         let action = reconcile(Arc::new(provider_in("team-b")), ctx).await;
         assert_eq!(action.unwrap(), Action::await_change());
     }
+
+    /// ADR-0196 Decision 4: while the EC2 provider holds Mac hosts, its
+    /// finalizer keeps the workload that can release them.
+    #[test]
+    fn a_deleting_provider_keeps_its_workload_while_it_holds_hosts() {
+        let mut provider = provider_in("banlieue-system");
+        assert!(!waits_for_hosts(&provider));
+        provider.metadata.finalizers = Some(vec![FINALIZER.to_string()]);
+        assert!(
+            !waits_for_hosts(&provider),
+            "the operator's own finalizer is not a host"
+        );
+        provider
+            .metadata
+            .finalizers
+            .as_mut()
+            .expect("finalizers")
+            .push(EC2_HOSTS_FINALIZER.to_string());
+        assert!(waits_for_hosts(&provider));
+    }
 }

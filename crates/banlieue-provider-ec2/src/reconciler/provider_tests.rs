@@ -38,7 +38,7 @@ mod tests {
     }
 
     async fn status_for(capabilities: ProviderCapabilities, fake: &FakeEc2) -> ProviderStatus {
-        probe(fake, &test_support::provider(capabilities), 1)
+        probe(fake, &test_support::provider(capabilities), 1, None)
             .await
             .expect("probe")
     }
@@ -302,7 +302,9 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         let mut provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
         provider.spec.connection.ec2 = None;
-        let err = probe(&fake, &provider, 1).await.expect_err("no ec2 block");
+        let err = probe(&fake, &provider, 1, None)
+            .await
+            .expect_err("no ec2 block");
         assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
     }
 
@@ -328,7 +330,7 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         let fresh = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
         fake.throttle_next(1);
-        let err = probe(&fake, &test_support::provider(Default::default()), 2)
+        let err = probe(&fake, &test_support::provider(Default::default()), 2, None)
             .await
             .expect_err("throttled");
         assert!(matches!(err, Error::Aws(ref e) if e.is_throttled()));
@@ -558,7 +560,7 @@ mod tests {
         let count = u32::try_from(SUSTAINED_THROTTLE_COUNT).expect("small");
         fake.throttle_next(count);
         for _ in 0..count {
-            assert!(probe(&fake, &provider, 1).await.is_err());
+            assert!(probe(&fake, &provider, 1, None).await.is_err());
         }
         let mut conditions = Vec::new();
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
@@ -573,7 +575,7 @@ mod tests {
 
         // The window passes with no further throttling.
         fake.reset_throttling();
-        assert!(probe(&fake, &provider, 1).await.is_ok());
+        assert!(probe(&fake, &provider, 1, None).await.is_ok());
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
         assert_eq!(
             throttled(&conditions),
@@ -591,12 +593,291 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         fake.throttle_next(1);
         assert!(
-            probe(&fake, &test_support::provider(Default::default()), 1)
+            probe(&fake, &test_support::provider(Default::default()), 1, None)
                 .await
                 .is_err()
         );
         let mut conditions = Vec::new();
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
         assert_eq!(throttled(&conditions).0, condition_status::FALSE);
+    }
+
+    // ---- Mac Dedicated Hosts (ADR-0196) ----------------------------------
+
+    use banlieue_aws::host::{Host, HostState, MAC2_M2_METAL};
+
+    fn mac_domain<'a>(status: &'a ProviderStatus, zone: &str) -> &'a FailureDomain {
+        status
+            .failure_domains
+            .iter()
+            .find(|fd| fd.attributes.raw.get(KEY_ZONE).is_some_and(|z| z == zone))
+            .expect("failure domain")
+    }
+
+    fn mac_host(id: &str, zone: &str, state: HostState) -> Host {
+        Host {
+            host_id: id.into(),
+            state,
+            zone_name: zone.into(),
+            instance_type: MAC2_M2_METAL.into(),
+            instance_ids: Vec::new(),
+            allocation_time: Some(jiff::Timestamp::now()),
+            tags: Default::default(),
+        }
+    }
+
+    fn mac_hosts(hosts: Vec<Host>, max_hosts: u32) -> MacHosts {
+        MacHosts {
+            view: HostView {
+                hosts,
+                ..HostView::default()
+            },
+            max_hosts,
+            ..MacHosts::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn mac_classes_are_published_where_a_mac_type_is_offered() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let status = status_for(
+            caps(vec![
+                size("small", TYPE_SMALL),
+                size("mac-m2", MAC2_M2_METAL),
+            ]),
+            &fake,
+        )
+        .await;
+        for zone in [ZONE_A, ZONE_B] {
+            let fd = mac_domain(&status, zone);
+            assert_eq!(
+                fd.attributes.raw[RAW_KEY_MAC_VM_CLASSES], "mac-m2",
+                "{zone}"
+            );
+            assert!(
+                !fd.attributes.raw[RAW_KEY_TPM_VM_CLASSES].contains("mac-m2"),
+                "no NitroTPM on a Mac"
+            );
+            assert!(!fd.attributes.raw[RAW_KEY_ARM64_VM_CLASSES].contains("mac-m2"));
+        }
+        let elsewhere = mac_domain(&status, ZONE_D);
+        assert_eq!(elsewhere.attributes.raw[RAW_KEY_MAC_VM_CLASSES], "");
+        assert!(
+            elsewhere
+                .attributes
+                .capacity
+                .as_ref()
+                .is_none_or(|c| c.mac_hosts.is_none())
+        );
+    }
+
+    /// With no hosts read (`maxHosts` 0 and no finalizer), a Mac zone is
+    /// full, never unbounded; and a Mac takes nothing from the vCPU figure.
+    #[tokio::test]
+    async fn a_mac_zone_without_hosts_read_publishes_zero_and_keeps_vcpus() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let with_mac = status_for(
+            caps(vec![
+                size("small", TYPE_SMALL),
+                size("mac-m2", MAC2_M2_METAL),
+            ]),
+            &fake,
+        )
+        .await;
+        let without = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        let a = mac_domain(&with_mac, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("capacity");
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 0
+            })
+        );
+        let plain = mac_domain(&without, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("capacity");
+        assert_eq!(a.cpus, plain.cpus);
+        assert_eq!(a.cpus, Some(PRESET_QUOTA));
+    }
+
+    #[test]
+    fn a_mac_type_has_no_vcpu_quota_bucket() {
+        assert_eq!(vcpu_quota_code(MAC2_M2_METAL), None);
+    }
+
+    #[tokio::test]
+    async fn a_mac_only_zone_publishes_mac_hosts_from_the_view() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let provider = test_support::provider(caps(vec![size("mac-m2", MAC2_M2_METAL)]));
+        let mac = mac_hosts(
+            vec![
+                mac_host("h-0000000000000001", ZONE_A, HostState::Available),
+                mac_host("h-0000000000000002", ZONE_B, HostState::Pending),
+            ],
+            3,
+        );
+        let status = probe(&fake, &provider, 1, Some(mac)).await.expect("probes");
+        let a = mac_domain(&status, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("a");
+        let b = mac_domain(&status, ZONE_B)
+            .attributes
+            .capacity
+            .clone()
+            .expect("b");
+        assert_eq!(a.cpus, None);
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 1,
+                allocatable: 1
+            })
+        );
+        assert_eq!(
+            b.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 1
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_hosts_publish_zero_and_say_why() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let provider = test_support::provider(caps(vec![size("mac-m2", MAC2_M2_METAL)]));
+        let mut mac = mac_hosts(
+            vec![mac_host("h-0000000000000001", ZONE_A, HostState::Available)],
+            3,
+        );
+        mac.error = Some("forbidden".into());
+        let status = probe(&fake, &provider, 1, Some(mac)).await.expect("probes");
+        let a = mac_domain(&status, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("a");
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 0
+            })
+        );
+        let c = find_condition(&status.conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::UNKNOWN);
+        assert_eq!(c.reason, reasons::HOSTS_UNREADABLE);
+        assert!(c.message.contains("forbidden"));
+    }
+
+    #[tokio::test]
+    async fn no_hosts_condition_when_the_provider_manages_none() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let status = status_for(caps(vec![size("mac-m2", MAC2_M2_METAL)]), &fake).await;
+        assert!(find_condition(&status.conditions, HOSTS_CONDITION).is_none());
+    }
+
+    #[test]
+    fn the_hosts_condition_counts_states_and_names_the_next_release() {
+        let mut busy = mac_host("h-0000000000000001", ZONE_A, HostState::Available);
+        busy.instance_ids = vec!["i-0123456789abcdef0".into()];
+        let mut undated = mac_host("h-0000000000000003", ZONE_A, HostState::Available);
+        undated.allocation_time = None;
+        let mut mac = mac_hosts(
+            vec![
+                busy,
+                mac_host("h-0000000000000002", ZONE_B, HostState::Pending),
+                undated,
+            ],
+            3,
+        );
+        let next = jiff::Timestamp::from_second(1_800_000_000).expect("in range");
+        mac.release.next = Some(next);
+        mac.release.failed = vec![("h-0000000000000009".into(), "too young".into())];
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac, 4);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::TRUE);
+        assert_eq!(c.reason, reasons::HOSTS_HELD);
+        assert!(
+            c.message
+                .starts_with("3 of maxHosts 3 held: 1 in use, 1 empty, 1 scrubbing")
+        );
+        assert!(c.message.contains(&format!("next release at {next}")));
+        assert!(
+            c.message
+                .contains("no allocation time for h-0000000000000003")
+        );
+        assert!(c.message.contains("h-0000000000000009 (too young)"));
+    }
+
+    #[test]
+    fn a_deleting_provider_names_the_hosts_its_deletion_waits_for() {
+        let mut mac = mac_hosts(
+            vec![mac_host("h-0000000000000001", ZONE_A, HostState::Available)],
+            1,
+        );
+        mac.deleting = true;
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac, 2);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.reason, reasons::AWAITING_RELEASE);
+        assert!(
+            c.message
+                .starts_with("deletion waits for h-0000000000000001")
+        );
+    }
+
+    #[test]
+    fn no_host_held_is_false() {
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac_hosts(Vec::new(), 2), 1);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::FALSE);
+        assert_eq!(c.reason, reasons::NO_HOSTS_HELD);
+    }
+
+    #[test]
+    fn hosts_are_managed_with_max_hosts_or_while_the_finalizer_remains() {
+        let mut provider = test_support::provider(caps(Vec::new()));
+        assert!(!manages_hosts(&provider));
+        provider
+            .spec
+            .connection
+            .ec2
+            .as_mut()
+            .expect("ec2")
+            .max_hosts = Some(0);
+        assert!(!manages_hosts(&provider));
+        provider.metadata.finalizers = Some(vec![EC2_HOSTS_FINALIZER.into()]);
+        assert!(
+            manages_hosts(&provider),
+            "hosts may remain after maxHosts went to 0"
+        );
+        provider.metadata.finalizers = None;
+        provider
+            .spec
+            .connection
+            .ec2
+            .as_mut()
+            .expect("ec2")
+            .max_hosts = Some(1);
+        assert!(manages_hosts(&provider));
+    }
+
+    #[test]
+    fn until_is_zero_once_the_moment_has_passed() {
+        let now = jiff::Timestamp::from_second(1_800_000_000).expect("in range");
+        let later = now.checked_add(Duration::from_secs(90)).expect("in range");
+        assert_eq!(until(later, now), Duration::from_secs(90));
+        assert_eq!(until(now, later), Duration::ZERO);
     }
 }

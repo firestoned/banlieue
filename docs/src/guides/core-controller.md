@@ -219,6 +219,7 @@ CEL, with **no webhook to run or certificates to rotate** (Kubernetes 1.30+):
 | `banlieue-vmimage-enclave-measurements` | Only the image builder sets, changes or clears a `VMImage`'s `status.enclaveMeasurements` (the Nitro Enclave image's PCRs and file digest). Required when a `VMImage` sets `spec.enclaveImage`. |
 | `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields. Required when VMs are moved. |
 | `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys. Required with an `ec2` Provider. |
+| `banlieue-provider-ec2-hosts-finalizer` | A provider's ServiceAccount may change a `Provider` only by adding or removing the `banlieue.io/ec2-hosts` finalizer (Mac Dedicated Hosts). Required with an `ec2` Provider. |
 | `banlieue-provider-lambda-microvms-governance` | A `lambda-microvms` Provider's idle policy, extra tags, separate publisher and build roles, sizes and egress connectors. |
 | `banlieue-vmimage-lambda-microvms` | A `lambda-microvms` image source is a pinned `BuildContext` or a `Template` naming a MicroVM image ARN; no `trustedBoot` or `firstBootSealing`. |
 | `banlieue-lambdamicrovmmachine-spec` | A `LambdaMicrovmMachine`'s run payload (at most 4096 characters), duration (at most 28800 s), size, power state and default route. |

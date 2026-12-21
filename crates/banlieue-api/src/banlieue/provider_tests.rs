@@ -2927,6 +2927,13 @@ attestation:
         assert_eq!(RAW_KEY_MAC_VM_CLASSES, "macVmClasses");
     }
 
+    /// The EC2 provider adds it, the operator waits for it, and an admission
+    /// policy names it: one string for all three.
+    #[test]
+    fn the_hosts_finalizer_is_named_once() {
+        assert_eq!(EC2_HOSTS_FINALIZER, "banlieue.io/ec2-hosts");
+    }
+
     // ---- ec2 enclave facts per failure domain (ADR-0187 Decision 2) -----
 
     fn c6a_xlarge() -> EnclaveTypeSizing {
