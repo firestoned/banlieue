@@ -2262,6 +2262,13 @@ pub struct MacHostCapacity {
 /// does; an unpublished list refuses a macOS image.
 pub const RAW_KEY_MAC_VM_CLASSES: &str = "macVmClasses";
 
+/// The finalizer the EC2 provider puts on its own `Provider` before it
+/// allocates the first Dedicated Host, and removes once it holds none
+/// (ADR-0196 Decision 4). The operator keeps the provider's workload running
+/// while it is present, so a host is never left billing with nothing to
+/// release it.
+pub const EC2_HOSTS_FINALIZER: &str = "banlieue.io/ec2-hosts";
+
 impl FailureDomainCapacity {
     /// The devices of host class `device_class`, if the provider published
     /// them.

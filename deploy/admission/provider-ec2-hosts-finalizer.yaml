@@ -1,0 +1,110 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A provider's ServiceAccount may change a Provider only by adding or
+# removing the finalizer banlieue.io/ec2-hosts (ADR-0196 Decision 4).
+#
+# The EC2 provider puts that finalizer on its own Provider before it
+# allocates the first Mac Dedicated Host and takes it off when it holds none,
+# so a Provider is never deleted while a host is still billing with nothing
+# left to release it. It does so with a merge patch of metadata.finalizers on
+# the main resource, which needs `patch` on `providers`
+# (deploy/provider-ec2/rbac/clusterrole.yaml). That ClusterRole is bound
+# cluster-wide, so the grant alone would let a compromised EC2 provider
+# rewrite the spec of ANY Provider, of any class, in any namespace: repoint
+# its connection, its credentials, its capabilities. This policy confines
+# the grant to the one finalizer.
+#
+# For a matched requester, an update must leave spec, metadata.labels,
+# metadata.annotations and metadata.ownerReferences as they were, and the
+# finalizer lists may differ only by banlieue.io/ec2-hosts (every other entry
+# kept, in any order). Removing it from a Provider that is being deleted is
+# allowed like any other removal; adding a finalizer to a deleting object is
+# refused by the API server itself. Status is not compared: it cannot be
+# written through the main resource, and providers/status is where every
+# provider writes its own conditions.
+#
+# Who is matched: every provider ServiceAccount, not only the EC2 ones. The
+# operator names a provider's ServiceAccount
+# `banlieue-provider-<class>-<provider>` (workload_name in
+# crates/banlieue-api/src/naming.rs; a name over 63 characters is cut to 54,
+# trailing '-' trimmed, and given a '-' and an 8-hex hash, so it keeps its
+# first 54 characters and always starts `banlieue-provider-`), and a static
+# install names it `banlieue-provider-ec2`. But <class> is the ProviderClass's
+# name, which is the install's choice; the ClusterRole is picked by the
+# class's spec.backend. An ec2 backend under a class named, say, `aws` runs
+# as `banlieue-provider-aws-<provider>` with this grant, so matching on
+# `banlieue-provider-ec2` would miss it. No other provider's ClusterRole
+# grants any write on `providers`, so matching them all costs them nothing.
+# The operator (banlieue-operator), which adds and removes its own
+# banlieue.io/provider-workload finalizer, and human admins are not matched.
+#
+# Offline test: make ec2-hosts-finalizer-policy-test.
+# Enforced in the API server via CEL (no webhook). Requires Kubernetes 1.30+.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: banlieue-provider-ec2-hosts-finalizer
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["banlieue.io"]
+        apiVersions: ["v1alpha1"]
+        operations: ["UPDATE"]
+        resources: ["providers"]
+  matchConditions:
+    # Any provider's ServiceAccount, in any namespace, under any class name,
+    # truncated or not. Everyone else is left to RBAC.
+    - name: a-provider-serviceaccount
+      expression: "request.userInfo.username.matches('^system:serviceaccount:[^:]+:banlieue-provider(-[^:]+)?$')"
+  validations:
+    - expression: >-
+        has(object.spec) == has(oldObject.spec)
+        && (!has(object.spec) || object.spec == oldObject.spec)
+      message: >-
+        a provider may not change a Provider's spec; it may only add or remove
+        the banlieue.io/ec2-hosts finalizer (ADR-0196 Decision 4)
+      reason: Forbidden
+    - expression: >-
+        (has(object.metadata.labels) ? object.metadata.labels : {})
+          == (has(oldObject.metadata.labels) ? oldObject.metadata.labels : {})
+        && (has(object.metadata.annotations) ? object.metadata.annotations : {})
+          == (has(oldObject.metadata.annotations) ? oldObject.metadata.annotations : {})
+      message: >-
+        a provider may not change a Provider's labels or annotations; it may
+        only add or remove the banlieue.io/ec2-hosts finalizer (ADR-0196
+        Decision 4)
+      reason: Forbidden
+    - expression: >-
+        (has(object.metadata.ownerReferences) ? object.metadata.ownerReferences : [])
+          == (has(oldObject.metadata.ownerReferences) ? oldObject.metadata.ownerReferences : [])
+      message: >-
+        a provider may not change a Provider's ownerReferences; it may only add
+        or remove the banlieue.io/ec2-hosts finalizer (ADR-0196 Decision 4)
+      reason: Forbidden
+    - expression: >-
+        (has(object.metadata.finalizers) ? object.metadata.finalizers : []).all(f,
+          f == 'banlieue.io/ec2-hosts'
+          || (has(oldObject.metadata.finalizers) && f in oldObject.metadata.finalizers))
+        && (has(oldObject.metadata.finalizers) ? oldObject.metadata.finalizers : []).all(f,
+          f == 'banlieue.io/ec2-hosts'
+          || (has(object.metadata.finalizers) && f in object.metadata.finalizers))
+      message: >-
+        a provider may add or remove only the banlieue.io/ec2-hosts finalizer
+        on a Provider; every other finalizer must stay (ADR-0196 Decision 4)
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: banlieue-provider-ec2-hosts-finalizer
+  labels:
+    app.kubernetes.io/name: banlieue
+    app.kubernetes.io/component: admission
+spec:
+  policyName: banlieue-provider-ec2-hosts-finalizer
+  validationActions: ["Deny"]

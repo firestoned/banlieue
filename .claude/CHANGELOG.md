@@ -7,6 +7,36 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 23:30] - feat(ec2): Mac Dedicated Host lifecycle on the Provider (ADR-0196, roadmap 28 phase C)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/src/reconciler/hosts.rs`: a host is the `Provider`'s only when its `banlieue-provider`, `banlieue-owner-kind` (`Provider`) and `banlieue-owner-uid` tags all match. `HostView` (held, free, scrubbing, releasable, `macHosts` capacity), `plan` (a free host first, the youngest, so older empty hosts reach their release; allocate under `maxHosts`; else `AwaitScrub` or `AwaitHost`), `acquire` under a per-`Provider` lock (`HostLocks`), which adds `banlieue.io/ec2-hosts` from a fresh read before any `AllocateHosts` and refuses a deleting `Provider`, and `release_due`. The lock's `HostLedger` counts an allocation EC2 does not list yet as held, and a host just handed out as assigned for `PROMISE_TTL` (10 minutes) or until a machine's `status.hostID` names it. Nothing calls `acquire` yet (phase D).
+- `crates/banlieue-provider-ec2/src/reconciler/provider.rs`: every failure domain publishes `macVmClasses`; a Mac zone publishes `capacity.macHosts` (0 and 0 when hosts are not read). With `maxHosts` above 0, or the finalizer present, each pass lists the `EC2Machine`s, reads the hosts under the lock, releases empty unassigned hosts 24 hours plus a minute after allocation, requeues for the next such moment, removes the finalizer from a fresh read once none is held, and sets the `DedicatedHosts` condition (`HostsHeld`, `NoHostsHeld`, `AwaitingHostRelease`, `HostsUnreadable`). A pass that cannot list the machines releases nothing.
+- `crates/banlieue-provider-ec2/src/metrics.rs`: gauge `banlieue_ec2_dedicated_hosts{provider,state}`.
+- `crates/banlieue-api`: `EC2_HOSTS_FINALIZER` (`banlieue.io/ec2-hosts`). No CRD change.
+- `deploy/provider-ec2/iam/runtime/provider-mac.json`: `AllocateHosts` (type `mac2-m2.metal`, quantity 1, auto-placement and host recovery off, the `Provider`'s tag, banlieue's tag keys only), `CreateTags` only within `AllocateHosts`, `ReleaseHosts` and `ModifyInstancePlacement` on tagged resources, `DescribeHosts` in the region. No `ModifyHosts`. `runtime-base.json` gains the same actions (6011 of 6144 characters).
+- `deploy/admission/provider-ec2-hosts-finalizer.yaml`: a provider ServiceAccount may change nothing on a `Provider` but the `banlieue.io/ec2-hosts` finalizer. Offline test `scripts/test-provider-ec2-hosts-finalizer-policy.py` (`make ec2-hosts-finalizer-policy-test`, 33 cases); structural tests in `crates/banlieue-operator/tests/admission_policies.rs`.
+
+### Changed
+- `deploy/provider-ec2/rbac/clusterrole.yaml`: `patch` on `providers`, for the finalizer only (the admission policy above).
+- `crates/banlieue-operator/src/reconciler/provider.rs`: a deleting `Provider` that still carries `banlieue.io/ec2-hosts` keeps its workload (`waits_for_hosts`, requeue 300 s).
+- `examples/41-virtualmachine-ec2-mac.yaml` renamed to `examples/42-virtualmachine-ec2-mac.yaml`: two PRs had both taken 41.
+- Docs: ADR-0196 (the ledger, the RBAC grant and its policy, the quota part of `allocatable`, consequences), CALM (`service-provider-ec2`, `data-asset-provider-cr`), threat model (the EC2 provider's identity row, a control row and a threat row for `patch` on `providers`), `docs/src/providers/ec2.md` (`maxHosts`, the IAM file), `deploy/provider-ec2/README.md`, `deploy/admission/README.md`, `docs/src/guides/core-controller.md`, roadmap 28 (phase C, quota raised to 2), `ROADMAPS.md`.
+
+### Why
+ADR-0196 Decisions 3 to 5: hosts belong to the `Provider`, are released as soon as AWS allows, and a `Provider` that holds one cannot finish being deleted, so no host bills with nothing left to release it. The finalizer needs a write on `providers`, which the cluster-wide ClusterRole would otherwise grant on every `Provider`; the admission policy narrows it to one finalizer.
+
+### Checks
+See the PR: fmt, clippy (`-D warnings`, all features), `cargo test --workspace`, `make ec2-iam-check` and `ec2-iam-check-test`, the admission policy test (33 of 33; 18 of 33 with no policy), `make calm-validate`. The new tests were seen failing against deliberately broken code (9 failures) before being trusted.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (roll out the EC2 provider and the operator, re-apply `deploy/provider-ec2/rbac/clusterrole.yaml` and apply `deploy/admission/provider-ec2-hosts-finalizer.yaml`; attach `provider-mac.json` only where Macs are used)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 22:40] - ci: firestoned/github-actions v1.4.0 to v1.4.1
 
 **Author:** Erick Bourgeois

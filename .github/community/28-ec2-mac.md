@@ -18,7 +18,8 @@
 > host is left billing with no machine, and no VM is created outside Canada.
 >
 > **Status (2026-12-20): ADR-0196 Proposed; phases A (the client and its
-> fake) and B (the API) written and unit tested; nothing run live.**
+> fake), B (the API) and C (host lifecycle) written and unit tested; the
+> host quota is raised to 2; nothing run live.**
 > Feasible on AWS, not on Azure (next section). Depends on roadmap 24 (done).
 
 Baseline when written: `3c1b148a` (2026-12-19). The decision is
@@ -169,7 +170,8 @@ What IAM cannot do, and what covers it instead:
 except the restart on a different host, which needs a second.
 
 - [ ] Maintainer: accept the cost, and have the `L-B90B5B66` quota raised
-      to the number of build Macs wanted at once (phase 0 needs 2).
+      to the number of build Macs wanted at once (phase 0 needs 2). The
+      quota was raised to 2 on 2026-12-20; the cost is not accepted yet.
 - [ ] Maintainer: read the licence for the macOS version used, and AWS's
       terms, and confirm that building and signing an iOS app is allowed.
 - [ ] Does `GetConsoleOutput` return anything from a Mac, and can a process
@@ -208,8 +210,8 @@ except the restart on a different host, which needs a second.
 | --- | --- | --- |
 | 0 | Investigation above; ADR-0196 Accepted | 🔶 ADR Proposed; nothing run live |
 | A | Client: `banlieue-aws` gains `AllocateHosts`, `DescribeHosts`, `ReleaseHosts`, `ModifyInstancePlacement`, host placement in `RunInstances`, and `arm64_mac`; `FakeEc2` **refuses** what EC2 refuses (a Mac without a host, a second instance on a host, a launch onto a `pending` host, a release before 24 hours or with a running instance on it, a start in another zone) | 🔶 Written and unit tested 2026-12-20, from AWS's API reference. The codes the fake assumes are listed in `fake.rs` and wait for phase 0. No caller yet |
-| B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; `macHosts` and `macVmClasses` on the failure domain; `hostID` and the allocation attempt in `EC2Machine.status`; conditions for allocating, launching and scrubbing; `regen-crds`, examples, API reference | ✅ Done 2026-12-20: the fields, the `HostAssigned` condition and its reasons, `examples/41-virtualmachine-ec2-mac.yaml`, CRDs and API reference. `macVmClasses` is a key of `attributes.raw`, `macHosts` a typed part of `capacity`. Nothing reads or writes them until phases C to E |
-| C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart; a `Provider` finalizer while hosts are held, which the operator waits for before removing the workload; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ⛔ |
+| B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; `macHosts` and `macVmClasses` on the failure domain; `hostID` and the allocation attempt in `EC2Machine.status`; conditions for allocating, launching and scrubbing; `regen-crds`, examples, API reference | ✅ Done 2026-12-20: the fields, the `HostAssigned` condition and its reasons, `examples/42-virtualmachine-ec2-mac.yaml`, CRDs and API reference. `macVmClasses` is a key of `attributes.raw`, `macHosts` a typed part of `capacity`. Nothing reads or writes them until phases C to E |
+| C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart; a `Provider` finalizer while hosts are held, which the operator waits for before removing the workload; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ✅ Done 2026-12-20, unit tested against the fake: `reconciler/hosts.rs` (ownership by the three tags; free, held and releasable hosts; `acquire` under a per-`Provider` lock, which adds the finalizer from a fresh read before an allocation, uses the youngest free host, and remembers unseen allocations and just-assigned hosts so neither `maxHosts` nor a release can race it) and the `Provider` pass (`macVmClasses`, `capacity.macHosts`, releases at 24 hours with a requeue for the next one, finalizer removal, the `DedicatedHosts` condition, the `banlieue_ec2_dedicated_hosts` gauge). No Macs in a zone comes back as `InsufficientCapacity`, for phase D to re-place on (ADR-0173). The operator keeps a deleting `Provider`'s workload while `banlieue.io/ec2-hosts` is on it. `patch` on `providers` confined by `deploy/admission/provider-ec2-hosts-finalizer.yaml`; `provider-mac.json` passes `make ec2-iam-check`. Not yet: a caller of `acquire` (phase D), and `allocatable` subtracts only this `Provider`'s hosts from the quota |
 | D | Machine, in the existing `EC2Machine` reconciler: launch onto a chosen host, safe when two machines race for one; `PoweredOff` and `PoweredOn` as decision 4; Mac timeouts; a macOS AMI made ready as a `Template` | ⛔ |
 | E | Scheduler and controller: capacity as decision 3; Macs left out of the vCPU arithmetic; a zone with a free host preferred over spreading; a macOS image lands only on a Mac type and a Linux image never does; a test that a `tpmEnabled` class is refused on a Mac type (`tpmVmClasses` already does it); a named reason at the host limit | ⛔ |
 | F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0196 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |

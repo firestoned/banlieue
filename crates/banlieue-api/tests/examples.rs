@@ -1026,7 +1026,7 @@ fn ec2_mac_example_matches_the_types() {
     use banlieue_api::aws;
     use banlieue_api::banlieue::{ImageSourceKind, OsFamily, VMClass, VMImage, VirtualMachine};
 
-    let path = format!("{EXAMPLES}/41-virtualmachine-ec2-mac.yaml");
+    let path = format!("{EXAMPLES}/42-virtualmachine-ec2-mac.yaml");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
     let mut seen = Vec::new();
 

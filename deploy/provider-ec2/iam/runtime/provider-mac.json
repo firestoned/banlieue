@@ -1,0 +1,91 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "AllocateOneTaggedMacHost",
+      "Effect": "Allow",
+      "Action": "ec2:AllocateHosts",
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:dedicated-host/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:InstanceType": "mac2-m2.metal",
+          "ec2:AutoPlacement": "off",
+          "ec2:HostRecovery": "off",
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "NumericEquals": {
+          "ec2:Quantity": "1"
+        },
+        "Null": {
+          "aws:RequestTag/banlieue-owner-uid": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "TagHostOnlyAsPartOfAllocateHosts",
+      "Effect": "Allow",
+      "Action": "ec2:CreateTags",
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:dedicated-host/*",
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": "AllocateHosts",
+          "aws:RequestTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": [
+            "Name",
+            "banlieue-owner-uid",
+            "banlieue-owner-kind",
+            "banlieue-owner-namespace",
+            "banlieue-provider"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ReleaseOwnHosts",
+      "Effect": "Allow",
+      "Action": "ec2:ReleaseHosts",
+      "Resource": "arn:aws:ec2:REGION:ACCOUNT_ID:dedicated-host/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        }
+      }
+    },
+    {
+      "Sid": "PlaceOwnInstancesOnOwnHosts",
+      "Effect": "Allow",
+      "Action": "ec2:ModifyInstancePlacement",
+      "Resource": [
+        "arn:aws:ec2:REGION:ACCOUNT_ID:instance/*",
+        "arn:aws:ec2:REGION:ACCOUNT_ID:dedicated-host/*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/banlieue-provider": "PROVIDER_TAG_VALUE"
+        }
+      }
+    },
+    {
+      "Sid": "DescribeHostsInRegion",
+      "Effect": "Allow",
+      "Action": "ec2:DescribeHosts",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        }
+      }
+    }
+  ]
+}

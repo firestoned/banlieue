@@ -15,6 +15,7 @@
 
 pub mod ami;
 pub mod ec2machine;
+pub mod hosts;
 pub mod image;
 pub mod instances;
 pub mod provider;
