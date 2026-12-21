@@ -7,6 +7,23 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 22:30] - docs(security): threat model pass for ADR-0197 (Nitro Enclaves)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass against ADR-0187 and ADR-0197 as implemented by roadmap 27 phases A, B and D (API, scheduling, mirror, pool reaping, the measurements admission policy; the provider refuses enclave machines). `Last full pass` now runs to ADR-0197. §1 says what of Nitro Enclaves is built and what is not (guest carving and launch, the user data envelope, the image builder's EIF pull and measurement, the console read of `EnclaveRunning`: phases C and E). §2: the controller's enclave placement and build, the EC2 provider's refusal of `enclaveEnabled`, and the image builder as the only writer of `status.enclaveMeasurements`. §3: new A-44 (published enclave measurements); A-17 gains the kine co-location sentence. §5: the EC2 diagram shows an `enclaveEnabled` machine refused before `RunInstances`. §6 TB-1: two rows (digest-pinned `enclaveImage` refused without an `ec2` source; the measurements policy, with the controller matching measurements to the current `enclaveImage`). §6 TB-4 EC2: a paragraph on what is built and four rows (no plain launch for an enclave VM, frozen and immutable enclave fields, forged enclave lists on `Provider` status, forged `EnclaveRunning`). §6 TB-9: a row for an escaped VMM on a host that also runs kine. §7.18: run kine off hosts with sandbox or untrusted guests. §7.38 (i): apply `vmimage-enclave-measurements.yaml`. §8: the kine co-location risk with its *Revisit when*. §9: Nitro Enclaves isolation, its attestation PKI and KMS's recipient checks are AWS's; banlieue's share named.
+- `.github/community/20-firecracker-provider.md`: phase G gains an open item: the Firecracker guest unit template carries ADR-0194's network restriction (`RestrictAddressFamilies=AF_UNIX`, `AF_VSOCK` only if the signer path needs it, `IPAddressDeny=any`) from day one, with `PrivatePIDs=yes` considered for ADR-0140 Decision 2's no-pid-namespace gap, render and hardening tests, and an ADR-0140 amendment naming ADR-0194. No state change, so `ROADMAPS.md` is unchanged.
+
+### Why
+ADR-0197 and ADR-0187 reached implementation in #371, and an ADR is not implemented until the threat model pass is done. Trigger questions: new binary, controller or Job: no (§2 rows extended only). New CRD fields with user-controlled data: yes (`VMClass.spec.nitroEnclave`, `EC2Machine.spec.{enclaveEnabled,nitroEnclave}`, `VMImage.spec.enclaveImage`, `status.enclaveMeasurements`; §3, §6). New credential or Secret read: no (the EIF pull credentials are phase E, not built). New identity or RBAC grant: no grant; one new admission policy narrowing `vmimages/status` (§6 TB-1, §7.38). New namespace or PSA change: no. New call out to AWS: no (the client can send `EnclaveOptions`, the provider never does yet). Shared storage writes: no. New boot-path dependency: no (the EIF is not pulled yet). New boundary or crossing: no; the enclave request in user data and the console line are not built. Accepted risks weakened or invalidated: none; ADR-0187 Decision 7's three classical primitives (attestation P-384, KMS RSA recipient, enclave-to-KMS TLS) are in no path banlieue provisions until phase C, so they are not yet in §8 and are named in §1 as due in that pass. Assumptions in §7 or §9: §9 extended. ADR-0196 (Mac instances) is Proposed: its fields (#369) and `banlieue-aws`'s Dedicated Host calls exist, but no controller or provider reads or calls them, so the Scope line keeps it out. The kine row was added at the coordinator's request: A-17 is Critical and lives on the hypervisor host with kine, and no row tied the VMM escape boundary to it.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-20 22:00] - feat(api,controller): Nitro Enclaves API and scheduling, ADR-0197 Accepted (roadmap 27 phases B and D)
 
 **Author:** Erick Bourgeois
