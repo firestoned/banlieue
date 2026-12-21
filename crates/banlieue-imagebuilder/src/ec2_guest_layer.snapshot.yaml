@@ -18,6 +18,68 @@ stages:
     if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null
     name: banlieue-ec2-userdata
   - commands:
+    - mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf /etc/systemd/system/banlieue-ec2-enclave.service /etc/systemd/system/multi-user.target.wants/banlieue-ec2-enclave.service
+    files:
+    - content: |
+        SUBSYSTEM=="misc", KERNEL=="nitro_enclaves", TAG+="systemd"
+      group: 0
+      owner: 0
+      path: /etc/udev/rules.d/90-banlieue-nitro-enclaves.rules
+      permissions: 420
+    - content: |
+        [Unit]
+        Description=banlieue: carve CPUs and memory for the Nitro Enclave (ADR-0187, ADR-0197)
+        Wants=dev-nitro_enclaves.device
+        After=dev-nitro_enclaves.device
+        Before=banlieue-ec2-enclave-run.service banlieue-ec2-ready.service
+        ConditionPathExists=/oem/.banlieue-enclave-request
+        ConditionPathExists=|/run/cos/active_mode
+        ConditionPathExists=|/run/cos/passive_mode
+        ConditionPathExists=!/run/cos/recovery_mode
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/bin/banlieue-ec2-guest enclave
+
+        [Install]
+        WantedBy=multi-user.target
+      group: 0
+      owner: 0
+      path: /etc/systemd/system/banlieue-ec2-enclave.service
+      permissions: 420
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null && test -f /oem/.banlieue-enclave-request
+    name: banlieue-ec2-enclave-unit
+  - commands:
+    - mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf /etc/systemd/system/banlieue-ec2-enclave-run.service /etc/systemd/system/multi-user.target.wants/banlieue-ec2-enclave-run.service
+    files:
+    - content: |
+        [Unit]
+        Description=banlieue: start the Nitro Enclave and report it on the EC2 serial console (ADR-0187, ADR-0197)
+        Requires=banlieue-ec2-enclave.service
+        After=banlieue-ec2-enclave.service
+        Before=banlieue-ec2-ready.service
+        ConditionPathExists=/oem/.banlieue-enclave-request
+        ConditionPathExists=|/run/cos/active_mode
+        ConditionPathExists=|/run/cos/passive_mode
+        ConditionPathExists=!/run/cos/recovery_mode
+
+        [Service]
+        Type=simple
+        Restart=on-abnormal
+        OOMScoreAdjust=-1000
+        ExecStart=/usr/bin/banlieue-ec2-guest enclave-run
+        ExecStopPost=/usr/bin/banlieue-ec2-guest enclave-stopped
+
+        [Install]
+        WantedBy=multi-user.target
+      group: 0
+      owner: 0
+      path: /etc/systemd/system/banlieue-ec2-enclave-run.service
+      permissions: 420
+    if: grep -qxF 'Amazon EC2' /sys/class/dmi/id/sys_vendor 2>/dev/null && grep -qxF 'Amazon EC2' /sys/class/dmi/id/board_vendor 2>/dev/null && test -f /oem/.banlieue-enclave-request
+    name: banlieue-ec2-enclave-run-unit
+  - commands:
     - mkdir -p /etc/systemd/system/multi-user.target.wants && ln -sf /etc/systemd/system/banlieue-ec2-ready.service /etc/systemd/system/multi-user.target.wants/banlieue-ec2-ready.service
     files:
     - content: |

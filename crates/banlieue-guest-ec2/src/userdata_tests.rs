@@ -349,4 +349,136 @@ mod tests {
             Err(UserDataError::NoBootId)
         ));
     }
+
+    // ---- banlieue's enclave envelope (ADR-0197 Decision 1) ----
+
+    const REQUEST: &str = "cpus=2\r\nmemoryMiB=512\r\nimageSha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\r\n";
+
+    fn envelope(user: Option<&[u8]>) -> Vec<u8> {
+        let b = "banlieue-0123abcd";
+        let mut s = format!(
+            "Content-Type: multipart/mixed; boundary=\"{b}\"\r\nMIME-Version: 1.0\r\n\r\n\
+             --{b}\r\nContent-Type: application/vnd.banlieue.enclave-request.v1\r\n\r\n{REQUEST}"
+        )
+        .into_bytes();
+        if let Some(u) = user {
+            s.extend_from_slice(
+                format!("\r\n--{b}\r\nContent-Type: text/cloud-config\r\n\r\n").as_bytes(),
+            );
+            s.extend_from_slice(u);
+        }
+        s.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+        s
+    }
+
+    fn request_file(g: &FakeHost) -> std::path::PathBuf {
+        g.oem_dir.join(crate::request::REQUEST_FILE_NAME)
+    }
+
+    #[test]
+    fn an_envelope_writes_the_request_and_the_users_part_alone() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        imds.user_data = Some(envelope(Some(USER_DATA)));
+        let out = run(&g, &mut imds, &mut VirtualClock::default()).expect("ok");
+        assert_eq!(out, Outcome::Written(USER_DATA.len()));
+        assert_eq!(
+            fs::read(user_data_file(&g)).expect("user"),
+            USER_DATA,
+            "byte for byte"
+        );
+        assert_eq!(
+            fs::read(request_file(&g)).expect("request"),
+            REQUEST.as_bytes(),
+            "verbatim"
+        );
+        let mode = fs::metadata(request_file(&g))
+            .expect("meta")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, crate::request::REQUEST_FILE_MODE);
+        assert_eq!(recorded(&g), Some(expected_state(BOOT_ID)));
+    }
+
+    #[test]
+    fn an_envelope_without_user_data_writes_only_the_request() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        imds.user_data = Some(envelope(None));
+        let out = run(&g, &mut imds, &mut VirtualClock::default()).expect("ok");
+        assert_eq!(out, Outcome::NoUserData);
+        assert!(!user_data_file(&g).exists());
+        assert!(request_file(&g).exists());
+        assert_eq!(recorded(&g), Some(expected_state(BOOT_ID)));
+    }
+
+    #[test]
+    fn a_refused_user_part_never_drops_the_request() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        imds.user_data = Some(envelope(Some(b"#!/bin/sh\nreboot\n")));
+        let err = run(&g, &mut imds, &mut VirtualClock::default()).expect_err("refused");
+        assert!(matches!(err, UserDataError::Refused(_)), "{err}");
+        assert!(!user_data_file(&g).exists());
+        assert_eq!(
+            fs::read(request_file(&g)).expect("request"),
+            REQUEST.as_bytes()
+        );
+        assert_eq!(recorded(&g), None, "ready must not report, as before");
+    }
+
+    #[test]
+    fn a_damaged_envelope_writes_nothing() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        let doc = String::from_utf8(envelope(Some(USER_DATA))).expect("utf8");
+        imds.user_data = Some(doc.replace("memoryMiB=512", "memoryMiB=511").into_bytes());
+        let err = run(&g, &mut imds, &mut VirtualClock::default()).expect_err("refused");
+        assert!(matches!(err, UserDataError::Envelope(_)), "{err}");
+        assert!(!user_data_file(&g).exists());
+        assert!(!request_file(&g).exists());
+        assert_eq!(recorded(&g), None);
+    }
+
+    #[test]
+    fn a_non_envelope_document_is_handled_as_before() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        let doc = String::from_utf8(envelope(Some(USER_DATA)))
+            .expect("utf8")
+            .replace(
+                "application/vnd.banlieue.enclave-request.v1",
+                "text/x-shellscript",
+            );
+        imds.user_data = Some(doc.into_bytes());
+        let err = run(&g, &mut imds, &mut VirtualClock::default()).expect_err("refused");
+        assert!(
+            matches!(err, UserDataError::Refused(_)),
+            "not a #cloud-config document: {err}"
+        );
+        assert!(!request_file(&g).exists());
+    }
+
+    #[test]
+    fn later_boots_keep_the_request_on_oem_with_imds_off() {
+        let g = FakeHost::active();
+        let mut imds = FakeImds::new();
+        imds.user_data = Some(envelope(Some(USER_DATA)));
+        run(&g, &mut imds, &mut VirtualClock::default()).expect("first");
+        g.reboot("5c4b2d1e-0000-4000-8000-000000000002");
+        let mut off = FakeImds::new();
+        off.mode = TokenMode::Off;
+        let out = run(&g, &mut off, &mut VirtualClock::default()).expect("off");
+        assert_eq!(out, Outcome::ImdsOff);
+        assert_eq!(
+            fs::read(request_file(&g)).expect("request"),
+            REQUEST.as_bytes()
+        );
+        assert_eq!(
+            crate::request::read_request(&g.oem_dir)
+                .expect("parse")
+                .map(|r| r.cpus),
+            Some(2)
+        );
+    }
 }

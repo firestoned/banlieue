@@ -336,6 +336,24 @@ impl Client {
     /// # Errors
     /// [`Error::DigestMismatch`] if it does not hash to its digest.
     pub async fn manifest(&self, r: &Reference) -> Result<Manifest> {
+        let (_, bytes) = self.manifest_bytes(r, MANIFEST_MEDIA_TYPE).await?;
+        serde_json::from_slice(&bytes).map_err(|e| Error::Manifest(e.to_string()))
+    }
+
+    /// Fetch the manifest `r` (which must carry a digest) asking for the
+    /// media types in `accept`, bounded in size and checked to hash to that
+    /// digest. Returns the `Content-Type` it was served with, when any, and
+    /// the verified bytes.
+    ///
+    /// # Errors
+    /// [`Error::Reference`] without a digest, [`Error::Manifest`] when it is
+    /// too large, [`Error::DigestMismatch`] if it does not hash to its
+    /// digest; transport, auth or registry errors.
+    pub(crate) async fn manifest_bytes(
+        &self,
+        r: &Reference,
+        accept: &str,
+    ) -> Result<(Option<String>, Vec<u8>)> {
         let digest = r
             .digest
             .as_deref()
@@ -344,11 +362,14 @@ impl Client {
         let url = format!("{}/manifests/{digest}", self.base(r));
         let scope = format!("repository:{}:pull", r.repository);
         let resp = self
-            .send(&scope, |h| {
-                Ok(h.get(&url).header(ACCEPT, MANIFEST_MEDIA_TYPE))
-            })
+            .send(&scope, |h| Ok(h.get(&url).header(ACCEPT, accept)))
             .await?;
         let resp = check(resp, &url).await?;
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let bytes = resp.bytes().await?;
         if bytes.len() > MANIFEST_MAX {
             return Err(Error::Manifest(format!(
@@ -363,7 +384,7 @@ impl Client {
                 actual,
             });
         }
-        serde_json::from_slice(&bytes).map_err(|e| Error::Manifest(e.to_string()))
+        Ok((content_type, bytes.to_vec()))
     }
 
     /// Pull the artifact `r` (by digest) into `dest`, sparse.

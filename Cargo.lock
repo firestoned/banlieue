@@ -431,6 +431,7 @@ version = "0.7.4"
 dependencies = [
  "banlieue-guest-disk",
  "libc",
+ "sha2",
  "tempfile",
  "thiserror",
 ]
@@ -463,8 +464,10 @@ version = "0.7.4"
 dependencies = [
  "anyhow",
  "banlieue-api",
+ "banlieue-guest-ec2",
  "banlieue-oci",
  "banlieue-provider-sdk",
+ "base64 0.23.1",
  "clap",
  "flate2",
  "k8s-openapi",
@@ -613,6 +616,7 @@ dependencies = [
  "banlieue-aws",
  "banlieue-cloud",
  "banlieue-diskformat",
+ "banlieue-guest-ec2",
  "banlieue-provider-sdk",
  "banlieue-tls",
  "clap",

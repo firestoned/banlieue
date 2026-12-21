@@ -193,6 +193,143 @@ mod tests {
         assert_eq!(lists, Some(("small".to_string(), "arm".to_string())));
     }
 
+    const ENCLAVE_TYPE: &str = "m7i.xlarge";
+    const ENCLAVE_VCPUS: u32 = 4;
+    const ENCLAVE_THREADS: u32 = 2;
+    const ENCLAVE_MIB: u64 = 16384;
+
+    /// `m7i.xlarge`: 4 vCPUs, 2 threads per core, 16 GiB, enclaves
+    /// supported.
+    fn enclave_type() -> InstanceTypeInfo {
+        InstanceTypeInfo {
+            instance_type: ENCLAVE_TYPE.into(),
+            default_vcpus: ENCLAVE_VCPUS,
+            default_cores: 2,
+            default_threads_per_core: ENCLAVE_THREADS,
+            memory_mib: ENCLAVE_MIB,
+            architectures: vec!["x86_64".into()],
+            nitro_tpm_supported: true,
+            nitro_tpm_versions: vec!["2.0".into()],
+            boot_modes: vec!["uefi".into()],
+            nitro_enclaves_supported: true,
+        }
+    }
+
+    /// ADR-0187 Decision 2: a class is an enclave class where its type
+    /// reports Nitro Enclaves support, with its type's sizing facts, in the
+    /// format the scheduler parses.
+    #[tokio::test]
+    async fn enclave_classes_are_published_with_their_types_sizes() {
+        let fake = FakeEc2::ca_central_1();
+        fake.add_instance_type(enclave_type());
+        fake.set_offered(ZONE_A, ENCLAVE_TYPE, true);
+        let status = status_for(
+            caps(vec![size("enc", ENCLAVE_TYPE), size("small", TYPE_SMALL)]),
+            &fake,
+        )
+        .await;
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert_eq!(raw[KEY_ZONE], ZONE_A);
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASSES], "enc");
+        assert_eq!(
+            raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES],
+            format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+        );
+        let parsed =
+            banlieue_api::banlieue::parse_enclave_class_sizes(&raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES])
+                .expect("the scheduler parses it");
+        assert_eq!(
+            parsed["enc"],
+            EnclaveTypeSizing {
+                default_vcpus: ENCLAVE_VCPUS,
+                default_threads_per_core: ENCLAVE_THREADS,
+                memory_mi_b: ENCLAVE_MIB,
+            }
+        );
+
+        // Zone B does not offer the type: neither key names the class there.
+        let b = &status.failure_domains[1].attributes.raw;
+        assert_eq!(b[KEY_ZONE], ZONE_B);
+        assert_eq!(b[RAW_EC2_ENCLAVE_VM_CLASSES], "");
+        assert_eq!(b[RAW_EC2_ENCLAVE_VM_CLASS_SIZES], "");
+    }
+
+    /// Both keys are published, empty, when no type supports enclaves: an
+    /// empty list means "none", which the scheduler refuses as it refuses an
+    /// unpublished one.
+    #[tokio::test]
+    async fn no_enclave_capable_type_publishes_both_keys_empty() {
+        let fake = FakeEc2::ca_central_1();
+        let status = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASSES], "");
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES], "");
+    }
+
+    #[test]
+    fn enclave_lists_never_assume_an_undescribed_type() {
+        let region = RegionView {
+            types: vec![enclave_type()],
+            ..RegionView::default()
+        };
+        let lists = enclave_lists(&region, &[("enc", ENCLAVE_TYPE), ("other", UNKNOWN_TYPE)]);
+        assert_eq!(
+            lists,
+            (
+                "enc".to_string(),
+                format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+            )
+        );
+        assert_eq!(
+            enclave_lists(&RegionView::default(), &[("enc", ENCLAVE_TYPE)]),
+            (String::new(), String::new())
+        );
+    }
+
+    /// A zero figure would make the whole value malformed to the scheduler,
+    /// so such a class is listed without sizes (the scheduler then refuses
+    /// it for want of sizing) and the other classes keep theirs.
+    #[test]
+    fn a_class_with_an_unknown_figure_gets_no_sizes() {
+        let mut odd = enclave_type();
+        odd.instance_type = "c7i.xlarge".into();
+        odd.default_threads_per_core = 0;
+        let region = RegionView {
+            types: vec![enclave_type(), odd],
+            ..RegionView::default()
+        };
+        let (classes, sizes) =
+            enclave_lists(&region, &[("enc", ENCLAVE_TYPE), ("odd", "c7i.xlarge")]);
+        assert_eq!(classes, "enc,odd");
+        assert_eq!(
+            sizes,
+            format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+        );
+        assert!(banlieue_api::banlieue::parse_enclave_class_sizes(&sizes).is_ok());
+    }
+
+    /// Without any described type (a pure view), neither key is published.
+    #[test]
+    fn no_described_type_publishes_no_enclave_keys() {
+        let provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
+        let region = RegionView {
+            zones: vec![AvailabilityZone {
+                name: ZONE_A.into(),
+                id: ZONE_A_ID.into(),
+                state: "available".into(),
+            }],
+            offerings: vec![banlieue_aws::types::InstanceTypeOffering {
+                instance_type: TYPE_SMALL.into(),
+                location: ZONE_A_ID.into(),
+            }],
+            ..RegionView::default()
+        };
+        let status = compute_status(&provider, &region, 1);
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert!(!raw.contains_key(RAW_EC2_ENCLAVE_VM_CLASSES), "{raw:?}");
+        assert!(!raw.contains_key(RAW_EC2_ENCLAVE_VM_CLASS_SIZES));
+    }
+
     /// A mistyped mapping is a condition, never a probe failure that hides
     /// every zone (EC2 refuses to describe a type it does not know).
     #[tokio::test]

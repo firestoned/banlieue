@@ -78,6 +78,48 @@ mod tests {
         }
     }
 
+    /// `m7i.xlarge` as `DescribeInstanceTypes` reported it in
+    /// `ca-central-1`: 4 vCPUs, 2 threads per core, 16 GiB, enclaves
+    /// supported.
+    const ENCLAVE_TYPE: &str = "m7i.xlarge";
+
+    fn enclave_type() -> InstanceTypeInfo {
+        InstanceTypeInfo {
+            instance_type: ENCLAVE_TYPE.into(),
+            default_vcpus: 4,
+            default_cores: 2,
+            default_threads_per_core: 2,
+            memory_mib: 16384,
+            architectures: vec!["x86_64".into()],
+            nitro_tpm_supported: true,
+            nitro_tpm_versions: vec!["2.0".into()],
+            boot_modes: vec!["uefi".into()],
+            nitro_enclaves_supported: true,
+        }
+    }
+
+    /// The preset with [`ENCLAVE_TYPE`] offered in zone A.
+    fn enclave_fake() -> FakeEc2 {
+        let fake = FakeEc2::ca_central_1();
+        fake.add_instance_type(enclave_type());
+        fake.set_offered(ZONE_A, ENCLAVE_TYPE, true);
+        fake
+    }
+
+    /// [`spec`] as an enclave machine on [`ENCLAVE_TYPE`].
+    fn enclave_spec() -> EC2MachineSpec {
+        EC2MachineSpec {
+            instance_type: ENCLAVE_TYPE.into(),
+            enclave_enabled: true,
+            nitro_enclave: Some(banlieue_api::infrastructure::Ec2NitroEnclave {
+                cpus: 2,
+                memory_mi_b: 2048,
+                image_sha256: None,
+            }),
+            ..spec()
+        }
+    }
+
     fn now() -> jiff::Timestamp {
         jiff::Timestamp::now()
     }
@@ -230,22 +272,54 @@ mod tests {
         );
     }
 
-    /// ADR-0187 Decision 1: this provider does not yet send `EnclaveOptions`
-    /// or the enclave request envelope (ADR-0197 Decision 1), so an enclave
-    /// machine is refused before any AWS call rather than launched as a
-    /// plain instance.
+    /// ADR-0187 Decision 1, ADR-0197 Decision 1: an enclave machine is
+    /// launched with `EnclaveOptions.Enabled` and its user data in the
+    /// enclave request envelope.
     #[test]
-    fn an_enclave_machine_is_refused_not_launched_plain() {
-        let mut s = spec();
-        s.enclave_enabled = true;
-        s.nitro_enclave = Some(banlieue_api::infrastructure::Ec2NitroEnclave {
-            cpus: 2,
-            memory_mi_b: 2048,
-            image_sha256: None,
-        });
+    fn an_enclave_machine_sends_enclave_options_and_the_envelope() {
+        let s = enclave_spec();
+        let request = run_request(&target(), &machine(), &s).expect("request");
+        assert!(request.enclave_enabled);
+        assert_eq!(
+            request.user_data,
+            crate::enclave_envelope::render_envelope(
+                s.nitro_enclave.as_ref().expect("request"),
+                s.user_data.as_deref()
+            )
+        );
+        let params = request.to_params().expect("params");
+        assert!(
+            params
+                .iter()
+                .any(|(k, v)| k == banlieue_aws::instance::P_ENCLAVE_ENABLED && v == "true"),
+            "{params:?}"
+        );
+    }
+
+    /// A machine without an enclave sends no `EnclaveOptions` at all and the
+    /// user's bytes unchanged.
+    #[test]
+    fn a_plain_machine_sends_no_enclave_options() {
+        let request = run_request(&target(), &machine(), &spec()).expect("request");
+        assert!(!request.enclave_enabled);
+        assert_eq!(request.user_data, b"#cloud-config\n");
+        let params = request.to_params().expect("params");
+        assert!(
+            !params
+                .iter()
+                .any(|(k, _)| k == banlieue_aws::instance::P_ENCLAVE_ENABLED)
+        );
+    }
+
+    /// An enclave flag without its request is never launched as a plain
+    /// instance, nor as an enclave parent the guest cannot size.
+    #[test]
+    fn an_enclave_flag_without_its_request_is_refused() {
+        let mut s = enclave_spec();
+        s.nitro_enclave = None;
         let err = run_request(&target(), &machine(), &s).expect_err("refused");
         assert!(
-            err.status_message().contains("enclaveEnabled"),
+            err.status_message().contains("nitroEnclave"),
             "{}",
             err.status_message()
         );
@@ -1056,5 +1130,289 @@ mod tests {
         assert!(!message(&first).contains("req-1"));
         assert_eq!(message(&first), message(&second));
         assert_eq!(first.status, second.status);
+    }
+
+    // ---- Nitro Enclaves (ADR-0187, ADR-0197) ------------------------------
+
+    #[tokio::test]
+    async fn an_enclave_machine_launches_as_an_enclave_parent() {
+        let fake = enclave_fake();
+        let p = until_observed(&fake, &enclave_spec()).await;
+        assert_eq!(fake.peek_enclave_enabled(&id(&p)), Some(true));
+        assert!(p.status.enclave_enabled, "read back from DescribeInstances");
+    }
+
+    #[tokio::test]
+    async fn a_plain_machine_reports_enclaves_off() {
+        let fake = FakeEc2::ca_central_1();
+        let p = until_observed(&fake, &spec()).await;
+        assert_eq!(fake.peek_enclave_enabled(&id(&p)), Some(false));
+        assert!(!p.status.enclave_enabled);
+    }
+
+    /// `status.enclaveEnabled` is EC2's word, never the spec's: a stored
+    /// instance EC2 describes with enclaves off reads off.
+    #[tokio::test]
+    async fn status_enclave_enabled_follows_ec2_not_the_spec() {
+        let fake = FakeEc2::ca_central_1();
+        let p = until_observed(&fake, &spec()).await;
+        let prior = EC2MachineStatus {
+            enclave_enabled: true,
+            ..p.status
+        };
+        let again = pass(&fake, &spec(), Some(&prior)).await;
+        assert!(!again.status.enclave_enabled);
+    }
+
+    /// FakeEc2 refuses an enclave on a type without support, as EC2 did:
+    /// the refusal is a failed create with EC2's words, and nothing runs.
+    #[tokio::test]
+    async fn an_enclave_on_an_unsupported_type_is_a_refused_create() {
+        let fake = FakeEc2::ca_central_1();
+        let s = EC2MachineSpec {
+            instance_type: TYPE_SMALL.into(),
+            ..enclave_spec()
+        };
+        let p = pass(&fake, &s, None).await;
+        assert_eq!(fake.instance_count(), 0);
+        assert!(p.status.instance_id.is_none());
+        let created = find_condition(&p.status.conditions, VM_CREATED).expect("VMCreated");
+        assert_eq!(created.status, condition_status::FALSE);
+        assert_eq!(created.reason, reasons::CREATE_REFUSED);
+        assert!(
+            created.message.contains("Nitro Enclaves") && created.message.contains(TYPE_SMALL),
+            "{}",
+            created.message
+        );
+        assert_eq!(p.status.create_failures, 1);
+        assert_eq!(p.requeue, create_backoff(1));
+    }
+
+    /// An instance tagged as this machine's but launched without enclaves is
+    /// not adopted by an enclave machine, and the refusal waits out the
+    /// back-off instead of being counted again on every pass.
+    #[tokio::test]
+    async fn a_tagged_instance_without_enclaves_is_not_adopted_by_an_enclave_machine() {
+        let fake = enclave_fake();
+        let existing = launch_owned(&fake, UID, MACHINE_NAMESPACE).await;
+        let p = pass(&fake, &enclave_spec(), None).await;
+        assert!(p.status.instance_id.is_none());
+        assert_eq!(fake.instance_count(), 1, "nothing new launched");
+        let created = find_condition(&p.status.conditions, VM_CREATED).expect("VMCreated");
+        assert_eq!(created.status, condition_status::FALSE);
+        assert_eq!(created.reason, reasons::ENCLAVE_MISMATCH);
+        assert!(created.message.contains(&existing), "{}", created.message);
+        assert_eq!(p.status.create_failures, 1);
+        assert_eq!(p.requeue, create_backoff(1));
+
+        let again = pass(&fake, &enclave_spec(), Some(&p.status)).await;
+        assert_eq!(again.status.create_failures, 1, "not counted twice");
+        assert!(again.status.instance_id.is_none());
+        assert!(again.requeue <= create_backoff(1));
+    }
+
+    #[tokio::test]
+    async fn a_tagged_enclave_instance_is_not_adopted_by_a_plain_machine() {
+        let fake = enclave_fake();
+        let enclave = until_observed(&fake, &enclave_spec()).await;
+        let p = pass(&fake, &spec(), None).await;
+        assert!(p.status.instance_id.is_none());
+        assert_eq!(fake.instance_count(), 1);
+        assert_eq!(reason(&p.status, VM_CREATED).1, reasons::ENCLAVE_MISMATCH);
+        assert!(
+            find_condition(&p.status.conditions, VM_CREATED)
+                .expect("VMCreated")
+                .message
+                .contains(&id(&enclave))
+        );
+    }
+
+    /// A tagged instance whose option matches is adopted as before.
+    #[tokio::test]
+    async fn a_tagged_enclave_instance_is_adopted_by_an_enclave_machine() {
+        let fake = enclave_fake();
+        let first = until_observed(&fake, &enclave_spec()).await;
+        let p = pass(&fake, &enclave_spec(), None).await;
+        assert_eq!(id(&p), id(&first));
+        assert!(p.status.enclave_enabled);
+    }
+
+    fn scripted(fake: FakeEc2) -> ScriptedEc2 {
+        ScriptedEc2 {
+            inner: fake,
+            console: Mutex::new(None),
+            volumes: Mutex::new(None),
+        }
+    }
+
+    fn set_console(api: &ScriptedEc2, text: String) {
+        *api.console
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(text);
+    }
+
+    fn ready_line(id: &str) -> String {
+        format!("[   15.0] banlieue-ec2-guest: GuestReady instance={id}\r\n")
+    }
+
+    fn running_line(id: &str, boot: &str) -> String {
+        format!("[   14.0] banlieue-ec2-guest: EnclaveRunning instance={id} boot={boot}\r\n")
+    }
+
+    fn stopped_line(id: &str, boot: &str, word: &str) -> String {
+        format!(
+            "[  400.0] banlieue-ec2-guest: EnclaveStopped instance={id} boot={boot} reason={word}\r\n"
+        )
+    }
+
+    fn enclave_condition(status: &EC2MachineStatus) -> Option<(String, String, String)> {
+        find_condition(&status.conditions, condition_types::ENCLAVE_RUNNING)
+            .map(|c| (c.status.clone(), c.reason.clone(), c.message.clone()))
+    }
+
+    /// ADR-0197 Decision 3: running, then stopped after `GuestReady` (which
+    /// stays sticky), then running again on a later boot; every pass at
+    /// `STEADY_REQUEUE`, never sooner for the enclave.
+    #[tokio::test]
+    async fn enclave_running_follows_the_latest_line_after_guest_ready() {
+        let api = scripted(enclave_fake());
+        let s = enclave_spec();
+        let p = until_observed(&api, &s).await;
+        let id = id(&p);
+        assert_eq!(enclave_condition(&p.status), None, "no line, no condition");
+
+        set_console(
+            &api,
+            format!("{}{}", running_line(&id, "b1"), ready_line(&id)),
+        );
+        let ready = pass(&api, &s, Some(&p.status)).await;
+        assert!(ready.status.guest_installed);
+        let (state, why, message) = enclave_condition(&ready.status).expect("EnclaveRunning");
+        assert_eq!(state, condition_status::TRUE);
+        assert_eq!(why, reasons::ENCLAVE_RUNNING);
+        assert!(message.contains("b1"), "{message}");
+        assert_eq!(ready.requeue, STEADY_REQUEUE);
+
+        set_console(
+            &api,
+            format!(
+                "{}{}{}",
+                running_line(&id, "b1"),
+                ready_line(&id),
+                stopped_line(&id, "b1", "exited")
+            ),
+        );
+        let stopped = pass(&api, &s, Some(&ready.status)).await;
+        let (state, why, message) = enclave_condition(&stopped.status).expect("EnclaveRunning");
+        assert_eq!(state, condition_status::FALSE);
+        assert_eq!(why, reasons::ENCLAVE_STOPPED);
+        assert!(message.contains("exited"), "{message}");
+        assert_eq!(
+            reason(&stopped.status, condition_types::GUEST_READY).0,
+            condition_status::TRUE,
+            "GuestReady stays sticky"
+        );
+        assert_eq!(
+            reason(&stopped.status, condition_types::READY).0,
+            condition_status::TRUE,
+            "Ready does not depend on the enclave"
+        );
+        assert_eq!(stopped.requeue, STEADY_REQUEUE, "no shorter requeue");
+
+        set_console(&api, running_line(&id, "b2"));
+        let back = pass(&api, &s, Some(&stopped.status)).await;
+        let (state, _, message) = enclave_condition(&back.status).expect("EnclaveRunning");
+        assert_eq!(state, condition_status::TRUE);
+        assert!(message.contains("b2"), "{message}");
+        assert!(back.status.guest_installed);
+    }
+
+    /// A stopped parent runs no enclave: the last report is cleared rather
+    /// than left saying `True` (status mirrors infra). Absent, not `False`,
+    /// so a pool never reaps a member for being powered off.
+    #[tokio::test]
+    async fn enclave_running_is_cleared_while_the_instance_is_not_running() {
+        let api = scripted(enclave_fake());
+        let s = enclave_spec();
+        let p = until_observed(&api, &s).await;
+        let id = id(&p);
+        set_console(
+            &api,
+            format!("{}{}", running_line(&id, "b1"), ready_line(&id)),
+        );
+        let ready = pass(&api, &s, Some(&p.status)).await;
+        assert!(enclave_condition(&ready.status).is_some());
+
+        let mut off = s.clone();
+        off.desired_power_state = PowerState::PoweredOff;
+        let stopping = pass(&api, &off, Some(&ready.status)).await;
+        assert_eq!(stopping.status.instance_state.as_deref(), Some("stopping"));
+        assert_eq!(enclave_condition(&stopping.status), None);
+        let stopped = pass(&api, &off, Some(&stopping.status)).await;
+        assert_eq!(stopped.status.instance_state.as_deref(), Some("stopped"));
+        assert_eq!(enclave_condition(&stopped.status), None);
+    }
+
+    /// A line naming another instance never moves this machine's condition,
+    /// and a console with no enclave line leaves the last report standing.
+    #[tokio::test]
+    async fn another_instances_enclave_line_is_ignored() {
+        let api = scripted(enclave_fake());
+        let s = enclave_spec();
+        let p = until_observed(&api, &s).await;
+        let id = id(&p);
+        set_console(
+            &api,
+            format!("{}{}", running_line(&id, "b1"), ready_line(&id)),
+        );
+        let ready = pass(&api, &s, Some(&p.status)).await;
+
+        set_console(&api, stopped_line("i-0aaaaaaaaaaaaaaaa", "b9", "exited"));
+        let after = pass(&api, &s, Some(&ready.status)).await;
+        assert_eq!(
+            enclave_condition(&after.status).expect("kept").0,
+            condition_status::TRUE
+        );
+
+        set_console(&api, String::new());
+        let quiet = pass(&api, &s, Some(&after.status)).await;
+        assert_eq!(
+            enclave_condition(&quiet.status).expect("kept").0,
+            condition_status::TRUE
+        );
+    }
+
+    /// A machine without an enclave never reports `EnclaveRunning`, whatever
+    /// the console says.
+    #[tokio::test]
+    async fn a_plain_machine_never_reports_enclave_running() {
+        let api = scripted(FakeEc2::ca_central_1());
+        let p = until_observed(&api, &spec()).await;
+        let id = id(&p);
+        set_console(
+            &api,
+            format!("{}{}", ready_line(&id), stopped_line(&id, "b1", "exited")),
+        );
+        let ready = pass(&api, &spec(), Some(&p.status)).await;
+        assert!(ready.status.guest_installed);
+        assert_eq!(enclave_condition(&ready.status), None);
+        let again = pass(&api, &spec(), Some(&ready.status)).await;
+        assert_eq!(enclave_condition(&again.status), None);
+    }
+
+    /// A console that cannot be read leaves `EnclaveRunning` as it was.
+    #[test]
+    fn an_unreadable_console_leaves_enclave_running_unchanged() {
+        let id = "i-0123456789abcdef0";
+        let mut status = EC2MachineStatus::default();
+        read_enclave(&Ok(stopped_line(id, "b1", "exited")), id, &mut status, 1);
+        let before = enclave_condition(&status).expect("set");
+        read_enclave(
+            &Err(banlieue_aws::Error::Invalid("unreadable".into())),
+            id,
+            &mut status,
+            1,
+        );
+        assert_eq!(enclave_condition(&status), Some(before));
     }
 }

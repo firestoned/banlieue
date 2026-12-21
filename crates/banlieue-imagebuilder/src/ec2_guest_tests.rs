@@ -85,9 +85,16 @@ mod tests {
             stages.keys().map(String::as_str).collect::<Vec<_>>(),
             ["boot", "initramfs"]
         );
+        let enclave_steps = [STEP_ENCLAVE_UNIT, STEP_ENCLAVE_RUN_UNIT];
         for (stage, list) in stages {
             for s in list.as_array().expect("list") {
-                assert_eq!(s["if"], EC2_GUARD, "{stage}/{}", s["name"]);
+                let name = s["name"].as_str().expect("name");
+                let want = if enclave_steps.contains(&name) {
+                    enclave_guard()
+                } else {
+                    EC2_GUARD.to_string()
+                };
+                assert_eq!(s["if"], want.as_str(), "{stage}/{name}");
             }
         }
     }
@@ -112,7 +119,13 @@ mod tests {
     fn initramfs_masks_wait_online_then_reads_user_data_then_installs_ready() {
         assert_eq!(
             names("initramfs"),
-            [STEP_NO_WAIT_ONLINE, STEP_USER_DATA, STEP_READY_UNIT]
+            [
+                STEP_NO_WAIT_ONLINE,
+                STEP_USER_DATA,
+                STEP_ENCLAVE_UNIT,
+                STEP_ENCLAVE_RUN_UNIT,
+                STEP_READY_UNIT
+            ]
         );
         let mask = step("initramfs", STEP_NO_WAIT_ONLINE);
         assert!(
@@ -168,6 +181,76 @@ mod tests {
         assert!(READY_UNIT_CONTENT.contains("ConditionPathExists=|/run/cos/active_mode\n"));
         assert!(READY_UNIT_CONTENT.contains("ConditionPathExists=|/run/cos/passive_mode\n"));
         assert!(READY_UNIT_CONTENT.contains("ConditionPathExists=!/run/cos/recovery_mode\n"));
+    }
+
+    // ---- the enclave units (ADR-0187 Decisions 3 and 5, ADR-0197) ----
+
+    #[test]
+    fn the_enclave_units_are_installed_only_with_the_request() {
+        let guard = enclave_guard();
+        assert!(guard.starts_with(EC2_GUARD), "{guard}");
+        assert!(
+            guard.ends_with(" && test -f /oem/.banlieue-enclave-request"),
+            "{guard}"
+        );
+        assert_eq!(ENCLAVE_REQUEST_PATH, "/oem/.banlieue-enclave-request");
+        for content in [ENCLAVE_UNIT_CONTENT, ENCLAVE_RUN_UNIT_CONTENT] {
+            assert!(content.contains("ConditionPathExists=/oem/.banlieue-enclave-request\n"));
+            assert!(content.contains("ConditionPathExists=|/run/cos/active_mode\n"));
+            assert!(content.contains("ConditionPathExists=|/run/cos/passive_mode\n"));
+            assert!(content.contains("ConditionPathExists=!/run/cos/recovery_mode\n"));
+            assert!(content.contains("WantedBy=multi-user.target\n"));
+        }
+    }
+
+    #[test]
+    fn the_carving_unit_is_a_oneshot_on_the_device_before_run_and_ready() {
+        let s = step("initramfs", STEP_ENCLAVE_UNIT);
+        assert_eq!(s["files"][0]["path"], NE_UDEV_RULE_FILE);
+        assert_eq!(s["files"][0]["content"], NE_UDEV_RULE_CONTENT);
+        assert_eq!(s["files"][1]["path"], ENCLAVE_UNIT_FILE);
+        assert_eq!(s["files"][1]["content"], ENCLAVE_UNIT_CONTENT);
+        let link = s["commands"][0].as_str().expect("command");
+        assert!(link.ends_with(&format!("multi-user.target.wants/{ENCLAVE_UNIT_NAME}")));
+        assert!(ENCLAVE_UNIT_CONTENT.contains("ExecStart=/usr/bin/banlieue-ec2-guest enclave\n"));
+        assert!(ENCLAVE_UNIT_CONTENT.contains("Type=oneshot\nRemainAfterExit=yes\n"));
+        assert!(ENCLAVE_UNIT_CONTENT.contains("Wants=dev-nitro_enclaves.device\n"));
+        assert!(ENCLAVE_UNIT_CONTENT.contains("After=dev-nitro_enclaves.device\n"));
+        assert!(ENCLAVE_UNIT_CONTENT.contains(&format!(
+            "Before={ENCLAVE_RUN_UNIT_NAME} {READY_UNIT_NAME}\n"
+        )));
+        assert!(!ENCLAVE_UNIT_CONTENT.contains("systemd-modules-load"));
+        assert!(NE_UDEV_RULE_CONTENT.contains("KERNEL==\"nitro_enclaves\""));
+        assert!(NE_UDEV_RULE_CONTENT.contains("TAG+=\"systemd\""));
+    }
+
+    #[test]
+    fn the_enclave_runs_after_the_carving_before_ready_and_a_death_is_reported() {
+        let s = step("initramfs", STEP_ENCLAVE_RUN_UNIT);
+        assert_eq!(s["files"][0]["path"], ENCLAVE_RUN_UNIT_FILE);
+        assert_eq!(s["files"][0]["content"], ENCLAVE_RUN_UNIT_CONTENT);
+        let link = s["commands"][0].as_str().expect("command");
+        assert!(link.ends_with(&format!("multi-user.target.wants/{ENCLAVE_RUN_UNIT_NAME}")));
+        let c = ENCLAVE_RUN_UNIT_CONTENT;
+        assert!(c.contains("ExecStart=/usr/bin/banlieue-ec2-guest enclave-run\n"));
+        assert!(c.contains("Type=simple\n"));
+        // An abnormal death restarts the unit, whose new enclave-run finds
+        // the stop recorded and repeats the stopped line without starting
+        // anything; a clean exit or a stop is never restarted.
+        assert!(c.contains("Restart=on-abnormal\n"));
+        assert!(!c.contains("Restart=always") && !c.contains("Restart=on-failure"));
+        assert!(c.contains("ExecStopPost=/usr/bin/banlieue-ec2-guest enclave-stopped\n"));
+        assert!(c.contains("OOMScoreAdjust=-1000\n"));
+        assert!(c.contains(&format!("Requires={ENCLAVE_UNIT_NAME}\n")));
+        assert!(c.contains(&format!("After={ENCLAVE_UNIT_NAME}\n")));
+        assert!(c.contains(&format!("Before={READY_UNIT_NAME}\n")));
+    }
+
+    #[test]
+    fn the_ready_unit_is_unchanged_by_the_enclave_units() {
+        // The ordering lives on the enclave units' side (Before=), so the
+        // ready unit every EC2 image carries keeps its exact content.
+        assert!(!READY_UNIT_CONTENT.contains("enclave"));
     }
 
     #[test]

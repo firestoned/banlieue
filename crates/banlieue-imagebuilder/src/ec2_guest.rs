@@ -26,7 +26,18 @@
 //!      `COS_PERSISTENT` (Decision 2);
 //!    - `banlieue-ec2-ready.service`: `banlieue-ec2-guest ready`, ordered
 //!      after `cos-setup-network.service` (Kairos's last boot stage, so after
-//!      every stage of user data) and only on an active or passive boot.
+//!      every stage of user data) and only on an active or passive boot;
+//!    - `initramfs`, only when the enclave request
+//!      (`/oem/.banlieue-enclave-request`, written by `userdata` from
+//!      banlieue's user data envelope, ADR-0197 Decision 1) exists: install
+//!      `banlieue-ec2-enclave.service` (`banlieue-ec2-guest enclave`, a
+//!      oneshot ordered on the `/dev/nitro_enclaves` device, with the udev
+//!      rule that gives the device a systemd unit) and
+//!      `banlieue-ec2-enclave-run.service` (`banlieue-ec2-guest enclave-run`,
+//!      long-running, reporting its own death through `ExecStopPost=` and
+//!      `banlieue-ec2-guest enclave-stopped`), both ordered before the ready unit
+//!      (ADR-0187 Decisions 3 and 5). Without the request nothing is
+//!      installed, so a machine without an enclave boots exactly as before.
 //!
 //! The layer sets no top-level key but `stages`: users, `install` and
 //! `kcrypt` stay the site's. Pure: no I/O, so every decision is unit tested.
@@ -80,6 +91,87 @@ ExecStart=/usr/bin/banlieue-ec2-guest ready\n\
 [Install]\n\
 WantedBy=multi-user.target\n";
 
+/// The enclave request `userdata` writes from banlieue's user data envelope
+/// (ADR-0197 Decision 1). The enclave units are installed only when it
+/// exists.
+pub const ENCLAVE_REQUEST_PATH: &str = "/oem/.banlieue-enclave-request";
+
+/// The carving unit's name.
+pub const ENCLAVE_UNIT_NAME: &str = "banlieue-ec2-enclave.service";
+
+/// Where the carving unit is written.
+pub const ENCLAVE_UNIT_FILE: &str = "/etc/systemd/system/banlieue-ec2-enclave.service";
+
+/// The carving unit (ADR-0187 Decision 3): a oneshot, run as early as the
+/// driver's device exists (udev loads the module by PCI alias, so it is
+/// ordered on the device, not on `systemd-modules-load.service`), before
+/// the enclave is started and before the ready report. `Wants=` rather than
+/// `Requires=`: on an instance without enclaves the device never appears,
+/// and the helper itself refuses with a named reason. The conditions repeat
+/// the ready unit's (never from recovery) and the request's presence.
+pub const ENCLAVE_UNIT_CONTENT: &str = "[Unit]\n\
+Description=banlieue: carve CPUs and memory for the Nitro Enclave (ADR-0187, ADR-0197)\n\
+Wants=dev-nitro_enclaves.device\n\
+After=dev-nitro_enclaves.device\n\
+Before=banlieue-ec2-enclave-run.service banlieue-ec2-ready.service\n\
+ConditionPathExists=/oem/.banlieue-enclave-request\n\
+ConditionPathExists=|/run/cos/active_mode\n\
+ConditionPathExists=|/run/cos/passive_mode\n\
+ConditionPathExists=!/run/cos/recovery_mode\n\
+\n\
+[Service]\n\
+Type=oneshot\n\
+RemainAfterExit=yes\n\
+ExecStart=/usr/bin/banlieue-ec2-guest enclave\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n";
+
+/// The enclave unit's name.
+pub const ENCLAVE_RUN_UNIT_NAME: &str = "banlieue-ec2-enclave-run.service";
+
+/// Where the enclave unit is written.
+pub const ENCLAVE_RUN_UNIT_FILE: &str = "/etc/systemd/system/banlieue-ec2-enclave-run.service";
+
+/// The enclave unit (ADR-0187 Decision 5, ADR-0197 Decision 3): starts the
+/// EIF and holds the enclave's descriptor for as long as it runs, after the
+/// carving succeeded (`Requires=`) and before the ready report, which waits
+/// for its running marker. The enclave is never restarted behind the
+/// consumer's back: `enclave-run` never starts a second enclave on a boot
+/// where one already ran. If `enclave-run` itself dies, the enclave goes
+/// with its descriptor, so `ExecStopPost=` runs `enclave-stopped`, which
+/// writes the `EnclaveStopped` line (never during a shutdown or reboot), and
+/// `Restart=on-abnormal` brings back an `enclave-run` that only repeats that
+/// line. `OOMScoreAdjust=-1000` keeps the OOM killer off the holder.
+pub const ENCLAVE_RUN_UNIT_CONTENT: &str = "[Unit]\n\
+Description=banlieue: start the Nitro Enclave and report it on the EC2 serial console (ADR-0187, ADR-0197)\n\
+Requires=banlieue-ec2-enclave.service\n\
+After=banlieue-ec2-enclave.service\n\
+Before=banlieue-ec2-ready.service\n\
+ConditionPathExists=/oem/.banlieue-enclave-request\n\
+ConditionPathExists=|/run/cos/active_mode\n\
+ConditionPathExists=|/run/cos/passive_mode\n\
+ConditionPathExists=!/run/cos/recovery_mode\n\
+\n\
+[Service]\n\
+Type=simple\n\
+Restart=on-abnormal\n\
+OOMScoreAdjust=-1000\n\
+ExecStart=/usr/bin/banlieue-ec2-guest enclave-run\n\
+ExecStopPost=/usr/bin/banlieue-ec2-guest enclave-stopped\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n";
+
+/// The udev rule that gives `/dev/nitro_enclaves` a systemd device unit
+/// (`dev-nitro_enclaves.device`), so the carving unit can be ordered on it:
+/// systemd's own rules tag only some `misc` devices.
+pub const NE_UDEV_RULE_FILE: &str = "/etc/udev/rules.d/90-banlieue-nitro-enclaves.rules";
+
+/// The rule's content.
+pub const NE_UDEV_RULE_CONTENT: &str =
+    "SUBSYSTEM==\"misc\", KERNEL==\"nitro_enclaves\", TAG+=\"systemd\"\n";
+
 /// `files[].permissions` of the unit (0644).
 const PUBLIC_FILE_MODE: u32 = 0o644;
 
@@ -91,6 +183,18 @@ pub const STEP_USER_DATA: &str = "banlieue-ec2-userdata";
 pub const STEP_READY_UNIT: &str = "banlieue-ec2-ready-unit";
 /// The persistent partition grow.
 pub const STEP_GROW: &str = "banlieue-ec2-grow";
+/// The carving unit install (with its udev rule).
+pub const STEP_ENCLAVE_UNIT: &str = "banlieue-ec2-enclave-unit";
+/// The enclave unit install.
+pub const STEP_ENCLAVE_RUN_UNIT: &str = "banlieue-ec2-enclave-run-unit";
+
+/// The guard on the enclave steps: [`EC2_GUARD`], and the enclave request
+/// exists (on the first boot `userdata`, the step before, has just written
+/// it; on later boots it is read from `COS_OEM`).
+#[must_use]
+pub fn enclave_guard() -> String {
+    format!("{EC2_GUARD} && test -f {ENCLAVE_REQUEST_PATH}")
+}
 
 /// True when any of `sources` is for the `ec2` provider class, whatever its
 /// kind: the build is shared, so an image also built for another class
@@ -127,6 +231,8 @@ pub fn ec2_guest_layer() -> String {
                     "if": EC2_GUARD,
                     "commands": [format!("{HELPER_PATH} userdata")],
                 },
+                enclave_unit_step(),
+                enclave_run_unit_step(),
                 ready_unit_step(),
             ],
             "boot": [{
@@ -205,6 +311,43 @@ fn ready_unit_step() -> Value {
         "commands": [format!(
             "mkdir -p {WANTS_DIR} && ln -sf {READY_UNIT_FILE} {WANTS_DIR}/{READY_UNIT_NAME}"
         )],
+    })
+}
+
+/// A unit file entry of a step: root-owned, 0644.
+fn unit_file(path: &str, content: &str) -> Value {
+    json!({
+        "path": path,
+        "permissions": PUBLIC_FILE_MODE,
+        "owner": 0,
+        "group": 0,
+        "content": content,
+    })
+}
+
+/// The command that enables a unit for this boot (`/etc` is ephemeral).
+fn enable_command(unit_file: &str, unit_name: &str) -> String {
+    format!("mkdir -p {WANTS_DIR} && ln -sf {unit_file} {WANTS_DIR}/{unit_name}")
+}
+
+fn enclave_unit_step() -> Value {
+    json!({
+        "name": STEP_ENCLAVE_UNIT,
+        "if": enclave_guard(),
+        "files": [
+            unit_file(NE_UDEV_RULE_FILE, NE_UDEV_RULE_CONTENT),
+            unit_file(ENCLAVE_UNIT_FILE, ENCLAVE_UNIT_CONTENT),
+        ],
+        "commands": [enable_command(ENCLAVE_UNIT_FILE, ENCLAVE_UNIT_NAME)],
+    })
+}
+
+fn enclave_run_unit_step() -> Value {
+    json!({
+        "name": STEP_ENCLAVE_RUN_UNIT,
+        "if": enclave_guard(),
+        "files": [unit_file(ENCLAVE_RUN_UNIT_FILE, ENCLAVE_RUN_UNIT_CONTENT)],
+        "commands": [enable_command(ENCLAVE_RUN_UNIT_FILE, ENCLAVE_RUN_UNIT_NAME)],
     })
 }
 

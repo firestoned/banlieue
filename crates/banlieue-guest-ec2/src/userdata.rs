@@ -19,6 +19,18 @@
 //! 4. records the instance ID and this boot's ID for `ready`
 //!    ([`crate::state`]).
 //!
+//! **banlieue's envelope** (ADR-0197 Decision 1, point 4): user data that is
+//! an outer `multipart/mixed` whose first part has banlieue's enclave
+//! request media type ([`crate::envelope`]) is taken apart. The request's
+//! body is written verbatim to `/oem/.banlieue-enclave-request`
+//! ([`crate::request`]) through the same temporary file, `fsync` and
+//! `rename`, **before** the user's part is looked at, so a refused user
+//! part never drops the request; the user's part, when there is one, then
+//! goes through rules 3 and 4 exactly as a whole document would. A
+//! malformed envelope or request writes nothing. Anything that is not
+//! banlieue's envelope is handled exactly as before. Later boots, with IMDS
+//! off, read the request from `COS_OEM` like the user data.
+//!
 //! **IMDS turned off** (every boot after the first ready) is not an error:
 //! the file already on `COS_OEM` is the copy Kairos applies, so the command
 //! confirms it for this boot and succeeds. User data is never logged.
@@ -30,9 +42,11 @@ use thiserror::Error;
 
 use crate::clock::{Clock, SystemClock};
 use crate::ec2::{self, Gate, Host};
+use crate::envelope::{EnvelopeError, parse_envelope};
 use crate::imds::{self, HttpImds, Imds, ImdsError};
 use crate::kmsg::Logger;
 use crate::oemfile::write_atomically;
+use crate::request::{REQUEST_FILE_NAME, write_request};
 use crate::state::State;
 
 /// Kairos's OEM partition, where every `*.yaml` is applied on every boot.
@@ -95,6 +109,9 @@ pub enum UserDataError {
     /// User data was refused; nothing was written.
     #[error("user data refused: {0}")]
     Refused(&'static str),
+    /// banlieue's envelope was refused; nothing was written.
+    #[error("user data refused: {0}")]
+    Envelope(#[from] EnvelopeError),
     /// IMDS gave no usable instance ID, and none is recorded.
     #[error("no instance ID")]
     NoInstanceId,
@@ -222,6 +239,60 @@ fn confirm_copy(
     Ok(Outcome::ImdsOff)
 }
 
+/// The user's own bytes in what IMDS returned: the whole document, or,
+/// for banlieue's envelope, its user part (`None` when it has none) once
+/// the enclave request is written to `oem_dir`.
+fn user_part<'a>(
+    bytes: &'a [u8],
+    oem_dir: &Path,
+    log: &mut Logger,
+) -> Result<Option<&'a [u8]>, UserDataError> {
+    if bytes.len() > USER_DATA_MAX_BYTES {
+        return Err(UserDataError::Refused("larger than 16 KiB"));
+    }
+    let Some(envelope) = parse_envelope(bytes)? else {
+        return Ok(Some(bytes));
+    };
+    let changed =
+        write_request(oem_dir, envelope.request_body).map_err(|source| UserDataError::Write {
+            path: oem_dir.join(REQUEST_FILE_NAME),
+            source,
+        })?;
+    let r = &envelope.request;
+    log.info(&format!(
+        "userdata: enclave request {} ({} vCPUs, {} MiB, {})",
+        if changed { "written" } else { "unchanged" },
+        r.cpus,
+        r.memory_mib,
+        if r.image_sha256.is_some() {
+            "with an EIF"
+        } else {
+            "no EIF"
+        }
+    ));
+    Ok(envelope.user_part)
+}
+
+/// Check the user's bytes and write them to `oem_dir`.
+fn write_user_data(oem_dir: &Path, bytes: &[u8]) -> Result<Outcome, UserDataError> {
+    validate_user_data(bytes)?;
+    let changed = write_atomically(
+        oem_dir,
+        USER_DATA_FILE_NAME,
+        TEMP_FILE_NAME,
+        bytes,
+        USER_DATA_FILE_MODE,
+    )
+    .map_err(|source| UserDataError::Write {
+        path: oem_dir.join(USER_DATA_FILE_NAME),
+        source,
+    })?;
+    if changed {
+        return Ok(Outcome::Written(bytes.len()));
+    }
+    Ok(Outcome::Unchanged)
+}
+
 /// The whole `userdata` command with every input injected.
 ///
 /// # Errors
@@ -262,25 +333,10 @@ pub fn run_with(
         .ok_or(UserDataError::NoInstanceId)?;
     let outcome = match imds.get(&token, imds::USER_DATA_PATH)? {
         None => Outcome::NoUserData,
-        Some(bytes) => {
-            validate_user_data(&bytes)?;
-            let changed = write_atomically(
-                oem_dir,
-                USER_DATA_FILE_NAME,
-                TEMP_FILE_NAME,
-                &bytes,
-                USER_DATA_FILE_MODE,
-            )
-            .map_err(|source| UserDataError::Write {
-                path: oem_dir.join(USER_DATA_FILE_NAME),
-                source,
-            })?;
-            if changed {
-                Outcome::Written(bytes.len())
-            } else {
-                Outcome::Unchanged
-            }
-        }
+        Some(bytes) => match user_part(&bytes, oem_dir, log)? {
+            None => Outcome::NoUserData,
+            Some(part) => write_user_data(oem_dir, part)?,
+        },
     };
     write_state(oem_dir, instance_id, boot_id)?;
     match &outcome {

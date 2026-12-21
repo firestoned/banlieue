@@ -35,6 +35,9 @@ tracing.workspace = true
 # digest` (ADR-0010, amendment 2026-11-26). RustCrypto, already in the
 # workspace; ADR-0170 bans ring.
 sha2.workspace = true
+# PEM to DER of an EIF's signing certificate, for PCR8 (eif.rs, ADR-0197).
+# Already a workspace dependency.
+base64.workspace = true
 
 # gzip for the artifact-store copy (ADR-0190), the same pure-Rust crate the
 # registry push already uses through banlieue-oci (miniz_oxide backend, no
@@ -45,6 +48,8 @@ serde.workspace = true
 clap.workspace = true
 
 [dev-dependencies]
+# enclave_image_tests.rs: the EIF path agrees with the guest helper's.
+banlieue-guest-ec2.workspace = true
 # Exclusive, randomly named test files (Semgrep rust.lang.security.temp-dir).
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
