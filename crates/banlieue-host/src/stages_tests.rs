@@ -689,10 +689,17 @@ mod tests {
             h.exists(Path::new("/dev/net/tun")),
             "the tun node exists before the provider starts"
         );
-        // One user and one group record per guest uid, plus a uid link each.
+        // One user and one group record per guest uid and per guest's vTPM
+        // (ADR-0195), plus a uid link each.
         let records = h.list(Path::new(USERDB_DIR));
-        assert_eq!(records.len(), 4 * TEST_UID_COUNT as usize, "{records:?}");
+        assert_eq!(records.len(), 8 * TEST_UID_COUNT as usize, "{records:?}");
         assert!(h.getent("passwd", "2000003").is_some());
+        assert!(
+            h.getent("passwd", "2100000")
+                .is_some_and(|l| l.starts_with("banlieue-t2000000:")),
+            "the first guest's vTPM account"
+        );
+
         // The host config is the provider's own.
         let text = String::from_utf8(h.read(Path::new(HOST_CONFIG)).unwrap()).unwrap();
         let config = HostConfig::parse(&text).unwrap();
@@ -1372,11 +1379,18 @@ mod tests {
         for uid in s.uid_base..=s.uid_end() {
             let line = h.getent("passwd", &format!("banlieue-g{uid}")).unwrap();
             assert!(line.contains(&format!(":{uid}:{uid}:")), "{line}");
+            // And its vTPM's account (ADR-0195).
+            let t = s.tpm_uid(uid);
+            let line = h.getent("passwd", &format!("banlieue-t{uid}")).unwrap();
+            assert!(line.contains(&format!(":{t}:{t}:")), "{line}");
         }
-        assert_eq!(count(&h, "useradd --system --uid"), TEST_UID_COUNT as usize);
+        assert_eq!(
+            count(&h, "useradd --system --uid"),
+            2 * TEST_UID_COUNT as usize
+        );
         assert_eq!(
             count(&h, "groupadd --system --gid"),
-            TEST_UID_COUNT as usize
+            2 * TEST_UID_COUNT as usize
         );
 
         for unit in GUEST_UNITS {

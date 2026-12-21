@@ -63,6 +63,37 @@ The live proof ran; the ADR said these were assumptions.
 ### Impact
 - Docs only; no code or contract changes.
 
+## [2026-12-20 18:30] - feat(host): a Cloud Hypervisor guest's vTPM runs under its own uid (ADR-0195)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-cloud-hypervisor/src/host_config.rs`: `GuestsSection::tpm_uid_base` (optional, so an older host config loads), `tpm_uid(g)`, and validation that the vTPM range does not include root, overflow or overlap the guests.
+- `crates/banlieue-host/src/settings.rs`: `--tpm-uid-base` (`BANLIEUE_HOST_TPM_UID_BASE`, default `2100000`), kept once written, contradicting flag refused, overlap refused (`check_tpm_range`).
+- `crates/banlieue-host/src/accounts.rs`, `stages.rs`, `render.rs`, `paths.rs`: a `banlieue-t<g>` account per guest uid, as userdb records or files-database accounts (`host_accounts`, `account_records`); preflight refuses a foreign account or group in the vTPM range; install verifies the first and last vTPM accounts resolve; the host config records `tpm_uid_base`.
+- `deploy/provider-cloud-hypervisor/host/banlieue-swtpm@.service`: `User=`/`Group=banlieue-t%i`, `UMask=0007`, the control socket at `@RUN_ROOT@/tpm/%i/swtpm.sock`. `banlieue-cloud-hypervisor.tmpfiles.conf`: `d @RUN_ROOT@/tpm 0711 banlieue banlieue`. `hardening.rs`: `UMask` joins the baseline.
+- `crates/banlieue-provider-cloud-hypervisor/src/plan.rs`: `TpmPlan { uid, socket_dir, guest_gid, legacy_socket }`, the socket under `<run root>/tpm/<g>/`.
+- `hostfs.rs`: `prepare_tpm` creates the socket directory `2751 banlieue-t<g>:banlieue-g<g>` through an `O_PATH` handle (mode first, then owner, so the setgid bit survives); `adopt_tpm_state` hands the state to the vTPM uid and refuses without one; `tpm_legacy_socket_present`; `remove_machine` reclaims the socket directory before removing it.
+- `machine.rs::ensure_tpm`: refuses a vTPM when the host config has no vTPM range; a swtpm from before the upgrade is kept while its VMM runs, otherwise stopped, re-adopted and restarted as the vTPM uid. `host.rs`, `fake.rs`: the new host operation; the fake refuses a VM create against a legacy swtpm.
+- Docs: ADR-0195 Accepted with *Amendment 2026-12-20: as implemented*; ADR-0063 and ADR-0065 "Amended by"; CALM swtpm node; `cloud-hypervisor-host-systemd.md` (the vTPM layout and accounts), `cloud-hypervisor.md` (flag, troubleshooting), `cloud-hypervisor-automation.md`, `upgrading-to-0.7.md`.
+
+### Why
+swtpm ran as the guest's uid, so a guest that escaped into its VMM could copy its vTPM's EK private key, seeds and sealed NV from the state files or swtpm's memory and attest as that node from anywhere. Under its own uid the key material stays closed to the VMM.
+
+### Verified
+- Tests written first and seen failing: host config, settings, accounts, stages, render, template, plan, hostfs and machine tests (installer 326, provider library 639 at the time).
+- Measured on systemd 257 (swtpm 0.7.1) with transient units and unused accounts. A process holding only the provider's `CAP_CHOWN CAP_FOWNER` created the socket directory `2751` in the vTPM uid and guest group (a chown-then-chmod order measured `0751`: the setgid bit is lost, hence mode first), left it alone on a second pass, and repaired it after a mode change while swtpm ran. swtpm as the vTPM uid created its socket `0770` in the guest's group. The guest uid connected (`swtpm_ioctl -g`) but could not list the state or read swtpm's `/proc/<pid>`; another guest could neither connect nor list. Removal failed with `EACCES` without the reclaim and succeeded with it. The live check found that the provider cannot open the `2751` directory for reading, so it is handled through `O_PATH`.
+- Not yet run: ADR-0195 step 7, `tests/e2e_vtpm.rs` on a host and an upgrade of a host with a running `tpmEnabled` guest. Installing on the hosts is the maintainer's step.
+- Threat model pass: new identities (a vTPM account per guest uid) and a new run directory; §2 swtpm and compromised-VMM rows, §3 A-6, TB-9's EK row (now a control, with its tests and measurement) and the other-guest row, the §5 diagram line, and §8 (the copied-EK risk replaced by the residual: oracle use of a guest's own vTPM while an escape lasts). No new boundary or external call. Last full pass stays 2026-12-20 against ADR-0001 to ADR-0195.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+Hosts need `banlieue host cloud-hypervisor install` re-run before the new provider runs a vTPM; running guests keep their vTPM until their next start.
+
 ## [2026-12-20 10:00] - docs(adr): accept ADR-0187, Nitro Enclaves on EC2 (roadmap 27 phase 0)
 
 **Author:** Erick Bourgeois

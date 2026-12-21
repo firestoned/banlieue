@@ -102,6 +102,8 @@ pub fn instance_unit(template: &str, instance: &str) -> String {
 pub const TPM_EK_ROOT: &str = "ek";
 /// swtpm's control socket, under the run directory.
 const SWTPM_SOCKET: &str = "swtpm.sock";
+/// The vTPMs' socket directories, under the run root (ADR-0195 Decision 3).
+pub const TPM_RUN_ROOT: &str = "tpm";
 
 /// Device id of the OS disk; stable because `vm.remove-device` takes ids.
 pub const DISK_ID_OS: &str = "os";
@@ -179,8 +181,23 @@ pub struct TpmPlan {
     /// provider's own state root. Their presence is also the record that
     /// this machine's TPM was manufactured: it is never manufactured twice.
     pub ek_dir: PathBuf,
+    /// The uid swtpm runs as: the guest's parallel vTPM account
+    /// (ADR-0195 Decision 1). `None` on a host config without
+    /// `guests.tpm_uid_base`; the vTPM is then refused, never run as the
+    /// guest's uid.
+    pub uid: Option<u32>,
+    /// swtpm's socket directory, `<run root>/tpm/<host uid>/`: owned by the
+    /// vTPM uid, setgid to the guest's group (ADR-0195 Decision 3).
+    pub socket_dir: PathBuf,
+    /// The guest's private group, which the socket directory and so the
+    /// socket belong to: the VMM connects through it. Its gid is the
+    /// guest's uid (ADR-0063 Decision 3).
+    pub guest_gid: u32,
     /// swtpm's control socket, which the VMM is given.
     pub socket: PathBuf,
+    /// Where a vTPM started before ADR-0195 listens, in the guest's run
+    /// directory: how an upgraded provider recognises one still running.
+    pub legacy_socket: PathBuf,
     /// `banlieue-swtpm@<host uid>.service`.
     pub unit: String,
     /// `banlieue-swtpm-setup@<host uid>.service`.
@@ -408,7 +425,16 @@ pub fn plan_machine(
             .join(TPM_STATE_ROOT)
             .join(&host_uid_str),
         ek_dir: config.paths.state_root.join(TPM_EK_ROOT).join(identity_uid),
-        socket: run_dir.join(SWTPM_SOCKET),
+        uid: config.guests.tpm_uid(host_uid),
+        socket_dir: config.paths.run_root.join(TPM_RUN_ROOT).join(&host_uid_str),
+        socket: config
+            .paths
+            .run_root
+            .join(TPM_RUN_ROOT)
+            .join(&host_uid_str)
+            .join(SWTPM_SOCKET),
+        guest_gid: host_uid,
+        legacy_socket: run_dir.join(SWTPM_SOCKET),
         unit: instance_unit(SWTPM_TEMPLATE, &host_uid_str),
         setup_unit: instance_unit(SWTPM_SETUP_TEMPLATE, &host_uid_str),
         setup_env: config

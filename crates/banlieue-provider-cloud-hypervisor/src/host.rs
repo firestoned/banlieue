@@ -79,7 +79,7 @@ pub trait HostOps: Send + Sync {
     async fn reset_tpm_state(&self, plan: &MachinePlan) -> Result<()>;
     /// Whether the machine's TPM was manufactured.
     async fn tpm_manufactured(&self, plan: &MachinePlan) -> bool;
-    /// Hand the manufactured TPM state to the guest's uid.
+    /// Hand the manufactured TPM state to the guest's vTPM uid (ADR-0195).
     async fn adopt_tpm_state(&self, plan: &MachinePlan) -> Result<()>;
     /// Whether the TPM state directory is definitely gone (`false` without
     /// a vTPM, and on any doubt).
@@ -88,6 +88,9 @@ pub trait HostOps: Send + Sync {
     async fn ek_certificates(&self, plan: &MachinePlan) -> Result<Vec<String>>;
     /// Whether swtpm's control socket is up.
     async fn tpm_socket_ready(&self, plan: &MachinePlan) -> bool;
+    /// Whether a vTPM from before ADR-0195 listens on the old socket in the
+    /// guest's run directory.
+    async fn tpm_legacy_socket_present(&self, plan: &MachinePlan) -> bool;
 
     /// Create every NIC's tap, owned by the guest, joined to its bridge, up.
     async fn ensure_taps(&self, plan: &MachinePlan) -> Result<()>;
@@ -382,6 +385,10 @@ impl HostOps for RealHost {
 
     async fn tpm_socket_ready(&self, plan: &MachinePlan) -> bool {
         hostfs::tpm_socket_ready(plan)
+    }
+
+    async fn tpm_legacy_socket_present(&self, plan: &MachinePlan) -> bool {
+        hostfs::tpm_legacy_socket_present(plan)
     }
 
     async fn ensure_taps(&self, plan: &MachinePlan) -> Result<()> {

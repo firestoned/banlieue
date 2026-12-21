@@ -4,10 +4,15 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # 0195: A Cloud Hypervisor guest's vTPM runs under its own uid, not the guest's
 
-- **Status:** Proposed
-- **Date:** 2026-12-19
+- **Status:** Accepted
+- **Date:** 2026-12-20
+- **Proposed:** 2026-12-19
+- **Implemented:** 2026-12-20, steps 1 to 6 of Decision 5, with the mechanism
+  measured on a host with transient units (see *Amendment 2026-12-20*). Step 7,
+  `tests/e2e_vtpm.rs` on a host and an upgrade of a host with a running
+  `tpmEnabled` guest, has not run yet.
 - **Deciders:** Erick Bourgeois
-- **Amends (when accepted):** [ADR-0065](0065-cloud-hypervisor-vtpm-and-deferred-install.md) Decision 1 (swtpm runs as the guest's uid) and [ADR-0063](0063-cloud-hypervisor-host-supervision.md) Decisions 3 and 5 (identities, directory ownership)
+- **Amends:** [ADR-0065](0065-cloud-hypervisor-vtpm-and-deferred-install.md) Decision 1 (swtpm runs as the guest's uid) and [ADR-0063](0063-cloud-hypervisor-host-supervision.md) Decisions 3 and 5 (identities, directory ownership)
 - **Related:** [ADR-0194](0194-cloud-hypervisor-guest-vmm-has-no-host-network.md) (the VMM and swtpm sandbox); [ADR-0045](0045-vtpm-endorsement-key-certificate.md) (the EK certificate); [ADR-0088](0088-first-boot-sealing-for-immediate-images.md) (secrets sealed in the vTPM); [ADR-0105](0105-cloud-hypervisor-guests-slice.md) (the guests slice); [ADR-0127](0127-move-a-cloud-hypervisor-vm-between-hosts-in-a-zone.md) (moves, Stage 2 carries the vTPM); [ADR-0139](0139-hosts-without-systemd-userdb-or-cgroup-v2.md) (guest accounts without userdb)
 
 ## Context
@@ -44,7 +49,7 @@ policy expects. It can therefore use its vTPM as an oracle, from this host, for
 as long as the escape lasts. Key material that cannot be copied bounds the
 damage to that window and that host.
 
-## Decision (proposed)
+## Decision
 
 ### 1. Each guest uid gets a parallel vTPM uid
 
@@ -170,16 +175,64 @@ group, `UMask=0007`, the socket came up `0770` in that group; a VMM as the other
 uid, under ADR-0194's sandbox, booted a guest that saw `/dev/tpm0`; the same uid
 was refused reading the state directory and its files.
 
+## Amendment 2026-12-20: as implemented
+
+Steps 1 to 6 landed as written, with these findings from building and
+measuring them:
+
+- **The socket directory is re-owned through an `O_PATH` handle.** The
+  provider is "other" on `2751 banlieue-t<g>:banlieue-g<g>`, so it cannot open
+  the directory for reading: a plain `O_RDONLY` handle (how `hostfs.rs`
+  re-owns every other directory) fails with `EACCES` on every pass after the
+  first. `hostfs.rs::prepare_tpm` opens it `O_PATH | O_DIRECTORY | O_NOFOLLOW`,
+  changes its owner with `fchownat(AT_EMPTY_PATH)` and its mode through
+  `/proc/self/fd`, the pattern of the VFIO grant.
+- **Mode first, then owner.** The provider is not in the guest's group and
+  holds no `CAP_FSETID`, so a chmod of a directory already in that group drops
+  the setgid bit (measured: `0751`, not `2751`). `own_setgid` sets the mode
+  while the directory is in the provider's own group, then changes the owner;
+  a chown keeps a directory's setgid bit. A directory already as wanted is
+  left alone.
+- **Removal reclaims the directory first.** The provider cannot list or empty
+  it, so `remove_machine` re-owns it to the provider (`CAP_CHOWN`, through the
+  same kind of handle) before removing it (measured: `EACCES` without, gone
+  with).
+- **A host config without `tpm_uid_base` still plans the machine** (so it can
+  be stopped and deleted), with no vTPM uid; bringing the vTPM up is refused
+  in `machine.rs::ensure_tpm`, and `adopt_tpm_state` refuses as well, rather
+  than run swtpm as the guest's uid.
+- **The legacy vTPM of Decision 4** is recognised as the unit active, the new
+  socket absent and `<run dir>/swtpm.sock` present (`hostfs.rs::tpm_legacy_socket_present`).
+  With the VMM running it counts as ready; otherwise it is stopped, the state
+  adopted to the vTPM uid and swtpm started under the new template. The fake
+  host refuses a VM create against a legacy swtpm, as a real VMM given the new
+  path would.
+- **`UMask=`** joins the hardening baseline (`hardening.rs`): systemd has parsed
+  it since long before v239.
+- **Measured on systemd 257 (swtpm 0.7.1)** with transient units and unused
+  accounts: a process with only `CAP_CHOWN` and `CAP_FOWNER` (the provider's)
+  and a read-only `/proc` created the socket directory `2751` in the vTPM uid
+  and the guest's group, left it alone on the next pass and repaired it after
+  a mode change while swtpm ran; swtpm under the template's sandbox as the
+  vTPM uid created its socket `0770` in the guest's group; the guest uid
+  connected to it (`swtpm_ioctl -g`) but could neither list the state nor read
+  swtpm's `/proc/<pid>`; another guest's uid could neither connect nor list
+  the socket directory or its root; the provider saw the socket. A guest
+  booting with the vTPM under Cloud Hypervisor v55.0 was measured when this ADR
+  was proposed; nothing in v55.0 needs changing for a socket owned by another
+  uid, which the VMM reaches through its group.
+
 ## Consequences
 
-- When implemented, an escaped VMM can no longer copy its vTPM's EK, platform key
+- An escaped VMM can no longer copy its vTPM's EK, platform key
   or sealed NV off the host; it keeps oracle use of its own vTPM while the
   escape lasts (Context). A swtpm compromised through the TPM command stream
   (a second bug) reads only its own guest's state, as today.
 - Each host carries twice the guest accounts, and the vTPM range is a second
   range an operator must keep free of other accounts.
-- Until implemented, the risk is recorded in the threat model's accepted risks,
-  with this ADR as its way out.
+- The threat model's accepted risk for the copied EK is replaced by a control;
+  what remains accepted is the oracle use of a guest's own vTPM while an escape
+  lasts.
 
 ### Alternatives considered
 
@@ -196,7 +249,7 @@ was refused reading the state directory and its files.
 ### Threat model (STRIDE)
 
 - **Spoofing** (TB-9, TB-4): a node identity attested from off the host with a
-  copied EK. Controlled by Decisions 1 to 3 once implemented; until then §8.
+  copied EK. Controlled by Decisions 1 to 3.
 - **Information disclosure** (TB-9): sealed secrets and hierarchy seeds read from
   the state or swtpm's memory. Same.
 - **Elevation of privilege**: none added; polkit and the templates still decide

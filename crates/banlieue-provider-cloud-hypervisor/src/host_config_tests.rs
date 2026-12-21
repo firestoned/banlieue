@@ -144,6 +144,56 @@ default = "br-test"
         }
     }
 
+    // ------------------------------------------------ vTPM uids (ADR-0195)
+
+    /// A host config written before ADR-0195 has no `tpm_uid_base`: it still
+    /// loads, and names no vTPM uid for any guest, so a vTPM is refused
+    /// rather than run as the guest's uid.
+    #[test]
+    fn a_config_without_a_tpm_uid_base_loads_and_names_no_vtpm_uid() {
+        let c = parsed();
+        assert_eq!(c.guests.tpm_uid_base, None);
+        assert_eq!(c.guests.tpm_uid(2_000_007), None);
+    }
+
+    /// Each guest uid has the vTPM uid at the same offset in the vTPM range.
+    #[test]
+    fn a_guests_vtpm_uid_is_at_its_offset_in_the_vtpm_range() {
+        let c = with(
+            "uid_count = 10000",
+            "uid_count = 10000\ntpm_uid_base = 2100000",
+        )
+        .unwrap();
+        assert_eq!(c.guests.tpm_uid_base, Some(2_100_000));
+        assert_eq!(c.guests.tpm_uid(2_000_000), Some(2_100_000));
+        assert_eq!(c.guests.tpm_uid(2_000_007), Some(2_100_007));
+        assert_eq!(c.guests.tpm_uid(2_009_999), Some(2_109_999));
+        assert_eq!(c.guests.tpm_uid(2_010_000), None, "outside the guest range");
+        assert_eq!(c.guests.tpm_uid(1_999_999), None, "outside the guest range");
+    }
+
+    /// The vTPM range must not reach root, overflow, or overlap the guests:
+    /// a vTPM uid that is also a guest uid would hand one guest's VMM
+    /// another guest's TPM state.
+    #[test]
+    fn a_vtpm_range_that_overlaps_the_guests_or_root_is_refused() {
+        for (case, base) in [
+            ("overlaps the guest range at its start", "2000000"),
+            ("overlaps the guest range inside it", "2009999"),
+            ("ends inside the guest range", "1990001"),
+            ("includes root", "0"),
+            ("overflows", "4294967290"),
+        ] {
+            let to = format!("uid_count = 10000\ntpm_uid_base = {base}");
+            assert!(
+                with("uid_count = 10000", &to).is_err(),
+                "{case} should be refused"
+            );
+        }
+        let ends_just_before = "uid_count = 10000\ntpm_uid_base = 1990000";
+        assert!(with("uid_count = 10000", ends_just_before).is_ok());
+    }
+
     /// Linux interface names are at most 15 characters (IFNAMSIZ − 1).
     #[test]
     fn an_impossible_bridge_name_is_refused() {

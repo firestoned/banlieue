@@ -480,7 +480,7 @@ lan = "br0"
     /// directory is refused and its target untouched.
     #[test]
     fn adopting_tpm_state_refuses_a_planted_symlink() {
-        let h = host_with(true);
+        let h = host_with_vtpm_uid();
         let t = h.plan.tpm.clone().unwrap();
         prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
         prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
@@ -495,6 +495,109 @@ lan = "br0"
         std::os::unix::fs::symlink(&victim, t.state_dir.join("evil")).unwrap();
         assert!(adopt_tpm_state(&h.plan, sys::effective_gid()).is_err());
         assert_eq!(mode(&victim), 0o600);
+    }
+
+    // ------------------------------------------------ vTPM uid (ADR-0195)
+
+    /// A vTPM machine whose vTPM uid and guest group are this test's own, so
+    /// the ownership changes run unprivileged.
+    fn host_with_vtpm_uid() -> Host {
+        let mut h = host_with(true);
+        let t = h.plan.tpm.as_mut().unwrap();
+        t.uid = Some(sys::effective_uid());
+        t.guest_gid = sys::effective_gid();
+        h
+    }
+
+    /// The socket directory is the vTPM uid's, setgid to the guest's group,
+    /// `2751`: swtpm creates its socket there and it inherits the guest's
+    /// group, the provider (other) can check it exists, nobody else lists it.
+    #[test]
+    fn the_vtpm_socket_directory_is_the_vtpm_uids_and_setgid_to_the_guest() {
+        let h = host_with_vtpm_uid();
+        let t = h.plan.tpm.clone().unwrap();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        let m = std::fs::metadata(&t.socket_dir).unwrap();
+        assert!(m.is_dir());
+        assert_eq!(mode(&t.socket_dir), 0o2751);
+        assert_eq!(m.uid(), sys::effective_uid());
+        assert_eq!(m.gid(), t.guest_gid);
+        assert!(
+            !t.socket_dir.starts_with(&h.plan.run_dir),
+            "not the guest's"
+        );
+        // Idempotent, and repairs a mode changed underneath.
+        std::fs::set_permissions(&t.socket_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        assert_eq!(mode(&t.socket_dir), 0o2751);
+    }
+
+    /// A symlink where the socket directory belongs is refused, never
+    /// followed: the provider's `CAP_CHOWN` must not land on its target.
+    #[test]
+    fn a_symlink_for_the_vtpm_socket_directory_is_refused() {
+        let h = host_with_vtpm_uid();
+        let t = h.plan.tpm.clone().unwrap();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        let victim = h.plan.machine_dir.parent().unwrap().join("victim-dir");
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::set_permissions(&victim, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir_all(t.socket_dir.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &t.socket_dir).unwrap();
+        assert!(prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).is_err());
+        assert_eq!(mode(&victim), 0o700);
+    }
+
+    /// Without a vTPM uid (a host config from before ADR-0195) the state is
+    /// never handed to anyone: refused, not given to the guest's uid.
+    #[test]
+    fn adopting_without_a_vtpm_uid_is_refused() {
+        let h = host_with(true);
+        assert_eq!(h.plan.tpm.as_ref().unwrap().uid, None);
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        reset_tpm_state(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        let t = h.plan.tpm.clone().unwrap();
+        std::fs::write(t.state_dir.join("tpm2-00.permall"), b"state").unwrap();
+        assert!(adopt_tpm_state(&h.plan, sys::effective_gid()).is_err());
+        assert!(
+            !t.socket_dir.exists(),
+            "no socket directory without a vTPM uid"
+        );
+    }
+
+    /// Ready means the new socket; the old one in the run directory is what
+    /// a vTPM from before the upgrade listens on, told apart.
+    #[test]
+    fn the_new_and_the_legacy_vtpm_sockets_are_told_apart() {
+        let h = host_with_vtpm_uid();
+        let t = h.plan.tpm.clone().unwrap();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        assert!(!tpm_socket_ready(&h.plan));
+        assert!(!tpm_legacy_socket_present(&h.plan));
+        let _legacy = std::os::unix::net::UnixListener::bind(&t.legacy_socket).unwrap();
+        assert!(!tpm_socket_ready(&h.plan));
+        assert!(tpm_legacy_socket_present(&h.plan));
+        let _new = std::os::unix::net::UnixListener::bind(&t.socket).unwrap();
+        assert!(tpm_socket_ready(&h.plan));
+    }
+
+    /// The socket directory goes with the machine.
+    #[test]
+    fn removal_takes_the_vtpm_socket_directory_too() {
+        let h = host_with_vtpm_uid();
+        let t = h.plan.tpm.clone().unwrap();
+        prepare_dirs(&h.plan, sys::effective_gid()).unwrap();
+        prepare_tpm(&h.plan, sys::effective_uid(), sys::effective_gid()).unwrap();
+        std::fs::remove_dir_all(&h.plan.machine_dir).unwrap();
+        std::fs::remove_dir_all(&h.plan.run_dir).unwrap();
+        std::fs::remove_dir_all(&t.ek_dir).unwrap();
+        assert!(machine_files_exist(&h.plan), "the socket directory is left");
+        remove_machine(&h.plan).unwrap();
+        assert!(!t.socket_dir.exists());
+        assert!(!machine_files_exist(&h.plan));
     }
 
     #[test]
@@ -652,6 +755,7 @@ lan = "br0"
         let guests = crate::host_config::GuestsSection {
             uid_base: 2_000_000,
             uid_count: 1024,
+            tpm_uid_base: None,
         };
         std::fs::create_dir(dir.path().join("2000000")).unwrap();
         std::fs::create_dir(dir.path().join("2000007")).unwrap();
@@ -668,6 +772,7 @@ lan = "br0"
         let guests = crate::host_config::GuestsSection {
             uid_base: 2_000_000,
             uid_count: 1024,
+            tpm_uid_base: None,
         };
         assert!(
             run_root_uids(&dir.path().join("absent"), guests)

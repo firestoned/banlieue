@@ -289,6 +289,7 @@ variable, so a cloud-init payload needs no file of its own
 | `--network-class name=bridge` | `default=virbr0` if it exists | Each bridge must exist. Repeat, or comma-separate. |
 | `--isolate-ports NAME` | none | Mark the declared network class `NAME` isolated: the provider puts each guest's tap on it in kernel port isolation. Repeat, or set `BANLIEUE_HOST_ISOLATE_PORTS` (comma-separated). See [Isolated network classes](#isolated-network-classes). |
 | `--guest-uid-base`, `--guest-uid-count` | `2000000`, `1024` | One unprivileged uid per guest. Must not overlap real accounts or `/etc/subuid`. |
+| `--tpm-uid-base` | `2100000` | First uid of the vTPM range: guest uid `g`'s swtpm runs as this plus `g` minus `--guest-uid-base`, account `banlieue-t<g>`. As many uids as guests; must not overlap the guest range, real accounts or `/etc/subuid`. Kept once written. |
 | `--registry-repository` | none | The one repository `Url` images are pulled from, by digest. |
 | `--registry-plain-http` | off | Speak `http://` to that registry (a private network or a test only). |
 | `--registry-keep-unreferenced` | the provider's default | Superseded pulls kept on disk for a rollback. |
@@ -2136,6 +2137,8 @@ keeps the old unit file, and with it the old sandbox.
 | `network class default -> br0: not a bridge on this host` | The bridge does not exist yet, or has a different name. See [Step 1](#step-1-a-bridge-for-guests). |
 | `no network class, and no virbr0 bridge` | No bridge was named and libvirt's isn't present. Create one and pass `--network-class`. |
 | `account ... uses uid ..., inside the guest range` or `... overlaps guest uids` | Move `--guest-uid-base` to a free range, clear of `/etc/subuid` and `/etc/subgid` (rootless containers). |
+| `account ... uses uid ..., inside the vTPM range` or `the vTPM range ... overlaps the guest range` | Give `--tpm-uid-base` a free range of `--guest-uid-count` uids, clear of the guests, `/etc/subuid` and `/etc/subgid`. |
+| `vTPM: the host config has no guests.tpm_uid_base` | The provider is newer than the host's install: re-run `banlieue host cloud-hypervisor install`. |
 | `...: sha256 ..., expected ...; nothing was installed` | The download (or the file in `--artifacts-dir`) is not the file its digest names: a wrong mirror URL, or a wrong `--*-sha256`. Nothing was installed. |
 | `... is not on PATH: install it with this host's package manager` in `preflight` | banlieue installs no packages. Install `systemd`, `swtpm` and `swtpm-tools` (see [Requirements](#requirements)). |
 | `invalid --vmm-version: ... is older than v53.0` | The provider cannot drive that release. Pick the pinned one or newer. |

@@ -43,6 +43,15 @@ const INSTALL_MEDIA_MODE: u32 = 0o440;
 const TPM_STATE_FILE_MODE: u32 = 0o660;
 /// The EK certificate directory: the provider's alone.
 const EK_DIR_MODE: u32 = 0o700;
+/// A vTPM's socket directory (ADR-0195 Decision 3): the vTPM uid writes,
+/// the guest's group lists and reaches it, others only pass through, and
+/// setgid so swtpm's socket takes the guest's group.
+const TPM_SOCKET_DIR_MODE: u32 = 0o2751;
+/// The root of the vTPMs' socket directories: the provider's, listed by
+/// nobody else (tmpfiles creates it the same way).
+const TPM_RUN_ROOT_MODE: u32 = 0o711;
+/// A vTPM socket directory taken back by the provider just before removal.
+const RECLAIMED_DIR_MODE: u32 = 0o700;
 /// Extension of the EK certificates `swtpm_setup --write-ek-cert-files`
 /// writes (DER).
 const EK_CERT_EXTENSION: &str = "crt";
@@ -291,12 +300,20 @@ pub fn write_seed(plan: &MachinePlan, iso: &[u8], group: u32) -> io::Result<()> 
 pub fn remove_machine(plan: &MachinePlan) -> io::Result<()> {
     let ek = plan.tpm.as_ref().map(|t| &t.ek_dir);
     let state = plan.tpm.as_ref().map(|t| &t.state_dir);
+    let sockets = plan.tpm.as_ref().map(|t| &t.socket_dir);
     if let Some(t) = &plan.tpm {
         remove_if_present(&t.setup_env)?;
+        reclaim_socket_dir(&t.socket_dir)?;
     }
-    for dir in [Some(&plan.run_dir), Some(&plan.machine_dir), state, ek]
-        .into_iter()
-        .flatten()
+    for dir in [
+        Some(&plan.run_dir),
+        Some(&plan.machine_dir),
+        state,
+        ek,
+        sockets,
+    ]
+    .into_iter()
+    .flatten()
     {
         match fs::remove_dir_all(dir) {
             Ok(()) => {}
@@ -346,10 +363,12 @@ pub fn run_root_uids(
 pub fn machine_files_exist(plan: &MachinePlan) -> bool {
     plan.machine_dir.exists()
         || plan.run_dir.exists()
-        || plan
-            .tpm
-            .as_ref()
-            .is_some_and(|t| t.ek_dir.exists() || t.state_dir.exists() || t.setup_env.exists())
+        || plan.tpm.as_ref().is_some_and(|t| {
+            t.ek_dir.exists()
+                || t.state_dir.exists()
+                || t.setup_env.exists()
+                || t.socket_dir.exists()
+        })
 }
 
 /// Get a vTPM's EK directory ready (ADR-0065 Decision 1): in the
@@ -367,7 +386,96 @@ pub fn prepare_tpm(plan: &MachinePlan, provider_uid: u32, group: u32) -> io::Res
     }
     let ek = create_dir_nofollow(&t.ek_dir)?;
     own(&ek, &t.ek_dir, provider_uid, group, EK_DIR_MODE)?;
-    Ok(())
+    let Some(tpm_uid) = t.uid else {
+        return Ok(());
+    };
+    if let Some(root) = t.socket_dir.parent() {
+        let made = create_dir_nofollow(root)?;
+        own(&made, root, provider_uid, group, TPM_RUN_ROOT_MODE)?;
+    }
+    match fs::create_dir(&t.socket_dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(with_path(e, &t.socket_dir)),
+    }
+    let dir = open_dir_path(&t.socket_dir)?;
+    own_setgid(&dir, &t.socket_dir, (tpm_uid, t.guest_gid), group)
+}
+
+/// A handle on the directory itself, opened `O_PATH | O_NOFOLLOW`: it needs
+/// no read permission, which the provider does not have on a vTPM's socket
+/// directory (`2751`, it is "other" there), and it refuses a symlink.
+fn open_dir_path(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)
+        .map_err(|e| with_path(e, dir))
+}
+
+/// Change the owner of the inode behind an `O_PATH` handle.
+fn chown_handle(handle: &File, path: &Path, uid: Option<u32>, gid: u32) -> io::Result<()> {
+    rustix::fs::chownat(
+        handle,
+        "",
+        uid.map(rustix::fs::Uid::from_raw),
+        Some(rustix::fs::Gid::from_raw(gid)),
+        rustix::fs::AtFlags::EMPTY_PATH,
+    )
+    .map_err(|e| with_path(e.into(), path))
+}
+
+/// Give a vTPM socket directory `owner` and [`TPM_SOCKET_DIR_MODE`]
+/// (setgid) when it does not have them already, through an `O_PATH`
+/// handle ([`open_dir_path`]).
+///
+/// The provider is not in the guest's group and holds no `CAP_FSETID`, so a
+/// chmod of a directory already in that group would drop the setgid bit
+/// (measured, ADR-0195 amendment). The mode is therefore set while the
+/// directory is in the provider's own `group`, then the owner changed: a
+/// chown keeps a directory's setgid bit. The mode goes through
+/// `/proc/self/fd`, the same inode, never a path that could be swapped.
+fn own_setgid(handle: &File, path: &Path, owner: (u32, u32), group: u32) -> io::Result<()> {
+    let m = handle.metadata().map_err(|e| with_path(e, path))?;
+    if (m.uid(), m.gid()) == owner && m.mode() & 0o7777 == TPM_SOCKET_DIR_MODE {
+        return Ok(());
+    }
+    chown_handle(handle, path, None, group)?;
+    let by_handle = format!("/proc/self/fd/{}", handle.as_raw_fd());
+    rustix::fs::chmodat(
+        rustix::fs::CWD,
+        by_handle.as_str(),
+        rustix::fs::Mode::from_raw_mode(TPM_SOCKET_DIR_MODE),
+        rustix::fs::AtFlags::empty(),
+    )
+    .map_err(|e| with_path(e.into(), path))?;
+    chown_handle(handle, path, Some(owner.0), owner.1)
+}
+
+/// Take a vTPM socket directory back before removing it: the provider
+/// cannot list or empty a directory it is "other" on, so it re-owns it to
+/// itself first (`CAP_CHOWN`, through an `O_PATH` handle that follows no
+/// link). Absent is success.
+fn reclaim_socket_dir(dir: &Path) -> io::Result<()> {
+    let handle = match open_dir_path(dir) {
+        Ok(h) => h,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    chown_handle(
+        &handle,
+        dir,
+        Some(sys::effective_uid()),
+        sys::effective_gid(),
+    )?;
+    let by_handle = format!("/proc/self/fd/{}", handle.as_raw_fd());
+    rustix::fs::chmodat(
+        rustix::fs::CWD,
+        by_handle.as_str(),
+        rustix::fs::Mode::from_raw_mode(RECLAIMED_DIR_MODE),
+        rustix::fs::AtFlags::empty(),
+    )
+    .map_err(|e| with_path(e.into(), dir))
 }
 
 /// A fresh, empty state directory for manufacture, owned by the provider
@@ -419,17 +527,23 @@ pub fn tpm_state_missing(plan: &MachinePlan) -> bool {
     })
 }
 
-/// Hand the manufactured TPM state to the guest's uid, so its swtpm can
-/// read and write it. Each file is opened `O_NOFOLLOW` relative to the
+/// Hand the manufactured TPM state to the guest's vTPM uid (ADR-0195), so
+/// its swtpm can read and write it and the guest's VMM cannot. Whatever the
+/// files' owner was (the provider after manufacture, or the guest's uid on
+/// a host upgraded from before ADR-0195), they end up the vTPM uid's. Each file is opened `O_NOFOLLOW` relative to the
 /// directory handle and changed through that handle: the machine directory
 /// is the guest's, and a symlink planted here must not turn the provider's
 /// `CAP_CHOWN` onto another file. Anything but a regular file is refused.
 ///
 /// # Errors
-/// `InvalidData` for a symlink or other non-file entry, or the I/O error.
+/// `InvalidInput` when the host config names no vTPM uid, `InvalidData`
+/// for a symlink or other non-file entry, or the I/O error.
 pub fn adopt_tpm_state(plan: &MachinePlan, group: u32) -> io::Result<()> {
     let Some(t) = &plan.tpm else {
         return Ok(());
+    };
+    let Some(tpm_uid) = t.uid else {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, NO_TPM_UID));
     };
     let dir = OpenOptions::new()
         .read(true)
@@ -460,10 +574,14 @@ pub fn adopt_tpm_state(plan: &MachinePlan, group: u32) -> io::Result<()> {
                 format!("{}: not a regular file", shown.display()),
             ));
         }
-        own(&file, &shown, plan.host_uid, group, TPM_STATE_FILE_MODE)?;
+        own(&file, &shown, tpm_uid, group, TPM_STATE_FILE_MODE)?;
     }
-    own(&dir, &t.state_dir, plan.host_uid, group, DIR_MODE)
+    own(&dir, &t.state_dir, tpm_uid, group, DIR_MODE)
 }
+
+/// Why a vTPM cannot be brought up on a host config from before ADR-0195.
+pub const NO_TPM_UID: &str = "vTPM: the host config has no guests.tpm_uid_base; re-run \
+                              `banlieue host cloud-hypervisor install` (ADR-0195)";
 
 /// The EK certificates the host wrote for this machine, as PEM, in file
 /// name order. Empty without a vTPM.
@@ -483,9 +601,20 @@ pub fn ek_certificates(plan: &MachinePlan) -> io::Result<Vec<String>> {
 /// Whether swtpm's control socket exists, as a socket.
 #[must_use]
 pub fn tpm_socket_ready(plan: &MachinePlan) -> bool {
+    plan.tpm.as_ref().is_some_and(|t| is_socket(&t.socket))
+}
+
+/// Whether a vTPM from before ADR-0195 is listening in the guest's run
+/// directory (its old socket path).
+#[must_use]
+pub fn tpm_legacy_socket_present(plan: &MachinePlan) -> bool {
     plan.tpm
         .as_ref()
-        .is_some_and(|t| fs::symlink_metadata(&t.socket).is_ok_and(|m| m.file_type().is_socket()))
+        .is_some_and(|t| is_socket(&t.legacy_socket))
+}
+
+fn is_socket(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
 }
 
 /// `*.crt` files directly in `dir`, sorted. Absent directory: none.

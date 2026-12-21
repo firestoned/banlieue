@@ -42,7 +42,9 @@ pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 /// `RestrictAddressFamilies`, `SystemCallArchitectures` and
 /// `SystemCallFilter`, and those the guest
 /// VMM and vTPM units added (ADR-0194): `IPAddressDeny` (235),
-/// `RestrictNamespaces` (233) and `RestrictRealtime` (231). Those were
+/// `RestrictNamespaces` (233) and `RestrictRealtime` (231), and the vTPM
+/// unit's `UMask` (ADR-0195), which systemd has parsed since its first
+/// releases. Those were
 /// checked against systemd v239's source, not run on a 239 host: each is in
 /// v239's unit-file parser (`src/core/load-fragment-gperf.gperf.m4`), and
 /// v239's `@system-service` group exists and includes `@chown` (`fchownat`)
@@ -50,7 +52,7 @@ pub const VERSIONED_DIRECTIVES: [Directive; 1] = [PRIVATE_IPC];
 /// (`src/shared/seccomp-util.c`). `IPAddressDeny` is enforced only on a
 /// unified (v2) cgroup hierarchy; on v1 `RestrictAddressFamilies` carries
 /// the VMM's network restriction alone.
-pub const BASELINE_DIRECTIVES: [&str; 42] = [
+pub const BASELINE_DIRECTIVES: [&str; 43] = [
     "After",
     "AmbientCapabilities",
     "AssertPathExists",
@@ -90,6 +92,7 @@ pub const BASELINE_DIRECTIVES: [&str; 42] = [
     "SystemCallFilter",
     "TasksMax",
     "Type",
+    "UMask",
     "User",
     "WantedBy",
     "Wants",

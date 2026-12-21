@@ -462,6 +462,18 @@ incident.
   restart, a move). Nothing is needed from tenants.
 - On a host with a v1 cgroup hierarchy `IPAddressDeny=` is not enforced;
   the address-family restriction still applies there.
+- **Each guest's vTPM moves to its own account.** `install` registers a
+  `banlieue-t<uid>` account per guest uid, from a second range
+  (`--tpm-uid-base`, default `2100000`; it must be clear of the guest range
+  and of other accounts, and is kept once written), adds the
+  `/run/banlieue/ch/tpm` directory and rewrites the `banlieue-swtpm@`
+  template to run as that account. A guest whose VMM is running keeps its
+  vTPM as it is; at its next start the provider stops the old swtpm, hands
+  the TPM state to the new account and starts swtpm under it. The state
+  files are the same ones, re-owned, not a new TPM
+  ([details](../providers/cloud-hypervisor-host-systemd.md)).
+- **Upgrade the host before the provider.** A provider whose host config
+  has no `tpm_uid_base` refuses to start a vTPM; `install` writes both.
 
 ## For developers
 

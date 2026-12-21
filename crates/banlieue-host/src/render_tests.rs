@@ -27,6 +27,7 @@ mod tests {
             isolate_ports: vec![],
             uid_base: 2_000_000,
             uid_count: 1024,
+            tpm_uid_base: 2_100_000,
             registry: None,
             allow_virtualized: false,
             guest_slice: crate::settings::GuestSlice::default(),
@@ -107,6 +108,8 @@ mod tests {
             crate::pins::firmware_path(crate::pins::FIRMWARE_TAG)
         );
         assert_eq!(c.guests.uid_base, 2_000_000);
+        assert_eq!(c.guests.tpm_uid_base, Some(2_100_000), "ADR-0195");
+        assert_eq!(c.guests.tpm_uid(2_000_007), Some(2_100_007));
         assert_eq!(c.storage_path("fast"), Some(Path::new("/nvme/banlieue/ch")));
         assert_eq!(c.bridge("default"), Some("virbr0"));
         let tpm = c.tpm.unwrap();
@@ -177,9 +180,39 @@ mod tests {
         ));
     }
 
+    /// The vTPM's sockets live in their own root, which only the provider
+    /// writes and nobody lists (ADR-0195 Decision 3): a guest reaches its own
+    /// socket directory by name, not another's.
+    #[test]
+    fn the_run_root_has_a_vtpm_socket_root_only_the_provider_writes() {
+        let h = FakeHost::debian();
+        let text = render(&TMPFILES, &values(&settings(), &h)).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l == "d /run/banlieue/ch/tpm 0711 banlieue banlieue -"),
+            "{text}"
+        );
+    }
+
+    /// A vTPM account is a user and its private group, named after the guest
+    /// uid it serves and numbered from the vTPM range (ADR-0195 Decision 1).
+    #[test]
+    fn vtpm_records_are_named_for_the_guest_and_numbered_in_the_vtpm_range() {
+        let (user, group) = account_records("banlieue-t2000007", 2_100_007, TPM_REAL_NAME);
+        let u: serde_json::Value = serde_json::from_str(&user).unwrap();
+        let g: serde_json::Value = serde_json::from_str(&group).unwrap();
+        assert_eq!(u["userName"], "banlieue-t2000007");
+        assert_eq!(u["uid"], 2_100_007);
+        assert_eq!(u["gid"], 2_100_007);
+        assert_eq!(u["realName"], "banlieue vTPM");
+        assert_eq!(u["locked"], true);
+        assert_eq!(g["groupName"], "banlieue-t2000007");
+        assert_eq!(g["gid"], 2_100_007);
+    }
+
     #[test]
     fn guest_records_are_a_user_and_its_private_group() {
-        let (user, group) = guest_records("banlieue-g2000007", 2_000_007);
+        let (user, group) = account_records("banlieue-g2000007", 2_000_007, GUEST_REAL_NAME);
         let u: serde_json::Value = serde_json::from_str(&user).unwrap();
         let g: serde_json::Value = serde_json::from_str(&group).unwrap();
         assert_eq!(u["userName"], "banlieue-g2000007");
