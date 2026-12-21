@@ -1,13 +1,57 @@
-# Release Prep: Re-Review Every VEX Statement and `deny.toml` Exception
+# Release Prep: Version Bumps, VEX Statements and `deny.toml` Exceptions
 
-> **When Erick says "prep a release", every curated VEX statement and every
+> **When Erick says "prep a release", the version moves only for a minor or
+> major release (CI stamps patch releases from the tag), and every curated VEX statement and every
 > `deny.toml` exception is re-reviewed, and any that no longer earns its
 > place is removed in the release-prep commit.** A suppression is a claim about one moment: the base
 > image moves, Debian ships fixes, a crate drops out of `Cargo.lock`. A
 > statement that outlives its reason hides nothing today, but it will hide
 > the next finding that happens to share its id.
 
-## Why
+## Version bumps: minor and major only
+
+**The workspace version in `Cargo.toml` moves only when a release changes the
+minor or major version.** A patch release (v0.7.4 to v0.7.5) is a tag alone:
+the release job stamps the tag's version into everything it ships, so the
+release-prep commit leaves every version string alone.
+
+What the release job stamps from the tag (`.github/workflows/build.yaml`,
+`docs.yaml`):
+
+| What ships | Stamped by |
+|---|---|
+| Every binary and image (`banlieue --version`, `CARGO_PKG_VERSION` defaults such as the operator's image tag) | `make set-version` in each job that compiles |
+| `install.yaml`, `crds.yaml` and the clusterctl files | `--version $(RELEASE_TAG)`, rendered by a CLI built after `make set-version` |
+| `banlieue-api` on crates.io | `make set-version` in `publish-crate` |
+| `deploy-manifests.tar.gz` (image tags under `deploy/`) | `make stamp-manifests` |
+| The docs site's pinned crate version (`docs/src/developer/rust-api-crate.md`) | `make stamp-docs` |
+
+`make stamp-version-test` and `make set-version-test` prove the stamps in CI.
+
+So, when Erick says "prep a release", first decide which kind it is against
+the latest tag (`git tag --sort=-v:refname | head -1`):
+
+- **Patch** (same major and minor as the latest tag): no edit to
+  `Cargo.toml`, `Cargo.lock`, the fuzz lockfile, `deploy/`, `examples/` or
+  the version in `docs/src/developer/rust-api-crate.md`. They stay at
+  `X.Y.0` (or wherever the last minor left them) on purpose. Do the
+  CHANGELOG, the upgrading guide section and the reviews below.
+- **Minor or major**: bump to `X.Y.0` in the release-prep commit:
+  - `make set-version VERSION=X.Y.0` (Cargo.toml and Cargo.lock), then
+    refresh `crates/banlieue-libvirt/fuzz/Cargo.lock`;
+  - `make stamp-manifests VERSION=X.Y.0` for the `deploy/` image tags;
+  - `make stamp-docs VERSION=X.Y.0`, then re-read that page's prose (kube
+    and Rust minimums) against the new release;
+  - `examples/` ProviderClass tags (the canary example names the next
+    patch, `X.Y.1`);
+  - a `releaseSeries` entry for `X.Y` in `config/clusterctl/metadata.yaml`;
+  - a new `docs/src/guides/upgrading-to-X.Y.md`.
+
+`stamp-docs` replaces the workspace version, so it fails if that page has
+drifted from `Cargo.toml`; bring the page back in step rather than editing
+the target.
+
+## Why the VEX and `deny.toml` review
 
 `.vex/*.json` statements are merged, attested to every image digest and fed
 to Grype as `--vex`, so whatever they say is published as banlieue's
@@ -110,6 +154,7 @@ Same idea, checked with cargo-deny instead of Grype:
 
 ## Checklist
 
+- [ ] Patch or minor/major decided against the latest tag; version strings bumped to `X.Y.0` only for minor/major
 - [ ] `grype db update`, then both images scanned without `--vex`
 - [ ] Every `.vex/*.json` and `.vex/prelay/*.json` walked through questions 1 to 4
 - [ ] Every `.vex/.affected-functions.json` key checked against the scan

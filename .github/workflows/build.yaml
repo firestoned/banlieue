@@ -397,6 +397,9 @@ jobs:
       - name: Release version stamp works
         run: make set-version-test
 
+      - name: Release manifest and docs stamp works
+        run: make stamp-version-test
+
       - name: El8 build script and release wiring
         run: make build-el8-test
 
@@ -1521,7 +1524,7 @@ jobs:
   package-deploy-manifests:
     name: 📦 Package Deploy Manifests
     runs-on: ubuntu-latest
-    needs: [build]
+    needs: [build, extract-version]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1560,6 +1563,12 @@ jobs:
           print(f"Validated {count} CustomResourceDefinition document(s)")
           PY
 
+      # A patch release is a tag alone: Cargo.toml and deploy/ stay at the
+      # last minor's version, so the tarball's image tags are stamped here.
+      - name: Stamp the release's image tags into deploy/ (release)
+        if: github.event_name == 'release'
+        run: make stamp-manifests VERSION=${{ needs.extract-version.outputs.version }}
+
       - name: Package manifests
         run: tar czf deploy-manifests.tar.gz deploy/
 
@@ -1592,10 +1601,16 @@ jobs:
     name: 📦 Release Manifests
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    needs: [docker]
+    needs: [docker, extract-version]
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The manifests are rendered by `cargo run -p banlieue`, so the CLI that
+      # renders them must report the tag's version, not the workspace's.
+      - name: Update workspace version (release)
+        if: github.event_name == 'release'
+        run: make set-version VERSION=${{ needs.extract-version.outputs.version }}
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
