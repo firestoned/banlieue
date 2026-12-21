@@ -82,7 +82,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Check license headers
-        uses: firestoned/github-actions/security/license-check@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/security/license-check@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           copyright-holder: "Erick Bourgeois, banlieue"
           license-id: "Apache-2.0"
@@ -101,7 +101,7 @@ jobs:
 
       - name: Verify commits (PR)
         if: github.event_name == 'pull_request'
-        uses: firestoned/github-actions/security/verify-signed-commits@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/security/verify-signed-commits@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           base-ref: origin/${{ github.base_ref }}
@@ -109,14 +109,14 @@ jobs:
 
       - name: Verify commits (push to main)
         if: github.event_name == 'push'
-        uses: firestoned/github-actions/security/verify-signed-commits@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/security/verify-signed-commits@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           verify-mode: push
 
       - name: Verify commits (release)
         if: github.event_name == 'release'
-        uses: firestoned/github-actions/security/verify-signed-commits@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/security/verify-signed-commits@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           verify-mode: release
@@ -216,7 +216,7 @@ jobs:
           components: clippy
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -282,7 +282,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref — re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -381,7 +381,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref — re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -417,13 +417,13 @@ jobs:
 
       - name: Run security scan (PR / push)
         if: github.event_name != 'release'
-        uses: firestoned/github-actions/rust/security-scan@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/security-scan@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           cargo-audit-version: "0.22.0"
 
       - name: Run security scan (release)
         if: github.event_name == 'release'
-        uses: firestoned/github-actions/rust/security-scan@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/security-scan@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           cargo-audit-version: "0.22.0"
           upload-artifact-name: cargo-audit-report-release
@@ -465,7 +465,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -515,7 +515,7 @@ jobs:
         uses: ./.github/actions/prepare-docker-binaries
 
       - name: Set up Docker (login + buildx)
-        uses: firestoned/github-actions/docker/setup-docker@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/docker/setup-docker@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -614,7 +614,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Docker (login + buildx)
-        uses: firestoned/github-actions/docker/setup-docker@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/docker/setup-docker@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -788,7 +788,7 @@ jobs:
           targets: x86_64-unknown-linux-musl
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -799,7 +799,7 @@ jobs:
         run: make azure-guest-binary
 
       - name: Set up Docker (login + buildx)
-        uses: firestoned/github-actions/docker/setup-docker@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/docker/setup-docker@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -928,7 +928,7 @@ jobs:
           targets: x86_64-unknown-linux-musl,aarch64-unknown-linux-musl
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -940,7 +940,7 @@ jobs:
         run: make ec2-guest-binaries
 
       - name: Set up Docker (login + buildx)
-        uses: firestoned/github-actions/docker/setup-docker@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/docker/setup-docker@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
@@ -1125,7 +1125,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref — re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -1199,7 +1199,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref — re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -1420,7 +1420,7 @@ jobs:
           tar czf "${{ matrix.artifact_name }}.tar.gz" banlieue
 
       - name: Cosign sign tarball
-        uses: firestoned/github-actions/security/cosign-sign@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/security/cosign-sign@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           artifact-path: artifacts/${{ matrix.artifact_name }}/${{ matrix.artifact_name }}.tar.gz
 
@@ -1530,7 +1530,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref — re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           # Pull requests restore main's cache but never save their own
           # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
@@ -1601,7 +1601,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
@@ -1644,7 +1644,7 @@ jobs:
         uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
 
       - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           save-if: false
 
@@ -1660,7 +1660,7 @@ jobs:
 
       - name: Publish to crates.io
         if: steps.published.outputs.published == 'false'
-        uses: firestoned/github-actions/rust/publish-crate@f52366c4f57f0110012035ac1bcd0bee4075b3e9 # v1.4.0
+        uses: firestoned/github-actions/rust/publish-crate@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
         with:
           package: banlieue-api
           workspace: 'true'
