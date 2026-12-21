@@ -7,6 +7,53 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-21 12:00] - feat(ec2,guest,imagebuilder): Nitro Enclaves provider, guest helper and EIF measurement (roadmap 27 phases C and E)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/src/enclave_envelope.rs`: ADR-0197 Decision 1's user data envelope, a pure function of the spec. The boundary is `banlieue-enclave-` plus 48 hex digits of the user bytes' SHA-256, checked absent from them (a counter-salted fallback otherwise). The user part is labelled from its first line as cloud-init labels a document (`text/plain` for an unknown first line, which cloud-init re-detects). The worst case matches the API's `ENCLAVE_ENVELOPE_OVERHEAD_BYTES` byte for byte.
+- `crates/banlieue-provider-ec2/src/enclave_console.rs`: reads the guest's `EnclaveRunning` and `EnclaveStopped` lines. The latest line naming this instance wins; a word reaches a condition message only if it is 1 to 64 characters of `[A-Za-z0-9._-]`, otherwise `unspecified`.
+- `crates/banlieue-provider-ec2/tests/enclave_contract.rs`: the provider's envelope parsed by the guest helper's own parser, and the guest's console lines read by the provider's reader, so a drift between the two crates fails a test.
+- `crates/banlieue-guest-ec2`: `request.rs` and `envelope.rs` (strict request and envelope parsers), `carve.rs` (the `enclave` command), `nitro.rs` (the driver's uapi, its traits and the device; every `unsafe` block is here, each with a SAFETY comment), `launch.rs` (the `enclave-run` command), `markers.rs` (`/run/banlieue-ec2-guest/enclave-carved`, `enclave-running`, `enclave-refused`, `enclave-stopped`).
+- `crates/banlieue-oci/src/layer_tar.rs`, `image_file.rs`, `test_registry.rs`: `Client::pull_image_file` pulls a single-architecture image by digest (an index is refused), exactly one tar or tar+gzip layer, digests and a size bound checked while the tar is walked in a stream; it accepts exactly one regular file plus its parent directories and refuses links, devices, whiteouts, other files, traversal, setuid, setgid and sticky bits, non-root or group-writable directories, PAX keys beyond path, size, times and ownership, and trailing data. The loopback fake registry moved out of `microvm_tests.rs` to be shared.
+- `crates/banlieue-imagebuilder/src/eif.rs`: streams an EIF once for PCR0, PCR1, PCR2, PCR8 when signed, its SHA-256 and its architecture; stricter than AWS's reader about section layout. Synthetic vectors computed independently, plus a real 1,802-byte signature section signed by a throwaway certificate; checked against `nitro-cli describe-eif` on all 12 phase 0 EIFs (not committed).
+- `crates/banlieue-imagebuilder/src/enclave_image.rs`: the EIF pull and measurement for a `VMImage` with an `ec2` source and `spec.enclaveImage`, and a test that its in-image path is the one the guest opens.
+- `crates/banlieue-api/src/common.rs`: condition reason `EnclaveRunning`.
+- `crates/banlieue-guest-ec2/src/stopped.rs`: the `enclave-stopped` word, run as the enclave-run unit's `ExecStopPost=`: when `enclave-run` died with the system still up it writes `EnclaveStopped` once, with a reason word from `$SERVICE_RESULT` (`OomKill`, `Signal`, `CoreDump`, `ServiceStopped` and so on), records the stop in `/run/banlieue-ec2-guest/enclave-stopped` and removes the running marker; during a shutdown or reboot (`systemctl is-system-running` says `stopping`) it writes nothing, so a pool does not reap a member mid-reboot.
+
+### Changed
+- `crates/banlieue-provider-ec2/src/reconciler/provider.rs`: every failure domain publishes `enclaveVmClasses` and `enclaveVmClassSizes`, possibly empty, whenever types were described. A supported type with a zero figure is listed without sizes, so the scheduler refuses that class alone.
+- `crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs`: phase B's interim refusal of `enclaveEnabled` is gone. `run_request` sends `EnclaveOptions.Enabled` and the envelope; `status.enclaveEnabled` comes from every `DescribeInstances`; an instance found by tag with the other enclave option is not adopted (`VMCreated=False`, reason `EnclaveMismatch`, backed off like `ForeignResource`). `EnclaveRunning` is read from the console on every pass of an enclave machine, including after `GuestReady`, at `STEADY_REQUEUE`; it is absent until the guest first reports and cleared while the instance is not running, so a pool never reaps a booting or powered-off member.
+- `crates/banlieue-guest-ec2/src/userdata.rs`: recognises the envelope and writes the request to `/oem/.banlieue-enclave-request` (0600, temporary file, `fsync`, `rename`) before the user part is checked; anything else takes the old path.
+- `crates/banlieue-guest-ec2/src/ready.rs`: with a request, `GuestReady` waits (bounded by the enclave's boot timeout plus 120 s) for this boot's running marker, or the carved marker when the request has no `imageSha256`, and is never written after a refusal.
+- `crates/banlieue-guest-ec2/src/cli.rs`: the words `enclave` and `enclave-run`, no flags.
+- `crates/banlieue-imagebuilder/src/reconciler/vmimage.rs`: measures before any build, reuses measurements already in status for the same reference, adds the EIF bundle after the helper only once it passed, and writes `status.enclaveMeasurements` with the build; failures are `EnclaveImageRefused` (phase `Failed`) or `EnclaveImageUnavailable` (phase `Pending`). An image without `enclaveImage` keeps its bundles.
+- `crates/banlieue-imagebuilder/src/ec2_guest.rs` and its snapshot: `banlieue-ec2-enclave.service` (oneshot, ordered on the driver's device through a udev tag) and `banlieue-ec2-enclave-run.service` (`Type=simple`, `Restart=no`), both before the ready unit and installed only when the request file exists, so an `ec2` machine without an enclave boots as before. The enclave-run unit has `Restart=on-abnormal`, `OOMScoreAdjust=-1000` and `ExecStopPost=` `enclave-stopped`; a restarted `enclave-run` never starts a second enclave on a boot with a recorded stop or a leftover running marker (`EnclaveRunLost`), it only repeats the stopped line.
+- `crates/banlieue-provider-ec2/Cargo.toml`, `crates/banlieue-imagebuilder/Cargo.toml`: `banlieue-guest-ec2` as a dev-dependency for the contract tests. `crates/banlieue-guest-ec2/Cargo.toml`: `sha2` (already a workspace dependency, hash only). `crates/banlieue-imagebuilder/Cargo.toml`: `base64` (workspace) for the PCR8 certificate. `crates/banlieue-oci/Cargo.toml`: tokio's `sync` feature.
+- `.github/community/27-nitro-enclaves.md`, `ROADMAPS.md` row 27: phases C and E done, not yet run live.
+
+### Review
+An independent review of the diff found, and this change fixes, with tests written first:
+- The EIF layer was decompressed with a single-member gzip reader while kairos-operator's unpacker reads every member, so a second gzip member could have carried any file onto the OS image unexamined (confirmed by a test). The walk now reads every member (`MultiGzDecoder`) and refuses an archive without its end-of-archive marker.
+- A parent directory of any mode was accepted, and the EIF's owner and mode were not checked: directories must now be `0:0` and exactly `0755`, the EIF `0:0`, owner-readable, with no group or other write and no execute bit.
+- PCR8 hashed the PEM payload as-is where AWS re-encodes the certificate: a certificate whose outer DER is not minimal or has trailing bytes, or a first PEM block that is not a plain `CERTIFICATE`, is now refused instead of measured differently.
+- An `enclave-run` that died other than by the enclave stopping (OOM, a signal, a panic) left `EnclaveRunning` as the last console line for good; now covered by `enclave-stopped` above.
+- A refused `ne_cpus` write zeroed the node's hugepages instead of restoring the counts it found.
+Not changed: the provider does not compare a line's boot ID with the current boot, so after a reboot an earlier `EnclaveStopped` line can keep the condition `False` until the new boot's running line; a deliberate runtime `systemctl stop` writes the stopped line once, not repeated. Both are noted for phase F.
+
+### Why
+Roadmap 27: with phases B and D the API and scheduler were in place but every enclave class was refused, because no provider published the facts and the provider refused to launch an enclave parent. Phases C and E land together so an enclave machine is launched only by a guest that can carve and start what it was given.
+
+### Checks
+fmt, clippy (`-D warnings`, all features), `cargo test --workspace`, `cargo deny check`, a second `make crds` identical, `cargo tree -i ring` empty, `make check-infra-identifiers`; the guest helper also checked and linted for `aarch64-unknown-linux-musl`. Nothing here has run on EC2 yet: the unit ordering, the udev tag, the carve and the ioctl launch from banlieue's own units are phase F's to prove.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (roll out the EC2 provider and the image builder; rebuild `ec2` images for the new guest helper and units)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 23:30] - feat(ec2): Mac Dedicated Host lifecycle on the Provider (ADR-0196, roadmap 28 phase C)
 
 **Author:** Erick Bourgeois

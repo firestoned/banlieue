@@ -62,11 +62,28 @@
 //!   answer not found for an instance that just reached `running`: that is
 //!   "not yet", read again soon.
 //!
+//! # Nitro Enclaves
+//!
+//! An `EC2Machine` with `enclaveEnabled` is launched with
+//! `EnclaveOptions.Enabled` and its user data wrapped in the enclave request
+//! envelope ([`crate::enclave_envelope`], ADR-0187 Decision 1, ADR-0197
+//! Decision 1). `status.enclaveEnabled` is read back from every
+//! `DescribeInstances`, never assumed, and an instance tagged as this
+//! machine's whose enclave option is not the spec's is not adopted
+//! (`EnclaveMismatch`). For such a machine the console is read on every pass,
+//! including after `GuestReady`, at the cadence the machine already has
+//! ([`STEADY_REQUEUE`] once settled): the latest enclave line naming this
+//! instance sets `EnclaveRunning` ([`crate::enclave_console`], ADR-0197
+//! Decision 3). `GuestReady` stays sticky.
+//!
 //! # Conditions
 //!
 //! - `Ready`: the instance exists, has run, and is at its desired power
 //!   state.
 //! - `GuestReady`: the console ready line (above).
+//! - `EnclaveRunning` (enclave machines only, absent until the guest first
+//!   reports): `True` with reason `EnclaveRunning`, or `False` with reason
+//!   `EnclaveStopped` and the guest's word in the message.
 //! - `VMCreated`: `True` once `RunInstances` returned or an instance was
 //!   adopted. `False` after a refused create; its `lastTransitionTime` is the
 //!   time of the latest failure and the create is not retried for
@@ -115,7 +132,7 @@ use std::time::Duration;
 use banlieue_api::aws::is_instance_id;
 use banlieue_api::banlieue::Provider;
 use banlieue_api::common::{
-    MachineAddress, MachineAddressType, PowerState, allocation, condition_types,
+    MachineAddress, MachineAddressType, PowerState, allocation, condition_reasons, condition_types,
 };
 use banlieue_api::infrastructure::{
     EC2Machine, EC2MachineSpec, EC2MachineStatus, Ec2VolumeType, ec2_provider_id,
@@ -142,6 +159,8 @@ use tracing::{debug, info, warn};
 
 use crate::client::checked_ec2_connection;
 use crate::context::Context;
+use crate::enclave_console::{EnclaveReport, latest_enclave_report};
+use crate::enclave_envelope::launch_user_data;
 use crate::error::{Error, Result};
 use crate::reconciler::instances::{OWNER_KIND, owned_instances};
 use crate::reconciler::zone_skip::{FIELD_MANAGER_ZONE_SKIPS, zone_refusal};
@@ -213,14 +232,25 @@ pub mod reasons {
     /// `GuestReady=False`: a ready line names another instance, which is
     /// never taken as this one's.
     pub const READY_LINE_MISMATCH: &str = "ReadyLineMismatch";
+    /// `VMCreated=False`: an instance tagged as this machine's was launched
+    /// with Nitro Enclaves on while the spec has them off, or the reverse
+    /// (ADR-0187 Decision 1). It is not adopted.
+    pub const ENCLAVE_MISMATCH: &str = "EnclaveMismatch";
+    /// `EnclaveRunning=True`: the guest's latest enclave line says it runs
+    /// (ADR-0197 Decision 3).
+    pub const ENCLAVE_RUNNING: &str = super::condition_reasons::ENCLAVE_RUNNING;
+    /// `EnclaveRunning=False`: the guest's latest enclave line says it
+    /// stopped; the message carries the guest's word (ADR-0197 Decision 3).
+    pub const ENCLAVE_STOPPED: &str = super::condition_reasons::ENCLAVE_STOPPED;
 }
 
 /// Reasons after which a create waits for [`create_backoff`].
-const BACKOFF_REASONS: [&str; 4] = [
+const BACKOFF_REASONS: [&str; 5] = [
     reasons::ZONE_UNAVAILABLE,
     reasons::QUOTA_EXCEEDED,
     reasons::CREATE_REFUSED,
     reasons::FOREIGN_RESOURCE,
+    reasons::ENCLAVE_MISMATCH,
 ];
 
 /// What a `Provider` puts on every instance it creates, from its
@@ -307,22 +337,22 @@ pub fn volume_type(volume_type: Ec2VolumeType) -> VolumeType {
 /// ownership tags, the `Name` tag (the machine's name) and the `Provider`'s
 /// extra tags.
 ///
+///
+/// An enclave machine is launched with `EnclaveOptions.Enabled` (ADR-0187
+/// Decision 1) and its user data wrapped in the enclave request envelope
+/// ([`launch_user_data`], ADR-0197 Decision 1); any other machine sends no
+/// `EnclaveOptions` and the user's bytes unchanged.
+///
 /// # Errors
 /// [`banlieue_aws::Error::Invalid`] when the tags break EC2's rules, the
-/// request fails [`RunInstancesRequest::validate`], or the machine sets
-/// `enclaveEnabled`: this provider does not yet send `EnclaveOptions` or the
-/// enclave request envelope (ADR-0187 Decision 1, ADR-0197 Decision 1), and
-/// an enclave machine is refused rather than launched as a plain instance.
+/// request fails [`RunInstancesRequest::validate`] (user data over 16,384
+/// bytes among them), or `enclaveEnabled` and `nitroEnclave` disagree.
 pub fn run_request(
     target: &Target,
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
 ) -> banlieue_aws::Result<RunInstancesRequest> {
-    if spec.enclave_enabled {
-        return Err(banlieue_aws::Error::Invalid(
-            "enclaveEnabled is set, and this provider does not launch Nitro Enclave parents yet; the machine is refused rather than launched without its enclave".to_string(),
-        ));
-    }
+    let user_data = launch_user_data(spec).map_err(banlieue_aws::Error::Invalid)?;
     let tags = target
         .ownership(m.uid, m.namespace)
         .resource_tags(Some(m.name), &target.extra_tags)?;
@@ -341,15 +371,13 @@ pub fn run_request(
             .kms_key_id
             .clone()
             .or_else(|| spec.kms_key_id.clone()),
-        user_data: spec.user_data.clone().unwrap_or_default().into_bytes(),
+        user_data,
         client_token: client_token_for(m.uid, &spec.zone),
         instance_tags: tags.clone(),
         volume_tags: tags.clone(),
         network_interface_tags: tags,
         host_id: None,
-        // Refused above until roadmap 27 phase C maps the enclave and wraps
-        // the user data (ADR-0197 Decision 1).
-        enclave_enabled: false,
+        enclave_enabled: spec.enclave_enabled,
     };
     request.validate()?;
     Ok(request)
@@ -642,6 +670,9 @@ pub async fn converge(
             }
         },
         None => match adoptable(api, m.uid, &spec.zone).await {
+            Ok(Some(instance)) if instance.enclave_enabled != spec.enclave_enabled => {
+                return enclave_mismatch(status, spec, &instance, generation, now);
+            }
             Ok(Some(instance)) => {
                 info!(instance_id = %instance.instance_id, "adopting the instance tagged with this machine");
                 status.instance_id = Some(instance.instance_id.clone());
@@ -688,6 +719,53 @@ pub async fn converge(
     );
     status.create_failures = 0;
     observe(api, spec, instance, status, generation, now).await
+}
+
+/// Words for an instance's Nitro Enclaves option.
+fn enclave_word(enabled: bool) -> &'static str {
+    if enabled { "on" } else { "off" }
+}
+
+/// An instance tagged as this machine's whose Nitro Enclaves option is not
+/// the spec's is never adopted (ADR-0187 Decision 1: EC2 cannot change the
+/// option on an existing instance). Reported as a failed create, under the
+/// same back-off; the finalizer still terminates it, since it carries this
+/// machine's tag.
+fn enclave_mismatch(
+    mut status: EC2MachineStatus,
+    spec: &EC2MachineSpec,
+    instance: &Instance,
+    generation: i64,
+    now: jiff::Timestamp,
+) -> Pass {
+    status.observed_generation = Some(generation);
+    if let Some(wait) = create_backoff_remaining(&status, generation, now) {
+        return Pass {
+            status,
+            provider_id: None,
+            requeue: wait,
+        };
+    }
+    let message = format!(
+        "instance {} is tagged as this machine's but has Nitro Enclaves {}, and the spec asks for them {}; it is not adopted, and is terminated when this machine is deleted",
+        instance.instance_id,
+        enclave_word(instance.enclave_enabled),
+        enclave_word(spec.enclave_enabled)
+    );
+    warn!(instance_id = %instance.instance_id, "the tagged instance's enclave option differs from the spec; not adopting it");
+    record_create_failure(
+        &mut status,
+        reasons::ENCLAVE_MISMATCH,
+        &message,
+        generation,
+        now,
+    );
+    let requeue = create_backoff(status.create_failures);
+    Pass {
+        status,
+        provider_id: None,
+        requeue,
+    }
 }
 
 /// The stored instance describes as not found: not visible yet when it was
@@ -875,6 +953,7 @@ async fn observe(
     }
 
     status.instance_state = Some(instance.state.as_str().to_string());
+    status.enclave_enabled = instance.enclave_enabled;
     status.addresses = addresses(&instance);
     status.observed_power_state = observed_power(&instance.state);
     if status.zone_id.is_none() {
@@ -889,9 +968,19 @@ async fn observe(
     let running = instance.state == InstanceState::Running;
     let mut poll_soon = !running && instance.state != InstanceState::Stopped;
 
-    // GuestReady from the console (ADR-0175), sticky once seen.
-    if running && !status.guest_installed {
-        poll_soon |= read_guest(api, &id, &mut status, generation).await;
+    // One console read per pass serves both: GuestReady (ADR-0175), sticky
+    // once seen, and for an enclave machine EnclaveRunning, read on every
+    // pass including after GuestReady (ADR-0197 Decision 3). The enclave
+    // asks for no shorter requeue of its own.
+    let enclave = spec.enclave_enabled;
+    if running && (!status.guest_installed || enclave) {
+        let console = api.console_output(&id).await;
+        if !status.guest_installed {
+            poll_soon |= read_guest(&console, &id, &mut status, generation);
+        }
+        if enclave {
+            read_enclave(&console, &id, &mut status, generation);
+        }
     }
     if status.guest_installed {
         cond(
@@ -949,6 +1038,15 @@ async fn observe(
         status.observed_power_state = observed_power(&state);
         poll_soon = true;
     }
+    if state != InstanceState::Running {
+        // A parent that is not running runs no enclave, including one this
+        // pass just stopped: drop the last report rather than keep saying
+        // True. Absent, never False, so a pool does not reap a member for
+        // being powered off.
+        status
+            .conditions
+            .retain(|c| c.type_ != condition_types::ENCLAVE_RUNNING);
+    }
 
     if !provisioned {
         not_ready(
@@ -1000,15 +1098,68 @@ async fn observe(
     }
 }
 
-/// Reads the console for this instance's ready line, setting
+/// Reads this pass's `console` for the latest enclave line naming this
+/// instance and sets `EnclaveRunning` from it (ADR-0197 Decision 3). No
+/// line, or a console not readable this pass, leaves the condition as it
+/// was: absent until the guest first reports, so a booting member is never
+/// taken for a stopped one.
+fn read_enclave(
+    console: &banlieue_aws::Result<String>,
+    id: &str,
+    status: &mut EC2MachineStatus,
+    generation: i64,
+) {
+    let text = match console {
+        Ok(text) => text,
+        Err(e) => {
+            debug!(instance_id = id, error = %e, "console not readable this pass; EnclaveRunning unchanged");
+            return;
+        }
+    };
+    let boot_note = |boot: &Option<String>| {
+        boot.as_deref()
+            .map(|b| format!(" (boot {b})"))
+            .unwrap_or_default()
+    };
+    match latest_enclave_report(text, id) {
+        None => {}
+        Some(EnclaveReport::Running { boot }) => cond(
+            status,
+            condition_types::ENCLAVE_RUNNING,
+            condition_status::TRUE,
+            reasons::ENCLAVE_RUNNING,
+            format!(
+                "the guest reports its Nitro Enclave running{}",
+                boot_note(&boot)
+            ),
+            generation,
+        ),
+        Some(EnclaveReport::Stopped { boot, reason }) => {
+            warn!(instance_id = id, reason = %reason, "the guest reports its Nitro Enclave stopped");
+            cond(
+                status,
+                condition_types::ENCLAVE_RUNNING,
+                condition_status::FALSE,
+                reasons::ENCLAVE_STOPPED,
+                format!(
+                    "the guest reports its Nitro Enclave stopped: {reason}{}; banlieue does not restart it",
+                    boot_note(&boot)
+                ),
+                generation,
+            );
+        }
+    }
+}
+
+/// Reads this pass's `console` for this instance's ready line, setting
 /// `guestInstalled` and `GuestReady`. Returns whether to look again soon.
-async fn read_guest(
-    api: &dyn Ec2Api,
+fn read_guest(
+    console: &banlieue_aws::Result<String>,
     id: &str,
     status: &mut EC2MachineStatus,
     generation: i64,
 ) -> bool {
-    let text = match api.console_output(id).await {
+    let text = match console {
         Ok(text) => text,
         Err(e) => {
             debug!(instance_id = id, error = %e, "console not readable this pass");
@@ -1023,7 +1174,7 @@ async fn read_guest(
             return true;
         }
     };
-    match ready_state(&text, id) {
+    match ready_state(text, id) {
         ReadyState::Ready => {
             info!(instance_id = id, "the guest reported ready");
             status.guest_installed = true;

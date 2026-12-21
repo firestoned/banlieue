@@ -12,9 +12,15 @@ mod tests {
     }
 
     #[test]
-    fn the_three_subcommands_parse() {
+    fn the_subcommands_parse() {
         assert_eq!(parse(&args(&["userdata"])), Ok(Command::UserData));
         assert_eq!(parse(&args(&["grow"])), Ok(Command::Grow));
+        assert_eq!(parse(&args(&["enclave"])), Ok(Command::Enclave));
+        assert_eq!(parse(&args(&["enclave-run"])), Ok(Command::EnclaveRun));
+        assert_eq!(
+            parse(&args(&["enclave-stopped"])),
+            Ok(Command::EnclaveStopped)
+        );
         assert_eq!(parse(&args(&["ready"])), Ok(Command::Ready));
         assert_eq!(parse(&args(&["--help"])), Ok(Command::Help));
         assert_eq!(parse(&args(&["-V"])), Ok(Command::Version));
@@ -30,6 +36,27 @@ mod tests {
             Err(USAGE)
         );
         assert_eq!(parse(&args(&["grow", "/dev/nvme0n1"])), Err(USAGE));
+        assert_eq!(parse(&args(&["enclave", "--debug-mode"])), Err(USAGE));
+        assert_eq!(parse(&args(&["enclave-run", "/tmp/other.eif"])), Err(USAGE));
+        assert_eq!(parse(&args(&["enclave_run"])), Err(USAGE));
+        assert_eq!(parse(&args(&["Enclave"])), Err(USAGE));
+    }
+
+    #[test]
+    fn the_usage_names_every_subcommand() {
+        for word in [
+            "userdata",
+            "grow",
+            "enclave",
+            "enclave-run",
+            "enclave-stopped",
+            "ready",
+        ] {
+            assert!(USAGE.contains(&format!("\n{word} ")), "{word}");
+        }
+        assert!(USAGE.starts_with(
+            "usage: banlieue-ec2-guest <userdata|grow|enclave|enclave-run|enclave-stopped|ready>\n"
+        ));
     }
 
     #[test]

@@ -711,6 +711,10 @@ pub mod condition_reasons {
     /// stopped or crashed (ADR-0197 Decision 3). The message carries the
     /// guest's word for why. banlieue never restarts the enclave.
     pub const ENCLAVE_STOPPED: &str = "EnclaveStopped";
+    /// `EnclaveRunning=True` reason: the guest's latest enclave line on the
+    /// serial console says its Nitro Enclave runs, its heartbeat echoed
+    /// (ADR-0197 Decision 3).
+    pub const ENCLAVE_RUNNING: &str = "EnclaveRunning";
 }
 
 /// Standard condition types used across banlieue CRDs.

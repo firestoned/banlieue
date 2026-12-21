@@ -20,7 +20,11 @@
 //!   `amd64VmClasses` and `arm64VmClasses` (those whose type runs `x86_64` or
 //!   `arm64`, so the scheduler can match a `VMImage`'s architecture; both
 //!   published, possibly empty, when every offered type was described, and
-//!   neither otherwise);
+//!   neither otherwise), and `enclaveVmClasses` and `enclaveVmClassSizes`
+//!   (those whose type reports Nitro Enclaves support, and each one's type's
+//!   default vCPUs, threads per core and MiB, ADR-0187 Decision 2: the
+//!   provider stays class-blind and the scheduler checks the class's enclave
+//!   fits; both published, possibly empty, whenever types were described);
 //! - the storage classes whose target in that zone names a `volumeType`, and
 //!   the network classes whose target names a `subnetId` and
 //!   `securityGroupIds`.
@@ -79,8 +83,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use banlieue_api::banlieue::{
-    EC2_HOSTS_FINALIZER, FailureDomain, FailureDomainAttributes, FailureDomainCapacity,
-    InstanceSizeMapping, MacHostCapacity, Provider, ProviderStatus, RAW_KEY_MAC_VM_CLASSES,
+    EC2_HOSTS_FINALIZER, EnclaveTypeSizing, FailureDomain, FailureDomainAttributes,
+    FailureDomainCapacity, InstanceSizeMapping, MacHostCapacity, Provider, ProviderStatus,
+    RAW_EC2_ENCLAVE_VM_CLASS_SIZES, RAW_EC2_ENCLAVE_VM_CLASSES, RAW_KEY_MAC_VM_CLASSES,
+    format_enclave_class_sizes,
 };
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::Ec2Api;
@@ -257,6 +263,35 @@ pub fn architecture_lists(
         }
     }
     Some((amd64.join(LIST_SEPARATOR), arm64.join(LIST_SEPARATOR)))
+}
+
+/// The `(enclaveVmClasses, enclaveVmClassSizes)` values for the `usable`
+/// `(class, instance type)` pairs of one zone (ADR-0187 Decision 2): the
+/// classes whose type was described with Nitro Enclaves `supported`, and
+/// for each one whose sizing figures are all known (non-zero), its type's
+/// default vCPUs, threads per core and MiB. A type not described is never
+/// assumed to support enclaves. The provider never reads `VMClass`; the
+/// scheduler decides whether a class's enclave fits.
+#[must_use]
+pub fn enclave_lists(region: &RegionView, usable: &[(&str, &str)]) -> (String, String) {
+    let supported: Vec<(&str, &InstanceTypeInfo)> = usable
+        .iter()
+        .filter_map(|(class, t)| region.info(t).map(|info| (*class, info)))
+        .filter(|(_, info)| info.nitro_enclaves_supported)
+        .collect();
+    let classes: Vec<&str> = supported.iter().map(|(class, _)| *class).collect();
+    let sizes = format_enclave_class_sizes(supported.iter().filter_map(|(class, info)| {
+        let sizing = EnclaveTypeSizing {
+            default_vcpus: info.default_vcpus,
+            default_threads_per_core: info.default_threads_per_core,
+            memory_mi_b: info.memory_mib,
+        };
+        let known = sizing.default_vcpus > 0
+            && sizing.default_threads_per_core > 0
+            && sizing.memory_mi_b > 0;
+        known.then_some((*class, sizing))
+    }));
+    (classes.join(LIST_SEPARATOR), sizes)
 }
 
 fn target_has(target: Option<&BTreeMap<String, String>>, key: &str) -> bool {
@@ -489,6 +524,11 @@ pub fn compute_status(provider: &Provider, region: &RegionView, generation: i64)
         if let Some((amd64, arm64)) = architecture_lists(region, &usable) {
             raw.insert(RAW_KEY_AMD64_VM_CLASSES.to_string(), amd64);
             raw.insert(RAW_KEY_ARM64_VM_CLASSES.to_string(), arm64);
+        }
+        if !region.types.is_empty() {
+            let (enclave_classes, enclave_sizes) = enclave_lists(region, &usable);
+            raw.insert(RAW_EC2_ENCLAVE_VM_CLASSES.to_string(), enclave_classes);
+            raw.insert(RAW_EC2_ENCLAVE_VM_CLASS_SIZES.to_string(), enclave_sizes);
         }
         domains.push(FailureDomain {
             name,

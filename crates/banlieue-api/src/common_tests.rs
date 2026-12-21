@@ -706,6 +706,8 @@ mod tests {
         assert_eq!(condition_reasons::IMAGE_IMPORT_FAILED, "ImageImportFailed");
         assert_eq!(condition_reasons::IPAM_PENDING, "IPAMPending");
         assert_eq!(condition_reasons::IPAM_BOUND, "IPAMBound");
+        assert_eq!(condition_reasons::ENCLAVE_STOPPED, "EnclaveStopped");
+        assert_eq!(condition_reasons::ENCLAVE_RUNNING, "EnclaveRunning");
     }
 
     #[test]

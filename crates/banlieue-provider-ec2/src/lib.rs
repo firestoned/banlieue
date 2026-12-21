@@ -27,6 +27,8 @@
 pub mod app;
 pub mod client;
 pub mod context;
+pub mod enclave_console;
+pub mod enclave_envelope;
 pub mod error;
 pub mod image_publish;
 pub mod metrics;
