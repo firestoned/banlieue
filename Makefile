@@ -1711,6 +1711,78 @@ set-version-test: ## Prove set-version moves the workspace version, and only it,
 	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
 	  echo "set-version-test: ok ($$ws workspace crates)"
 
+# Cargo.toml moves only on a minor or major release (release prep bumps it to
+# X.Y.0); a patch release is a tag alone, and CI stamps the tag's version into
+# everything it ships. `set-version` above covers the binaries and the crate.
+# These two cover the rest: the image tags in the deploy/ tarball attached to
+# the release, and the pinned version on the docs page for banlieue-api.
+#
+# STAMP_DEPLOY_DIR: every `image: ghcr.io/firestoned/banlieue...:vX.Y.Z` line
+# under it takes the new version, whatever version it said before (a suffix
+# such as `-distroless` is kept). Comment lines are left alone. Fails on a
+# banlieue image pinned by digest (the digest would name the old image), and
+# unless at least one image line moved and none is left at another version.
+#
+# STAMP_DOCS: each occurrence of the workspace version (Cargo.toml) in these
+# pages becomes the new one. Fails if a page no longer names the workspace
+# version, so a page that drifted is caught rather than silently skipped.
+STAMP_DEPLOY_DIR ?= deploy
+STAMP_DOCS ?= docs/src/developer/rust-api-crate.md
+
+.PHONY: stamp-manifests
+stamp-manifests: ## Stamp VERSION into every banlieue image tag under STAMP_DEPLOY_DIR (release CI; patch releases leave deploy/ at the workspace version)
+	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make stamp-manifests VERSION=1.2.3"; exit 1; }
+	@printf '%s' "$(VERSION)" | grep -q -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || { echo "VERSION '$(VERSION)' is not X.Y.Z[-pre]"; exit 1; }
+	@files=$$(find $(STAMP_DEPLOY_DIR) -type f \( -name '*.yaml' -o -name '*.yml' \) | sort); \
+	  test -n "$$files" || { echo "$(STAMP_DEPLOY_DIR): no YAML files"; exit 1; }; \
+	  pinned=$$(grep -H -n -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:[^[:space:]]*@sha256:' $$files || true); \
+	  if [ -n "$$pinned" ]; then echo "$(STAMP_DEPLOY_DIR): banlieue images pinned by digest cannot be re-tagged:"; echo "$$pinned"; exit 1; fi; \
+	  NEW="$(VERSION)" perl -i -pe 's{^(\s*-?\s*image:\s*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v)\d+\.\d+\.\d+(?:-(?!distroless)[0-9A-Za-z.]+)*}{$${1}$$ENV{NEW}}' $$files; \
+	  moved=$$(grep -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v' $$files | grep -c -F ":v$(VERSION)" || true); \
+	  stale=$$(grep -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v[0-9]' $$files | grep -v -F ":v$(VERSION)" || true); \
+	  if [ -n "$$stale" ]; then echo "$(STAMP_DEPLOY_DIR): image lines not at v$(VERSION):"; echo "$$stale"; exit 1; fi; \
+	  if [ "$$moved" = "0" ]; then echo "$(STAMP_DEPLOY_DIR): no banlieue image line found"; exit 1; fi; \
+	  echo "$(STAMP_DEPLOY_DIR): $$moved banlieue image lines at v$(VERSION)"
+
+.PHONY: stamp-docs
+stamp-docs: ## Replace the workspace version with VERSION in STAMP_DOCS (release docs build)
+	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make stamp-docs VERSION=1.2.3"; exit 1; }
+	@printf '%s' "$(VERSION)" | grep -q -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || { echo "VERSION '$(VERSION)' is not X.Y.Z[-pre]"; exit 1; }
+	@old=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	  test -n "$$old" || { echo "$(VERSION_FILE): no [workspace.package] version"; exit 1; }; \
+	  for f in $(STAMP_DOCS); do \
+	    if [ "$$old" = "$(VERSION)" ]; then echo "$$f: already at $(VERSION)"; continue; fi; \
+	    grep -q -F "$$old" "$$f" || { echo "$$f: does not name the workspace version $$old; bring it back in step at release prep"; exit 1; }; \
+	    OLD="$$old" NEW="$(VERSION)" perl -i -pe 's/(?<![0-9.])\Q$$ENV{OLD}\E(?![0-9])/$$ENV{NEW}/g' "$$f"; \
+	    if grep -q -E "(^|[^0-9.])$$(printf '%s' "$$old" | sed 's/\./\\./g')([^0-9]|$$)" "$$f"; then echo "$$f: still names $$old"; exit 1; fi; \
+	    echo "$$f: $$old -> $(VERSION)"; \
+	  done
+
+# Runs both stamps on scratch copies: only banlieue image lines and docs
+# version strings change, a second run changes nothing, and a stale page fails.
+.PHONY: stamp-version-test
+stamp-version-test: ## Prove stamp-manifests and stamp-docs change only what they should, and are idempotent
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  git ls-files -z -- $(STAMP_DEPLOY_DIR) $(STAMP_DOCS) Cargo.toml | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
+	  v=0.0.0-stamp-test; \
+	  $(MAKE) --no-print-directory stamp-manifests VERSION=$$v STAMP_DEPLOY_DIR="$$tmp/$(STAMP_DEPLOY_DIR)" || exit 1; \
+	  imgs=$$(grep -r -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v[0-9]' $(STAMP_DEPLOY_DIR) | grep -c . || true); \
+	  diff=$$(diff -r $(STAMP_DEPLOY_DIR) "$$tmp/$(STAMP_DEPLOY_DIR)" | grep '^>' || true); \
+	  n=$$(printf '%s\n' "$$diff" | grep -c . || true); \
+	  if [ "$$n" != "$$imgs" ]; then echo "stamp-manifests changed $$n lines, expected $$imgs (one per banlieue image line)"; exit 1; fi; \
+	  if printf '%s\n' "$$diff" | grep -v -F ":v$$v" | grep -q .; then echo "stamp-manifests changed a line other than an image tag:"; printf '%s\n' "$$diff" | grep -v -F ":v$$v"; exit 1; fi; \
+	  cp -R "$$tmp/$(STAMP_DEPLOY_DIR)" "$$tmp/again"; \
+	  $(MAKE) --no-print-directory stamp-manifests VERSION=$$v STAMP_DEPLOY_DIR="$$tmp/$(STAMP_DEPLOY_DIR)" >/dev/null || { echo "stamp-manifests is not idempotent"; exit 1; }; \
+	  diff -r -q "$$tmp/again" "$$tmp/$(STAMP_DEPLOY_DIR)" >/dev/null || { echo "stamp-manifests changed files on a second run"; exit 1; }; \
+	  docs=""; for f in $(STAMP_DOCS); do docs="$$docs $$tmp/$$f"; done; \
+	  $(MAKE) --no-print-directory stamp-docs VERSION=$$v VERSION_FILE="$$tmp/Cargo.toml" STAMP_DOCS="$$docs" || exit 1; \
+	  for f in $(STAMP_DOCS); do \
+	    if diff "$$f" "$$tmp/$$f" | grep '^>' | grep -v -F "$$v" | grep -q .; then echo "stamp-docs changed a line without the new version in $$f"; exit 1; fi; \
+	  done; \
+	  if $(MAKE) --no-print-directory stamp-docs VERSION=9.9.9 VERSION_FILE="$$tmp/Cargo.toml" STAMP_DOCS="$$docs" >/dev/null 2>&1; then echo "stamp-docs accepted a page that no longer names the workspace version"; exit 1; fi; \
+	  if $(MAKE) --no-print-directory stamp-manifests 'VERSION=1.2.3;x' STAMP_DEPLOY_DIR="$$tmp/again" >/dev/null 2>&1; then echo "stamp-manifests accepted a malformed VERSION"; exit 1; fi; \
+	  echo "stamp-version-test: ok ($$imgs image lines, $(words $(STAMP_DOCS)) docs pages)"
+
 # The one crate published to crates.io (ADR-0100), and the Kubernetes version
 # its packaged copy is built against. A library must not enable a k8s-openapi
 # version feature, so the isolated build `cargo package` runs needs the

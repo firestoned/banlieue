@@ -166,6 +166,15 @@ jobs:
           fi
           echo "Building docs from $(git rev-parse HEAD)"
 
+      # A patch release is a tag alone, so pages that pin the release's
+      # version still name the last minor's. The tag travels via an env var;
+      # stamp-docs refuses a VERSION that is not X.Y.Z[-pre].
+      - name: Stamp the release's version into the docs (release)
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.event == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.workflow_run.head_branch }}
+        run: make stamp-docs VERSION="${RELEASE_TAG#v}"
+
       - name: Download rendered CALM diagrams
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
