@@ -179,11 +179,18 @@ that does not parse refuses the whole answer. Any failure answers the guest noth
 - No installer flag writes `[attestation.openbao]` yet: an operator writes the
   section (documented in the Cloud Hypervisor guide). Adding it to
   `banlieue host cloud-hypervisor install` is follow-up work.
-- Not proven against a real OpenBao: the templated `allowed_uri_sans` on Kubernetes
-  auth alias metadata, the `audience` pin on the login role, and the reply shape of
-  `sign/<role>` (assumed to be OpenBao's documented `certificate`, `issuing_ca`,
-  `ca_chain`). The unit tests drive the client against a loopback server and a fake
-  PKI that signs with real keys.
+- Proven against a real OpenBao (2026-12-19, OpenBao 2.7.1 and again on 2.7.4): the
+  templated `allowed_uri_sans` on Kubernetes auth alias metadata (the leaf's one URI SAN
+  is the provider's own name; another provider's name is refused), the `audience` pin on
+  the login role (a token for another audience is refused), and the reply shape of
+  `sign/<role>` (`certificate`, `issuing_ca`, `ca_chain` and `serial_number`). The unit
+  tests drive the client against a loopback server and a fake PKI that signs with real
+  keys.
+- Live on three Cloud Hypervisor hosts (2026-12-19 and 2026-12-20, banlieue v0.7.7):
+  the provider logged `attestation signer ready (OpenBao signs, no CA on this host)`, a
+  CSR written to a running VM's signer socket came back with the machine UID as CN, not
+  the CSR's, and twelve pool guests and three gateway VMs with no vTPM attested to SPIRE
+  with certificates signed this way.
 
 ### Post-quantum posture
 

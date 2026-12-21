@@ -50,6 +50,19 @@ fmt, clippy (`-D warnings`, all features) and `cargo test --workspace` pass; a s
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-20 20:30] - docs(adr): ADR-0193's OpenBao signer proven against a real OpenBao
+
+**Author:** Erick Bourgeois
+
+### Changed
+- ADR-0193's consequences: the three lines "not proven against a real OpenBao" (the templated `allowed_uri_sans` on Kubernetes auth alias metadata, the `audience` pin, the reply shape of `sign/<role>`) are now recorded as proven on 2026-12-19 against OpenBao 2.7.1 and 2.7.4, with the live run on three Cloud Hypervisor hosts (banlieue v0.7.7: twelve pool guests and three gateway VMs with no vTPM attested with certificates the signer obtained).
+
+### Why
+The live proof ran; the ADR said these were assumptions.
+
+### Impact
+- Docs only; no code or contract changes.
+
 ## [2026-12-20 10:00] - docs(adr): accept ADR-0187, Nitro Enclaves on EC2 (roadmap 27 phase 0)
 
 **Author:** Erick Bourgeois
