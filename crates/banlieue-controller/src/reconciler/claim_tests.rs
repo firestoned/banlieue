@@ -75,6 +75,59 @@ mod tests {
         assert_eq!(body["tpmEndorsementPublicKeys"], serde_json::json!([]));
     }
 
+    /// `enclaveEnabled` is written true or false, never left out: the field
+    /// is omitted when false, and a merge patch that omits it would leave a
+    /// stale `true` on the claim (ADR-0187 Decision 1).
+    #[test]
+    fn a_hold_writes_enclave_enabled_explicitly() {
+        let body = mirrored_status_fields(&MirroredMemberState::default());
+        assert_eq!(body["enclaveEnabled"], serde_json::json!(false));
+        let body = mirrored_status_fields(&MirroredMemberState {
+            enclave_enabled: true,
+            ..MirroredMemberState::default()
+        });
+        assert_eq!(body["enclaveEnabled"], serde_json::json!(true));
+    }
+
+    /// A hold publishes the member's `EnclaveRunning` beside `Bound`, at the
+    /// claim's generation, and only `Bound` for a member without one: the
+    /// merge patch replaces the whole list, so a condition the member no
+    /// longer reports does not linger (ADR-0197 Decision 3).
+    #[test]
+    fn a_hold_publishes_the_members_enclave_running_beside_bound() {
+        use banlieue_api::common::{condition_reasons, condition_types};
+        const CLAIM_GENERATION: i64 = 7;
+        let stopped = Condition {
+            type_: condition_types::ENCLAVE_RUNNING.into(),
+            status: "False".into(),
+            reason: condition_reasons::ENCLAVE_STOPPED.into(),
+            message: "the guest reported the enclave stopped: exited".into(),
+            observed_generation: Some(3),
+            last_transition_time: Time(Timestamp::UNIX_EPOCH),
+        };
+        let mirrored = MirroredMemberState {
+            enclave_running: Some(stopped),
+            ..MirroredMemberState::default()
+        };
+        let body = hold_status_body("bound to m".into(), CLAIM_GENERATION, &mirrored);
+        let conditions = body["conditions"].as_array().expect("conditions");
+        assert_eq!(conditions.len(), 2, "{body}");
+        assert_eq!(conditions[0]["type"], pool_condition_types::BOUND);
+        assert_eq!(conditions[1]["type"], condition_types::ENCLAVE_RUNNING);
+        assert_eq!(conditions[1]["status"], "False");
+        assert_eq!(conditions[1]["reason"], condition_reasons::ENCLAVE_STOPPED);
+        assert_eq!(conditions[1]["observedGeneration"], CLAIM_GENERATION);
+        assert_eq!(body["phase"], "Bound");
+        assert_eq!(body["enclaveEnabled"], serde_json::json!(false));
+
+        let body = hold_status_body(
+            "bound to m".into(),
+            CLAIM_GENERATION,
+            &MirroredMemberState::default(),
+        );
+        assert_eq!(body["conditions"].as_array().map(Vec::len), Some(1));
+    }
+
     #[test]
     fn a_hold_clears_a_withdrawn_attestation_subject() {
         let body = mirrored_status_fields(&MirroredMemberState::default());

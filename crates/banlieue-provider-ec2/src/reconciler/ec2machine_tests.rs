@@ -73,6 +73,8 @@ mod tests {
             tpm_enabled: false,
             user_data: Some("#cloud-config\n".into()),
             desired_power_state: PowerState::PoweredOn,
+            enclave_enabled: false,
+            nitro_enclave: None,
         }
     }
 
@@ -225,6 +227,27 @@ mod tests {
             params
                 .iter()
                 .any(|(_, v)| v == TagResourceType::Volume.as_str())
+        );
+    }
+
+    /// ADR-0187 Decision 1: this provider does not yet send `EnclaveOptions`
+    /// or the enclave request envelope (ADR-0197 Decision 1), so an enclave
+    /// machine is refused before any AWS call rather than launched as a
+    /// plain instance.
+    #[test]
+    fn an_enclave_machine_is_refused_not_launched_plain() {
+        let mut s = spec();
+        s.enclave_enabled = true;
+        s.nitro_enclave = Some(banlieue_api::infrastructure::Ec2NitroEnclave {
+            cpus: 2,
+            memory_mi_b: 2048,
+            image_sha256: None,
+        });
+        let err = run_request(&target(), &machine(), &s).expect_err("refused");
+        assert!(
+            err.status_message().contains("enclaveEnabled"),
+            "{}",
+            err.status_message()
         );
     }
 

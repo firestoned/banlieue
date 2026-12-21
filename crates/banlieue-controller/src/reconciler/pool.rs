@@ -223,6 +223,19 @@ pub fn machine_expired(vm: &VirtualMachine) -> bool {
     })
 }
 
+/// Whether `vm`'s guest reported its Nitro Enclave stopped: the status
+/// mirror carries the provider's `EnclaveRunning` condition, `False` once
+/// the guest's console says the enclave stopped (ADR-0197 Decision 3).
+/// `false` while it runs and for a member that reports no enclave.
+#[must_use]
+pub fn enclave_stopped(vm: &VirtualMachine) -> bool {
+    vm.status.as_ref().is_some_and(|s| {
+        s.conditions.iter().any(|c| {
+            c.type_ == condition_types::ENCLAVE_RUNNING && c.status == condition_status::FALSE
+        })
+    })
+}
+
 /// Reason for the `Warm` condition.
 ///
 /// `Filling` is the normal not-yet-warm reason and says the pool is making
@@ -452,6 +465,8 @@ pub fn member_view(vm: &VirtualMachine, readiness: PoolReadiness, now: Timestamp
         MemberPhase::Claimed
     } else if machine_expired(vm) {
         MemberPhase::Expired
+    } else if enclave_stopped(vm) {
+        MemberPhase::EnclaveStopped
     } else if ready_since.is_some() {
         MemberPhase::Ready
     } else {

@@ -486,12 +486,6 @@ async fn hold(
     // bound claim yields both the nonce and the anchor a quote must chain to
     // (ADR-0049). Empty for a member with no vTPM.
     let mirrored = mirrored_member_state(vm);
-    let mut extra = mirrored_status_fields(&mirrored);
-    // ADR-0132 Decision 6: backfills a claim bound before status.poolRef
-    // existed; for any other claim it rewrites the value the bind wrote.
-    if let Some(pool) = mirrored.pool {
-        extra["poolRef"] = json!({ "name": pool });
-    }
     let existing = claim
         .status
         .as_ref()
@@ -501,17 +495,48 @@ async fn hold(
                 .find(|c| c.type_ == pool_condition_types::BOUND)
         })
         .map(|c| c.message.as_str());
-    patch_status(
-        claim_api,
-        &claim.name_any(),
+    let body = hold_status_body(hold_message(existing, member), generation, &mirrored);
+    claim_api
+        .patch_status(
+            &claim.name_any(),
+            &PatchParams::default(),
+            &Patch::Merge(json!({ "status": body })),
+        )
+        .await?;
+    Ok(requeue_default())
+}
+
+/// The `status` a hold publishes: phase `Bound`, the `Bound` condition with
+/// `message`, the member state [`mirrored_status_fields`] writes, the pool it
+/// came from, and the member's `EnclaveRunning` condition when it reports
+/// one (ADR-0197 Decision 3), stamped with the claim's `generation`.
+///
+/// The merge patch replaces `conditions` whole, so `EnclaveRunning` is in the
+/// list exactly while the member reports it, and the consumer sees a stopped
+/// enclave from one GET of the claim.
+#[must_use]
+pub fn hold_status_body(message: String, generation: i64, mirrored: &MirroredMemberState) -> Value {
+    let mut extra = mirrored_status_fields(mirrored);
+    // ADR-0132 Decision 6: backfills a claim bound before status.poolRef
+    // existed; for any other claim it rewrites the value the bind wrote.
+    if let Some(pool) = &mirrored.pool {
+        extra["poolRef"] = json!({ "name": pool });
+    }
+    let mut body = status_body(
         ClaimPhase::Bound,
         pool_condition_types::BOUND,
-        hold_message(existing, member),
+        message,
         generation,
         extra,
-    )
-    .await?;
-    Ok(requeue_default())
+    );
+    if let Some(enclave) = &mirrored.enclave_running
+        && let Some(conditions) = body.get_mut("conditions").and_then(Value::as_array_mut)
+    {
+        let mut enclave = enclave.clone();
+        enclave.observed_generation = Some(generation);
+        conditions.push(json!(enclave));
+    }
+    body
 }
 
 /// The member state a hold writes onto the claim, as a merge-patch body.
@@ -520,7 +545,10 @@ async fn hold(
 /// because a merge patch removes a field only by naming it `null`, and a
 /// subject the member withdrew must not linger on the claim (ADR-0143
 /// Decision 3). The certificates and the EK public keys (ADR-0167
-/// Decision 1) are overwritten the same way, as lists.
+/// Decision 1) are overwritten the same way, as lists. `enclaveEnabled` is
+/// always written, `true` or `false` (ADR-0187 Decision 1): the claim's
+/// field is omitted when false, so a body built from the struct would never
+/// clear a stale `true`.
 #[must_use]
 pub fn mirrored_status_fields(mirrored: &MirroredMemberState) -> Value {
     json!({
@@ -528,6 +556,7 @@ pub fn mirrored_status_fields(mirrored: &MirroredMemberState) -> Value {
         "tpmEndorsementCertificates": mirrored.tpm_endorsement_certificates,
         "tpmEndorsementPublicKeys": mirrored.tpm_endorsement_public_keys,
         "attestationSubject": mirrored.attestation_subject,
+        "enclaveEnabled": mirrored.enclave_enabled,
     })
 }
 

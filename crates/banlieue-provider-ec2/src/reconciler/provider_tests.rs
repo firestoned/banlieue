@@ -60,10 +60,14 @@ mod tests {
         InstanceTypeInfo {
             instance_type: NO_TPM_TYPE.into(),
             default_vcpus: 1,
+            default_cores: 1,
+            default_threads_per_core: 1,
+            memory_mib: 1024,
             architectures: vec!["x86_64".into()],
             nitro_tpm_supported: false,
             nitro_tpm_versions: Vec::new(),
             boot_modes: vec!["legacy-bios".into()],
+            nitro_enclaves_supported: false,
         }
     }
 
@@ -131,10 +135,14 @@ mod tests {
         InstanceTypeInfo {
             instance_type: ARM_TYPE.into(),
             default_vcpus: 2,
+            default_cores: 2,
+            default_threads_per_core: 1,
+            memory_mib: 8192,
             architectures: vec!["arm64".into()],
             nitro_tpm_supported: true,
             nitro_tpm_versions: vec!["2.0".into()],
             boot_modes: vec!["uefi".into()],
+            nitro_enclaves_supported: false,
         }
     }
 
@@ -403,6 +411,7 @@ mod tests {
             instance_type: instance_type.into(),
             lifecycle: lifecycle.map(Into::into),
             host_id: None,
+            enclave_enabled: false,
         }
     }
 

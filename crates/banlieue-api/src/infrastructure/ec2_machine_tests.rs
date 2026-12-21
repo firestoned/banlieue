@@ -32,6 +32,8 @@ mod tests {
             subnet_id: SUBNET.to_string(),
             security_group_ids: vec![SG.to_string()],
             tpm_enabled: false,
+            enclave_enabled: false,
+            nitro_enclave: None,
             user_data: None,
             desired_power_state: PowerState::PoweredOn,
         }
@@ -237,6 +239,8 @@ mod tests {
             "throughput",
             "kmsKeyId",
             "tpmEnabled",
+            "enclaveEnabled",
+            "nitroEnclave",
             "userData",
         ] {
             assert!(value.get(absent).is_none(), "{absent} in {value}");
@@ -259,6 +263,7 @@ mod tests {
         assert_eq!(spec.volume_type, Ec2VolumeType::Gp3);
         assert_eq!(spec.desired_power_state, PowerState::PoweredOn);
         assert!(!spec.tpm_enabled);
+        assert!(!spec.enclave_enabled);
         assert_eq!(spec.validate(), Ok(()));
     }
 
@@ -285,6 +290,7 @@ mod tests {
             "guestInstalled",
             "imdsDisabled",
             "tpmEndorsementPublicKeys",
+            "enclaveEnabled",
             "createFailures",
             "observedPowerState",
             "addresses",
@@ -473,6 +479,30 @@ mod tests {
         assert_eq!(back, status);
     }
 
+    // ---- Nitro Enclaves (ADR-0187 Decision 1) ---------------------------
+
+    #[test]
+    fn enclave_enabled_serializes_in_camel_case_when_set() {
+        let spec = enclave_spec();
+        let value = serde_json::to_value(&spec).unwrap();
+        assert_eq!(value["enclaveEnabled"], true);
+        let back: EC2MachineSpec = serde_json::from_value(value).unwrap();
+        assert_eq!(back, spec);
+        assert_eq!(back.validate(), Ok(()));
+    }
+
+    #[test]
+    fn status_enclave_enabled_round_trips() {
+        let status = EC2MachineStatus {
+            enclave_enabled: true,
+            ..Default::default()
+        };
+        let value = serde_json::to_value(&status).unwrap();
+        assert_eq!(value["enclaveEnabled"], true);
+        let back: EC2MachineStatus = serde_json::from_value(value).unwrap();
+        assert_eq!(back, status);
+    }
+
     /// Dropped by the API server if the schema lacks them, and then every
     /// pass would allocate another host.
     #[test]
@@ -493,5 +523,333 @@ mod tests {
         assert_eq!(REASON_ALLOCATING, "AllocatingHost");
         assert_eq!(REASON_SCRUBBING, "HostScrubbing");
         assert_eq!(REASON_AWAITING, "AwaitingHost");
+    }
+
+    /// The rule is on the spec, not on the field: a field-level transition
+    /// rule is skipped when the old object omits the field, and a `false`
+    /// bool is omitted, so a field rule would admit `false` to `true`. The
+    /// spec rule reads an absent field as `false` on both sides.
+    #[test]
+    fn enclave_enabled_is_immutable_at_spec_level() {
+        let spec = spec_schema();
+        assert!(
+            spec["properties"]["enclaveEnabled"]
+                .get("x-kubernetes-validations")
+                .is_none(),
+            "a field-level rule is skipped for an omitted false: {spec}"
+        );
+        let rules = spec["x-kubernetes-validations"].as_array().unwrap();
+        let rule = rules
+            .iter()
+            .find(|r| r["message"] == "enclaveEnabled is immutable")
+            .expect("a spec-level enclaveEnabled rule");
+        assert_eq!(rule["rule"], ENCLAVE_ENABLED_IMMUTABLE_RULE);
+        assert!(ENCLAVE_ENABLED_IMMUTABLE_RULE.contains("oldSelf"));
+        for side in ["self", "oldSelf"] {
+            assert!(
+                ENCLAVE_ENABLED_IMMUTABLE_RULE.contains(&format!(
+                    "(has({side}.enclaveEnabled) && {side}.enclaveEnabled)"
+                )),
+                "{side}: an absent field must read as false"
+            );
+        }
+    }
+
+    /// The template stamps the same spec, so it carries the field and the
+    /// rule too.
+    #[test]
+    fn the_template_carries_enclave_enabled() {
+        let crd = EC2MachineTemplate::crd();
+        let schema = crd.spec.versions[0].schema.clone().unwrap();
+        let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+        let spec = &root["properties"]["spec"]["properties"]["template"]["properties"]["spec"];
+        assert_eq!(spec["properties"]["enclaveEnabled"]["type"], "boolean");
+        assert!(
+            spec["x-kubernetes-validations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["rule"] == ENCLAVE_ENABLED_IMMUTABLE_RULE)
+        );
+    }
+
+    /// Debug mode zeroes the PCRs and opens the console to the parent, so
+    /// banlieue offers no way to ask for it (ADR-0187 Decision 5).
+    #[test]
+    fn the_crds_have_no_debug_mode() {
+        for crd in [
+            serde_json::to_value(EC2Machine::crd()).unwrap(),
+            serde_json::to_value(EC2MachineTemplate::crd()).unwrap(),
+        ] {
+            assert!(!crd.to_string().to_lowercase().contains("debugmode"));
+        }
+    }
+
+    // ---- The enclave request (ADR-0197 Decision 1) ----------------------
+
+    const EIF_SHA256: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn enclave() -> Ec2NitroEnclave {
+        Ec2NitroEnclave {
+            cpus: 2,
+            memory_mi_b: 2048,
+            image_sha256: Some(EIF_SHA256.to_string()),
+        }
+    }
+
+    fn enclave_spec() -> EC2MachineSpec {
+        EC2MachineSpec {
+            enclave_enabled: true,
+            nitro_enclave: Some(enclave()),
+            ..minimal_spec()
+        }
+    }
+
+    #[test]
+    fn nitro_enclave_round_trips_in_camel_case() {
+        let spec = enclave_spec();
+        let value = serde_json::to_value(&spec).unwrap();
+        let e = &value["nitroEnclave"];
+        assert_eq!(e["cpus"], 2);
+        assert_eq!(e["memoryMiB"], 2048);
+        assert_eq!(e["imageSha256"], EIF_SHA256);
+        let back: EC2MachineSpec = serde_json::from_value(value).unwrap();
+        assert_eq!(back, spec);
+        assert_eq!(back.validate(), Ok(()));
+    }
+
+    /// A class without an EIF carves only: the request has no `imageSha256`.
+    #[test]
+    fn nitro_enclave_omits_image_sha256_when_no_eif_is_declared() {
+        let spec = EC2MachineSpec {
+            nitro_enclave: Some(Ec2NitroEnclave {
+                image_sha256: None,
+                ..enclave()
+            }),
+            ..enclave_spec()
+        };
+        let value = serde_json::to_value(&spec).unwrap();
+        assert!(
+            value["nitroEnclave"].get("imageSha256").is_none(),
+            "{value}"
+        );
+        assert_eq!(spec.validate(), Ok(()));
+        assert!(
+            serde_json::to_value(minimal_spec())
+                .unwrap()
+                .get("nitroEnclave")
+                .is_none()
+        );
+    }
+
+    /// `build_ec2_machine` copies the class's frozen sizes and adds the EIF's
+    /// digest when the image declares one.
+    #[test]
+    fn nitro_enclave_is_built_from_the_class() {
+        let class = crate::banlieue::vmclass::NitroEnclaveSpec {
+            cpus: 4,
+            memory_mi_b: 4096,
+        };
+        assert_eq!(
+            Ec2NitroEnclave::from_class(&class, Some(EIF_SHA256.to_string())),
+            Ec2NitroEnclave {
+                cpus: 4,
+                memory_mi_b: 4096,
+                image_sha256: Some(EIF_SHA256.to_string()),
+            }
+        );
+        assert_eq!(Ec2NitroEnclave::from_class(&class, None).image_sha256, None);
+    }
+
+    #[test]
+    fn nitro_enclave_is_present_exactly_when_enclave_enabled() {
+        let missing = EC2MachineSpec {
+            nitro_enclave: None,
+            ..enclave_spec()
+        };
+        refused(&missing, "nitroEnclave");
+        let stray = EC2MachineSpec {
+            enclave_enabled: false,
+            ..enclave_spec()
+        };
+        refused(&stray, "enclaveEnabled");
+    }
+
+    #[test]
+    fn nitro_enclave_holds_the_class_floors() {
+        let at_floor = EC2MachineSpec {
+            nitro_enclave: Some(Ec2NitroEnclave {
+                cpus: 1,
+                memory_mi_b: crate::banlieue::vmclass::MIN_NITRO_ENCLAVE_MEMORY_MIB,
+                image_sha256: None,
+            }),
+            ..enclave_spec()
+        };
+        assert_eq!(at_floor.validate(), Ok(()));
+        for (cpus, memory, why) in [
+            (0, 2048, "cpus"),
+            (2, 62, "memoryMiB"),
+            (2, 2049, "memoryMiB"),
+        ] {
+            let spec = EC2MachineSpec {
+                nitro_enclave: Some(Ec2NitroEnclave {
+                    cpus,
+                    memory_mi_b: memory,
+                    image_sha256: None,
+                }),
+                ..enclave_spec()
+            };
+            refused(&spec, why);
+        }
+    }
+
+    #[test]
+    fn nitro_enclave_image_sha256_is_64_lowercase_hex() {
+        let upper = EIF_SHA256.to_uppercase();
+        let short = &EIF_SHA256[1..];
+        let prefixed = format!("sha256:{EIF_SHA256}");
+        let not_hex = EIF_SHA256.replace('a', "g");
+        for bad in [
+            upper.as_str(),
+            short,
+            prefixed.as_str(),
+            not_hex.as_str(),
+            "",
+        ] {
+            let spec = EC2MachineSpec {
+                nitro_enclave: Some(Ec2NitroEnclave {
+                    image_sha256: Some(bad.to_string()),
+                    ..enclave()
+                }),
+                ..enclave_spec()
+            };
+            refused(&spec, "imageSha256");
+        }
+    }
+
+    /// The worst-case envelope ADR-0197 Decision 1 describes, rendered by
+    /// hand: the longest boundary RFC 2046 allows, the longest label
+    /// cloud-init gives a document by its first line, the largest `u32`
+    /// sizes and an EIF digest, CRLF line breaks, and no user bytes.
+    fn worst_case_envelope() -> String {
+        let b = "b".repeat(MAX_MIME_BOUNDARY_LEN);
+        let max = u32::MAX;
+        format!(
+            "Content-Type: multipart/mixed; boundary=\"{b}\"\r\n\
+             MIME-Version: 1.0\r\n\
+             \r\n\
+             --{b}\r\n\
+             Content-Type: {ENCLAVE_REQUEST_MEDIA_TYPE}\r\n\
+             \r\n\
+             {ENCLAVE_REQUEST_KEY_CPUS}={max}\r\n\
+             {ENCLAVE_REQUEST_KEY_MEMORY_MIB}={max}\r\n\
+             {ENCLAVE_REQUEST_KEY_IMAGE_SHA256}={EIF_SHA256}\r\n\
+             \r\n--{b}\r\n\
+             Content-Type: {MAX_USER_PART_CONTENT_TYPE}\r\n\
+             \r\n\
+             \r\n--{b}--\r\n"
+        )
+    }
+
+    #[test]
+    fn the_envelope_overhead_is_the_worst_case_envelope() {
+        assert_eq!(
+            ENCLAVE_ENVELOPE_OVERHEAD_BYTES,
+            worst_case_envelope().len(),
+            "{}",
+            worst_case_envelope()
+        );
+        assert_eq!(MAX_MIME_BOUNDARY_LEN, 70, "RFC 2046 section 5.1.1");
+        assert_eq!(MAX_USER_PART_CONTENT_TYPE, "text/cloud-config-archive");
+        assert_eq!(
+            ENCLAVE_REQUEST_MEDIA_TYPE,
+            "application/vnd.banlieue.enclave-request.v1"
+        );
+        assert_eq!(ENCLAVE_REQUEST_KEY_CPUS, "cpus");
+        assert_eq!(ENCLAVE_REQUEST_KEY_MEMORY_MIB, "memoryMiB");
+        assert_eq!(ENCLAVE_REQUEST_KEY_IMAGE_SHA256, "imageSha256");
+        // "A few hundred bytes" (ADR-0197 Consequences).
+        const { assert!(ENCLAVE_ENVELOPE_OVERHEAD_BYTES < 1024) };
+        assert_eq!(
+            MAX_ENCLAVE_USER_DATA_BYTES,
+            MAX_USER_DATA_BYTES - ENCLAVE_ENVELOPE_OVERHEAD_BYTES
+        );
+    }
+
+    #[test]
+    fn an_enclave_machine_leaves_room_for_the_envelope() {
+        let mut spec = enclave_spec();
+        spec.user_data = Some("x".repeat(MAX_ENCLAVE_USER_DATA_BYTES));
+        assert_eq!(spec.validate(), Ok(()));
+        spec.user_data = Some("x".repeat(MAX_ENCLAVE_USER_DATA_BYTES + 1));
+        refused(&spec, "enclave");
+        refused(&spec, &MAX_ENCLAVE_USER_DATA_BYTES.to_string());
+
+        // A machine without an enclave keeps EC2's whole limit.
+        let mut plain = minimal_spec();
+        plain.user_data = Some("x".repeat(MAX_ENCLAVE_USER_DATA_BYTES + 1));
+        assert_eq!(plain.validate(), Ok(()));
+    }
+
+    #[test]
+    fn the_schema_carries_the_nitro_enclave_floors() {
+        let spec = spec_schema();
+        let e = &spec["properties"]["nitroEnclave"];
+        let p = &e["properties"];
+        assert_eq!(p["cpus"]["minimum"].as_f64(), Some(1.0), "{e}");
+        assert_eq!(
+            p["memoryMiB"]["minimum"].as_f64(),
+            Some(f64::from(
+                crate::banlieue::vmclass::MIN_NITRO_ENCLAVE_MEMORY_MIB
+            ))
+        );
+        assert_eq!(
+            p["memoryMiB"]["multipleOf"].as_f64(),
+            Some(f64::from(
+                crate::banlieue::vmclass::NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB
+            ))
+        );
+        assert_eq!(
+            p["imageSha256"]["pattern"],
+            crate::banlieue::vmimage::SHA256_HEX_PATTERN
+        );
+        let required: Vec<&str> = e["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(required.contains(&"cpus") && required.contains(&"memoryMiB"));
+        assert!(!required.contains(&"imageSha256"));
+        assert!(
+            e.get("x-kubernetes-validations").is_none(),
+            "a field-level transition rule is skipped for an absent field: {e}"
+        );
+    }
+
+    /// Both rules sit on the spec: one ties the request to `enclaveEnabled`
+    /// (an absent bool read as `false`), the other keeps the request as it
+    /// was created.
+    #[test]
+    fn nitro_enclave_is_tied_and_immutable_at_spec_level() {
+        for root in [spec_schema(), {
+            let crd = EC2MachineTemplate::crd();
+            let schema = crd.spec.versions[0].schema.clone().unwrap();
+            let root = serde_json::to_value(schema.open_api_v3_schema.unwrap()).unwrap();
+            root["properties"]["spec"]["properties"]["template"]["properties"]["spec"].clone()
+        }] {
+            let rules = root["x-kubernetes-validations"].as_array().unwrap();
+            let has = |rule: &str| rules.iter().any(|r| r["rule"] == rule);
+            assert!(has(NITRO_ENCLAVE_MATCHES_ENCLAVE_ENABLED_RULE), "{root}");
+            assert!(has(NITRO_ENCLAVE_IMMUTABLE_RULE), "{root}");
+            assert_eq!(root["properties"]["nitroEnclave"]["type"], "object");
+        }
+        assert!(
+            NITRO_ENCLAVE_MATCHES_ENCLAVE_ENABLED_RULE
+                .contains("(has(self.enclaveEnabled) && self.enclaveEnabled)")
+        );
+        assert!(!NITRO_ENCLAVE_MATCHES_ENCLAVE_ENABLED_RULE.contains("oldSelf"));
+        assert!(NITRO_ENCLAVE_IMMUTABLE_RULE.contains("has(oldSelf.nitroEnclave)"));
+        assert!(NITRO_ENCLAVE_IMMUTABLE_RULE.contains("self.nitroEnclave == oldSelf.nitroEnclave"));
     }
 }

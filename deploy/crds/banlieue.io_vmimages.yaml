@@ -130,6 +130,24 @@ spec:
                       type: object
                   type: object
                 type: array
+              enclaveImage:
+                description: |-
+                  The Nitro Enclave image (EIF) this image's `ec2` build carries
+                  (ADR-0187 Decision 4): an OCI reference pinned by digest,
+                  `<repository>@sha256:<64 lowercase hex>`, never a tag. The image
+                  builder pulls it by digest into the build, so nothing is fetched at
+                  boot, measures the EIF and records its PCRs in
+                  `status.enclaveMeasurements`; a VM of this image starts it, in
+                  production mode only, in the enclave its `VMClass`'s `nitroEnclave`
+                  declares. A class without `nitroEnclave` cannot run an image that
+                  sets this.
+                maxLength: 512
+                nullable: true
+                pattern: ^[^@\s]+@sha256:[0-9a-f]{64}$
+                type: string
+                x-kubernetes-validations:
+                - message: enclaveImage is an OCI reference, <repository>@sha256:<digest>, not a URL
+                  rule: "!self.contains('://')"
               firstBootSealing:
                 description: |-
                   Declares that every clone of this image seals the listed partitions
@@ -621,6 +639,9 @@ spec:
             - osVersion
             - sources
             type: object
+            x-kubernetes-validations:
+            - message: "enclaveImage needs an ec2 source: only an ec2 build carries the enclave image"
+              rule: "!has(self.enclaveImage) || self.sources.exists(s, s.providerClass == 'ec2')"
           status:
             description: |-
               Observed availability of a VMImage across the Providers that can serve it.
@@ -854,6 +875,64 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              enclaveMeasurements:
+                description: |-
+                  The measurements of the EIF named by `spec.enclaveImage`, computed by
+                  `banlieue-imagebuilder` from the EIF file at build time (ADR-0187
+                  Decision 4), never predicted from a container digest and never read
+                  from a guest. What a KMS key policy names before any instance exists.
+                  banlieue publishes them and vouches for nothing: a consumer still
+                  verifies the enclave's attestation document, which carries its live
+                  PCRs, against the AWS Nitro Enclaves root. Written only by the image
+                  builder's ServiceAccount (an admission policy refuses every other
+                  writer). Absent when no EIF is declared or it has not been measured.
+                nullable: true
+                properties:
+                  eifSha256:
+                    description: |-
+                      SHA-256 of the EIF file itself, in lowercase hex (ADR-0197
+                      Decision 2). The image builder computes it in the same pass as the
+                      PCRs; a machine's enclave request carries it as `imageSha256`, and
+                      the guest refuses to start an EIF that hashes differently.
+                    pattern: ^[0-9a-f]{64}$
+                    type: string
+                  image:
+                    description: |-
+                      The `enclaveImage` these were computed from,
+                      `<repository>@sha256:<digest>`.
+                    maxLength: 512
+                    pattern: ^[^@\s]+@sha256:[0-9a-f]{64}$
+                    type: string
+                  pcr0:
+                    description: |-
+                      PCR0: the enclave image file, as KMS's
+                      `kms:RecipientAttestation:ImageSha384` names it.
+                    pattern: ^[0-9a-f]{96}$
+                    type: string
+                  pcr1:
+                    description: |-
+                      PCR1: the Linux kernel and bootstrap. Fixed by AWS's blobs, so a key
+                      policy that pins PCR1 alone breaks when AWS updates them.
+                    pattern: ^[0-9a-f]{96}$
+                    type: string
+                  pcr2:
+                    description: "PCR2: the application."
+                    pattern: ^[0-9a-f]{96}$
+                    type: string
+                  pcr8:
+                    description: |-
+                      PCR8: the EIF's signing certificate, present only when the EIF is
+                      signed.
+                    nullable: true
+                    pattern: ^[0-9a-f]{96}$
+                    type: string
+                required:
+                - eifSha256
+                - image
+                - pcr0
+                - pcr1
+                - pcr2
+                type: object
               firstBootSealing:
                 description: How banlieue knows an image seals itself on first boot (ADR-0088).
                 enum:

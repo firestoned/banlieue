@@ -531,6 +531,13 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              enclaveEnabled:
+                description: |-
+                  Mirrored from the infra CR's `status.enclaveEnabled` (ADR-0187
+                  Decision 1): `true` only when EC2 reports the instance with Nitro
+                  Enclaves enabled, never from the class alone. Mirrored onward onto a
+                  bound `VirtualMachineClaim`.
+                type: boolean
               expiresAt:
                 description: |-
                   When the infrastructure will end this VM on its own, mirrored from

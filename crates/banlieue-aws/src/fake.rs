@@ -58,6 +58,17 @@
 //!   (none by default): EC2 answered not found for an instance that had
 //!   just reached `running` and the key on the next read (ADR-0167
 //!   Decision 1, seen live 2026-11-27).
+//! - **Nitro Enclaves** (ADR-0187; each answer is EC2's own, from
+//!   `RunInstances --dry-run` in `ca-central-1` on 2026-12-18):
+//!   `InvalidParameterCombination` (400) for `EnclaveOptions.Enabled=true`
+//!   with `HibernationOptions.Configured=true`, checked before the type, so
+//!   it is the answer even on a type without enclaves; then
+//!   `InvalidParameterValue` (400) for enclaves on a type whose
+//!   [`InstanceTypeInfo::nitro_enclaves_supported`] is false (t3.small and
+//!   m7i.large, the preset's two types, both answered this). Hibernation
+//!   alone, and `EnclaveOptions.Enabled=false` on any type, are accepted.
+//!   A launched instance records the option and describes show it
+//!   ([`Instance::enclave_enabled`]), across stop and start.
 //! - **Unknown names**: `InvalidParameterValue` (400) for a zone or an
 //!   instance type the fake does not know at launch, `InvalidInstanceType`
 //!   (400) for one asked of `DescribeInstanceTypes`, `MissingParameter`
@@ -134,7 +145,11 @@
 //! `Placement.AvailabilityZone` (`MissingParameter`), where EC2 would pick
 //! a zone; banlieue always names one. Where it is simpler: the vCPU quota is
 //! one number, where EC2 counts per instance family bucket; NitroTPM
-//! depends on the type only, not also on the AMI's `TpmSupport`.
+//! depends on the type only, not also on the AMI's `TpmSupport`. Nitro
+//! Enclaves depend on the type's flag alone: the parent's floor (two
+//! physical cores, so one is left after the enclave's) is not checked
+//! separately, since EC2 already reports the types below it `unsupported`
+//! and refuses them on that flag.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -191,6 +206,9 @@ const CODE_VOLUME_NOT_FOUND: &str = "InvalidVolume.NotFound";
 const CODE_VOLUME_IN_USE: &str = "VolumeInUse";
 const CODE_INCORRECT_VOLUME_STATE: &str = "IncorrectState";
 const CODE_NO_SUCH_QUOTA: &str = "NoSuchResourceException";
+const CODE_INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
+/// EC2's answer to enclaves with hibernation (live dry-run, 2026-12-18).
+const MESSAGE_ENCLAVE_WITH_HIBERNATION: &str = "You cannot enable Nitro Enclaves and hibernation on the same instance. Disable either Nitro Enclaves or hibernation and try again.";
 
 const P_IMAGE_ID: &str = "ImageId";
 const P_INSTANCE_TYPE: &str = "InstanceType";
@@ -207,6 +225,8 @@ const P_ROOT_ENCRYPTED: &str = "BlockDeviceMapping.1.Ebs.Encrypted";
 const P_ROOT_DELETE_ON_TERMINATION: &str = "BlockDeviceMapping.1.Ebs.DeleteOnTermination";
 const P_PUBLIC_IP: &str = "NetworkInterface.1.AssociatePublicIpAddress";
 const P_INSTANCE_PROFILE_PREFIX: &str = "IamInstanceProfile";
+const P_ENCLAVE_ENABLED: &str = instance::P_ENCLAVE_ENABLED;
+const P_HIBERNATION_CONFIGURED: &str = "HibernationOptions.Configured";
 const P_TAG_SPECIFICATION_PREFIX: &str = "TagSpecification.";
 const P_RESOURCE_TYPE_SUFFIX: &str = ".ResourceType";
 /// What EC2 or the fake requires of every `RunInstances`.
@@ -262,9 +282,13 @@ const CA_CENTRAL_1_ZONES: [(&str, &str); 3] = [
     ("ca-central-1b", "cac1-az2"),
     ("ca-central-1d", "cac1-az4"),
 ];
-const CA_CENTRAL_1_TYPES: [&str; 2] = ["t3.small", "m7i.large"];
-/// Both preset types have 2 default vCPUs.
+/// The preset's types and their memory in MiB, as `DescribeInstanceTypes`
+/// reports them in `ca-central-1`.
+const CA_CENTRAL_1_TYPES: [(&str, u64); 2] = [("t3.small", 2048), ("m7i.large", 8192)];
+/// Both preset types have 2 default vCPUs: one core, two threads.
 const PRESET_VCPUS: u32 = 2;
+const PRESET_CORES: u32 = 1;
+const PRESET_THREADS_PER_CORE: u32 = 2;
 /// The trial's raised vCPU quota (`L-1216C47A`, default 5).
 const PRESET_VCPU_QUOTA: u32 = 16;
 const ARCH_X86_64: &str = "x86_64";
@@ -324,6 +348,8 @@ struct FakeInstance {
     ek_not_found_left: u32,
     /// The Dedicated Host it is on, or pinned to while stopped.
     host_id: Option<String>,
+    /// Launched with `EnclaveOptions.Enabled=true`.
+    enclave_enabled: bool,
 }
 
 impl FakeInstance {
@@ -341,6 +367,7 @@ impl FakeInstance {
             instance_type: self.instance_type.clone(),
             lifecycle: None,
             host_id: self.host_id.clone(),
+            enclave_enabled: self.enclave_enabled,
         }
     }
 
@@ -553,6 +580,7 @@ impl State {
                 imds_enabled,
                 ek_not_found_left: self.ek_not_found_reads,
                 host_id,
+                enclave_enabled: is_true(params, P_ENCLAVE_ENABLED),
             },
         );
         let root = FakeVolume {
@@ -638,6 +666,11 @@ fn param<'a>(params: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     params.get(key).map_or("", String::as_str)
 }
 
+/// Whether the Query boolean `key` is set to `true` (EC2 ignores case).
+fn is_true(params: &BTreeMap<String, String>, key: &str) -> bool {
+    param(params, key).eq_ignore_ascii_case(TRUE)
+}
+
 /// The tags of the request's `instance` tag specification.
 fn instance_tags(params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     spec_tags(params, TagResourceType::Instance)
@@ -721,7 +754,8 @@ fn fake_ek(instance_id: &str, key_type: EkKeyType) -> Vec<u8> {
         .to_vec()
 }
 
-/// Required parameters, user data, and names the region knows.
+/// Required parameters, user data, names the region knows, and the Nitro
+/// Enclaves rules.
 fn check_parameters(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
     if let Some(missing) = REQUIRED_PARAMS
         .into_iter()
@@ -760,7 +794,35 @@ fn check_parameters(s: &mut State, params: &BTreeMap<String, String>) -> Result<
             &format!("Invalid value '{instance_type}' for InstanceType."),
         ));
     }
-    Ok(())
+    check_enclave(s, params)
+}
+
+/// Nitro Enclaves: never with hibernation, and only on a type that reports
+/// support, in the order EC2 checked them live.
+fn check_enclave(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
+    if !is_true(params, P_ENCLAVE_ENABLED) {
+        return Ok(());
+    }
+    if is_true(params, P_HIBERNATION_CONFIGURED) {
+        return Err(s.bad_request(
+            CODE_INVALID_PARAMETER_COMBINATION,
+            MESSAGE_ENCLAVE_WITH_HIBERNATION,
+        ));
+    }
+    let instance_type = param(params, P_INSTANCE_TYPE);
+    let supported = s
+        .types
+        .get(instance_type)
+        .is_some_and(|t| t.nitro_enclaves_supported);
+    if supported {
+        return Ok(());
+    }
+    Err(s.bad_request(
+        CODE_INVALID_PARAMETER_VALUE,
+        &format!(
+            "You cannot enable Nitro Enclaves for \"{instance_type}\" instance types. Specify a supported instance type and try again."
+        ),
+    ))
 }
 
 /// Offering, capacity and quota for a new instance, or the host it names.
@@ -848,18 +910,23 @@ impl FakeEc2 {
 
     /// The trial's region: zones `ca-central-1a`, `-1b` and `-1d` (IDs
     /// `cac1-az1`, `-az2` and `-az4`); `t3.small` and `m7i.large` (2 vCPUs,
-    /// `x86_64`, NitroTPM 2.0, legacy BIOS and UEFI) offered in all three;
-    /// a vCPU quota of 16, as raised in the trial.
+    /// `x86_64`, NitroTPM 2.0, legacy BIOS and UEFI, **no** Nitro Enclaves,
+    /// as EC2 reports both) offered in all three; a vCPU quota of 16, as
+    /// raised in the trial. Add an enclave-capable type (`m7i.xlarge`, 4
+    /// vCPUs, say) with [`Self::add_instance_type`] to launch enclaves.
     #[must_use]
     pub fn ca_central_1() -> Self {
         let fake = Self::new();
         for (name, id) in CA_CENTRAL_1_ZONES {
             fake.add_zone(name, id);
         }
-        for instance_type in CA_CENTRAL_1_TYPES {
+        for (instance_type, memory_mib) in CA_CENTRAL_1_TYPES {
             fake.add_instance_type(InstanceTypeInfo {
                 instance_type: instance_type.to_string(),
                 default_vcpus: PRESET_VCPUS,
+                default_cores: PRESET_CORES,
+                default_threads_per_core: PRESET_THREADS_PER_CORE,
+                memory_mib,
                 architectures: vec![ARCH_X86_64.to_string()],
                 nitro_tpm_supported: true,
                 nitro_tpm_versions: vec![NITRO_TPM_2_0.to_string()],
@@ -867,6 +934,7 @@ impl FakeEc2 {
                     BOOT_MODE_LEGACY_BIOS.to_string(),
                     BOOT_MODE_UEFI.to_string(),
                 ],
+                nitro_enclaves_supported: false,
             });
             for (zone, _) in CA_CENTRAL_1_ZONES {
                 fake.set_offered(zone, instance_type, true);
@@ -900,7 +968,8 @@ impl FakeEc2 {
     }
 
     /// Adds (or replaces) an instance type: its vCPUs count against the
-    /// quota, and its NitroTPM support decides [`Ec2Api::tpm_ek_pub`].
+    /// quota, its NitroTPM support decides [`Ec2Api::tpm_ek_pub`], and its
+    /// Nitro Enclaves support whether an enclave launch is accepted.
     pub fn add_instance_type(&self, info: InstanceTypeInfo) {
         self.lock().types.insert(info.instance_type.clone(), info);
     }
@@ -1078,6 +1147,16 @@ impl FakeEc2 {
     #[must_use]
     pub fn volume_ids(&self) -> Vec<String> {
         self.lock().volumes.keys().cloned().collect()
+    }
+
+    /// Whether the instance was launched with Nitro Enclaves, without a
+    /// describe; `None` when unknown or vanished.
+    #[must_use]
+    pub fn peek_enclave_enabled(&self, instance_id: &str) -> Option<bool> {
+        self.lock()
+            .instances
+            .get(instance_id)
+            .map(|i| i.enclave_enabled)
     }
 
     /// Whether the instance's metadata endpoint is on; `None` when unknown

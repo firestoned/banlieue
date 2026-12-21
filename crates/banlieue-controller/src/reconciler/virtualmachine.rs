@@ -69,7 +69,7 @@ use super::address_conflict::{
 use super::infra::{
     InfraBuildError, InfraKind, build_azure_virtual_machine, build_cloud_hypervisor_machine,
     build_ec2_machine, build_libvirt_machine, build_proxmox_machine, build_vsphere_machine,
-    class_for_build, install_mode, keep_devices, machine_name,
+    class_for_build, install_mode, keep_devices, keep_enclave, machine_name,
 };
 use super::lambda_microvm::build_lambda_microvm_machine;
 use super::migration::{
@@ -558,7 +558,6 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     // Cloud Hypervisor machine keeps the devices it was created with: a
     // later edit to the class or the Provider's mappings must not fail the
     // apply of the immutable field, or refuse a running VM elsewhere.
-    let build_class = class_for_build(&class, infra_exists);
     let existing_devices = if infra_kind == InfraKind::CloudHypervisor && infra_exists {
         infra_apis
             .cloud_hypervisor
@@ -568,6 +567,18 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
     } else {
         None
     };
+    // ADR-0187 Decision 1: an EC2 machine's enclave is frozen the same way,
+    // so it keeps the one it was launched with. The freeze holds only when
+    // the machine was read here ([`builds_frozen`]).
+    let existing_ec2 = if infra_kind == InfraKind::Ec2 && infra_exists {
+        infra_apis.ec2.get_opt(&machine_name(&vm)).await?
+    } else {
+        None
+    };
+    let build_class = class_for_build(
+        &class,
+        builds_frozen(infra_kind, infra_exists, existing_ec2.is_some()),
+    );
 
     // ---- Build + SSA the infra CR --------------------------------------
     // Both arms end at the same place: an applied object behind
@@ -652,7 +663,24 @@ pub async fn reconcile(vm: Arc<VirtualMachine>, ctx: Arc<Context>) -> Result<Act
             )
         }
         (None, InfraKind::Ec2) => {
-            build_and_apply!(build_ec2_machine, ec2, ec2_machine, "EC2Machine")
+            match build_ec2_machine(
+                &vm,
+                &build_class,
+                &image,
+                &decision,
+                chosen_provider,
+                rendered_user_data.as_deref(),
+            )
+            .and_then(|mut infra| keep_enclave(&mut infra, existing_ec2.as_ref()).map(|()| infra))
+            {
+                Err(e) => Err(e),
+                Ok(infra) => {
+                    let m = server_side_apply(&infra_apis.ec2, FIELD_MANAGER_CONTROLLER, &infra)
+                        .await?;
+                    debug!(ec2_machine = %m.name_any(), "applied EC2Machine via SSA");
+                    Ok(Box::new(m) as Box<dyn InfraMachineRead + Send>)
+                }
+            }
         }
         (None, InfraKind::LambdaMicrovm) => {
             build_and_apply!(
@@ -1035,11 +1063,32 @@ fn waits_for_infra(state: InfraState) -> bool {
     state == InfraState::Terminating
 }
 
+/// Whether the infra CR is built from the class with its create-time fields
+/// frozen ([`class_for_build`]).
+///
+/// An EC2 machine's enclave is not rebuilt but copied from the live object
+/// ([`keep_enclave`], ADR-0187 Decision 1), so for EC2 the freeze holds only
+/// when that object was read: a machine deleted between the existence check
+/// and the read is then built afresh from the class. Built from the frozen
+/// class with nothing to copy, a `nitroEnclave` class would be applied as a
+/// plain machine. Other kinds keep the existence check alone.
+///
+/// # Arguments
+/// * `kind` - the infra CR kind being built
+/// * `infra_exists` - whether the infra CR was found, not terminating
+/// * `existing_ec2_read` - whether the EC2 machine was read back for the build
+#[must_use]
+fn builds_frozen(kind: InfraKind, infra_exists: bool, existing_ec2_read: bool) -> bool {
+    infra_exists && (kind != InfraKind::Ec2 || existing_ec2_read)
+}
+
 /// Whether a failed infra build should leave the VM's existing infra CR as
 /// it is and carry on mirroring it, instead of reporting `InfraBuildFailed`.
 ///
-/// Only for [`InfraBuildError::MissingResolvedImageRef`] (or its Lambda
-/// MicroVM counterpart, [`InfraBuildError::MissingMicrovmImage`]) on an infra CR that
+/// Only for an error that waits on the image
+/// ([`InfraBuildError::waits_for_image`]: [`InfraBuildError::MissingResolvedImageRef`],
+/// its Lambda MicroVM counterpart [`InfraBuildError::MissingMicrovmImage`], or
+/// [`InfraBuildError::MissingEnclaveMeasurements`]) on an infra CR that
 /// reports `provisioned`: a `VMImage` that is republishing (a new build, a
 /// new gallery version) has no ready row for a while, and the image is used
 /// only to create a machine, so a running one does not need it. Everything
@@ -1055,11 +1104,7 @@ fn keeps_provisioned_infra(
     error: &InfraBuildError,
     existing: Option<&InitializationStatus>,
 ) -> bool {
-    matches!(
-        error,
-        InfraBuildError::MissingResolvedImageRef { .. }
-            | InfraBuildError::MissingMicrovmImage { .. }
-    ) && existing.is_some_and(|init| init.provisioned == Some(true))
+    error.waits_for_image() && existing.is_some_and(|init| init.provisioned == Some(true))
 }
 
 /// The VM's existing machine of `kind`, when it has ended for good (a Lambda

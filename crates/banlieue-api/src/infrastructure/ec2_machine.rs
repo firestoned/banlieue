@@ -26,11 +26,19 @@
 //! Decision 1).
 
 use crate::aws;
+use crate::banlieue::vmclass::{
+    MIN_NITRO_ENCLAVE_MEMORY_MIB, NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB, NitroEnclaveSpec,
+};
+use crate::banlieue::vmimage::{SHA256_HEX_LEN, SHA256_HEX_PATTERN, is_sha256_hex};
 use crate::common::*;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use kube::CustomResource;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+/// The provider class an `EC2Machine` is built for, as a `Provider`'s
+/// `providerClassRef` and a `VMImage` source's `providerClass` name it.
+pub const PROVIDER_CLASS: &str = "ec2";
 
 /// URI scheme of an EC2 instance's `providerID`, as the AWS cloud controller
 /// manager and Cluster API's AWS provider write it.
@@ -46,6 +54,144 @@ pub const MAX_ROOT_VOLUME_GIB: u32 = 65_536;
 
 /// The root device the publisher registers AMIs with (ADR-0162 Decision 9).
 pub const DEFAULT_ROOT_DEVICE_NAME: &str = "/dev/xvda";
+
+/// Keeps `spec.enclaveEnabled` as it was created (ADR-0187 Decision 1).
+///
+/// A spec-level transition rule, not a field-level one: the API server skips
+/// a field's transition rule when the old object omits the field, and
+/// `enclaveEnabled: false` is omitted, so a field rule would admit `false`
+/// to `true`. Here an absent field reads as `false` on both sides.
+pub const ENCLAVE_ENABLED_IMMUTABLE_RULE: &str = "(has(self.enclaveEnabled) && self.enclaveEnabled) == (has(oldSelf.enclaveEnabled) && oldSelf.enclaveEnabled)";
+
+/// Ties `spec.nitroEnclave` to `spec.enclaveEnabled` (ADR-0197 Decision 1):
+/// the enclave request is present exactly when the instance is launched as
+/// an enclave parent. An absent `enclaveEnabled` reads as `false`, as in
+/// [`ENCLAVE_ENABLED_IMMUTABLE_RULE`].
+pub const NITRO_ENCLAVE_MATCHES_ENCLAVE_ENABLED_RULE: &str =
+    "(has(self.enclaveEnabled) && self.enclaveEnabled) == has(self.nitroEnclave)";
+
+/// Keeps `spec.nitroEnclave` as it was created (ADR-0197 Decision 1): the
+/// provider sends it once, at `RunInstances`. Spec-level for the reason
+/// [`ENCLAVE_ENABLED_IMMUTABLE_RULE`] is: a field-level transition rule is
+/// skipped when the old object omits the field, which would admit adding
+/// it.
+pub const NITRO_ENCLAVE_IMMUTABLE_RULE: &str = "has(self.nitroEnclave) == has(oldSelf.nitroEnclave) && (!has(self.nitroEnclave) || self.nitroEnclave == oldSelf.nitroEnclave)";
+
+/// Media type of banlieue's part of an enclave machine's user data envelope
+/// (ADR-0197 Decision 1): a body of `key=value` lines and nothing else.
+/// cloud-init skips a part of a type it does not know.
+pub const ENCLAVE_REQUEST_MEDIA_TYPE: &str = "application/vnd.banlieue.enclave-request.v1";
+
+/// Key of the enclave request line carrying [`Ec2NitroEnclave::cpus`].
+pub const ENCLAVE_REQUEST_KEY_CPUS: &str = "cpus";
+
+/// Key of the enclave request line carrying [`Ec2NitroEnclave::memory_mi_b`].
+pub const ENCLAVE_REQUEST_KEY_MEMORY_MIB: &str = "memoryMiB";
+
+/// Key of the enclave request line carrying [`Ec2NitroEnclave::image_sha256`],
+/// present only when the image declares an EIF.
+pub const ENCLAVE_REQUEST_KEY_IMAGE_SHA256: &str = "imageSha256";
+
+/// Longest MIME boundary, RFC 2046 section 5.1.1. Whatever boundary the
+/// provider derives fits in it.
+pub const MAX_MIME_BOUNDARY_LEN: usize = 70;
+
+/// Longest `Content-Type` the user's part is labelled with: the longest
+/// cloud-init gives a document by its first line (`#cloud-config-archive`).
+/// `#cloud-config` (`text/cloud-config`) and `#!` (`text/x-shellscript`)
+/// are shorter.
+pub const MAX_USER_PART_CONTENT_TYPE: &str = "text/cloud-config-archive";
+
+/// Line break of the envelope: CRLF, the longer of the two a MIME reader
+/// accepts.
+const ENVELOPE_LINE_BREAK: &str = "\r\n";
+/// A MIME header name and its separator.
+const ENVELOPE_CONTENT_TYPE_HEADER: &str = "Content-Type: ";
+/// The outer type up to the boundary's opening quote.
+const ENVELOPE_MULTIPART_MIXED: &str = "multipart/mixed; boundary=\"";
+/// The boundary's closing quote.
+const ENVELOPE_BOUNDARY_QUOTE: &str = "\"";
+/// The outer `MIME-Version` header.
+const ENVELOPE_MIME_VERSION: &str = "MIME-Version: 1.0";
+/// The dashes before a boundary, and after the closing one.
+const ENVELOPE_BOUNDARY_DASHES: &str = "--";
+/// Between a request key and its value.
+const ENVELOPE_KEY_VALUE_SEPARATOR: &str = "=";
+/// Decimal digits of the largest `u32`, the widest `cpus` or `memoryMiB`.
+const MAX_U32_DECIMAL_DIGITS: usize = u32::MAX.ilog10() as usize + 1;
+
+/// The most bytes the provider's envelope adds around an enclave machine's
+/// user data (ADR-0197 Decision 1), so that user data plus envelope stays
+/// within EC2's [`MAX_USER_DATA_BYTES`].
+///
+/// Derived from the worst case of the envelope the ADR specifies, every
+/// line ending in CRLF:
+///
+/// ```text
+/// Content-Type: multipart/mixed; boundary="<B>"
+/// MIME-Version: 1.0
+///
+/// --<B>
+/// Content-Type: application/vnd.banlieue.enclave-request.v1
+///
+/// cpus=<u32>
+/// memoryMiB=<u32>
+/// imageSha256=<64 hex>
+///
+/// --<B>
+/// Content-Type: <label>
+///
+/// <the user's bytes, unchanged>
+/// --<B>--
+/// ```
+///
+/// with `<B>` the longest boundary RFC 2046 allows
+/// ([`MAX_MIME_BOUNDARY_LEN`]), `<label>` the longest type cloud-init gives
+/// a document by its first line ([`MAX_USER_PART_CONTENT_TYPE`]), both
+/// sizes the widest `u32`, and the CRLF before each delimiter counted on
+/// its own. A provider's rendering must stay within it; a machine without
+/// user data sends less (no second part).
+pub const ENCLAVE_ENVELOPE_OVERHEAD_BYTES: usize = {
+    let crlf = ENVELOPE_LINE_BREAK.len();
+    let dashes = ENVELOPE_BOUNDARY_DASHES.len();
+    let header = ENVELOPE_CONTENT_TYPE_HEADER.len();
+    let sep = ENVELOPE_KEY_VALUE_SEPARATOR.len();
+    let boundary_line = dashes + MAX_MIME_BOUNDARY_LEN + crlf;
+    let outer_headers = header
+        + ENVELOPE_MULTIPART_MIXED.len()
+        + MAX_MIME_BOUNDARY_LEN
+        + ENVELOPE_BOUNDARY_QUOTE.len()
+        + crlf
+        + ENVELOPE_MIME_VERSION.len()
+        + crlf
+        + crlf;
+    let request_part = boundary_line
+        + header
+        + ENCLAVE_REQUEST_MEDIA_TYPE.len()
+        + crlf
+        + crlf
+        + ENCLAVE_REQUEST_KEY_CPUS.len()
+        + sep
+        + MAX_U32_DECIMAL_DIGITS
+        + crlf
+        + ENCLAVE_REQUEST_KEY_MEMORY_MIB.len()
+        + sep
+        + MAX_U32_DECIMAL_DIGITS
+        + crlf
+        + ENCLAVE_REQUEST_KEY_IMAGE_SHA256.len()
+        + sep
+        + SHA256_HEX_LEN
+        + crlf;
+    let user_part_headers =
+        crlf + boundary_line + header + MAX_USER_PART_CONTENT_TYPE.len() + crlf + crlf;
+    let close_delimiter = crlf + dashes + MAX_MIME_BOUNDARY_LEN + dashes + crlf;
+    outer_headers + request_part + user_part_headers + close_delimiter
+};
+
+/// Largest user data of an enclave machine, in bytes: EC2's limit less the
+/// envelope (ADR-0197 Decision 1).
+pub const MAX_ENCLAVE_USER_DATA_BYTES: usize =
+    MAX_USER_DATA_BYTES - ENCLAVE_ENVELOPE_OVERHEAD_BYTES;
 
 /// The `/dev/` prefix of a block device name.
 const DEVICE_PREFIX: &str = "/dev/";
@@ -163,6 +309,18 @@ impl Ec2VolumeType {
         "rule": "!has(self.iops) || !has(self.volumeType) || self.volumeType != 'gp2'",
         "message": "iops cannot be set with volumeType gp2, whose IOPS follow its size",
     },
+    {
+        "rule": ENCLAVE_ENABLED_IMMUTABLE_RULE,
+        "message": "enclaveEnabled is immutable",
+    },
+    {
+        "rule": NITRO_ENCLAVE_MATCHES_ENCLAVE_ENABLED_RULE,
+        "message": "nitroEnclave is set exactly when enclaveEnabled is true",
+    },
+    {
+        "rule": NITRO_ENCLAVE_IMMUTABLE_RULE,
+        "message": "nitroEnclave is immutable",
+    },
 ]))]
 /// EC2Machine: the concrete, scheduled instance request for Amazon EC2.
 ///
@@ -278,9 +436,28 @@ pub struct EC2MachineSpec {
     #[serde(default, skip_serializing_if = "is_false")]
     pub tpm_enabled: bool,
 
+    /// Nitro Enclaves: the instance is launched as an enclave parent
+    /// (`RunInstances` `EnclaveOptions.Enabled`, ADR-0187 Decision 1). Set
+    /// from whether the `VMClass` declares `nitroEnclave`, frozen at build.
+    /// The instance type must support Nitro Enclaves; banlieue never enables
+    /// hibernation, which EC2 refuses beside enclaves. Immutable: EC2 changes
+    /// it only on a stopped instance, and banlieue never does.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enclave_enabled: bool,
+
+    /// The enclave request (ADR-0197 Decision 1): the class's `nitroEnclave`
+    /// frozen at build, and the EIF's digest when the `VMImage` declares
+    /// one. Present exactly when `enclaveEnabled` is true, and immutable.
+    /// The provider sends it to the guest at `RunInstances` only, as the
+    /// first part of a MIME envelope around `userData`; `userData` itself
+    /// stays the user's bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nitro_enclave: Option<Ec2NitroEnclave>,
+
     /// Guest bootstrap payload, already resolved and placeholder-substituted
     /// by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user
-    /// data; at most 16,384 bytes before encoding. The provider reads no
+    /// data; at most 16,384 bytes before encoding, less the envelope of the
+    /// enclave request on an enclave machine. The provider reads no
     /// Secret or ConfigMap. IMDS is disabled once the guest is ready, so the
     /// guest reads it only during its first boot (ADR-0174 Decision 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,6 +473,75 @@ pub struct EC2MachineSpec {
 
 fn is_false(value: &bool) -> bool {
     !*value
+}
+
+/// The enclave an `EC2Machine` asks its guest to carve and, with an EIF,
+/// start (ADR-0197 Decision 1). Its sizes are the `VMClass`'s
+/// [`NitroEnclaveSpec`], with the same floors; whether they fit the
+/// instance type was checked at scheduling.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Ec2NitroEnclave {
+    /// vCPUs carved from the parent for the enclave, from the class.
+    #[schemars(range(min = 1))]
+    pub cpus: u32,
+
+    /// Memory carved from the parent for the enclave, in MiB, from the
+    /// class: at least 64 and a multiple of 2, backed by hugepages.
+    #[schemars(
+        range(min = MIN_NITRO_ENCLAVE_MEMORY_MIB),
+        extend("multipleOf" = NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB)
+    )]
+    pub memory_mi_b: u32,
+
+    /// SHA-256 of the EIF the guest starts, 64 lowercase hex digits: the
+    /// `VMImage`'s `status.enclaveMeasurements.eifSha256`. The guest refuses
+    /// an EIF missing from its fixed path or hashing differently. Absent
+    /// when the image declares no EIF: the guest then carves only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(pattern(SHA256_HEX_PATTERN))]
+    pub image_sha256: Option<String>,
+}
+
+impl Ec2NitroEnclave {
+    /// The request for a machine of a class with `class` as its
+    /// `nitroEnclave`, and `image_sha256` the image's measured EIF digest,
+    /// if it declares one.
+    #[must_use]
+    pub fn from_class(class: &NitroEnclaveSpec, image_sha256: Option<String>) -> Self {
+        Self {
+            cpus: class.cpus,
+            memory_mi_b: class.memory_mi_b,
+            image_sha256,
+        }
+    }
+
+    /// Checks the floors and shapes the schema states.
+    ///
+    /// # Errors
+    /// A human-readable reason naming the `nitroEnclave` field at fault.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.cpus == 0 {
+            return Err("nitroEnclave.cpus must be at least 1".to_string());
+        }
+        if self.memory_mi_b < MIN_NITRO_ENCLAVE_MEMORY_MIB
+            || !self
+                .memory_mi_b
+                .is_multiple_of(NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB)
+        {
+            return Err(format!(
+                "nitroEnclave.memoryMiB must be at least {MIN_NITRO_ENCLAVE_MEMORY_MIB} and a multiple of {NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB}"
+            ));
+        }
+        if let Some(digest) = &self.image_sha256
+            && !is_sha256_hex(digest)
+        {
+            return Err(format!(
+                "nitroEnclave.imageSha256 must be a SHA-256 digest: {SHA256_HEX_LEN} lowercase hex digits"
+            ));
+        }
+        Ok(())
+    }
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -325,18 +571,31 @@ fn is_instance_type(t: &str) -> bool {
 
 impl EC2MachineSpec {
     /// Checks every rule the schema states, and those it cannot: user data
-    /// within EC2's limit in bytes, no `Suspended` power state, identifiers of
-    /// the right shape, a root volume of at least 1 GiB, and the volume
-    /// type's IOPS and throughput rules.
+    /// within EC2's limit in bytes (less the envelope of the enclave request
+    /// on an enclave machine, ADR-0197 Decision 1), `nitroEnclave` present
+    /// exactly when `enclaveEnabled` is and within its floors, no
+    /// `Suspended` power state, identifiers of the right shape, a root
+    /// volume of at least 1 GiB, and the volume type's IOPS and throughput
+    /// rules.
     ///
     /// # Errors
     /// A human-readable reason for the first rule broken.
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_enclave()?;
         if let Some(user_data) = &self.user_data
             && user_data.len() > MAX_USER_DATA_BYTES
         {
             return Err(format!(
                 "userData is {} bytes; EC2 user data allows {MAX_USER_DATA_BYTES}",
+                user_data.len()
+            ));
+        }
+        if let Some(user_data) = &self.user_data
+            && self.nitro_enclave.is_some()
+            && user_data.len() > MAX_ENCLAVE_USER_DATA_BYTES
+        {
+            return Err(format!(
+                "userData is {} bytes; an enclave machine's user data allows {MAX_ENCLAVE_USER_DATA_BYTES}: EC2 allows {MAX_USER_DATA_BYTES} and the enclave request envelope takes up to {ENCLAVE_ENVELOPE_OVERHEAD_BYTES}",
                 user_data.len()
             ));
         }
@@ -397,6 +656,22 @@ impl EC2MachineSpec {
             ));
         }
         Ok(())
+    }
+
+    /// The enclave rules of [`Self::validate`]: the request is present
+    /// exactly when `enclaveEnabled` is, and within its floors.
+    fn validate_enclave(&self) -> Result<(), String> {
+        match (&self.nitro_enclave, self.enclave_enabled) {
+            (None, true) => Err(
+                "enclaveEnabled is true but nitroEnclave is not set: an enclave machine carries its enclave request"
+                    .to_string(),
+            ),
+            (Some(_), false) => {
+                Err("nitroEnclave is set but enclaveEnabled is false".to_string())
+            }
+            (Some(enclave), true) => enclave.validate(),
+            (None, false) => Ok(()),
+        }
     }
 
     /// The IOPS, throughput and KMS key rules of [`Self::validate`].
@@ -488,6 +763,13 @@ pub struct EC2MachineStatus {
     /// EC2 API its own identity called.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tpm_endorsement_public_keys: Vec<String>,
+
+    /// Whether EC2 reports the instance with Nitro Enclaves enabled
+    /// (`DescribeInstances` `enclaveOptions.enabled`, ADR-0187 Decision 1).
+    /// Read back from EC2, never assumed from the spec; mirrored to the
+    /// `VirtualMachine` and a bound `VirtualMachineClaim`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enclave_enabled: bool,
 
     /// Consecutive failed creates of this generation: the provider waits
     /// `min(5 min * 2^(n - 1), 1 h)` before creating again (ADR-0173

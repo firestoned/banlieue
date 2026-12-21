@@ -1131,4 +1131,16 @@ mod tests {
         assert_eq!(exclusion_window(5), ZONE_EXCLUSION_MAX);
         assert_eq!(exclusion_window(u32::MAX), ZONE_EXCLUSION_MAX);
     }
+
+    /// ADR-0197 Decision 3: the enclave's own condition, beside the sticky
+    /// `GuestReady`, with the reason a stopped enclave reports.
+    #[test]
+    fn enclave_running_condition_has_stable_strings() {
+        assert_eq!(condition_types::ENCLAVE_RUNNING, "EnclaveRunning");
+        assert_eq!(condition_reasons::ENCLAVE_STOPPED, "EnclaveStopped");
+        assert_ne!(
+            condition_types::ENCLAVE_RUNNING,
+            condition_types::GUEST_READY
+        );
+    }
 }

@@ -2926,4 +2926,67 @@ attestation:
     fn the_mac_class_list_has_its_own_key() {
         assert_eq!(RAW_KEY_MAC_VM_CLASSES, "macVmClasses");
     }
+
+    // ---- ec2 enclave facts per failure domain (ADR-0187 Decision 2) -----
+
+    fn c6a_xlarge() -> EnclaveTypeSizing {
+        EnclaveTypeSizing {
+            default_vcpus: 4,
+            default_threads_per_core: 2,
+            memory_mi_b: 8192,
+        }
+    }
+
+    fn c6g_large() -> EnclaveTypeSizing {
+        EnclaveTypeSizing {
+            default_vcpus: 2,
+            default_threads_per_core: 1,
+            memory_mi_b: 4096,
+        }
+    }
+
+    /// The keys sit beside `tpmVmClasses`, in the same camelCase.
+    #[test]
+    fn enclave_raw_keys_are_named_beside_tpm_vm_classes() {
+        assert_eq!(RAW_EC2_ENCLAVE_VM_CLASSES, "enclaveVmClasses");
+        assert_eq!(RAW_EC2_ENCLAVE_VM_CLASS_SIZES, "enclaveVmClassSizes");
+    }
+
+    #[test]
+    fn enclave_class_sizes_format_one_entry_per_class_in_order() {
+        let text = format_enclave_class_sizes([("large", c6a_xlarge()), ("arm", c6g_large())]);
+        assert_eq!(text, "arm=2/1/4096,large=4/2/8192");
+        assert_eq!(format_enclave_class_sizes([]), "");
+    }
+
+    #[test]
+    fn enclave_class_sizes_round_trip_and_join_by_class_name() {
+        let text = format_enclave_class_sizes([("large", c6a_xlarge()), ("arm", c6g_large())]);
+        let sizes = parse_enclave_class_sizes(&text).unwrap();
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes["large"], c6a_xlarge());
+        assert_eq!(sizes["arm"], c6g_large());
+        assert!(parse_enclave_class_sizes("").unwrap().is_empty());
+    }
+
+    /// A malformed value is an error, never a partial map: the scheduler
+    /// treats it as unpublished, and an unpublished fact refuses.
+    #[test]
+    fn enclave_class_sizes_refuse_a_malformed_value() {
+        for bad in [
+            "large",
+            "large=4/2",
+            "large=4/2/8192/1",
+            "large=four/2/8192",
+            "large=4/0/8192",
+            "large=0/2/8192",
+            "large=4/2/0",
+            "=4/2/8192",
+            "large=4/2/8192,large=4/2/8192",
+            "large=4/2/8192,",
+            "large=-4/2/8192",
+        ] {
+            assert!(parse_enclave_class_sizes(bad).is_err(), "{bad}");
+        }
+    }
 }

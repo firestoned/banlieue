@@ -10,7 +10,8 @@
 //!
 //! - [`parse_run_instances`]: the new instance's ID.
 //! - [`parse_describe_instances`]: state, private address and DNS name,
-//!   zone, launch time and tags, per instance.
+//!   zone, launch time, tags and whether Nitro Enclaves are enabled, per
+//!   instance.
 //! - [`parse_instance_state_changes`]: the state after
 //!   `TerminateInstances`, `StopInstances` or `StartInstances`.
 //! - [`parse_console_output`]: the serial console, decoded, for
@@ -42,8 +43,14 @@ const PEM_BEGIN: &str = "-----BEGIN PUBLIC KEY-----";
 const PEM_END: &str = "-----END PUBLIC KEY-----";
 /// RFC 7468: PEM base64 lines are 64 characters.
 const PEM_LINE_LEN: usize = 64;
-/// `nitroTpmSupport` for a type with NitroTPM.
-const NITRO_TPM_SUPPORTED: &str = "supported";
+/// `nitroTpmSupport` and `nitroEnclavesSupport` for a type with the
+/// feature; anything else (`unsupported`, absent, a new value) is read as
+/// no support, so a capability is never assumed.
+const FEATURE_SUPPORTED: &str = "supported";
+/// `enclaveOptions/enabled` of an instance with Nitro Enclaves.
+const XML_TRUE: &str = "true";
+/// `enclaveOptions/enabled` of an instance without them.
+const XML_FALSE: &str = "false";
 const BOOT_MODE_UEFI: &str = "uefi";
 
 const STATE_PENDING: &str = "pending";
@@ -154,6 +161,9 @@ pub struct Instance {
     /// `placement/hostId`: the Dedicated Host the instance is on, or is
     /// pinned to while stopped; `None` on shared hardware.
     pub host_id: Option<String>,
+    /// `enclaveOptions/enabled`: the instance was launched with Nitro
+    /// Enclaves (ADR-0187). False when EC2 leaves the element out.
+    pub enclave_enabled: bool,
 }
 
 impl Instance {
@@ -215,6 +225,26 @@ pub(crate) struct RawTag {
     pub(crate) value: String,
 }
 
+#[derive(Deserialize, Default)]
+struct RawEnclaveOptions {
+    #[serde(default)]
+    enabled: String,
+}
+
+impl RawEnclaveOptions {
+    /// `true` or `false`; empty reads as `false`, anything else is refused
+    /// rather than guessed.
+    fn enabled(&self, instance_id: &str) -> Result<bool> {
+        match self.enabled.trim() {
+            XML_TRUE => Ok(true),
+            XML_FALSE | "" => Ok(false),
+            other => Err(Error::Decode(format!(
+                "enclaveOptions/enabled {other:?} of {instance_id} is not a boolean"
+            ))),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawInstance {
@@ -236,6 +266,8 @@ struct RawInstance {
     instance_type: String,
     #[serde(default)]
     instance_lifecycle: Option<String>,
+    #[serde(default)]
+    enclave_options: RawEnclaveOptions,
 }
 
 impl RawInstance {
@@ -249,6 +281,7 @@ impl RawInstance {
                 Error::Decode(format!("launchTime {text:?} of {}: {e}", self.instance_id))
             })?),
         };
+        let enclave_enabled = self.enclave_options.enabled(&self.instance_id)?;
         Ok(Instance {
             instance_id: self.instance_id,
             state: InstanceState::parse(&self.instance_state.name),
@@ -265,6 +298,7 @@ impl RawInstance {
             instance_type: self.instance_type.trim().to_string(),
             lifecycle: non_empty(self.instance_lifecycle),
             host_id: non_empty(self.placement.host_id),
+            enclave_enabled,
         })
     }
 }
@@ -299,7 +333,8 @@ pub fn parse_run_instances(body: &str) -> Result<String> {
 ///
 /// # Errors
 /// [`Error::Decode`] for malformed XML, an instance with no ID, or a
-/// launch time that is not RFC 3339.
+/// launch time that is not RFC 3339, or an `enclaveOptions/enabled` that is
+/// not a boolean.
 pub fn parse_describe_instances(body: &str) -> Result<Vec<Instance>> {
     let raw: RawDescribeInstances = decode("DescribeInstances", body)?;
     raw.reservation_set
@@ -554,6 +589,14 @@ pub struct InstanceTypeInfo {
     pub instance_type: String,
     /// Default vCPUs (`vCpuInfo/defaultVCpus`), what the vCPU quota counts.
     pub default_vcpus: u32,
+    /// Default physical cores (`vCpuInfo/defaultCores`). A parent gives an
+    /// enclave whole cores, so this bounds what can be carved out.
+    pub default_cores: u32,
+    /// Default threads per core (`vCpuInfo/defaultThreadsPerCore`): 2 on
+    /// most Intel and AMD types, 1 on Graviton.
+    pub default_threads_per_core: u32,
+    /// Memory in MiB (`memoryInfo/sizeInMiB`).
+    pub memory_mib: u64,
     /// Supported architectures (`processorInfo/supportedArchitectures`).
     pub architectures: Vec<String>,
     /// `nitroTpmSupport` is `supported`.
@@ -562,6 +605,10 @@ pub struct InstanceTypeInfo {
     pub nitro_tpm_versions: Vec<String>,
     /// Supported boot modes (`supportedBootModes`): `legacy-bios`, `uefi`.
     pub boot_modes: Vec<String>,
+    /// `nitroEnclavesSupport` is `supported` (ADR-0187). EC2 decides it per
+    /// type, and it already carries the parent's floor of two physical
+    /// cores: single-core sizes (and `.metal` sizes) report `unsupported`.
+    pub nitro_enclaves_supported: bool,
 }
 
 impl InstanceTypeInfo {
@@ -585,6 +632,17 @@ struct RawProcessorInfo {
 struct RawVCpuInfo {
     #[serde(default)]
     default_v_cpus: u32,
+    #[serde(default)]
+    default_cores: u32,
+    #[serde(default)]
+    default_threads_per_core: u32,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct RawMemoryInfo {
+    #[serde(rename = "sizeInMiB", default)]
+    size_in_mib: u64,
 }
 
 #[derive(Deserialize, Default)]
@@ -604,11 +662,15 @@ struct RawInstanceType {
     #[serde(rename = "vCpuInfo", default)]
     v_cpu_info: RawVCpuInfo,
     #[serde(default)]
+    memory_info: RawMemoryInfo,
+    #[serde(default)]
     nitro_tpm_support: String,
     #[serde(default)]
     nitro_tpm_info: RawNitroTpmInfo,
     #[serde(default)]
     supported_boot_modes: Items<String>,
+    #[serde(default)]
+    nitro_enclaves_support: String,
 }
 
 #[derive(Deserialize)]
@@ -630,10 +692,14 @@ pub fn parse_instance_types(body: &str) -> Result<Vec<InstanceTypeInfo>> {
         .map(|t| InstanceTypeInfo {
             instance_type: t.instance_type,
             default_vcpus: t.v_cpu_info.default_v_cpus,
+            default_cores: t.v_cpu_info.default_cores,
+            default_threads_per_core: t.v_cpu_info.default_threads_per_core,
+            memory_mib: t.memory_info.size_in_mib,
             architectures: t.processor_info.supported_architectures.item,
-            nitro_tpm_supported: t.nitro_tpm_support == NITRO_TPM_SUPPORTED,
+            nitro_tpm_supported: t.nitro_tpm_support == FEATURE_SUPPORTED,
             nitro_tpm_versions: t.nitro_tpm_info.supported_versions.item,
             boot_modes: t.supported_boot_modes.item,
+            nitro_enclaves_supported: t.nitro_enclaves_support == FEATURE_SUPPORTED,
         })
         .collect())
 }

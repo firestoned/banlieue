@@ -308,13 +308,21 @@ pub fn volume_type(volume_type: Ec2VolumeType) -> VolumeType {
 /// extra tags.
 ///
 /// # Errors
-/// [`banlieue_aws::Error::Invalid`] when the tags break EC2's rules or the
-/// request fails [`RunInstancesRequest::validate`].
+/// [`banlieue_aws::Error::Invalid`] when the tags break EC2's rules, the
+/// request fails [`RunInstancesRequest::validate`], or the machine sets
+/// `enclaveEnabled`: this provider does not yet send `EnclaveOptions` or the
+/// enclave request envelope (ADR-0187 Decision 1, ADR-0197 Decision 1), and
+/// an enclave machine is refused rather than launched as a plain instance.
 pub fn run_request(
     target: &Target,
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
 ) -> banlieue_aws::Result<RunInstancesRequest> {
+    if spec.enclave_enabled {
+        return Err(banlieue_aws::Error::Invalid(
+            "enclaveEnabled is set, and this provider does not launch Nitro Enclave parents yet; the machine is refused rather than launched without its enclave".to_string(),
+        ));
+    }
     let tags = target
         .ownership(m.uid, m.namespace)
         .resource_tags(Some(m.name), &target.extra_tags)?;
@@ -339,6 +347,9 @@ pub fn run_request(
         volume_tags: tags.clone(),
         network_interface_tags: tags,
         host_id: None,
+        // Refused above until roadmap 27 phase C maps the enclave and wraps
+        // the user data (ADR-0197 Decision 1).
+        enclave_enabled: false,
     };
     request.validate()?;
     Ok(request)

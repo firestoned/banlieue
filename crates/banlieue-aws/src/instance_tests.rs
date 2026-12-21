@@ -35,6 +35,7 @@ mod tests {
             volume_tags: tags(&[("banlieue-owner-uid", "u-1")]),
             network_interface_tags: tags(&[("banlieue-owner-uid", "u-1")]),
             host_id: None,
+            enclave_enabled: false,
         }
     }
 
@@ -108,6 +109,36 @@ mod tests {
             for (k, v) in HARDENING {
                 assert!(has(&p, k, v), "missing {k}={v}");
             }
+        }
+    }
+
+    #[test]
+    fn run_instances_enables_nitro_enclaves_when_asked() {
+        let mut enclave = request();
+        enclave.enclave_enabled = true;
+        let p = enclave.to_params().expect("valid");
+        assert!(has(&p, "EnclaveOptions.Enabled", "true"));
+        for (k, v) in HARDENING {
+            assert!(has(&p, k, v), "an enclave keeps the hardening: {k}={v}");
+        }
+    }
+
+    #[test]
+    fn run_instances_without_an_enclave_sends_no_enclave_options() {
+        // Absent, not `false`: the parameter set of every existing machine,
+        // and so what its client token stands for, is unchanged.
+        let p = request().to_params().expect("valid");
+        assert!(!p.iter().any(|(k, _)| k.starts_with("EnclaveOptions")));
+    }
+
+    #[test]
+    fn run_instances_never_configures_hibernation() {
+        // EC2 refuses enclaves with hibernation; banlieue never asks for it.
+        let mut enclave = request();
+        enclave.enclave_enabled = true;
+        for req in [request(), enclave] {
+            let p = req.to_params().expect("valid");
+            assert!(!p.iter().any(|(k, _)| k.starts_with("HibernationOptions")));
         }
     }
 

@@ -216,6 +216,7 @@ CEL, with **no webhook to run or certificates to rotate** (Kubernetes 1.30+):
 | `banlieue-machine-provider-ref` | Only the controller sets or changes a machine's `spec.providerRef.namespace`. Required when shared providers serve tenant namespaces. |
 | `banlieue-virtualmachineclaim-subject-authorization` | A claim's `spec.subject.id` must equal the authenticated username unless the requester is a declared broker. Edit its `issuers` list before applying. |
 | `banlieue-vmimage-first-boot-sealing` | `VMImage.spec.firstBootSealing` names only plain, sealable Kairos partitions and is not combined with `trustedBoot`. |
+| `banlieue-vmimage-enclave-measurements` | Only the image builder sets, changes or clears a `VMImage`'s `status.enclaveMeasurements` (the Nitro Enclave image's PCRs and file digest). Required when a `VMImage` sets `spec.enclaveImage`. |
 | `banlieue-cloudhypervisormachine-move-fields` | Only the controller sets a `CloudHypervisorMachine`'s move fields. Required when VMs are moved. |
 | `banlieue-ec2machine-attestation-keys` | Only the EC2 provider sets an `EC2Machine`'s NitroTPM EK public keys. Required with an `ec2` Provider. |
 | `banlieue-provider-lambda-microvms-governance` | A `lambda-microvms` Provider's idle policy, extra tags, separate publisher and build roles, sizes and egress connectors. |

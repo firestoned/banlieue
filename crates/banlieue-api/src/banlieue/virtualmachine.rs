@@ -405,6 +405,13 @@ pub struct VirtualMachineStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attestation_subject: Option<String>,
 
+    /// Mirrored from the infra CR's `status.enclaveEnabled` (ADR-0187
+    /// Decision 1): `true` only when EC2 reports the instance with Nitro
+    /// Enclaves enabled, never from the class alone. Mirrored onward onto a
+    /// bound `VirtualMachineClaim`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub enclave_enabled: bool,
+
     /// Static addresses this VM's infrastructure CR was last applied with
     /// (ADR-0083). Written by the controller **only** when it applies the
     /// infra CR, and carried forward unchanged otherwise, so it records what

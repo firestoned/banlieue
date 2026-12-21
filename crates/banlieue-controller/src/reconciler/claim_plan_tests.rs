@@ -725,6 +725,43 @@ mod tests {
         assert!(got.addresses.is_empty());
     }
 
+    /// ADR-0187 Decision 1: whether the member's instance has Nitro Enclaves
+    /// enabled reaches the claim, and a member without reads false.
+    #[test]
+    fn a_bound_claim_mirrors_enclave_enabled() {
+        let mut vm = member_vm();
+        vm.status = Some(banlieue_api::banlieue::VirtualMachineStatus {
+            enclave_enabled: true,
+            ..Default::default()
+        });
+        assert!(mirrored_member_state(&vm).enclave_enabled);
+        assert!(!mirrored_member_state(&member_vm()).enclave_enabled);
+    }
+
+    /// ADR-0197 Decision 3: the member's `EnclaveRunning` reaches the claim,
+    /// so its consumer sees a stopped enclave; a member without one mirrors
+    /// none.
+    #[test]
+    fn a_bound_claim_mirrors_its_members_enclave_running() {
+        use banlieue_api::common::{condition_reasons, condition_types};
+        use k8s_openapi::apimachinery::pkg::apis::meta::v1::{Condition, Time};
+        let stopped = Condition {
+            type_: condition_types::ENCLAVE_RUNNING.into(),
+            status: "False".into(),
+            reason: condition_reasons::ENCLAVE_STOPPED.into(),
+            message: "the guest reported the enclave stopped: exited".into(),
+            observed_generation: Some(3),
+            last_transition_time: Time(k8s_openapi::jiff::Timestamp::UNIX_EPOCH),
+        };
+        let mut vm = member_vm();
+        vm.status = Some(banlieue_api::banlieue::VirtualMachineStatus {
+            conditions: vec![stopped.clone()],
+            ..Default::default()
+        });
+        assert_eq!(mirrored_member_state(&vm).enclave_running, Some(stopped));
+        assert_eq!(mirrored_member_state(&member_vm()).enclave_running, None);
+    }
+
     /// ADR-0132 Decision 6: a claim bound before `status.poolRef` existed
     /// learns its pool on the next hold, from the member's own label, which
     /// is the record the bind left on the member.

@@ -851,6 +851,8 @@ mod tests {
                 tpm_enabled: true,
                 user_data: None,
                 desired_power_state: PowerState::PoweredOn,
+                enclave_enabled: false,
+                nitro_enclave: None,
             },
             status: Some(EC2MachineStatus {
                 initialization: InitializationStatus {
@@ -951,6 +953,94 @@ mod tests {
         current.tpm_endorsement_public_keys = vec![EC2_EK_RSA.to_string()];
         let status = mirror_status_from_infra(&current, &azure_machine(), 1);
         assert!(status.tpm_endorsement_public_keys.is_empty());
+    }
+
+    // --- Nitro Enclaves (ADR-0187 Decision 1, ADR-0197 Decision 3) ------
+
+    /// `ec2_machine()` whose instance EC2 reports with enclaves enabled.
+    fn ec2_enclave_machine() -> banlieue_api::infrastructure::EC2Machine {
+        let mut m = ec2_machine();
+        m.spec.enclave_enabled = true;
+        if let Some(s) = m.status.as_mut() {
+            s.enclave_enabled = true;
+        }
+        m
+    }
+
+    #[test]
+    fn ec2_machine_mirrors_enclave_enabled() {
+        let status =
+            mirror_status_from_infra(&baseline_status_scheduled(), &ec2_enclave_machine(), 1);
+        assert!(status.enclave_enabled);
+        assert!(ec2_enclave_machine().enclave_enabled());
+    }
+
+    /// Status mirrors infra: what EC2 reports, not what the spec asked for.
+    #[test]
+    fn an_enclave_the_instance_does_not_report_is_not_mirrored() {
+        let mut m = ec2_enclave_machine();
+        if let Some(s) = m.status.as_mut() {
+            s.enclave_enabled = false;
+        }
+        let status = mirror_status_from_infra(&baseline_status_scheduled(), &m, 1);
+        assert!(!status.enclave_enabled);
+    }
+
+    #[test]
+    fn a_cleared_enclave_flag_is_cleared_on_the_vm() {
+        let mut current = baseline_status_scheduled();
+        current.enclave_enabled = true;
+        let status = mirror_status_from_infra(&current, &ec2_machine(), 1);
+        assert!(!status.enclave_enabled);
+    }
+
+    #[test]
+    fn a_kind_without_enclaves_mirrors_false() {
+        let mut current = baseline_status_scheduled();
+        current.enclave_enabled = true;
+        let status = mirror_status_from_infra(&current, &azure_machine(), 1);
+        assert!(!status.enclave_enabled);
+        assert!(!azure_machine().enclave_enabled());
+    }
+
+    /// The provider's `EnclaveRunning` reaches the VM verbatim, and the
+    /// aggregate `Ready` does not change: the parent still runs.
+    #[test]
+    fn a_stopped_enclave_is_mirrored_and_leaves_ready_alone() {
+        use banlieue_api::common::condition_reasons;
+        let mut m = ec2_enclave_machine();
+        let mut stopped = cond(
+            condition_types::ENCLAVE_RUNNING,
+            condition_status::FALSE,
+            condition_reasons::ENCLAVE_STOPPED,
+        );
+        stopped.message = "the guest reported the enclave stopped: exited".into();
+        if let Some(s) = m.status.as_mut() {
+            s.conditions.push(stopped);
+        }
+        let status = mirror_status_from_infra(&baseline_status_scheduled(), &m, 1);
+        let enclave = find_condition(&status.conditions, condition_types::ENCLAVE_RUNNING)
+            .expect("EnclaveRunning is mirrored");
+        assert_eq!(enclave.status, condition_status::FALSE);
+        assert_eq!(enclave.reason, condition_reasons::ENCLAVE_STOPPED);
+        assert!(enclave.message.contains("exited"), "{}", enclave.message);
+        let ready = find_condition(&status.conditions, condition_types::READY).expect("Ready");
+        assert_eq!(ready.status, condition_status::TRUE);
+    }
+
+    /// A machine that publishes no `EnclaveRunning` (a new machine, or a
+    /// kind without enclaves) leaves none on the VM: a stale `False` from a
+    /// machine that is gone must not get a recreated pool member reaped.
+    #[test]
+    fn a_machine_without_enclave_running_leaves_none_on_the_vm() {
+        let mut current = baseline_status_scheduled();
+        current.conditions.push(cond(
+            condition_types::ENCLAVE_RUNNING,
+            condition_status::FALSE,
+            "EnclaveStopped",
+        ));
+        let status = mirror_status_from_infra(&current, &ec2_machine(), 1);
+        assert!(find_condition(&status.conditions, condition_types::ENCLAVE_RUNNING).is_none());
     }
 
     #[test]

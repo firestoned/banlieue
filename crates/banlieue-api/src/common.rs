@@ -707,6 +707,10 @@ pub mod condition_reasons {
     pub const IMAGE_IMPORT_FAILED: &str = "ImageImportFailed";
     pub const IPAM_PENDING: &str = "IPAMPending";
     pub const IPAM_BOUND: &str = "IPAMBound";
+    /// `EnclaveRunning=False` reason: the guest reported its Nitro Enclave
+    /// stopped or crashed (ADR-0197 Decision 3). The message carries the
+    /// guest's word for why. banlieue never restarts the enclave.
+    pub const ENCLAVE_STOPPED: &str = "EnclaveStopped";
 }
 
 /// Standard condition types used across banlieue CRDs.
@@ -729,6 +733,15 @@ pub mod condition_types {
     pub const POWER_STATE: &str = "PowerState";
     pub const IMAGE_READY: &str = "ImageReady";
     pub const PROVIDER_REACHABLE: &str = "ProviderReachable";
+    /// Whether the Nitro Enclave of an enclave machine runs, as the guest
+    /// last wrote on the serial console (ADR-0197 Decision 3): `True` once
+    /// the enclave's heartbeat is echoed, `False` with
+    /// [`condition_reasons::ENCLAVE_STOPPED`](super::condition_reasons::ENCLAVE_STOPPED)
+    /// when it stopped. Separate from [`GUEST_READY`], which stays sticky;
+    /// `Ready` does not depend on it. The guest's word, like `GuestReady`:
+    /// a liveness signal for pool hygiene, never proof of an enclave, which
+    /// is the attestation document's job.
+    pub const ENCLAVE_RUNNING: &str = "EnclaveRunning";
 }
 
 /// How an infra CR reports that its backend refused the machine in the

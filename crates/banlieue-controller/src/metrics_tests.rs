@@ -299,6 +299,7 @@ mod tests {
     #[test]
     fn removal_causes_set_lifetime_churn_apart_from_failures() {
         assert_eq!(removal_cause(DeleteReason::ProvisioningTimeout), "Failure");
+        assert_eq!(removal_cause(DeleteReason::EnclaveStopped), "Failure");
         assert_eq!(removal_cause(DeleteReason::Expired), "Lifetime");
         assert_eq!(removal_cause(DeleteReason::LifetimeExhausted), "Lifetime");
         assert_eq!(removal_cause(DeleteReason::StaleImage), "Hygiene");

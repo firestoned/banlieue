@@ -117,6 +117,7 @@ mod tests {
                 firmware: Firmware::Efi,
                 features: vec![],
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }
@@ -147,6 +148,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: Some(VMImageStatus {
                 per_provider: vec![ImagePerProviderStatus {
@@ -167,6 +169,7 @@ mod tests {
                 conditions: vec![],
                 observed_generation: None,
                 first_boot_sealing: None,
+                enclave_measurements: None,
             }),
         }
     }
@@ -3582,6 +3585,260 @@ mod tests {
             "{e:?}"
         );
     }
+    // ------------------------------------------------------------------
+    // Nitro Enclaves (ADR-0187 Decision 1, ADR-0197 Decision 1)
+    // ------------------------------------------------------------------
+
+    const ENCLAVE_IMAGE_REF: &str = "registry.internal:5000/enclave@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const ENCLAVE_IMAGE_REF_OLD: &str = "registry.internal:5000/enclave@sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const EIF_SHA256: &str = "89abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567";
+    const PCR_HEX: &str = "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+
+    /// `parent_class()` with an enclave of 2 vCPUs and 2 GiB.
+    fn enclave_class() -> VMClass {
+        let mut class = parent_class();
+        class.spec.nitro_enclave = Some(banlieue_api::banlieue::NitroEnclaveSpec {
+            cpus: 2,
+            memory_mi_b: 2048,
+        });
+        class
+    }
+
+    /// `ec2_image(EC2_AMI)` declaring an EIF, with the measurements the
+    /// image builder recorded for `measured` (none when `None`).
+    fn ec2_enclave_image(measured: Option<&str>) -> VMImage {
+        let mut img = ec2_image(EC2_AMI);
+        img.spec.enclave_image = Some(ENCLAVE_IMAGE_REF.into());
+        if let Some(status) = img.status.as_mut() {
+            status.enclave_measurements =
+                measured.map(|image| banlieue_api::banlieue::EnclaveMeasurements {
+                    image: image.into(),
+                    pcr0: PCR_HEX.into(),
+                    pcr1: PCR_HEX.into(),
+                    pcr2: PCR_HEX.into(),
+                    pcr8: None,
+                    eif_sha256: EIF_SHA256.into(),
+                });
+        }
+        img
+    }
+
+    fn build_enclave(
+        class: &VMClass,
+        image: &VMImage,
+        user_data: Option<&str>,
+    ) -> Result<banlieue_api::infrastructure::EC2Machine, InfraBuildError> {
+        build_ec2(
+            &parent_vm(),
+            class,
+            image,
+            &ec2_decision(EC2_ZONE_A),
+            &ec2_provider(),
+            user_data,
+        )
+    }
+
+    /// A class with `nitroEnclave` asks EC2 for enclaves and carries the
+    /// frozen request; an image without an EIF leaves the digest out, so the
+    /// guest carves only.
+    #[test]
+    fn ec2_enclave_class_builds_an_enclave_machine() {
+        let m = build_enclave(&enclave_class(), &ec2_image(EC2_AMI), None).expect("built");
+        assert!(m.spec.enclave_enabled);
+        assert_eq!(
+            m.spec.nitro_enclave,
+            Some(banlieue_api::infrastructure::Ec2NitroEnclave {
+                cpus: 2,
+                memory_mi_b: 2048,
+                image_sha256: None,
+            })
+        );
+    }
+
+    #[test]
+    fn ec2_class_without_an_enclave_builds_a_plain_machine() {
+        let m = build_ec2_default(&ec2_decision(EC2_ZONE_A)).expect("built");
+        assert!(!m.spec.enclave_enabled);
+        assert_eq!(m.spec.nitro_enclave, None);
+    }
+
+    /// An image that declares an EIF hands the guest the measured file's
+    /// SHA-256, so the guest starts only what was measured (ADR-0197
+    /// Decision 2, point 5).
+    #[test]
+    fn ec2_enclave_image_carries_the_measured_eif_digest() {
+        let m = build_enclave(
+            &enclave_class(),
+            &ec2_enclave_image(Some(ENCLAVE_IMAGE_REF)),
+            None,
+        )
+        .expect("built");
+        assert_eq!(
+            m.spec.nitro_enclave.and_then(|e| e.image_sha256).as_deref(),
+            Some(EIF_SHA256)
+        );
+    }
+
+    /// An EIF not measured yet, or measured for another `enclaveImage` (a
+    /// rebuild in progress), is waited for, never built without its digest.
+    #[test]
+    fn ec2_enclave_image_without_its_measurements_waits() {
+        for measured in [None, Some(ENCLAVE_IMAGE_REF_OLD)] {
+            let err =
+                build_enclave(&enclave_class(), &ec2_enclave_image(measured), None).unwrap_err();
+            assert!(
+                matches!(err, InfraBuildError::MissingEnclaveMeasurements { .. }),
+                "{measured:?}: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("enclaveMeasurements"), "{message}");
+            assert!(message.contains("waits"), "{message}");
+        }
+    }
+
+    /// The enclave envelope takes part of EC2's 16,384 bytes, so user data
+    /// that fits a plain machine can be refused for an enclave one.
+    #[test]
+    fn ec2_enclave_machine_user_data_has_a_smaller_budget() {
+        let user_data = format!(
+            "#cloud-config\n#{}\n",
+            "x".repeat(banlieue_api::infrastructure::EC2_MAX_ENCLAVE_USER_DATA_BYTES)
+        );
+        build_enclave(&parent_class(), &ec2_image(EC2_AMI), Some(&user_data))
+            .expect("fits a plain machine");
+        let err =
+            build_enclave(&enclave_class(), &ec2_image(EC2_AMI), Some(&user_data)).unwrap_err();
+        assert!(matches!(err, InfraBuildError::InvalidSpec(_)), "{err:?}");
+    }
+
+    /// Once the machine exists it is built from the class without its
+    /// enclave, as without devices: the live machine's own setting is kept
+    /// ([`keep_enclave`]), so a class edit never touches it.
+    #[test]
+    fn an_existing_machine_is_built_from_the_class_without_its_enclave() {
+        let class = enclave_class();
+        assert!(class_for_build(&class, false).spec.nitro_enclave.is_some());
+        let built = class_for_build(&class, true);
+        assert!(built.spec.nitro_enclave.is_none());
+        assert_eq!(built.spec.hardware.cpus, class.spec.hardware.cpus);
+        assert!(matches!(
+            class_for_build(&parent_class(), true),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    /// The rebuilt machine keeps the enclave it was launched with, whatever
+    /// the class says now: added, removed or resized.
+    #[test]
+    fn an_existing_ec2_machine_keeps_its_enclave() {
+        let live = build_enclave(&enclave_class(), &ec2_image(EC2_AMI), None).expect("built");
+
+        // The class lost its enclave (or the image re-measures): rebuilt
+        // from the frozen class, the live request stays.
+        let mut rebuilt = build_enclave(
+            &class_for_build(&enclave_class(), true),
+            &ec2_image(EC2_AMI),
+            None,
+        )
+        .expect("built");
+        assert!(!rebuilt.spec.enclave_enabled);
+        keep_enclave(&mut rebuilt, Some(&live)).expect("kept");
+        assert!(rebuilt.spec.enclave_enabled);
+        assert_eq!(rebuilt.spec.nitro_enclave, live.spec.nitro_enclave);
+
+        // A plain machine stays plain when the class gains an enclave.
+        let plain = build_enclave(&parent_class(), &ec2_image(EC2_AMI), None).expect("built");
+        let mut rebuilt = build_enclave(
+            &class_for_build(&enclave_class(), true),
+            &ec2_image(EC2_AMI),
+            None,
+        )
+        .expect("built");
+        keep_enclave(&mut rebuilt, Some(&plain)).expect("kept");
+        assert!(!rebuilt.spec.enclave_enabled);
+        assert_eq!(rebuilt.spec.nitro_enclave, None);
+
+        // A new machine keeps what it was built with.
+        let mut fresh = build_enclave(&enclave_class(), &ec2_image(EC2_AMI), None).expect("built");
+        keep_enclave(&mut fresh, None).expect("new");
+        assert!(fresh.spec.enclave_enabled);
+    }
+
+    /// Keeping a live enclave re-checks the spec, so user data over the
+    /// enclave budget is reported, not applied.
+    #[test]
+    fn keeping_an_enclave_rechecks_the_user_data_budget() {
+        let live = build_enclave(&enclave_class(), &ec2_image(EC2_AMI), None).expect("built");
+        let user_data = format!(
+            "#cloud-config\n#{}\n",
+            "x".repeat(banlieue_api::infrastructure::EC2_MAX_ENCLAVE_USER_DATA_BYTES)
+        );
+        let mut rebuilt = build_enclave(
+            &class_for_build(&enclave_class(), true),
+            &ec2_image(EC2_AMI),
+            Some(&user_data),
+        )
+        .expect("fits without the enclave");
+        let err = keep_enclave(&mut rebuilt, Some(&live)).unwrap_err();
+        assert!(matches!(err, InfraBuildError::InvalidSpec(_)), "{err:?}");
+    }
+
+    /// Every builder but ec2 refuses a class with an enclave, behind the
+    /// scheduler: a VM that asked for one never gets a plain VM.
+    #[test]
+    fn every_other_builder_refuses_an_enclave_class() {
+        let class = enclave_class();
+        let vm = parent_vm();
+        let image = parent_image();
+        let decision = decision_with_raw(BTreeMap::new());
+        let provider = parent_provider();
+        let results: [(&str, Result<(), InfraBuildError>); 5] = [
+            (
+                PROVIDER_CLASS_VSPHERE,
+                build_vsphere_machine(&vm, &class, &image, &decision, &provider, None).map(|_| ()),
+            ),
+            (
+                PROVIDER_CLASS_LIBVIRT,
+                build_libvirt_machine(&vm, &class, &image, &decision, &provider, None).map(|_| ()),
+            ),
+            (
+                PROVIDER_CLASS_CLOUD_HYPERVISOR,
+                build_cloud_hypervisor_machine(&vm, &class, &image, &decision, &provider, None)
+                    .map(|_| ()),
+            ),
+            (
+                PROVIDER_CLASS_PROXMOX,
+                build_proxmox_machine(&vm, &class, &image, &decision, &provider, None).map(|_| ()),
+            ),
+            (
+                PROVIDER_CLASS_AZURE,
+                build_azure_virtual_machine(&vm, &class, &image, &decision, &provider, None)
+                    .map(|_| ()),
+            ),
+        ];
+        for (backend, result) in results {
+            let err = result.expect_err(backend);
+            assert!(
+                matches!(err, InfraBuildError::Refused { provider_class, .. } if provider_class == backend),
+                "{backend}: {err:?}"
+            );
+            let message = err.to_string();
+            assert!(message.contains("nitroEnclave"), "{backend}: {message}");
+        }
+    }
+
+    /// A machine whose image re-measures while it runs keeps running: like a
+    /// republishing image, the missing measurements only gate a new machine.
+    #[test]
+    fn a_provisioned_machine_survives_missing_enclave_measurements() {
+        let err = InfraBuildError::MissingEnclaveMeasurements {
+            image: "i".into(),
+            enclave_image: ENCLAVE_IMAGE_REF.into(),
+        };
+        assert!(err.waits_for_image());
+        assert!(!InfraBuildError::InvalidSpec("x".into()).waits_for_image());
+    }
+
     // ------------------------------------------------------------------
     // Devices are fixed when the machine is created (ADR-0136; review #1)
     // ------------------------------------------------------------------

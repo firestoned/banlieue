@@ -87,6 +87,50 @@ pub struct VMClassSpec {
     /// guarantees by attaching it between clone and power-on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub tpm_enabled: bool,
+
+    /// An AWS Nitro Enclave of this size on every VM of this class
+    /// (ADR-0187 Decision 1): the VM is a parent instance with one isolated
+    /// enclave carved from its own vCPUs and memory. A class-level
+    /// capability, like `tpmEnabled`, and declared, never inferred. Only the
+    /// `ec2` class realises it: every other class refuses a class that sets
+    /// it, so a VM that asked for an enclave never gets a plain VM. Combines
+    /// with `tpmEnabled` when the mapped instance type supports both.
+    /// `hardware.cpus` and `hardware.memoryMiB` stay the instance type's;
+    /// the enclave is carved out of them. A class edit applies to new VMs
+    /// and pool members, never to a machine that exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nitro_enclave: Option<NitroEnclaveSpec>,
+}
+
+/// The smallest enclave memory the Nitro Enclaves driver accepts, in MiB
+/// (`NE_ERR_ENCLAVE_MEM_MIN_SIZE`).
+pub const MIN_NITRO_ENCLAVE_MEMORY_MIB: u32 = 64;
+
+/// Enclave memory is carved in hugepages of 2 MiB or 1 GiB, so a size is a
+/// whole number of 2 MiB pages.
+pub const NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB: u32 = 2;
+
+/// The size of the one Nitro Enclave every VM of a class carries
+/// (ADR-0187 Decision 1). Its rules are Nitro's: the vCPUs are whole cores
+/// that exclude CPU 0's, the memory is hugepage-backed, and the parent keeps
+/// at least one full core and 1 GiB of the memory its kernel sees. Whether a
+/// size fits an instance type (its threads per core, vCPUs and memory) is
+/// checked at scheduling against the type the `Provider` maps the class to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct NitroEnclaveSpec {
+    /// vCPUs carved from the parent for the enclave. On an instance type with
+    /// two threads per core this is an even number (whole cores).
+    #[schemars(range(min = 1))]
+    pub cpus: u32,
+
+    /// Memory carved from the parent for the enclave, in MiB: at least
+    /// 64 and a multiple of 2, backed by hugepages.
+    #[schemars(
+        range(min = MIN_NITRO_ENCLAVE_MEMORY_MIB),
+        extend("multipleOf" = NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB)
+    )]
+    pub memory_mi_b: u32,
 }
 
 /// The virtual hardware shape requested by a VMClass: CPU, memory, and disks.

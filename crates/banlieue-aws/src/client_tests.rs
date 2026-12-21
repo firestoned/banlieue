@@ -320,6 +320,7 @@ mod tests {
             volume_tags: std::collections::BTreeMap::new(),
             network_interface_tags: std::collections::BTreeMap::new(),
             host_id: None,
+            enclave_enabled: false,
         };
         let id = client(&endpoint).run_instance(&request).await.unwrap();
         assert_eq!(id, expected);
@@ -329,6 +330,38 @@ mod tests {
             form_value(&body, "MetadataOptions.HttpTokens").as_deref(),
             Some("required")
         );
+    }
+
+    #[tokio::test]
+    async fn an_enclave_launch_sends_enclave_options_on_the_wire() {
+        let (endpoint, server) = serve(vec![ok(RUN)]).await;
+        let request = crate::instance::RunInstancesRequest {
+            image_id: "ami-0123456789abcdef0".to_string(),
+            instance_type: "m7i.xlarge".to_string(),
+            zone_name: "ca-central-1a".to_string(),
+            subnet_id: "subnet-0123456789abcdef0".to_string(),
+            security_group_ids: vec!["sg-0123456789abcdef0".to_string()],
+            root_device_name: "/dev/xvda".to_string(),
+            root_volume_size_gib: 10,
+            volume_type: crate::instance::VolumeType::Gp3,
+            iops: None,
+            throughput: None,
+            kms_key_id: None,
+            user_data: Vec::new(),
+            client_token: "banlieue-test".to_string(),
+            instance_tags: std::collections::BTreeMap::new(),
+            volume_tags: std::collections::BTreeMap::new(),
+            network_interface_tags: std::collections::BTreeMap::new(),
+            host_id: None,
+            enclave_enabled: true,
+        };
+        client(&endpoint).run_instance(&request).await.unwrap();
+        let body = server.await.unwrap()[0].body_str();
+        assert_eq!(
+            form_value(&body, "EnclaveOptions.Enabled").as_deref(),
+            Some("true")
+        );
+        assert_eq!(form_value(&body, "HibernationOptions.Configured"), None);
     }
 
     #[tokio::test]

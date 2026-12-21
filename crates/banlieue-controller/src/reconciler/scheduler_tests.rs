@@ -127,6 +127,7 @@ mod tests {
                 firmware,
                 features: features.into_iter().map(String::from).collect(),
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }
@@ -166,6 +167,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: Some(VMImageStatus {
                 per_provider: providers
@@ -189,6 +191,7 @@ mod tests {
                 conditions: vec![],
                 observed_generation: None,
                 first_boot_sealing: None,
+                enclave_measurements: None,
             }),
         }
     }
@@ -3524,6 +3527,495 @@ mod tests {
         };
         assert!(msg.contains("aws1/aws1-ca-central-1a"), "{msg}");
         assert!(msg.contains("not offered"), "{msg}");
+    }
+
+    // --- Filter: Nitro Enclaves (ADR-0187 Decisions 1 and 2) -----------------
+
+    /// A digest-pinned enclave image reference, as `spec.enclaveImage` takes.
+    const ENCLAVE_IMAGE: &str = "registry.internal:5000/enclave@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// What the EC2 provider publishes for class `c` on an amd64 type with
+    /// NitroTPM and Nitro Enclaves: 4 vCPUs, two threads per core, 8 GiB
+    /// (a `c6a.xlarge`).
+    const EC2_RAW_ENCLAVE: [(&str, Option<&str>); 6] = [
+        ("vmClasses", Some("c")),
+        ("tpmVmClasses", Some("c")),
+        ("amd64VmClasses", Some("c")),
+        ("arm64VmClasses", Some("")),
+        ("enclaveVmClasses", Some("c")),
+        ("enclaveVmClassSizes", Some("c=4/2/8192")),
+    ];
+
+    /// An ec2 Provider publishing [`EC2_RAW_ENCLAVE`], with `overrides`
+    /// replacing (`Some`) or removing (`None`) keys in every zone.
+    fn ec2_enclave_provider(zones: &[&str], overrides: &[(&str, Option<&str>)]) -> Provider {
+        let mut raw: Vec<(&str, Option<&str>)> = EC2_RAW_ENCLAVE.to_vec();
+        for (key, value) in overrides {
+            raw.retain(|(k, _)| k != key);
+            raw.push((*key, *value));
+        }
+        ec2_provider("aws1", zones, vec![size_of("c", "c6a.xlarge")], &raw)
+    }
+
+    /// The standard class with an enclave of `cpus` vCPUs and `memory` MiB.
+    fn enclave_class(cpus: u32, memory: u32) -> VMClass {
+        let mut cls = gold_prod_class();
+        cls.spec.nitro_enclave = Some(banlieue_api::banlieue::NitroEnclaveSpec {
+            cpus,
+            memory_mi_b: memory,
+        });
+        cls
+    }
+
+    /// The image `image_ready_on(providers)` declaring an EIF.
+    fn enclave_image(providers: &[&str]) -> VMImage {
+        let mut img = image_ready_on(providers);
+        img.spec.enclave_image = Some(ENCLAVE_IMAGE.into());
+        img
+    }
+
+    fn schedule_enclave(cls: &VMClass, p: Provider) -> Result<Decision, ScheduleError> {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(&v, cls, &image_ready_on(&["aws1"]), &[p], &[], &[])
+    }
+
+    /// Step 3d's verdict on the first failure domain of `p`.
+    fn enclave_reject(cls: &VMClass, p: &Provider) -> Option<Ec2Reject> {
+        let fd = &p.status.as_ref().unwrap().failure_domains[0];
+        ec2_reject(cls, &image_ready_on(&["aws1"]), p, fd)
+    }
+
+    #[test]
+    fn ec2_enclave_class_on_an_enclave_type_is_placed() {
+        let d = schedule_enclave(
+            &enclave_class(2, 2048),
+            ec2_enclave_provider(&["ca-central-1a"], &[]),
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_class, "ec2");
+    }
+
+    /// A class missing from `enclaveVmClasses`, or a list the provider did
+    /// not publish, refuses: an enclave is never assumed.
+    #[test]
+    fn ec2_enclave_class_missing_from_enclave_vm_classes_is_nitro_enclaves_unsupported() {
+        for list in [Some(""), Some("other"), Some("cc"), None] {
+            let err = schedule_enclave(
+                &enclave_class(2, 2048),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", list)]),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::NitroEnclavesUnsupported("c".into()),
+                "enclaveVmClasses {list:?}"
+            );
+            assert_eq!(err.reason(), reasons::NITRO_ENCLAVES_UNSUPPORTED);
+        }
+    }
+
+    /// The sizing facts are what the fit is judged on: none published, a
+    /// malformed value (never read in part) or no entry for the class all
+    /// refuse, like an unpublished list.
+    #[test]
+    fn ec2_enclave_class_without_its_sizing_facts_is_refused() {
+        for sizes in [
+            None,
+            Some(""),
+            Some("other=4/2/8192"),
+            Some("c=4/2"),
+            Some("c=4/2/8192,c=8/2/16384"),
+            Some("c=4/0/8192"),
+        ] {
+            let err = schedule_enclave(
+                &enclave_class(2, 2048),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClassSizes", sizes)]),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::NitroEnclavesUnsupported("c".into()),
+                "enclaveVmClassSizes {sizes:?}"
+            );
+        }
+    }
+
+    /// On a type with two threads per core an enclave takes whole cores.
+    #[test]
+    fn an_odd_enclave_cpu_count_on_a_two_thread_type_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        assert_eq!(
+            enclave_reject(&enclave_class(1, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusNotWholeCores {
+                cpus: 1,
+                threads_per_core: 2,
+            }))
+        );
+        let err = schedule_enclave(&enclave_class(1, 2048), p).unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// The parent keeps at least one full core: on 4 vCPUs at two threads
+    /// per core the enclave takes at most 2; on a one-thread type (`r8a`)
+    /// at most all but one vCPU, in any count.
+    #[test]
+    fn an_enclave_that_leaves_the_parent_no_full_core_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        assert_eq!(
+            enclave_reject(&enclave_class(4, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 4,
+                max: 2,
+            }))
+        );
+        assert_eq!(enclave_reject(&enclave_class(2, 2048), &p), None);
+
+        let one_thread = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[("enclaveVmClassSizes", Some("c=2/1/16384"))],
+        );
+        assert_eq!(enclave_reject(&enclave_class(1, 2048), &one_thread), None);
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 2048), &one_thread),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 2,
+                max: 1,
+            }))
+        );
+
+        // A type with a single core has nothing to give.
+        let single_core = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[("enclaveVmClassSizes", Some("c=2/2/4096"))],
+        );
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 1024), &single_core),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 2,
+                max: 0,
+            }))
+        );
+    }
+
+    /// The parent keeps 1 GiB of the type's nominal memory: an upper bound,
+    /// since the guest's kernel sees less (ADR-0187 Decision 3).
+    #[test]
+    fn an_enclave_over_the_parent_memory_floor_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        let room = 8192 - ENCLAVE_PARENT_FLOOR_MIB;
+        let fits = u32::try_from(room).unwrap();
+        assert_eq!(enclave_reject(&enclave_class(2, fits), &p), None);
+        assert_eq!(
+            enclave_reject(&enclave_class(2, fits + 2), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::MemoryOverParent {
+                memory_mi_b: u64::from(fits + 2),
+                max: room,
+            }))
+        );
+        assert_eq!(ENCLAVE_PARENT_FLOOR_MIB, 1024);
+    }
+
+    /// A type with no more nominal memory than the parent floor holds no
+    /// enclave at all: the subtraction saturates at 0 rather than wrapping,
+    /// and even the 64 MiB minimum is refused.
+    #[test]
+    fn a_type_at_or_below_the_parent_floor_holds_no_enclave() {
+        for size in ["c=4/2/1024", "c=4/2/512"] {
+            let p =
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClassSizes", Some(size))]);
+            assert_eq!(
+                enclave_reject(&enclave_class(2, 64), &p),
+                Some(Ec2Reject::NitroEnclaves(EnclaveMiss::MemoryOverParent {
+                    memory_mi_b: 64,
+                    max: 0,
+                })),
+                "{size}"
+            );
+        }
+    }
+
+    /// A provider that publishes neither enclave key (any provider before
+    /// roadmap 27 phase C) places no enclave class anywhere: the scheduler
+    /// never assumes one, so a `nitroEnclave` class is never placed as a
+    /// plain VM.
+    #[test]
+    fn an_enclave_class_is_never_placed_where_nothing_is_published() {
+        let p = ec2_enclave_provider(
+            &["ca-central-1a", "ca-central-1b"],
+            &[("enclaveVmClasses", None), ("enclaveVmClassSizes", None)],
+        );
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::Unpublished))
+        );
+        let err = schedule_enclave(&enclave_class(2, 2048), p).unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// Every miss says what it was on the per-candidate line.
+    #[test]
+    fn an_enclave_miss_names_its_cause() {
+        let img = image_ready_on(&["aws1"]);
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        for (miss, needle) in [
+            (EnclaveMiss::NotListed, "enclaveVmClasses"),
+            (EnclaveMiss::Unpublished, "not published"),
+            (EnclaveMiss::NoSizing, "enclaveVmClassSizes"),
+            (
+                EnclaveMiss::CpusNotWholeCores {
+                    cpus: 1,
+                    threads_per_core: 2,
+                },
+                "whole cores",
+            ),
+            (EnclaveMiss::CpusOverParent { cpus: 4, max: 2 }, "full core"),
+            (
+                EnclaveMiss::MemoryOverParent {
+                    memory_mi_b: 8000,
+                    max: 7168,
+                },
+                "1024 MiB",
+            ),
+        ] {
+            let line = Ec2Reject::NitroEnclaves(miss).describe("c", &img, &p);
+            assert!(line.contains(needle), "{miss:?}: {line}");
+            assert!(line.contains("nitroEnclave"), "{miss:?}: {line}");
+        }
+    }
+
+    /// The zone whose type fits is chosen over one whose does not.
+    #[test]
+    fn ec2_enclave_class_lands_in_the_zone_whose_type_fits() {
+        let mut p = ec2_enclave_provider(&["ca-central-1a", "ca-central-1b"], &[]);
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .raw
+            .insert("enclaveVmClassSizes".into(), "c=2/2/4096".into());
+        let d = schedule_enclave(&enclave_class(2, 2048), p).expect("scheduled");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1b");
+    }
+
+    /// A class without an enclave is not judged by the enclave lists.
+    #[test]
+    fn a_class_without_an_enclave_ignores_enclave_vm_classes() {
+        let p = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[
+                ("enclaveVmClasses", Some("")),
+                ("enclaveVmClassSizes", None),
+            ],
+        );
+        schedule_enclave(&gold_prod_class(), p).expect("scheduled");
+    }
+
+    /// `tpmEnabled` and `nitroEnclave` together need the class in both
+    /// lists (ADR-0187 Decision 2: `i4g` has enclaves and no NitroTPM).
+    #[test]
+    fn a_tpm_enclave_class_needs_both_lists() {
+        let mut cls = enclave_class(2, 2048);
+        cls.spec.tpm_enabled = true;
+        schedule_enclave(&cls, ec2_enclave_provider(&["ca-central-1a"], &[])).expect("both");
+
+        let err = schedule_enclave(
+            &cls,
+            ec2_enclave_provider(&["ca-central-1a"], &[("tpmVmClasses", Some(""))]),
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroTpmUnsupported("c".into()));
+
+        let err = schedule_enclave(
+            &cls,
+            ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", Some(""))]),
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// A zone that lacks NitroTPM and a zone that lacks enclaves: each
+    /// reason is one of two, so the compound message names both.
+    #[test]
+    fn a_tpm_and_an_enclave_miss_keep_the_compound_message() {
+        let mut cls = enclave_class(2, 2048);
+        cls.spec.tpm_enabled = true;
+        let mut p = ec2_enclave_provider(&["ca-central-1a", "ca-central-1b"], &[]);
+        let fds = &mut p.status.as_mut().unwrap().failure_domains;
+        fds[0]
+            .attributes
+            .raw
+            .insert("tpmVmClasses".into(), String::new());
+        fds[1]
+            .attributes
+            .raw
+            .insert("enclaveVmClasses".into(), String::new());
+        let err = schedule_enclave(&cls, p).unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("NitroTPM"), "{msg}");
+        assert!(msg.contains("enclaveVmClasses"), "{msg}");
+    }
+
+    /// An image that declares an EIF on a class without an enclave is
+    /// refused on ec2: the EIF would never start.
+    #[test]
+    fn an_enclave_image_on_a_class_without_an_enclave_is_refused() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let err = schedule(
+            &v,
+            &gold_prod_class(),
+            &enclave_image(&["aws1"]),
+            &[ec2_enclave_provider(&["ca-central-1a"], &[])],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::EnclaveImageWithoutEnclave("i".into()));
+        assert_eq!(err.reason(), reasons::ENCLAVE_IMAGE_WITHOUT_ENCLAVE);
+        assert!(err.to_string().contains("nitroEnclave"), "{err}");
+    }
+
+    #[test]
+    fn an_enclave_image_on_an_enclave_class_is_placed() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &enclave_image(&["aws1"]),
+            &[ec2_enclave_provider(&["ca-central-1a"], &[])],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+    }
+
+    /// The EIF is inert on another backend's build of the same image
+    /// (ADR-0197 Decision 2): only ec2 refuses it.
+    #[test]
+    fn an_enclave_image_is_not_refused_on_another_backend() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(
+            &v,
+            &gold_prod_class(),
+            &enclave_image(&["vc1"]),
+            &[gold_prod_provider("vc1")],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+    }
+
+    /// Every provider class but ec2 refuses a class with an enclave: a VM
+    /// that asked for one must never get a plain VM.
+    #[test]
+    fn an_enclave_class_on_every_other_backend_is_enclave_unsupported() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        for backend in [
+            "vsphere",
+            "libvirt",
+            "cloud-hypervisor",
+            "proxmox",
+            "azure",
+            "lambda-microvms",
+        ] {
+            let mut p = gold_prod_provider("p1");
+            p.spec.provider_class_ref.name = backend.into();
+            let err = schedule(
+                &v,
+                &enclave_class(2, 2048),
+                &image_ready_on(&["p1"]),
+                &[p],
+                &[],
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::EnclaveUnsupported("c".into()),
+                "{backend}"
+            );
+            assert_eq!(err.reason(), reasons::ENCLAVE_UNSUPPORTED);
+        }
+    }
+
+    /// With an ec2 Provider beside another backend, the enclave VM goes to
+    /// ec2.
+    #[test]
+    fn an_enclave_class_goes_to_ec2_over_another_backend() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let d = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[
+                gold_prod_provider("vc1"),
+                ec2_enclave_provider(&["ca-central-1a"], &[]),
+            ],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_name, "aws1");
+    }
+
+    /// Both an ec2 miss and another backend's refusal: the compound message
+    /// names each.
+    #[test]
+    fn an_enclave_miss_beside_another_backend_keeps_the_compound_message() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[
+                gold_prod_provider("vc1"),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", Some(""))]),
+            ],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("vc1/fd-a"), "{msg}");
+        assert!(msg.contains("aws1/aws1-ca-central-1a"), "{msg}");
+        assert!(msg.contains("vsphere"), "{msg}");
+    }
+
+    /// A placed enclave VM keeps its placement when its class stops being
+    /// published as an enclave class (ADR-0125): the instance already runs
+    /// with its enclave.
+    #[test]
+    fn a_placed_enclave_vm_keeps_its_placement() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.status = Some(VirtualMachineStatus {
+            scheduled: Some(ScheduledPlacement {
+                provider_name: "aws1".into(),
+                provider_class: "ec2".into(),
+                failure_domain: "aws1-ca-central-1a".into(),
+                resolved_storage: vec![],
+                resolved_networks: vec![],
+                scheduled_at: None,
+            }),
+            ..Default::default()
+        });
+        let p = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[
+                ("enclaveVmClasses", Some("")),
+                ("enclaveVmClassSizes", None),
+            ],
+        );
+        let d = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["aws1"]),
+            &[p],
+            &[],
+            &[],
+        )
+        .expect("kept");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1a");
     }
 
     // --- Filter: what DescribeImages recorded of the AMI --------------------

@@ -1226,6 +1226,7 @@ it owns, mirrored provisioning / address / power state, and conditions.
 | `addresses` | object[] |  | Mirrored from the infra CR's `status.addresses`. |
 | `attestationSubject` | string |  | Mirrored from the infra CR's `status.attestationSubject` (ADR-0143 Decision 3): the exact certificate subject CN the host's signer sets for a guest that attests with `x509pop` (the `firecracker` class, and a `cloud-hypervisor` host that opted in, ADR-0146). Public, carrying no authorization; mirrored onward onto a bound `VirtualMachineClaim`. |
 | `conditions` | object[] |  | Standard Kubernetes conditions. Required types: `Ready` — overall readiness `Scheduled` — placement decision exists and is current `PlacementValid` — current placement satisfies the spec `InfrastructureReady` — mirrors the infra CR's Ready condition Optional: `Migrating` — true while a migration is in progress `Paused` — present (True) only while `spec.paused` suspends reconciliation |
+| `enclaveEnabled` | boolean |  | Mirrored from the infra CR's `status.enclaveEnabled` (ADR-0187 Decision 1): `true` only when EC2 reports the instance with Nitro Enclaves enabled, never from the class alone. Mirrored onward onto a bound `VirtualMachineClaim`. |
 | `expiresAt` | string |  | When the infrastructure will end this VM on its own, mirrored from the infra CR's `status.expiresAt` (ADR-0169 Decision 8): a Lambda MicroVM lives at most its maximum duration. Empty on classes whose machines have no lifetime. A pool recycles an unclaimed member close to it, and binds a claim only to a member whose `expiresAt` is at least the claim's TTL away. |
 | `heldAddresses` | object[] |  | Static addresses this VM's infrastructure CR was last applied with (ADR-0083). Written by the controller **only** when it applies the infra CR, and carried forward unchanged otherwise, so it records what the guest is configured with: it survives guest reboots and is the same on every backend. A held address is never given to another VM. |
 | `infrastructureRef` | object |  | Reference to the provider-specific infrastructure CR (e.g. `infrastructure.banlieue.io/v1alpha1/VSphereMachine`). Set after scheduling, owned by this VirtualMachine. |
@@ -1813,6 +1814,7 @@ the member as annotations, and never interpreted.
 | `attestationSubject` | string |  | The certificate subject CN of the bound member's node-attestation identity, mirrored from the infra CR (ADR-0143 Decision 3), beside `tpm_endorsement_certificates`. Set for a member whose host signs it a certificate for `x509pop` (`firecracker`, or a `cloud-hypervisor` host that opted in, ADR-0146), with this subject; absent otherwise. Public and carrying no authorization, so a consumer needs one GET. |
 | `boundAt` | string |  | Time is a wrapper around time.Time which supports correct marshaling to YAML and JSON. Wrappers are provided for many of the factory methods that the time package offers. |
 | `conditions` | object[] |  |  |
+| `enclaveEnabled` | boolean |  | Whether the bound member's instance has Nitro Enclaves enabled, mirrored from its `VirtualMachine.status` (ADR-0187 Decision 1), which mirrors what EC2 reports. `false` (omitted) for every other member. |
 | `expiresAt` | string |  | `bound_at + spec.ttlSeconds`. The member is deleted at this instant. |
 | `nonce` | string |  | Deprecated, never set since v0.4.14. It was a per-claim value for ADR-0049's quote-over-nonce handshake, which SPIRE's TPM node attestation superseded (ADR-0049, amended 2026-11-05). Kept so an existing claim's status still parses; removed with the next API version. |
 | `observedGeneration` | integer |  |  |
@@ -2057,6 +2059,7 @@ Cluster-scoped: a VMClass is shared by VirtualMachines in any namespace.
 | `firmware` | string |  | Firmware. Providers / failure domains that lack support for the requested firmware are filtered out by the scheduler. Allowed: `bios`, `efi`, `efi-secure`. |
 | `hardware` | object | Yes | Virtual hardware shape — CPU, memory, and disks — every VM of this class is given. |
 | `network` | object | Yes | Network shape — the ordered interfaces (and their abstract network classes) every VM of this class is given. |
+| `nitroEnclave` | object |  | An AWS Nitro Enclave of this size on every VM of this class (ADR-0187 Decision 1): the VM is a parent instance with one isolated enclave carved from its own vCPUs and memory. A class-level capability, like `tpmEnabled`, and declared, never inferred. Only the `ec2` class realises it: every other class refuses a class that sets it, so a VM that asked for an enclave never gets a plain VM. Combines with `tpmEnabled` when the mapped instance type supports both. `hardware.cpus` and `hardware.memoryMiB` stay the instance type's; the enclave is carved out of them. A class edit applies to new VMs and pool members, never to a machine that exists. |
 | `tpmEnabled` | boolean |  | Attach a virtual TPM (vTPM) device to every VM of this class (ADR-0039). A class-level capability, like `firmware` — not a per-VM override (`VirtualMachineSpec.hardwareOverride` has no `tpmEnabled` counterpart, for the same reason it has none for `firmware`). The scheduler only selects a Provider/failure domain advertising the `vtpm` feature when this is `true`. Used by Kairos's `kcrypt` to seal LUKS keys to the VM's own TPM at install time; the device must exist before first boot, which the vSphere provider guarantees by attaching it between clone and power-on. |
 
 #### `.spec.hardware`
@@ -2164,6 +2167,24 @@ Shared subnet parameters (prefix, gateway, nameservers, domain) —
 | `nameservers` | string[] |  |  |
 | `prefix` | integer |  |  |
 
+#### `.spec.nitroEnclave`
+
+An AWS Nitro Enclave of this size on every VM of this class
+(ADR-0187 Decision 1): the VM is a parent instance with one isolated
+enclave carved from its own vCPUs and memory. A class-level
+capability, like `tpmEnabled`, and declared, never inferred. Only the
+`ec2` class realises it: every other class refuses a class that sets
+it, so a VM that asked for an enclave never gets a plain VM. Combines
+with `tpmEnabled` when the mapped instance type supports both.
+`hardware.cpus` and `hardware.memoryMiB` stay the instance type's;
+the enclave is carved out of them. A class edit applies to new VMs
+and pool members, never to a machine that exists.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cpus` | integer | Yes | vCPUs carved from the parent for the enclave. On an instance type with two threads per core this is an even number (whole cores). |
+| `memoryMiB` | integer | Yes | Memory carved from the parent for the enclave, in MiB: at least 64 and a multiple of 2, backed by hugepages. |
+
 ---
 
 ## VMImage
@@ -2209,6 +2230,7 @@ Cluster-scoped: a VMImage is shared by VirtualMachines in any namespace.
 | --- | --- | --- | --- |
 | `architecture` | string | Yes | Guest CPU architecture. Failure domains whose hosts cannot run this architecture are filtered out by the scheduler. Allowed: `amd64`, `arm64`. |
 | `cloudConfigs` | object[] |  | Layered cloud-configs baked into the built artifact for `Url`-kind sources (ADR-0037). `banlieue-imagebuilder` fetches each referenced Secret in list order, deep-merges their YAML content (maps deep-merge, lists concatenate, type-mismatch errors), SSA-applies a single merged Secret (`<vmimage-name>-cloud-config-merged`), and passes *that* to the kairos-operator `OSArtifact` as `cloudConfigRef` (`auroraboot build-iso --cloud-config`). Empty list = no cloud-config. Index 0 is the base; each subsequent entry layers on top. SecretRef-first; see `CloudConfigSource` and ADR-0020. Ignored for non-`Url` sources. |
+| `enclaveImage` | string |  | The Nitro Enclave image (EIF) this image's `ec2` build carries (ADR-0187 Decision 4): an OCI reference pinned by digest, `<repository>@sha256:<64 lowercase hex>`, never a tag. The image builder pulls it by digest into the build, so nothing is fetched at boot, measures the EIF and records its PCRs in `status.enclaveMeasurements`; a VM of this image starts it, in production mode only, in the enclave its `VMClass`'s `nitroEnclave` declares. A class without `nitroEnclave` cannot run an image that sets this. |
 | `firstBootSealing` | object |  | Declares that every clone of this image seals the listed partitions to its own vTPM on its first boot (ADR-0088), which is what lets a `VMClass` with `tpmEnabled: true` use an `Immediate` (pre-installed) image. Without it that pairing is refused, because the template was installed before any per-VM vTPM existed (ADR-0048). |
 | `guestAgent` | string |  | Guest agent contract this image is built to support; determines how `VirtualMachine.spec.userData` is delivered. Allowed: `cloud-init`, `ignition`, `sysprep`, `none`. |
 | `isoOverlay` | object |  | Additional files overlaid onto a built ISO for `Url`-kind vSphere sources (e.g. a hand-verified `grub.cfg`). Resolved by `banlieue-imagebuilder` into the kairos-operator `OSArtifact`'s `spec.volumes[]` + `spec.artifacts.overlayISOVolume` — the same `auroraboot build-iso --overlay-iso` mechanism a hand-run ISO-build pipeline would use. See `IsoOverlaySource` and ADR-0022. Ignored for `cloudImage`-kind builds and non-`Url` sources. |
@@ -2452,6 +2474,7 @@ Maintained by the image controller; read by the scheduler.
 | --- | --- | --- | --- |
 | `buildArtifact` | object |  | Progress of the shared, provider-agnostic image build for `Url`-kind sources — set exclusively by `banlieue-imagebuilder` (field manager `banlieue.io/imagebuilder`), never by a provider. Typed by `kind` (`cloudImage` for libvirt, `iso` for vSphere). `None` when no `Url` source exists on this `VMImage` or the build hasn't started. See ADR-0010 and ADR-0020. |
 | `conditions` | object[] |  | `Ready` is True iff every per-provider entry is ready. |
+| `enclaveMeasurements` | object |  | The measurements of the EIF named by `spec.enclaveImage`, computed by `banlieue-imagebuilder` from the EIF file at build time (ADR-0187 Decision 4), never predicted from a container digest and never read from a guest. What a KMS key policy names before any instance exists. banlieue publishes them and vouches for nothing: a consumer still verifies the enclave's attestation document, which carries its live PCRs, against the AWS Nitro Enclaves root. Written only by the image builder's ServiceAccount (an admission policy refuses every other writer). Absent when no EIF is declared or it has not been measured. |
 | `firstBootSealing` | string |  | How banlieue knows an image seals itself on first boot (ADR-0088). Allowed: `Built`, `Asserted`. |
 | `observedGeneration` | integer |  |  |
 | `perProvider` | object[] |  | Per-Provider readiness. One entry per Provider that supports this image's providerClass and has reconciled at least once. |
@@ -2540,6 +2563,27 @@ here (ADR-0015). Merge-keyed on `type`, per Kubernetes convention.
 | `reason` | string | Yes | reason contains a programmatic identifier indicating the reason for the condition's last transition. Producers of specific condition types may define expected values and meanings for this field, and whether the values are considered a guaranteed API. The value should be a CamelCase string. This field may not be empty. |
 | `status` | string | Yes | status of the condition, one of True, False, Unknown. |
 | `type` | string | Yes | type of condition in CamelCase or in foo.example.com/CamelCase. |
+
+#### `.status.enclaveMeasurements`
+
+The measurements of the EIF named by `spec.enclaveImage`, computed by
+`banlieue-imagebuilder` from the EIF file at build time (ADR-0187
+Decision 4), never predicted from a container digest and never read
+from a guest. What a KMS key policy names before any instance exists.
+banlieue publishes them and vouches for nothing: a consumer still
+verifies the enclave's attestation document, which carries its live
+PCRs, against the AWS Nitro Enclaves root. Written only by the image
+builder's ServiceAccount (an admission policy refuses every other
+writer). Absent when no EIF is declared or it has not been measured.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `eifSha256` | string | Yes | SHA-256 of the EIF file itself, in lowercase hex (ADR-0197 Decision 2). The image builder computes it in the same pass as the PCRs; a machine's enclave request carries it as `imageSha256`, and the guest refuses to start an EIF that hashes differently. |
+| `image` | string | Yes | The `enclaveImage` these were computed from, `<repository>@sha256:<digest>`. |
+| `pcr0` | string | Yes | PCR0: the enclave image file, as KMS's `kms:RecipientAttestation:ImageSha384` names it. |
+| `pcr1` | string | Yes | PCR1: the Linux kernel and bootstrap. Fixed by AWS's blobs, so a key policy that pins PCR1 alone breaks when AWS updates them. |
+| `pcr2` | string | Yes | PCR2: the application. |
+| `pcr8` | string |  | PCR8: the EIF's signing certificate, present only when the EIF is signed. |
 
 #### `.status.perProvider[]`
 
@@ -3372,11 +3416,13 @@ launches the instance and reports CAPI-shaped status.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` stops the instance, which stops compute billing (volumes are still billed). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `enclaveEnabled` | boolean |  | Nitro Enclaves: the instance is launched as an enclave parent (`RunInstances` `EnclaveOptions.Enabled`, ADR-0187 Decision 1). Set from whether the `VMClass` declares `nitroEnclave`, frozen at build. The instance type must support Nitro Enclaves; banlieue never enables hibernation, which EC2 refuses beside enclaves. Immutable: EC2 changes it only on a stopped instance, and banlieue never does. |
 | `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageId` | string | Yes | The AMI to launch (`ami-` and 8 or 17 hex digits), from the `VMImage`'s `ec2` source: published by banlieue (ADR-0162 Decision 9) or a hand-published `Template`. When `tpmEnabled` is set, the AMI must be registered with `TpmSupport=v2.0` and `BootMode=uefi` (ADR-0167 Decision 5). |
 | `instanceType` | string | Yes | Instance type (`m7i.large`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `iops` | integer |  | Provisioned IOPS: required for `io1` and `io2`, optional for `gp3` (above its baseline), refused for `gp2`. From the storage class's `iops` target. EC2 refuses a value outside the type's range. |
 | `kmsKeyId` | string |  | KMS key that encrypts the root volume: a key ID, key ARN, alias name or alias ARN, from the `Provider`'s `connection.ec2.kmsKeyId`. Unset: the account's default EBS key. Volumes are encrypted either way. |
+| `nitroEnclave` | object |  | The enclave request (ADR-0197 Decision 1): the class's `nitroEnclave` frozen at build, and the EIF's digest when the `VMImage` declares one. Present exactly when `enclaveEnabled` is true, and immutable. The provider sends it to the guest at `RunInstances` only, as the first part of a MIME envelope around `userData`; `userData` itself stays the user's bytes. |
 | `providerID` | string |  | CAPI contract: Provider ID for the resulting Node. Format: `aws:///<zone-name>/<instance-id>`, the form the AWS cloud controller manager writes. Set by the provider once the instance exists. |
 | `providerRef` | object | Yes | The `Provider` whose connection names the region and the role to assume (ADR-0133: a shared provider serves tenant namespaces). |
 | `rootDeviceName` | string |  | The AMI's root device name, which the root volume's block device mapping names. Defaults to `/dev/xvda`, the name banlieue registers its AMIs with. |
@@ -3385,9 +3431,24 @@ launches the instance and reports CAPI-shaped status.
 | `subnetId` | string | Yes | Subnet the primary network interface is created in, from the network class's `subnetId` target for this zone. No public IP is assigned. |
 | `throughput` | integer |  | Throughput in MiB/s, `gp3` only, from the storage class's `throughput` target. EC2 refuses a value outside the type's range. |
 | `tpmEnabled` | boolean |  | NitroTPM: the instance gets a TPM 2.0 (ADR-0167). Set from the `VMClass`'s `tpmEnabled`; the AMI must be registered with `TpmSupport=v2.0` and the instance type must support NitroTPM. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding, less the envelope of the enclave request on an enclave machine. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
 | `volumeType` | string |  | EBS volume type of the root volume, from the storage class's `volumeType` target. Defaults to `gp3`. Allowed: `gp3`, `gp2`, `io1`, `io2`. |
 | `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). Immutable: EC2 cannot move an instance to another zone. |
+
+#### `.spec.nitroEnclave`
+
+The enclave request (ADR-0197 Decision 1): the class's `nitroEnclave`
+frozen at build, and the EIF's digest when the `VMImage` declares
+one. Present exactly when `enclaveEnabled` is true, and immutable.
+The provider sends it to the guest at `RunInstances` only, as the
+first part of a MIME envelope around `userData`; `userData` itself
+stays the user's bytes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cpus` | integer | Yes | vCPUs carved from the parent for the enclave, from the class. |
+| `imageSha256` | string |  | SHA-256 of the EIF the guest starts, 64 lowercase hex digits: the `VMImage`'s `status.enclaveMeasurements.eifSha256`. The guest refuses an EIF missing from its fixed path or hashing differently. Absent when the image declares no EIF: the guest then carves only. |
+| `memoryMiB` | integer | Yes | Memory carved from the parent for the enclave, in MiB, from the class: at least 64 and a multiple of 2, backed by hugepages. |
 
 #### `.spec.providerRef`
 
@@ -3410,6 +3471,7 @@ siblings, so the controller's status mirror treats backends alike.
 | `addresses` | object[] |  | CAPI contract field (optional): the primary private IPv4 address (`InternalIP`) and the instance's private DNS name (`InternalDNS`). No public or Elastic IP in v1. |
 | `conditions` | object[] |  | Standard Kubernetes conditions. |
 | `createFailures` | integer |  | Consecutive failed creates of this generation: the provider waits `min(5 min * 2^(n - 1), 1 h)` before creating again (ADR-0173 Decision 5). Reset when the instance exists. |
+| `enclaveEnabled` | boolean |  | Whether EC2 reports the instance with Nitro Enclaves enabled (`DescribeInstances` `enclaveOptions.enabled`, ADR-0187 Decision 1). Read back from EC2, never assumed from the spec; mirrored to the `VirtualMachine` and a bound `VirtualMachineClaim`. |
 | `failureDomain` | string |  | CAPI contract field (optional): observed failure domain. |
 | `guestInstalled` | boolean |  | Sticky: the guest reported ready once on the serial console (ADR-0175, ADR-0043 Decision 5). |
 | `hostAllocationAttempt` | integer |  | Mac instances only: how many host allocations were started for this machine, written before each call. It is part of the allocation's idempotency token, so a retry after a lost response gets the same host and a later allocation gets a new one (ADR-0196 Decision 3). Never reset. |
@@ -3488,11 +3550,13 @@ The EC2Machine spec for machines created from this template.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `desiredPowerState` | string |  | Desired power state, resolved from the parent `VirtualMachine`. `PoweredOff` stops the instance, which stops compute billing (volumes are still billed). `Suspended` is refused. Allowed: `PoweredOn`, `PoweredOff`, `Suspended`. |
+| `enclaveEnabled` | boolean |  | Nitro Enclaves: the instance is launched as an enclave parent (`RunInstances` `EnclaveOptions.Enabled`, ADR-0187 Decision 1). Set from whether the `VMClass` declares `nitroEnclave`, frozen at build. The instance type must support Nitro Enclaves; banlieue never enables hibernation, which EC2 refuses beside enclaves. Immutable: EC2 changes it only on a stopped instance, and banlieue never does. |
 | `failureDomain` | string |  | CAPI contract (optional): failure domain placement, the name of one of the `Provider`'s failure domains (one per availability zone). Immutable: a machine is placed once. |
 | `imageId` | string | Yes | The AMI to launch (`ami-` and 8 or 17 hex digits), from the `VMImage`'s `ec2` source: published by banlieue (ADR-0162 Decision 9) or a hand-published `Template`. When `tpmEnabled` is set, the AMI must be registered with `TpmSupport=v2.0` and `BootMode=uefi` (ADR-0167 Decision 5). |
 | `instanceType` | string | Yes | Instance type (`m7i.large`), resolved from the `Provider`'s `instanceSizes` mapping for the `VMClass` (ADR-0160). |
 | `iops` | integer |  | Provisioned IOPS: required for `io1` and `io2`, optional for `gp3` (above its baseline), refused for `gp2`. From the storage class's `iops` target. EC2 refuses a value outside the type's range. |
 | `kmsKeyId` | string |  | KMS key that encrypts the root volume: a key ID, key ARN, alias name or alias ARN, from the `Provider`'s `connection.ec2.kmsKeyId`. Unset: the account's default EBS key. Volumes are encrypted either way. |
+| `nitroEnclave` | object |  | The enclave request (ADR-0197 Decision 1): the class's `nitroEnclave` frozen at build, and the EIF's digest when the `VMImage` declares one. Present exactly when `enclaveEnabled` is true, and immutable. The provider sends it to the guest at `RunInstances` only, as the first part of a MIME envelope around `userData`; `userData` itself stays the user's bytes. |
 | `providerID` | string |  | CAPI contract: Provider ID for the resulting Node. Format: `aws:///<zone-name>/<instance-id>`, the form the AWS cloud controller manager writes. Set by the provider once the instance exists. |
 | `providerRef` | object | Yes | The `Provider` whose connection names the region and the role to assume (ADR-0133: a shared provider serves tenant namespaces). |
 | `rootDeviceName` | string |  | The AMI's root device name, which the root volume's block device mapping names. Defaults to `/dev/xvda`, the name banlieue registers its AMIs with. |
@@ -3501,9 +3565,24 @@ The EC2Machine spec for machines created from this template.
 | `subnetId` | string | Yes | Subnet the primary network interface is created in, from the network class's `subnetId` target for this zone. No public IP is assigned. |
 | `throughput` | integer |  | Throughput in MiB/s, `gp3` only, from the storage class's `throughput` target. EC2 refuses a value outside the type's range. |
 | `tpmEnabled` | boolean |  | NitroTPM: the instance gets a TPM 2.0 (ADR-0167). Set from the `VMClass`'s `tpmEnabled`; the AMI must be registered with `TpmSupport=v2.0` and the instance type must support NitroTPM. |
-| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
+| `userData` | string |  | Guest bootstrap payload, already resolved and placeholder-substituted by `banlieue-controller` (ADR-0025, ADR-0038). Sent as instance user data; at most 16,384 bytes before encoding, less the envelope of the enclave request on an enclave machine. The provider reads no Secret or ConfigMap. IMDS is disabled once the guest is ready, so the guest reads it only during its first boot (ADR-0174 Decision 3). |
 | `volumeType` | string |  | EBS volume type of the root volume, from the storage class's `volumeType` target. Defaults to `gp3`. Allowed: `gp3`, `gp2`, `io1`, `io2`. |
 | `zone` | string | Yes | Availability zone **name** the instance is launched in, as the account names it (`ca-central-1a`). Resolved from the failure domain's `labels.zone`; the zone ID is reported in status (ADR-0158 Decision 3). Immutable: EC2 cannot move an instance to another zone. |
+
+###### `.spec.template.spec.nitroEnclave`
+
+The enclave request (ADR-0197 Decision 1): the class's `nitroEnclave`
+frozen at build, and the EIF's digest when the `VMImage` declares
+one. Present exactly when `enclaveEnabled` is true, and immutable.
+The provider sends it to the guest at `RunInstances` only, as the
+first part of a MIME envelope around `userData`; `userData` itself
+stays the user's bytes.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `cpus` | integer | Yes | vCPUs carved from the parent for the enclave, from the class. |
+| `imageSha256` | string |  | SHA-256 of the EIF the guest starts, 64 lowercase hex digits: the `VMImage`'s `status.enclaveMeasurements.eifSha256`. The guest refuses an EIF missing from its fixed path or hashing differently. Absent when the image declares no EIF: the guest then carves only. |
+| `memoryMiB` | integer | Yes | Memory carved from the parent for the enclave, in MiB, from the class: at least 64 and a multiple of 2, backed by hugepages. |
 
 ###### `.spec.template.spec.providerRef`
 
