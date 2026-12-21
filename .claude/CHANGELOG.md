@@ -7,6 +7,22 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-20 22:40] - ci: firestoned/github-actions v1.4.0 to v1.4.1
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/workflows/build.yaml`, `.github/workflows/e2e.yaml`: all 25 `firestoned/github-actions` pins move from `f52366c4` (v1.4.0) to `a85380ca` (v1.4.1), still pinned by commit.
+
+### Why
+v1.4.1 makes `verify-signed-commits` verify a force push instead of failing with an invalid revision range (which skipped every job behind it), and makes the library's `extract-version` take its inputs through `env:`. banlieue uses its own `.github/actions/extract-version`, which already does.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-20 22:30] - docs(security): threat model pass for ADR-0197 (Nitro Enclaves)
 
 **Author:** Erick Bourgeois
