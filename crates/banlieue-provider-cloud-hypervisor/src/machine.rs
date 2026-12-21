@@ -299,10 +299,20 @@ pub async fn prepare_move_in(
 /// ([`swtpm_setup_unit`]); whether it ran is the host-minted EK files, not
 /// the guest-owned state, so a guest cannot get a second TPM manufactured
 /// by deleting its own. A failed unit is reported, as the VMM's is.
+///
+/// swtpm runs as the guest's vTPM uid (ADR-0195), so a host config without
+/// a vTPM range refuses the vTPM outright. A swtpm started before ADR-0195
+/// (the old socket, in the run directory) is kept while its VMM runs, and
+/// otherwise stopped, re-adopted and restarted as the vTPM uid.
 async fn ensure_tpm(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
     let Some(t) = &plan.tpm else {
         return Ok(true);
     };
+    if t.uid.is_none() {
+        return Err(Error::Plan(crate::plan::PlanError::Unsupported(
+            crate::hostfs::NO_TPM_UID.into(),
+        )));
+    }
     host.prepare_tpm(plan).await?;
     // Before anything is adopted, re-manufactured or started: a TPM whose
     // state is gone is lost, not retried (ADR-0065 amendment 2026-11-25).
@@ -347,8 +357,24 @@ async fn ensure_tpm(host: &dyn HostOps, plan: &MachinePlan) -> Result<bool> {
     {
         return Ok(false);
     }
-    match host.unit_state(&t.unit).await? {
-        Some(state) if state.is_running() => Ok(host.tpm_socket_ready(plan).await),
+    let swtpm = host.unit_state(&t.unit).await?;
+    let running = swtpm.as_ref().is_some_and(UnitState::is_running);
+    let ready = running && host.tpm_socket_ready(plan).await;
+    if running && !ready {
+        if !host.tpm_legacy_socket_present(plan).await {
+            return Ok(false);
+        }
+        if host
+            .unit_state(&plan.unit)
+            .await?
+            .is_some_and(|s| s.is_running())
+        {
+            return Ok(true);
+        }
+        info!(unit = %t.unit, "a vTPM from before ADR-0195 with its VMM down: restarting it as its own uid");
+    }
+    match swtpm {
+        Some(_) if ready => Ok(true),
         Some(UnitState::Failed) => Err(report_failed(host, &t.unit).await?),
         other => {
             if other.is_some() {

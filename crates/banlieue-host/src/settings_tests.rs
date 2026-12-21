@@ -225,6 +225,58 @@ default = "virbr0"
 lan = "br0"
 "#;
 
+    // ------------------------------------------------ vTPM uids (ADR-0195)
+
+    /// A bare host gets the documented vTPM range, as many uids as guests.
+    #[test]
+    fn the_vtpm_range_defaults_beside_the_guests() {
+        let s = resolve(&args(&[]), &FakeHost::debian()).unwrap();
+        assert_eq!(s.tpm_uid_base, DEFAULT_TPM_UID_BASE);
+        assert_eq!(s.tpm_uid(s.uid_base), DEFAULT_TPM_UID_BASE);
+        assert_eq!(s.tpm_uid_end(), DEFAULT_TPM_UID_BASE + s.uid_count - 1);
+    }
+
+    /// A config kept from before ADR-0195 has no vTPM range: the upgrade
+    /// takes the default (or the flag) and writes it.
+    #[test]
+    fn a_kept_config_without_a_vtpm_range_takes_the_default_or_the_flag() {
+        let s = resolve(&args(&[]), &kept_host()).unwrap();
+        assert_eq!(s.tpm_uid_base, DEFAULT_TPM_UID_BASE);
+        let s = resolve(&args(&["--tpm-uid-base", "3100000"]), &kept_host()).unwrap();
+        assert_eq!(s.tpm_uid_base, 3_100_000);
+        assert_eq!(s.tpm_uid(3_000_511), 3_100_511);
+    }
+
+    /// Once written, the vTPM range is kept, and a flag that contradicts it
+    /// is refused: moving it would strand every guest's TPM state on a uid
+    /// nothing runs as.
+    #[test]
+    fn a_kept_vtpm_range_is_kept_and_not_contradicted() {
+        let h = FakeHost::debian();
+        let kept = KEPT.replace("uid_count = 512", "uid_count = 512\ntpm_uid_base = 3100000");
+        h.put_file(crate::paths::HOST_CONFIG, kept.as_bytes(), Kind::File);
+        assert_eq!(resolve(&args(&[]), &h).unwrap().tpm_uid_base, 3_100_000);
+        assert!(resolve(&args(&["--tpm-uid-base", "3200000"]), &h).is_err());
+    }
+
+    /// The vTPM range may not overlap the guests (one guest's VMM would own
+    /// another's TPM state), include root or overflow.
+    #[test]
+    fn a_vtpm_range_overlapping_the_guests_or_root_is_refused() {
+        let h = FakeHost::debian();
+        for base in ["2000000", "2001023", "1999000", "0", "4294967000"] {
+            let e = resolve(&args(&["--tpm-uid-base", base]), &h);
+            assert!(e.is_err(), "--tpm-uid-base {base} should be refused");
+        }
+        let just_after = (DEFAULT_GUEST_UID_BASE + DEFAULT_GUEST_UID_COUNT).to_string();
+        assert!(resolve(&args(&["--tpm-uid-base", &just_after]), &h).is_ok());
+        let wide = resolve(&args(&["--guest-uid-count", "200000"]), &h);
+        assert!(
+            wide.is_err(),
+            "a guest range reaching the default vTPM range"
+        );
+    }
+
     /// The case found live: `/home` has the most free space, so the probe would
     /// pick `/home/banlieue/ch`, while the config `install` keeps says
     /// `/srv/banlieue/ch`.

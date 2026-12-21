@@ -449,6 +449,7 @@ impl FakeHost {
                 for (dir, mode, user) in [
                     ("/run/banlieue", 0o755, "root"),
                     ("/run/banlieue/ch", 0o711, "banlieue"),
+                    ("/run/banlieue/ch/tpm", 0o711, "banlieue"),
                 ] {
                     s.fs.entry(dir.into()).or_insert(Node {
                         kind: Kind::Dir,

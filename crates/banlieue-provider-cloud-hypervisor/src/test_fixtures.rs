@@ -29,6 +29,7 @@ state_root = "/var/lib/banlieue"
 [guests]
 uid_base = 2000000
 uid_count = 10
+tpm_uid_base = 2100000
 [storage_classes]
 fast = "/srv/banlieue/ch"
 [network_classes]

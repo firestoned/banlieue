@@ -1,24 +1,30 @@
 # Copyright (c) 2026 Erick Bourgeois, banlieue
 # SPDX-License-Identifier: Apache-2.0
 #
-# One swtpm per tpmEnabled guest, as the guest's own uid; the instance is
-# that uid (ADR-0065 Decision 1). The VMM connects to its control socket.
-# Every path is absolute: swtpm changes directory to /.
+# One swtpm per tpmEnabled guest; the instance is the guest's uid (ADR-0065
+# Decision 1). It runs as that guest's own vTPM account, banlieue-t<uid>,
+# never as the guest's uid (ADR-0195): an escaped VMM can then neither read
+# the TPM state, which only this account and the provider's group can, nor
+# read swtpm's memory, which is another uid's. The VMM connects to the
+# control socket through the guest's group: the socket directory is
+# setgid to it and UMask makes the socket 0770. Every path is absolute:
+# swtpm changes directory to /.
 
 [Unit]
 Description=banlieue vTPM (uid %i)
 CollectMode=inactive
 
 [Service]
-ExecStart=@SWTPM@ socket --tpm2 --tpmstate dir=@STATE_ROOT@/tpm/%i --ctrl type=unixio,path=@RUN_ROOT@/%i/swtpm.sock
-User=%i
-Group=%i
+ExecStart=@SWTPM@ socket --tpm2 --tpmstate dir=@STATE_ROOT@/tpm/%i --ctrl type=unixio,path=@RUN_ROOT@/tpm/%i/swtpm.sock
+User=banlieue-t%i
+Group=banlieue-t%i
+UMask=0007
 Slice=banlieue-guests.slice
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
-ReadWritePaths=@STATE_ROOT@/tpm/%i @RUN_ROOT@/%i
+ReadWritePaths=@STATE_ROOT@/tpm/%i @RUN_ROOT@/tpm/%i
 # /dev read-only: ProtectSystem=strict leaves it writable, and /dev/shm is
 # shared by every uid. Device nodes still open read-write. A private IPC
 # namespace keeps SysV IPC and POSIX message queues per guest too.

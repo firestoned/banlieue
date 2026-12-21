@@ -385,6 +385,13 @@ pub struct GuestsSection {
     pub uid_base: u32,
     /// How many uids, from `uid_base`.
     pub uid_count: u32,
+    /// First uid of the vTPM range (ADR-0195 Decision 1): guest uid `g`'s
+    /// swtpm runs as `tpm_uid_base + (g - uid_base)`, account
+    /// `banlieue-t<g>`. `uid_count` uids, disjoint from the guests. Absent
+    /// in a config written before ADR-0195; a vTPM is then refused until
+    /// `install` is re-run, never run as the guest's uid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tpm_uid_base: Option<u32>,
 }
 
 impl GuestsSection {
@@ -392,6 +399,16 @@ impl GuestsSection {
     #[must_use]
     pub fn contains(&self, uid: u32) -> bool {
         uid >= self.uid_base && uid - self.uid_base < self.uid_count
+    }
+
+    /// The uid guest `uid`'s vTPM runs as (ADR-0195 Decision 1); `None`
+    /// when the host config has no vTPM range or `uid` is not a guest uid.
+    #[must_use]
+    pub fn tpm_uid(&self, uid: u32) -> Option<u32> {
+        if !self.contains(uid) {
+            return None;
+        }
+        self.tpm_uid_base?.checked_add(uid - self.uid_base)
     }
 }
 
@@ -644,6 +661,18 @@ impl HostConfig {
         }
         if g.uid_base.checked_add(g.uid_count - 1).is_none() {
             return invalid("guests.uid_base + uid_count overflows the uid space");
+        }
+        if let Some(t) = g.tpm_uid_base {
+            if t == 0 {
+                return invalid("guests.tpm_uid_base must not include uid 0 (root)");
+            }
+            let Some(t_end) = t.checked_add(g.uid_count - 1) else {
+                return invalid("guests.tpm_uid_base + uid_count overflows the uid space");
+            };
+            let g_end = g.uid_base + (g.uid_count - 1);
+            if t <= g_end && g.uid_base <= t_end {
+                return invalid("guests.tpm_uid_base: the vTPM range overlaps the guest range");
+            }
         }
 
         if self.storage_classes.is_empty() {

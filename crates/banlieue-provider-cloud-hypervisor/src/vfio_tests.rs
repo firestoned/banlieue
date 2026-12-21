@@ -21,6 +21,7 @@ mod tests {
         GuestsSection {
             uid_base: 2_000_000,
             uid_count: 1000,
+            tpm_uid_base: None,
         }
     }
 

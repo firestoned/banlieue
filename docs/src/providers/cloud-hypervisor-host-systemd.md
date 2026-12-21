@@ -162,12 +162,29 @@ the guest's uid:
 | Unit | Runs as | Does |
 | --- | --- | --- |
 | `banlieue-swtpm-setup@<uid>.service` | the provider's user (`banlieue`) | Once, before the guest ever starts: `swtpm_setup` creates the TPM in `/var/lib/banlieue/tpm/<uid>/`, signs its EK and platform certificates with the host's `swtpm_localca` (`--vmid <machine-name>:<machine UID>` becomes the EK's CN), and writes the EK certificates to `/var/lib/banlieue/ek/<machine UID>/`. The two machine-specific values come from `/var/lib/banlieue/units/swtpm-setup-<uid>.env`, which the provider writes (`0600`, single safe words only). Writable: the state, the EK directories and the CA directory (its serial number). |
-| `banlieue-swtpm@<uid>.service` | the guest's uid and private group | `swtpm socket --tpm2 --tpmstate dir=/var/lib/banlieue/tpm/<uid> --ctrl type=unixio,path=/run/banlieue/ch/<uid>/swtpm.sock`, started before the VMM, which is given that socket. Writable: its state and run directories. |
+| `banlieue-swtpm@<uid>.service` | the guest's own vTPM account `banlieue-t<uid>` and its private group, never the guest's uid | `swtpm socket --tpm2 --tpmstate dir=/var/lib/banlieue/tpm/<uid> --ctrl type=unixio,path=/run/banlieue/ch/tpm/<uid>/swtpm.sock`, started before the VMM, which is given that socket. `UMask=0007`. Writable: its state directory and its socket directory. |
 
-`/var/lib/banlieue` is `0751` so a guest can reach its own `tpm/<uid>/`
-(`tpm/` is `0711`); everything else there is `0700`. Guest uids are reused
-after a machine is deleted, so the provider clears `tpm/<uid>/` just before
-a fresh manufacture, and only then.
+swtpm does not run as the guest's uid, so a guest that breaks out into its
+VMM can neither read its vTPM's state (the EK and platform private keys,
+the seeds, sealed secrets) nor swtpm's memory, and so cannot carry the
+vTPM's identity off the host. Each guest uid `<uid>` has a vTPM account
+`banlieue-t<uid>` whose number sits at the same offset in a second range,
+`--tpm-uid-base` (`guests.tpm_uid_base` in the host config, default
+`2100000`, as many uids as guests, clear of the guest range).
+
+| Path | Owner and mode | Why |
+| --- | --- | --- |
+| `/var/lib/banlieue/tpm/<uid>/` | `banlieue-t<uid>:banlieue` `2770`, files `0660` | swtpm and the provider, which manufactures the TPM; not the guest |
+| `/run/banlieue/ch/tpm/` | `banlieue:banlieue` `0711` | created by tmpfiles at boot; nobody lists it |
+| `/run/banlieue/ch/tpm/<uid>/` | `banlieue-t<uid>:banlieue-g<uid>` `2751` (setgid) | swtpm creates its socket here; the setgid bit gives the socket the guest's group |
+| `/run/banlieue/ch/tpm/<uid>/swtpm.sock` | `banlieue-t<uid>:banlieue-g<uid>` `0770` | the guest's VMM connects through its group; no other guest can |
+
+Guest uids are reused after a machine is deleted, so the provider clears
+`tpm/<uid>/` just before a fresh manufacture, and only then. It creates and
+re-owns the socket directory before each swtpm start, and removes it with
+the machine. A provider on a host config without `tpm_uid_base` (one
+written before this layout) refuses to start a vTPM instead of running it
+as the guest: re-run `install`.
 
 Why manufacture is not the guest's: signing reads the CA's private key,
 and any uid that can read it can mint EK certificates this host vouches
@@ -310,16 +327,17 @@ for `passwd` and `group`: userdb; otherwise files), and it prints which and why.
 An explicit `userdb` on a host that cannot do it is refused.
 
 `files` creates one user `banlieue-g<uid>` and one private group of the same
-number per uid with the host's own `groupadd` and `useradd` (system account,
+number per uid, and the same for its vTPM account `banlieue-t<uid>` (numbered
+from `--tpm-uid-base`), with the host's own `groupadd` and `useradd` (system account,
 no home, no login shell, no password, `--no-log-init`); it never edits
 `/etc/passwd` or `/etc/group` by hand, and an existing record with the right
 name and number is kept. A guest cannot tell the modes apart. The default
-range adds 2048 lines to the host's databases; `preflight` prints the count,
+range adds 4096 lines to the host's databases; `preflight` prints the count,
 and `--guest-uid-count` lowers it. The `nsswitch.conf` check is per mode
 (`userdb`: `systemd`; `files`: `files` or `compat`), and the installer never
 edits that file, which `authselect` often manages. There is no uninstall verb:
-to remove the accounts, `userdel` and `groupdel` only the `banlieue-g` names
-inside your range.
+to remove the accounts, `userdel` and `groupdel` only the `banlieue-g` and
+`banlieue-t` names inside your ranges.
 
 ## Directives an old systemd cannot enforce
 

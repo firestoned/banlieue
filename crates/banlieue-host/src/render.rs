@@ -269,6 +269,7 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
         guests: GuestsSection {
             uid_base: s.uid_base,
             uid_count: s.uid_count,
+            tpm_uid_base: Some(s.tpm_uid_base),
         },
         tpm: Some(TpmSection {
             swtpm: command_path(probe, "swtpm"),
@@ -354,15 +355,21 @@ pub fn swtpm_config(probe: &dyn Probe) -> Vec<(PathBuf, String)> {
     ]
 }
 
-/// A guest's userdb records: `(user JSON, group JSON)`. One private group
-/// per guest, gid equal to uid (ADR-0063 Decision 3).
+/// The `realName` of a guest account.
+pub const GUEST_REAL_NAME: &str = "banlieue guest";
+/// The `realName` of a vTPM account (ADR-0195).
+pub const TPM_REAL_NAME: &str = "banlieue vTPM";
+
+/// The userdb records of one account and its private group, `uid` for
+/// both: a guest's (`banlieue-g<uid>`) or a vTPM's (`banlieue-t<guest uid>`,
+/// ADR-0195). Locked, no home, no shell.
 #[must_use]
-pub fn guest_records(name: &str, uid: u32) -> (String, String) {
+pub fn account_records(name: &str, uid: u32, real_name: &str) -> (String, String) {
     let user = serde_json::json!({
         "userName": name,
         "uid": uid,
         "gid": uid,
-        "realName": "banlieue guest",
+        "realName": real_name,
         "homeDirectory": "/",
         "shell": "/usr/sbin/nologin",
         "locked": true,

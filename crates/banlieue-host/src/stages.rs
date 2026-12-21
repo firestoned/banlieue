@@ -21,7 +21,7 @@ use crate::paths::{
     CREDENTIALS_DIR, EK_CA_CERT, EK_CA_DIR, GUEST_NAME_PREFIX, GUEST_SLICE_UNIT, HOST_CONFIG,
     KUBECONFIG_PATH, POLKIT_RULE, PROVIDER_BINARY, PROVIDER_UNIT, REGISTRY_CREDENTIALS_DIR,
     RUN_ROOT, STATE_ROOT, STATE_SUBDIRS, SWTPM_CONF_DIR, SWTPM_SETUP_CONF, SYSTEMD_UNIT_DIR,
-    TMPFILES_CONF, UNIT_GLOBS, USERDB_DIR, VMM_BINARY,
+    TMPFILES_CONF, TPM_NAME_PREFIX, UNIT_GLOBS, USERDB_DIR, VMM_BINARY,
 };
 use crate::pins::{self, Release};
 use crate::render;
@@ -315,6 +315,15 @@ pub fn preflight(probe: &dyn Probe, s: &Settings) -> Result<(), Error> {
                 "account {name} uses uid {uid}, inside the guest range {base}-{end}"
             ));
         }
+        // Nor our own vTPM records (ADR-0195); anyone else there would own a
+        // guest's TPM state.
+        if (s.tpm_uid_base..=s.tpm_uid_end()).contains(&uid) && !name.starts_with(TPM_NAME_PREFIX) {
+            bad.push(format!(
+                "account {name} uses uid {uid}, inside the vTPM range {}-{}",
+                s.tpm_uid_base,
+                s.tpm_uid_end()
+            ));
+        }
     }
     note(format!(
         "guest accounts: {} ({})",
@@ -324,8 +333,10 @@ pub fn preflight(probe: &dyn Probe, s: &Settings) -> Result<(), Error> {
     if s.guest_accounts == GuestAccounts::Files {
         note(format!(
             "files mode creates {} users and {} private groups in this host's own account \
-             databases (system accounts, no login); lower --guest-uid-count to create fewer",
-            s.uid_count, s.uid_count
+             databases (system accounts, no login: one per guest uid and one per guest's \
+             vTPM); lower --guest-uid-count to create fewer",
+            2 * s.uid_count,
+            2 * s.uid_count
         ));
     }
     if s.attestation.is_some() {
@@ -476,6 +487,7 @@ fn device_problems(probe: &dyn Probe, s: &Settings) -> Vec<String> {
     let guests = GuestsSection {
         uid_base: s.uid_base,
         uid_count: s.uid_count,
+        tpm_uid_base: Some(s.tpm_uid_base),
     };
     let view = ProbeView(probe);
     for (class, report) in vfio::check_classes(&view, &classes, &guests) {
@@ -801,28 +813,31 @@ fn register_guest_uids(host: &dyn Host, s: &Settings, o: &Options) -> Result<(),
         GuestAccounts::Files => {
             let added = accounts::register_files(host, s)?;
             note(format!(
-                "guest uids {}-{} ({added} new users and groups in this host's own databases)",
+                "guest uids {}-{} and vTPM uids {}-{} ({added} new users and groups in this \
+                 host's own databases)",
                 s.uid_base,
-                s.uid_end()
+                s.uid_end(),
+                s.tpm_uid_base,
+                s.tpm_uid_end()
             ));
         }
     }
     verify_guest_uids(host, s, o)
 }
 
-/// One userdb user and one private group per guest uid, as records in
-/// `/etc/userdb` (ADR-0063 Decision 3).
+/// One userdb user and one private group per guest uid and per guest's
+/// vTPM, as records in `/etc/userdb` (ADR-0063 Decision 3, ADR-0195).
 fn register_userdb(host: &dyn Host, s: &Settings) -> Result<(), Error> {
     let db = Path::new(USERDB_DIR);
     dir(host, db, MODE_ROOT_DIR, &Owner::root())?;
     let mut added = 0usize;
-    for uid in s.uid_base..=s.uid_end() {
-        let name = format!("{GUEST_NAME_PREFIX}{uid}");
+    for account in accounts::host_accounts(s) {
+        let (name, uid) = (account.name, account.id);
         let user_file = db.join(format!("{name}.user"));
         if host.exists(&user_file) {
             continue;
         }
-        let (user, group) = render::guest_records(&name, uid);
+        let (user, group) = render::account_records(&name, uid, account.real_name);
         put(
             host,
             &user_file,
@@ -850,30 +865,53 @@ fn register_userdb(host: &dyn Host, s: &Settings) -> Result<(), Error> {
         added += 1;
     }
     note(format!(
-        "guest uids {}-{} ({added} new records in {USERDB_DIR})",
+        "guest uids {}-{} and vTPM uids {}-{} ({added} new records in {USERDB_DIR})",
         s.uid_base,
-        s.uid_end()
+        s.uid_end(),
+        s.tpm_uid_base,
+        s.tpm_uid_end()
     ));
     Ok(())
 }
 
-/// The first and last guest uids resolve to their names through NSS.
+/// The first and last guest uids, and the first and last vTPM uids
+/// (ADR-0195), resolve to their names through NSS.
 fn verify_guest_uids(host: &dyn Host, s: &Settings, o: &Options) -> Result<(), Error> {
     if o.dry_run {
         return Ok(());
     }
-    let first = host
-        .getent("passwd", &s.uid_base.to_string())
-        .and_then(|l| getent_field(&l, 0).map(str::to_string));
-    let last = host
-        .getent("group", &s.uid_end().to_string())
-        .and_then(|l| getent_field(&l, 0).map(str::to_string));
-    let want_first = format!("{GUEST_NAME_PREFIX}{}", s.uid_base);
-    let want_last = format!("{GUEST_NAME_PREFIX}{}", s.uid_end());
-    if first.as_deref() != Some(want_first.as_str()) || last.as_deref() != Some(want_last.as_str())
+    let name_of = |db: &str, id: u32| {
+        host.getent(db, &id.to_string())
+            .and_then(|l| getent_field(&l, 0).map(str::to_string))
+    };
+    let want = [
+        (
+            "passwd",
+            s.uid_base,
+            format!("{GUEST_NAME_PREFIX}{}", s.uid_base),
+        ),
+        (
+            "group",
+            s.uid_end(),
+            format!("{GUEST_NAME_PREFIX}{}", s.uid_end()),
+        ),
+        (
+            "passwd",
+            s.tpm_uid_base,
+            format!("{TPM_NAME_PREFIX}{}", s.uid_base),
+        ),
+        (
+            "group",
+            s.tpm_uid_end(),
+            format!("{TPM_NAME_PREFIX}{}", s.uid_end()),
+        ),
+    ];
+    if want
+        .iter()
+        .any(|(db, id, name)| name_of(db, *id).as_deref() != Some(name.as_str()))
     {
         return Err(Error::Unsupported(format!(
-            "NSS does not resolve the guest accounts ({} mode; for userdb, is 'systemd' in nsswitch.conf and are the records in {USERDB_DIR}?)",
+            "NSS does not resolve the guest and vTPM accounts ({} mode; for userdb, is 'systemd' in nsswitch.conf and are the records in {USERDB_DIR}?)",
             s.guest_accounts.name()
         )));
     }
@@ -1506,6 +1544,17 @@ pub fn selftest(
     } else {
         bad.push(format!(
             "guest uid {base} does not resolve (systemd would fail it with 217/USER)"
+        ));
+    }
+    let tpm = s.tpm_uid_base.to_string();
+    if host
+        .getent("passwd", &tpm)
+        .is_some_and(|l| getent_field(&l, 2) == Some(tpm.as_str()))
+    {
+        ok(format!("vTPM uid {tpm} resolves"));
+    } else {
+        bad.push(format!(
+            "vTPM uid {tpm} does not resolve (systemd would fail swtpm with 217/USER)"
         ));
     }
     if host.exists(Path::new(TUN_DEVICE)) {

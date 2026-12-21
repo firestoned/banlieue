@@ -482,7 +482,9 @@ mod tests {
         assert_eq!(t.ek_dir, Path::new("/var/lib/banlieue/ek").join(UID));
         assert_eq!(
             t.socket,
-            Path::new("/run/banlieue/ch").join(&n).join("swtpm.sock")
+            Path::new("/run/banlieue/ch/tpm")
+                .join(&n)
+                .join("swtpm.sock")
         );
         assert_eq!(
             t.setup_env,
@@ -491,6 +493,35 @@ mod tests {
         assert_eq!(t.vmid, format!("{MACHINE_NAME}:{UID}"));
         assert_eq!(p.guest.tpm_socket.as_deref(), Some(t.socket.as_path()));
         assert!(plan().tpm.is_none());
+    }
+
+    /// ADR-0195: the vTPM runs as the guest's parallel vTPM uid, and its
+    /// socket has a directory of its own under the run root's `tpm/`, not
+    /// the guest's run directory, which swtpm (not in the guest's group)
+    /// cannot write. The socket a vTPM from before the upgrade still
+    /// listens on is the old one, in the run directory.
+    #[test]
+    fn a_vtpm_plan_runs_as_the_vtpm_uid_with_its_socket_in_its_own_directory() {
+        let p = tpm_plan();
+        let t = p.tpm.as_ref().unwrap();
+        let n = HOST_UID.to_string();
+        assert_eq!(t.uid, Some(2_100_007));
+        assert_eq!(t.socket_dir, Path::new("/run/banlieue/ch/tpm").join(&n));
+        assert_eq!(t.socket, t.socket_dir.join("swtpm.sock"));
+        assert_eq!(t.legacy_socket, p.run_dir.join("swtpm.sock"));
+    }
+
+    /// A host config written before ADR-0195 names no vTPM uid: the plan
+    /// still forms (so a machine can be stopped or deleted), with no uid,
+    /// and bringing the vTPM up is refused (`machine.rs`).
+    #[test]
+    fn a_host_without_a_vtpm_range_plans_a_vtpm_with_no_uid() {
+        let mut c = test_fixtures::with_tpm(config());
+        c.guests.tpm_uid_base = None;
+        let mut s = spec();
+        s.tpm_enabled = true;
+        let p = plan_machine(UID, MACHINE_NAME, "ch-a", &s, &c, HOST_UID).expect("plan");
+        assert_eq!(p.tpm.as_ref().unwrap().uid, None);
     }
 
     /// Manufacture gets this machine's `--vmid` (the EK's CN) and EK
