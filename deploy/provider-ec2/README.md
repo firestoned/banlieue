@@ -13,7 +13,8 @@ attach each part on its own:
   authority over the account creates **once**: the staging bucket's policy
   and lifecycle, the VM Import service role, the cluster's OIDC provider,
   banlieue's two roles and their trust, and the `banlieue-provider` tag on
-  the security groups and hand-published AMIs the provider may use. In a
+  the security groups and hand-published AMIs the provider may use, and,
+  where Macs are used, the Mac Dedicated Host quota. In a
   regulated organisation this is the cloud team's work: banlieue never
   needs, and never holds, a permission to create a bucket, a role or an
   OIDC provider. The `admin-*.json` policies are only for a site where the
@@ -26,7 +27,8 @@ attach each part on its own:
   creates.
 - **Runtime** (`iam/runtime/`): banlieue's grants on what it **creates and
   operates** itself: instances, volumes, network interfaces, import tasks,
-  snapshots and images, plus the source-binding deny.
+  snapshots and images, Mac Dedicated Hosts where Macs are used, plus the
+  source-binding deny.
 
 Bootstrap and runtime are attached to banlieue's two roles: the
 **provider** role (the `banlieue provider ec2` workload) and the
@@ -66,7 +68,8 @@ token.
 it creates: launching, starting, stopping and terminating instances,
 reading their console and NitroTPM endorsement key, turning IMDS off,
 importing a disk and registering, deregistering and deleting AMIs and their
-snapshots, and the region's reads. `iam/bootstrap-base.json` is every action
+snapshots, allocating, placing on and releasing its own Mac Dedicated
+Hosts, and the region's reads. `iam/bootstrap-base.json` is every action
 on what the site created first: a launch's subnet (no public IP) and
 banlieue-tagged security group, `iam:PassRole` of the VM Import role,
 object writes to the staging bucket, and use of an EBS key through EC2.
@@ -194,6 +197,32 @@ Not attached to anything banlieue runs.
 | `iam/setup/admin-iam.json` | OIDC provider, three roles | Register the cluster's issuer; create the provider, publisher and VM Import roles (`PROVIDER_ROLE_NAME`, `PUBLISHER_ROLE_NAME`, `VMIMPORT_ROLE_NAME`) and manage their inline policies and trust. Those three roles only; no `PassRole`, no managed-policy attach. |
 | `iam/setup/admin-ec2.json` | security groups, AMIs | Add the `banlieue-provider` = `PROVIDER_TAG_VALUE` tag (and no other) to security groups and AMIs; find them in the region. |
 
+### Mac Dedicated Hosts: setup and runtime
+
+Only for a `Provider` that runs macOS (`osFamily: macos`). A Mac instance
+runs only on a Dedicated Host, which banlieue allocates, places its
+instances on and releases itself, so the host is a runtime resource like an
+instance. The site's part is a quota, not a resource.
+
+**Setup** (the account owner or the cloud team, once per region):
+
+| What | How |
+| --- | --- |
+| The host quota | Raise `L-B90B5B66` ("Running Dedicated mac2-m2 Hosts", default 0) in the `Provider`'s region to at least `spec.connection.ec2.maxHosts`, through Service Quotas. It is the hard cap on how many hosts banlieue can hold, since IAM cannot count hosts. banlieue reads the quota and never requests a change. |
+| The permissions boundary | Use the current `runtime-base.json` (or the rendered `boundary.json`): it carries the host actions. A boundary rendered before Mac support refuses them even when `provider-mac.json` is attached. |
+| Nothing else | No subnet, security group, bucket, role or key is added, and nothing is tagged by hand: banlieue tags each host in the `AllocateHosts` call itself. `admin-iam.json` already covers attaching `provider-mac.json` (`iam:PutRolePolicy` on the provider role), so there is no new `admin-*.json`. |
+
+**Runtime** (attach to the provider role, beside `provider-ec2.json`):
+
+| File | Grants |
+| --- | --- |
+| `iam/runtime/provider-mac.json` | `AllocateHosts` of exactly one `mac2-m2.metal` host per call, auto-placement and host recovery off, tagged `banlieue-provider` = `PROVIDER_TAG_VALUE` with an owner uid, and only banlieue's own tag keys; `CreateTags` only as part of that call; `ReleaseHosts` only on hosts tagged as this `Provider`'s; `ModifyInstancePlacement` only on instances tagged as this `Provider`'s; `DescribeHosts` in `REGION`. Placeholders: `ACCOUNT_ID`, `REGION`, `PROVIDER_TAG_VALUE`. |
+
+Never granted: `ModifyHosts` (auto-placement and recovery stay off),
+releasing or placing on a host another `Provider` or a person allocated,
+and anything on a host type other than `mac2-m2.metal`. The publisher role
+needs nothing for Macs.
+
 ### Incident
 
 | File | What it is |
@@ -317,7 +346,9 @@ from the same documents.
    done
    ```
 
-   Add `bootstrap/kms.json` the same way when a customer managed key is used.
+   Add `bootstrap/kms.json` the same way when a customer managed key is used,
+   and `runtime/provider-mac.json` only where Macs are used, after the
+   host quota is raised ([Mac Dedicated Hosts](#mac-dedicated-hosts-setup-and-runtime)).
 
 3. **Tag what the provider may use.** `RunInstances` is allowed only in a
    security group tagged `banlieue-provider` = `PROVIDER_TAG_VALUE`, and only
@@ -726,3 +757,10 @@ their content is unchanged.
 
 The pool and sealed-pool e2e suites passed under the same files on
 2026-11-30, so all four suites of `make ec2-e2e-all` have passed live.
+
+**Mac Dedicated Hosts: not yet run live.** `provider-mac.json` and the
+host statements in `runtime-base.json` pass `make ec2-iam-check` and match
+the calls the `banlieue-aws` client makes against its fake, but no host has
+been allocated under them. The quota has been raised in a real account and
+nothing else. Running them live, from a boundary that carries them, is the
+first step of the Mac phase 0 run (roadmap 28).

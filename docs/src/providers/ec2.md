@@ -119,6 +119,11 @@ throughout; `111122223333` stands for your account):
   the On-Demand vCPU headroom it reads from Service Quotas as capacity (see
   [Failure domains](#failure-domains)); a create EC2 still refuses over
   quota is reported on the machine as `QuotaExceeded`.
+- **Mac host quota**, only to run macOS: raise `L-B90B5B66` ("Running
+  Dedicated mac2-m2 Hosts", 0 by default) in the region to at least the
+  `Provider`'s `maxHosts`. banlieue allocates and releases the Dedicated
+  Hosts itself and tags them as it allocates them; the quota is the only
+  Mac prerequisite, and the hard cap on how many hosts it can hold.
 
 Check what a type offers where:
 
@@ -214,7 +219,9 @@ STS, no secrets, no KMS administration, and no network create. Rendered
 together they give `boundary.json`, one managed policy to attach to
 **both** roles as their permissions boundary: whatever inline policy a role
 later carries, it can never do more than that. A cloud team with its own
-boundary uses the two bases to review against it.
+boundary uses the two bases to review against it. A boundary rendered before Mac
+support lacks the Dedicated Host actions and refuses them even with
+`provider-mac.json` attached: re-render it before running Macs.
 
 Render, validate and attach them as
 [`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md)
