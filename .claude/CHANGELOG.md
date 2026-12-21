@@ -7,6 +7,23 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-21 14:00] - docs(ec2): the Mac Dedicated Host setup and runtime IAM (ADR-0196, roadmap 28)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `deploy/provider-ec2/README.md`: a "Mac Dedicated Hosts: setup and runtime" section. Setup is the `L-B90B5B66` host quota (the hard cap, since IAM cannot count hosts), a permissions boundary rendered from the current `runtime-base.json`, and nothing else: no new resource, no hand tagging, no new `admin-*.json` (`admin-iam.json` already covers `PutRolePolicy`). Runtime is `runtime/provider-mac.json`, with its conditions, placeholders and what is never granted. The overview, the base-policy paragraph and setup step 2 name the Mac parts; the verification status says the Mac policies have not run live.
+- `docs/src/providers/ec2.md`: the Mac host quota as a prerequisite, and a boundary rendered before Mac support must be re-rendered.
+
+### Why
+#377 shipped `provider-mac.json` and the host statements in `runtime-base.json` with a single row in the provider-role table, so the site's half (the quota and the boundary) was nowhere a cloud team would read it. A live check found the account's boundary still without the host actions, as expected before the Mac run: it is applied as the first step of roadmap 28 phase 0, not before.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-21 12:00] - feat(ec2,guest,imagebuilder): Nitro Enclaves provider, guest helper and EIF measurement (roadmap 27 phases C and E)
 
 **Author:** Erick Bourgeois
