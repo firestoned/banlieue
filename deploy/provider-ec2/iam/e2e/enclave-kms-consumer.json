@@ -1,0 +1,16 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DecryptOnlyForTheAttestedEnclave",
+      "Effect": "Allow",
+      "Action": "kms:Decrypt",
+      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/ENCLAVE_KMS_KEY_ID",
+      "Condition": {
+        "StringEqualsIgnoreCase": {
+          "kms:RecipientAttestation:ImageSha384": ["ENCLAVE_PCR0"]
+        }
+      }
+    }
+  ]
+}
