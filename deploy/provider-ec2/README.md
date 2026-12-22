@@ -185,6 +185,7 @@ at all.
 | `iam/setup/iam-vmimport-s3.json` | The VM Import role's S3 permissions: read the staging bucket only. |
 | `iam/setup/iam-vmimport-ec2.json` | The VM Import role's EC2 permissions: `CopySnapshot` in the region and `DescribeSnapshots`, nothing else. |
 | `iam/setup/iam-vmimport-kms.json` | Optional: the VM Import role's use of the customer managed key, on that key only. No `kms:ViaService` condition: VM Import refuses a role whose key grant carries one. |
+| `iam/setup/kms-enclave-key-policy.json` | Only for a consumer of Nitro Enclaves ([below](#nitro-enclaves)): the key policy of a KMS key only an attested enclave can decrypt. The consumer role (`ENCLAVE_CONSUMER_ROLE_NAME`) may `kms:Decrypt` only when the request carries an attestation document whose `ImageSha384` (PCR0) is the published one; every principal, the account's administrators included, is denied `kms:Decrypt` and `kms:ReEncryptFrom` otherwise (they keep the right to change the key policy, as any key's administrators do, so who may administer the key is part of the trust). The key and the role are the consumer's, not banlieue's. |
 
 ### Setup: if the banlieue administrator does it
 
@@ -237,6 +238,37 @@ Never attached to anything banlieue runs, and not needed to run banlieue.
 | --- | --- |
 | `iam/e2e/sealing-isolation-actor.json` | The inline policy of a test-only role that `make ec2-sealing-isolation-e2e` assumes (`BANLIEUE_E2E_ACTOR_ROLE_ARN`) to copy a sealed member's stopped root volume into a new NitroTPM AMI, which no banlieue role can do: `ec2:CreateSnapshot` of a volume tagged with the `Provider` and `owner-kind=EC2Machine`, `ec2:RegisterImage` from a snapshot carrying the run's `banlieue-e2e-run` tag, tags only at creation and only `Name`, `banlieue-provider` and `banlieue-e2e-run`, and `ec2:DeregisterImage`/`ec2:DeleteSnapshot` only on what carries the run tag. Give the role its own trust (`iam-role-trust.json` rendered for the test's ServiceAccount), never the provider's or the publisher's. |
 
+### Test only: the Nitro Enclaves e2e
+
+Never attached to anything banlieue runs, and not needed to run banlieue.
+
+| File | What it is |
+| --- | --- |
+| `iam/e2e/enclave-kms-consumer.json` | The inline policy of the test-only consumer role phase F's enclave e2e uses: `kms:Decrypt` on the one test key (`ENCLAVE_KMS_KEY_ID`), only with the published PCR0 in the attestation, nothing else. Its key carries `setup/kms-enclave-key-policy.json` rendered for this role. The test proves the enclave decrypts and the parent, with the same credentials, is refused. |
+
+### Nitro Enclaves
+
+An enclave parent needs **no new grant** for banlieue's roles, so nothing
+in `runtime/`, `bootstrap/` or the bases changes:
+
+- `RunInstances` with `EnclaveOptions.Enabled` is allowed by the same
+  statement as any launch in `runtime/provider-ec2.json`. EC2 has no IAM
+  condition key for the enclave option, so it cannot be narrowed, nor
+  forbidden, by policy; banlieue fixes it at launch from the class and never
+  calls `ModifyInstanceAttribute`, which no banlieue role holds.
+- The `EnclaveRunning` condition comes from `ec2:GetConsoleOutput`, already
+  granted on the `Provider`'s instances for `GuestReady`.
+- Nothing is created before banlieue starts, so there is no bootstrap part.
+
+What an enclave is **for** (attestation, KMS, a broker) is the consumer's,
+not banlieue's: banlieue publishes the PCRs on `VMImage.status` and never
+calls KMS. A consumer that releases a secret to the enclave creates its own
+key and role; `setup/kms-enclave-key-policy.json` is the key policy to start
+from, with PCR0 taken from `status.enclaveMeasurements.pcr0`. During an EIF
+rollout list both PCR0 values in both statements, and remove the old one
+once no instance runs it. The parent has no instance profile (banlieue
+refuses one), so the consumer hands its software credentials its own way.
+
 ## Placeholders
 
 The files carry placeholders, never real values. `scripts/render-ec2-iam.sh`
@@ -258,6 +290,9 @@ longer parses:
 | `ISSUER_HOST_PATH` | The cluster's ServiceAccount issuer URL without `https://`, e.g. `oidc.example.com/cluster`. |
 | `SERVICEACCOUNT_NAMESPACE`, `SERVICEACCOUNT_NAME` | The ServiceAccount a role trusts ([below](#credential)). Differs per role, so render `iam-role-trust.json` once per role. |
 | `REVOKE_BEFORE` | ISO 8601 UTC time of revocation, e.g. `2026-11-26T12:00:00Z`. |
+| `ENCLAVE_CONSUMER_ROLE_NAME` | Nitro Enclaves only: the name (with path) of the consumer's role that decrypts in the enclave. |
+| `ENCLAVE_PCR0` | Nitro Enclaves only: the EIF's PCR0, 96 hex digits, from `VMImage.status.enclaveMeasurements.pcr0`. Add entries for a rollout. |
+| `ENCLAVE_KMS_KEY_ID` | Nitro Enclaves e2e only: the test key's ID. |
 
 Render the provider role's runtime policies:
 

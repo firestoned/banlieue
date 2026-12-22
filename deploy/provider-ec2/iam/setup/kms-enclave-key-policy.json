@@ -1,0 +1,37 @@
+{
+  "Version": "2012-10-17",
+  "Id": "banlieue-enclave-key",
+  "Statement": [
+    {
+      "Sid": "AccountAdministersTheKey",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::ACCOUNT_ID:root" },
+      "Action": "kms:*",
+      "Resource": "*"
+    },
+    {
+      "Sid": "ConsumerDecryptsOnlyForTheAttestedEnclave",
+      "Effect": "Allow",
+      "Principal": { "AWS": "arn:aws:iam::ACCOUNT_ID:role/ENCLAVE_CONSUMER_ROLE_NAME" },
+      "Action": "kms:Decrypt",
+      "Resource": "*",
+      "Condition": {
+        "StringEqualsIgnoreCase": {
+          "kms:RecipientAttestation:ImageSha384": ["ENCLAVE_PCR0"]
+        }
+      }
+    },
+    {
+      "Sid": "NobodyDecryptsOutsideTheAttestedEnclave",
+      "Effect": "Deny",
+      "Principal": { "AWS": "*" },
+      "Action": ["kms:Decrypt", "kms:ReEncryptFrom"],
+      "Resource": "*",
+      "Condition": {
+        "StringNotEqualsIgnoreCase": {
+          "kms:RecipientAttestation:ImageSha384": ["ENCLAVE_PCR0"]
+        }
+      }
+    }
+  ]
+}
