@@ -7,6 +7,36 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-22 13:25] - docs(security): threat model pass for Mac hosts and Nitro Enclaves phases C and E (ADR-0196, ADR-0197)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md`: a full pass over all ten sections for #377 (Mac Dedicated Host lifecycle, roadmap 28 phase C, ADR-0196, still Proposed) and #379 (Nitro Enclaves provider, guest helper and EIF measurement, roadmap 27 phases C and E, ADR-0187 and ADR-0197). `Last full pass` advanced to 2026-12-22; the range stays ADR-0001 to ADR-0197, the newest ADR in `docs/adr/`.
+  - §1: the enclave paragraph no longer says the envelope, console line and measurement are not built; it says what each does, that none has run on EC2, that no key, signature or credential is added, and where each of ADR-0187 Decision 7's three classical primitives is recorded. A new Mac paragraph models the host code as built but unproven live, names the billing-abuse surface (24-hour minimum per host) and says where each limit is enforced: `maxHosts` in the provider's process (`reconciler/hosts.rs`), the IAM conditions in `iam/runtime/provider-mac.json`, and the hard cap, the AWS host quota `L-B90B5B66`. The memory-safety paragraph counts the thirteen `unsafe` blocks in `crates/banlieue-guest-ec2/src/nitro.rs` and the `systemctl is-system-running` subprocess in `stopped.rs`.
+  - §2: the EC2 provider row (enclave launch, envelope, `EnclaveMismatch`, console read, enclave lists; host release rules, quota read, acquire not called), the image builder row (anonymous digest-pinned EIF pull, layer rules, measurement) and the EC2 guest helper row (envelope, `enclave`, `enclave-run`, `enclave-stopped`, vsock heartbeat).
+  - §3: A-2 (the enclave request in user data and on `COS_OEM`), A-16 (hosts owned by the `Provider`), A-19 (the `provider` label on the cloud sweep counters and the new host gauge, which the old text said no metric carried), A-44 (now written by the image builder), new A-45 (Mac Dedicated Hosts).
+  - §4: new actor for the `VMImage` author and publisher of an enclave image; the AWS control-plane actor gains Dedicated Hosts and the Nitro hypervisor and attestation PKI.
+  - §5: the EC2 diagram shows the enclave launch, the host read and release, the hosts finalizer and the in-guest enclave path; a new TB-6 block shows the enclave image pull; the TB-6 summary row names the new crossing.
+  - §6: TB-1 rows for the hosts finalizer (residual pointed to §8) and for the enclave image reference; TB-4 EC2 intro paragraphs for enclaves and Mac hosts; three enclave rows updated (launch, published lists, `EnclaveRunning`); new rows for the envelope, a direct writer's enclave request, debug mode and CID, the enclave-to-helper vsock channel, a stopped enclave, Mac host billing abuse, host release, deletion while hosts bill, forged host status and capacity, and the region-wide `DescribeHosts`; a TB-6 row for the EIF bundle.
+  - §7.38: items (p) Mac hosts and (q) Nitro Enclaves.
+  - §8: new entries for a stolen session allocating hosts up to the quota, the hosts finalizer on any `Provider`, the Mac lifecycle not run live, Nitro phases C and E not run on EC2, the classical attestation signature, and the image builder's pull to any HTTPS host; the classical-key-exchange row names enclave image registries.
+  - §9: the AWS bullet's Nitro sentence covers what is now built, and records KMS's RSA recipient encryption and the enclave-to-KMS TLS as the image owner's, with the condition that would bring them into §8.
+- Trigger questions, #377: new binary or controller, no (new reconciler code in the EC2 provider: §2); new CRD field, no (`maxHosts` came with phase B; this PR adds the finalizer constant: A-45); new credential, no; new identity or RBAC grant, yes (`patch` on `providers`, already in TB-1 and TB-2, residual added to §8); new admission policy, yes (`provider-ec2-hosts-finalizer.yaml`, TB-1, TB-2); new namespace or PSA change, no; new external call, yes (`DescribeHosts`, `ReleaseHosts`, the host quota read; `AllocateHosts` granted but not called: TB-4); shared storage, no; boot-path dependency, no; new boundary, no (same EC2 endpoint, a new resource type); accepted risks, yes (three new §8 entries); §7 or §9 assumptions, no.
+- Trigger questions, #379: new binary or crate, no (new modules in the provider, guest helper, image builder and `banlieue-oci`); new field carrying user data, yes (the enclave request inside EC2 user data, A-2); new credential, no; new identity, RBAC grant or admission policy, no; namespace or PSA, no; new external call, yes (the image builder pulls from any registry an enclave image names: TB-6, §8); shared storage, no; new boot-path dependency, yes (the EIF bundle: TB-6); new boundary, yes (enclave to parent helper over vsock, inside the guest: §5, TB-4); accepted risks, yes (three new §8 entries, one widened); §7 or §9 assumptions, yes (§9 now names the two KMS primitives as the image owner's).
+- Post-quantum: no new key, signature or TLS server; one new TLS client link (image builder to the enclave image's registry, through `banlieue-tls`, recorded in §8). `cargo tree --workspace --target all -e normal,build -i ring` prints nothing.
+
+- `docs/src/security/threat-model.md` §7.38 (q) and §9: cite the enclave KMS key policy template (`iam/setup/kms-enclave-key-policy.json`) and the test-only consumer policy (`iam/e2e/enclave-kms-consumer.json`) that #381 added; banlieue's own roles still hold no KMS grant for an enclave key.
+
+### Why
+The previous pass (#374) modelled roadmap 27 phases A, B and D only and said the envelope, console line and measurement were not built, which #379 made false; #377 changed four lines of the threat model for a grant that can spend money. `.claude/rules/threat-modeling.md` requires a full pass after each implemented decision.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-21 14:00] - docs(ec2): the Mac Dedicated Host setup and runtime IAM (ADR-0196, roadmap 28)
 
 **Author:** Erick Bourgeois
