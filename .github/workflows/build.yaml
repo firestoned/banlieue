@@ -739,7 +739,7 @@ jobs:
 
       - name: Upload SARIF to Code Scanning
         if: always() && hashFiles('grype-*-Prelay.sarif') != ''
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: grype-${{ github.event_name }}-Prelay.sarif
           category: grype-${{ github.event_name }}-Prelay
@@ -1384,7 +1384,7 @@ jobs:
 
       - name: Upload SARIF to Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ env.SARIF_FILE }}
           category: grype-${{ github.event_name }}-${{ matrix.variant.name }}
@@ -1772,7 +1772,7 @@ jobs:
           ls -lhR release sboms signatures
 
       - name: Upload release assets
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           # Appended to whatever the maintainer wrote when publishing.
           body_path: notes/RELEASE_NOTES.md
