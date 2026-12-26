@@ -63,6 +63,13 @@ updates:
       rust-dependencies:
         patterns: ["*"]
         update-types: ["major", "minor", "patch"]
+    ignore:
+      # jiff must be the version k8s-openapi re-exports in `Time`: a newer
+      # major beside it gives two `jiff::Timestamp` types and the build fails
+      # (jiff 1.1 against k8s-openapi 0.29's jiff 0.2, December 2026). Lift
+      # this once a k8s-openapi release depends on the next jiff major.
+      - dependency-name: "jiff"
+        update-types: ["version-update:semver-major"]
 
   # Docs site (Poetry).
   - package-ecosystem: "pip"

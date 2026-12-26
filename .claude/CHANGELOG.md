@@ -7,6 +7,30 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-26 17:00] - build(deps): the open Dependabot PRs for v0.7.8, Clippy 1.101 fixed
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.github/workflows/{build,codeql,docs,sast,scorecard}.yaml`: codeql-action 4.39.6 to 4.39.7 (init, analyze, upload-sarif), action-gh-release 3.0.5 to 3.0.6, upload-pages-artifact 5.0.0 to 5.0.1 (was #386).
+- `Dockerfile.prelay`, `.clusterfuzzlite/Dockerfile`: the debian and oss-fuzz base-builder-rust digests re-pinned (was #384; its glibc-dynamic re-pin is already in the release prep entry below).
+- `Cargo.toml`, `Cargo.lock`: serde-saphyr 2.2 to 3.1, tokio, tracing, tracing-subscriber, x509-cert, rustls, aws-lc-rs and zbus patch and minor bumps (was #385). **jiff stays 0.2**: #385 moved it to 1.1, which gives two `jiff::Timestamp` types beside the one k8s-openapi 0.29 re-exports in `Time`, and the build failed in `banlieue-cloud`. The lockfile is Dependabot's own apart from the workspace crates pointing back at jiff 0.2.46.
+- `.github/dependabot.yml`: ignores jiff semver-major updates until a k8s-openapi release depends on the next jiff major, so the cargo group stops proposing a bump that cannot build.
+- `crates/banlieue-provider-ec2/src/publish.rs`: `RawDisk::len` for `Vec<u8>` calls `Vec::len(self)` instead of `self.as_slice().len()`; Clippy 1.101 (`unnecessary_as_slice`) failed all three Dependabot PRs on this one line.
+
+### Checks
+- On Rust 1.101.0 (the stable CI uses): `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --all-features -- -D warnings`, `cargo test --workspace --all-features` (7304 passed, 0 failed), `cargo deny check` (advisories, bans, licenses, sources ok), `cargo tree -i ring` empty.
+
+### Why
+Ship v0.7.8 with current dependencies and a green Clippy, in one PR instead of three red ones.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Dependency, CI action and base-image bumps; one line of code.
+
 ## [2026-12-25 12:00] - Release prep: v0.7.8
 
 **Author:** Erick Bourgeois
