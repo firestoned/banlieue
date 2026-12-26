@@ -7,6 +7,31 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-25 12:00] - Release prep: v0.7.8
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Dockerfile.chainguard`: the `glibc-dynamic` base re-pinned from `sha256:1b4cf2ab…` to `sha256:8d154854…`. The v0.7.7 default image carries glibc `2.44-r32`, with fixed findings (CVE-2026-136270, CVE-2026-146837 and CVE-2026-146838 High, CVE-2026-145112 Low, four GHSA ids; fixed in `2.44-r34` to `r38`); the new base scans with no finding.
+- `deny.toml`: the `hashbrown@0.16` skip comment names kube-runtime 5.3 (was 5.2).
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.7 to 0.7.8 section (CRDs, `install.yaml`, the two new admission policies, the image base, pools, Nitro Enclaves and Mac notes, and the Cloud Hypervisor host steps, host before provider), which absorbs the "Cloud Hypervisor hosts in the next release" notes.
+- Workspace version stays 0.7.4: patch releases are a tag, and release CI stamps the tag into the manifests and docs (#376).
+
+### Review
+- **VEX review:** all 7 statements still apply. Scanned `ghcr.io/firestoned/banlieue:v0.7.7`, `:v0.7.7-distroless` and `banlieue-prelay:v0.7.7` (linux/amd64) without `--vex` after `grype db update`. Each of the 7 glibc ids (CVE-2010-4756, CVE-2018-20796, CVE-2019-1010022 to 1010025, CVE-2019-9192) is still reported against `libc6` in the distroless variant; none states an exit condition; none argues from absence of a crate. `.vex/prelay/` has no statements and `.vex/.affected-functions.json` maps no CVE, so neither has anything to review. New, unfixed Debian findings in the distroless base (gcc-14, libssl3t64, libc6) are not suppressed; the gate fails only on fixed findings.
+- **deny.toml review:** no `ignore` entries; `cargo deny check advisories bans` reports no `advisory-not-detected` or `unmatched-skip`. The one `skip`, `hashbrown@0.16`, is still needed (removing it brings the duplicate warning back: 0.16.1 via kube-runtime 5.3.0, 0.17.2 via indexmap 2.14.2); its comment is updated. `skip-tree` is empty.
+- Not done here: `CHANGELOG.md` (git-cliff) has not been regenerated since 0.7.4; release CI renders each release's notes.
+
+### Why
+Cut v0.7.8 with the Cloud Hypervisor host hardening (F1, F9 and the vTPM's own uid), Nitro Enclaves phases A to E and the Mac host lifecycle, from a base without fixed findings.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Release metadata, a base-image pin and docs; no code change.
+
 ## [2026-12-22 13:25] - docs(security): threat model pass for Mac hosts and Nitro Enclaves phases C and E (ADR-0196, ADR-0197)
 
 **Author:** Erick Bourgeois

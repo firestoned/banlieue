@@ -403,6 +403,76 @@ VMM pin stays at v55.0.
 - **For developers:** `banlieue-api` 0.7.4 is the same API as 0.7.3. Pin
   `banlieue-api = "=0.7.4"`.
 
+## 0.7.7 to 0.7.8
+
+A patch release. Several CRDs gain fields, two admission policies are new,
+and Cloud Hypervisor hosts need `install` re-run, host before provider.
+No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
+
+- **CRDs:** re-apply `crds.yaml` with `--server-side`. Fields are added,
+  none removed or retyped: Nitro Enclaves (`VMClass` `nitroEnclave`,
+  `VMImage` `enclaveImage` and `status.enclaveMeasurements`, the
+  `EC2Machine` enclave fields), Mac instances (`Provider` `maxHosts` and
+  `macHosts`, `VMImage` `osFamily: macos`, `EC2Machine` `hostID`), and the
+  `VirtualMachinePool` scale subresource and the failure domains it cannot
+  use.
+- **Controller, operator and RBAC:** re-apply `install.yaml`. The operator
+  renders the `ec2` provider's ClusterRole, which gains `patch` on
+  `providers` for the Mac host finalizer.
+- **Admission:** apply the two new policies from `admission-policies.yaml`
+  (they are in `deploy/admission/`):
+    - `provider-ec2-hosts-finalizer.yaml`, with any `ec2` `Provider`: it
+      confines a provider's new `patch` on `Provider`s to adding or removing
+      the `banlieue.io/ec2-hosts` finalizer. Apply it before or with the new
+      operator.
+    - `vmimage-enclave-measurements.yaml`, wherever an `enclaveImage` is
+      set: only the image builder may write a `VMImage`'s enclave
+      measurements.
+- **Images:** the usual bump to `v0.7.8`. The default image is rebuilt on a
+  newer Chainguard `glibc-dynamic` base, which carries the current glibc
+  fixes.
+- **Pools:** no action. A pool scaled down removes its surplus members
+  promptly instead of keeping an unschedulable one for half an hour,
+  `kubectl scale` works on a `VirtualMachinePool` through its scale
+  subresource (it reads and writes `warmReplicas`), and the status names
+  the failure domains a pool cannot use.
+- **EC2: Nitro Enclaves** (a capability of the `ec2` class, not yet run on
+  EC2): no IAM change for banlieue's roles. A consumer that releases a KMS
+  key to an enclave writes its key policy from
+  `deploy/provider-ec2/iam/setup/kms-enclave-key-policy.json`
+  ([guide](../providers/ec2.md)).
+- **EC2: Mac instances** (not yet run live; nothing allocates a host yet):
+  no action unless you plan to run macOS. Then raise the `L-B90B5B66`
+  quota, re-render the permissions boundary from the current
+  `runtime-base.json` and attach `runtime/provider-mac.json`
+  ([details](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md#mac-dedicated-hosts-setup-and-runtime)).
+- **Cloud Hypervisor hosts:**
+    - **Re-run `banlieue host cloud-hypervisor install` on each host** with the
+      new binary. It rewrites the `banlieue-ch@` and `banlieue-swtpm@` templates:
+      a guest's VMM may now create only unix sockets and sends no IP traffic
+      (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`), its vTPM has no
+      network at all, and both lose kernel surface they never use
+      ([details](../providers/cloud-hypervisor-host-systemd.md#the-guest-unit)).
+    - **Running guests are not restarted.** Each VMM and swtpm keeps the sandbox
+      it started with and takes the new one at its next start (a power cycle, a
+      restart, a move). Nothing is needed from tenants.
+    - On a host with a v1 cgroup hierarchy `IPAddressDeny=` is not enforced;
+      the address-family restriction still applies there.
+    - **Each guest's vTPM moves to its own account.** `install` registers a
+      `banlieue-t<uid>` account per guest uid, from a second range
+      (`--tpm-uid-base`, default `2100000`; it must be clear of the guest range
+      and of other accounts, and is kept once written), adds the
+      `/run/banlieue/ch/tpm` directory and rewrites the `banlieue-swtpm@`
+      template to run as that account. A guest whose VMM is running keeps its
+      vTPM as it is; at its next start the provider stops the old swtpm, hands
+      the TPM state to the new account and starts swtpm under it. The state
+      files are the same ones, re-owned, not a new TPM
+      ([details](../providers/cloud-hypervisor-host-systemd.md)).
+    - **Upgrade the host before the provider.** A provider whose host config
+      has no `tpm_uid_base` refuses to start a vTPM; `install` writes both.
+    - The `banlieue-vfio@` grant unit now sees `/dev`, `/sys` and `/proc`
+      read-only; `install` rewrites it with the others.
+
 ## After 0.7.4: EC2 is first-class
 
 From the release after 0.7.4, the `ec2` provider class is no longer alpha.
@@ -448,32 +518,6 @@ incident.
   base is pinned to a major version (it never did), and a `Provider`
   whose role is refused no longer reconciles in a tight loop. They take
   effect when the provider image is upgraded.
-
-### Cloud Hypervisor hosts in the next release
-
-- **Re-run `banlieue host cloud-hypervisor install` on each host** with the
-  new binary. It rewrites the `banlieue-ch@` and `banlieue-swtpm@` templates:
-  a guest's VMM may now create only unix sockets and sends no IP traffic
-  (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any`), its vTPM has no
-  network at all, and both lose kernel surface they never use
-  ([details](../providers/cloud-hypervisor-host-systemd.md#the-guest-unit)).
-- **Running guests are not restarted.** Each VMM and swtpm keeps the sandbox
-  it started with and takes the new one at its next start (a power cycle, a
-  restart, a move). Nothing is needed from tenants.
-- On a host with a v1 cgroup hierarchy `IPAddressDeny=` is not enforced;
-  the address-family restriction still applies there.
-- **Each guest's vTPM moves to its own account.** `install` registers a
-  `banlieue-t<uid>` account per guest uid, from a second range
-  (`--tpm-uid-base`, default `2100000`; it must be clear of the guest range
-  and of other accounts, and is kept once written), adds the
-  `/run/banlieue/ch/tpm` directory and rewrites the `banlieue-swtpm@`
-  template to run as that account. A guest whose VMM is running keeps its
-  vTPM as it is; at its next start the provider stops the old swtpm, hands
-  the TPM state to the new account and starts swtpm under it. The state
-  files are the same ones, re-owned, not a new TPM
-  ([details](../providers/cloud-hypervisor-host-systemd.md)).
-- **Upgrade the host before the provider.** A provider whose host config
-  has no `tpm_uid_base` refuses to start a vTPM; `install` writes both.
 
 ## For developers
 
