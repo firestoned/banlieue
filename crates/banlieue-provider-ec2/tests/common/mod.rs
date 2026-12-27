@@ -23,10 +23,13 @@
 // Each test binary compiles this module in full but uses only part of it.
 #![allow(dead_code)]
 
+pub mod nitro;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use banlieue_api::banlieue::provider::RAW_EC2_ENCLAVE_VM_CLASSES;
 use banlieue_api::banlieue::{Provider, VMClass, VMImage, VirtualMachine};
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::api::Ec2Api;
@@ -68,6 +71,16 @@ pub const ENV_IMAGE: &str = "BANLIEUE_E2E_IMAGE";
 pub const ENV_CLASS: &str = "BANLIEUE_E2E_CLASS";
 /// Required by the sealed pool: a `tpmEnabled` `VMClass` on a NitroTPM type.
 pub const ENV_TPM_CLASS: &str = "BANLIEUE_E2E_TPM_CLASS";
+/// Required by the enclave suites: a `VMImage` with `spec.enclaveImage`,
+/// measured (`status.enclaveMeasurements`) and ready for the `Provider`.
+pub const ENV_ENCLAVE_IMAGE: &str = "BANLIEUE_E2E_ENCLAVE_IMAGE";
+/// Required by the enclave machine and pool suites: a `nitroEnclave`
+/// `VMClass` the `Provider` lists in `enclaveVmClasses`.
+pub const ENV_ENCLAVE_CLASS: &str = "BANLIEUE_E2E_ENCLAVE_CLASS";
+/// Required by the enclave refusal suite: a `nitroEnclave` `VMClass` the
+/// `Provider` maps to an instance type without Nitro Enclaves (offered in
+/// `vmClasses`, absent from `enclaveVmClasses`).
+pub const ENV_ENCLAVE_UNSUPPORTED_CLASS: &str = "BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS";
 /// Zone names, comma-separated. Required (two of them) by the pool suites;
 /// optional for the machine suites, where it narrows placement.
 pub const ENV_ZONES: &str = "BANLIEUE_E2E_ZONES";
@@ -286,8 +299,17 @@ impl Fixture {
     /// can use [`ENV_TPM_CLASS`]); `min_zones` is how many zones the suite
     /// needs in [`ENV_ZONES`].
     pub async fn load(class_var: &str, min_zones: usize) -> Self {
+        Self::load_with(ENV_IMAGE, class_var, min_zones).await
+    }
+
+    /// [`Self::load`] with the image read from `image_var` (so the enclave
+    /// suites can use [`ENV_ENCLAVE_IMAGE`]). A class read from
+    /// [`ENV_ENCLAVE_CLASS`] or [`ENV_ENCLAVE_UNSUPPORTED_CLASS`] must set
+    /// `nitroEnclave`; one from [`ENV_ENCLAVE_CLASS`] must be listed in each
+    /// zone's `enclaveVmClasses`.
+    pub async fn load_with(image_var: &str, class_var: &str, min_zones: usize) -> Self {
         let provider_name = required(ENV_PROVIDER);
-        let image = required(ENV_IMAGE);
+        let image = required(image_var);
         let class = required(class_var);
         let zones = zones_from_env();
         assert!(
@@ -355,9 +377,21 @@ impl Fixture {
                 "VMClass {class} ({ENV_TPM_CLASS}) is not tpmEnabled"
             );
         }
+        if class_var == ENV_ENCLAVE_CLASS || class_var == ENV_ENCLAVE_UNSUPPORTED_CLASS {
+            assert!(
+                vmclass.spec.nitro_enclave.is_some(),
+                "VMClass {class} ({class_var}) does not set nitroEnclave"
+            );
+        }
 
-        let failure_domains =
-            failure_domains_for(&provider, &zones, &class, vmclass.spec.tpm_enabled);
+        let offered_key = if class_var == ENV_ENCLAVE_CLASS {
+            RAW_EC2_ENCLAVE_VM_CLASSES
+        } else if vmclass.spec.tpm_enabled {
+            RAW_KEY_TPM_VM_CLASSES
+        } else {
+            RAW_KEY_VM_CLASSES
+        };
+        let failure_domains = failure_domains_for(&provider, &zones, &class, offered_key);
         let observer = Observer::new(&ec2.region);
         eprintln!(
             "  ok Provider {provider_namespace}/{provider_name} Ready ({}), VMImage {image} \
@@ -495,24 +529,20 @@ impl Fixture {
     }
 }
 
-/// The `Provider`'s failure domains for `zones`, checking each offers
-/// `class` (and, for a TPM class, NitroTPM). Fails naming what is there.
+/// The `Provider`'s failure domains for `zones`, checking each lists
+/// `class` under the raw key `offered_key` (`vmClasses`, `tpmVmClasses` or
+/// `enclaveVmClasses`). Fails naming what is there.
 fn failure_domains_for(
     provider: &Provider,
     zones: &[String],
     class: &str,
-    tpm: bool,
+    offered_key: &str,
 ) -> Vec<String> {
     let fds = provider
         .status
         .as_ref()
         .map(|st| st.failure_domains.clone())
         .unwrap_or_default();
-    let offered_key = if tpm {
-        RAW_KEY_TPM_VM_CLASSES
-    } else {
-        RAW_KEY_VM_CLASSES
-    };
     zones
         .iter()
         .map(|zone| {
@@ -793,6 +823,11 @@ pub fn refuse(suite: &str, marker: &str, found: &[Leftover]) {
 /// (which stays read-only) and from the provider (which never snapshots).
 pub struct Actor {
     pub ec2: Ec2Client,
+    /// The role the actor assumed ([`ENV_ACTOR_ROLE_ARN`]).
+    pub role_arn: String,
+    /// The actor's credentials, for a client other than EC2 (the enclave
+    /// suite's KMS calls, [`nitro::Kms`]).
+    pub credentials: Arc<dyn CredentialSource>,
 }
 
 impl Actor {
@@ -800,26 +835,12 @@ impl Actor {
     /// [`ENV_ACTOR_TOKEN_FILE`] (or the observer's token file). Fails at
     /// once, naming the variable, when either is missing.
     pub fn new(region: &str) -> Self {
-        let _ = banlieue_tls::install_default_crypto_provider();
         let role = required(ENV_ACTOR_ROLE_ARN);
-        let token = optional(ENV_ACTOR_TOKEN_FILE)
-            .or_else(|| optional(ENV_TOKEN_FILE))
-            .unwrap_or_else(|| {
-                panic!("the actor needs a web identity token: set {ENV_ACTOR_TOKEN_FILE}")
-            });
-        let region_owned = region.to_string();
-        let lookup = move |name: &str| match name {
-            ENV_REGION => Some(region_owned.clone()),
-            ENV_ROLE_ARN => Some(role.clone()),
-            ENV_TOKEN_FILE => Some(token.clone()),
-            _ => None,
-        };
-        let config = WebIdentityConfig::from_lookup(&lookup, ACTOR_SESSION_NAME)
-            .expect("actor web identity settings");
-        let source: Arc<dyn CredentialSource> =
-            Arc::new(WebIdentitySource::new(config).expect("actor web identity"));
+        let source = web_identity_source(region, &role, ACTOR_SESSION_NAME);
         Self {
-            ec2: Ec2Client::new(region, source).expect("actor EC2 client"),
+            ec2: Ec2Client::new(region, source.clone()).expect("actor EC2 client"),
+            role_arn: role,
+            credentials: source,
         }
     }
 
@@ -860,6 +881,61 @@ impl Actor {
                 .map(|s| Leftover::new("snapshot", &short(&s.snapshot_id), &run_of(&s.tags))),
         );
         Ok(found)
+    }
+}
+
+/// Credentials for `role` in `region` by web identity, with the actor's
+/// token ([`ENV_ACTOR_TOKEN_FILE`], or the observer's token file). Fails at
+/// once, naming the variable, when there is no token.
+pub fn web_identity_source(
+    region: &str,
+    role: &str,
+    session_name: &str,
+) -> Arc<dyn CredentialSource> {
+    let _ = banlieue_tls::install_default_crypto_provider();
+    let token = optional(ENV_ACTOR_TOKEN_FILE)
+        .or_else(|| optional(ENV_TOKEN_FILE))
+        .unwrap_or_else(|| panic!("{role} needs a web identity token: set {ENV_ACTOR_TOKEN_FILE}"));
+    let region_owned = region.to_string();
+    let role_owned = role.to_string();
+    let lookup = move |name: &str| match name {
+        ENV_REGION => Some(region_owned.clone()),
+        ENV_ROLE_ARN => Some(role_owned.clone()),
+        ENV_TOKEN_FILE => Some(token.clone()),
+        _ => None,
+    };
+    let config = WebIdentityConfig::from_lookup(&lookup, session_name)
+        .unwrap_or_else(|e| panic!("web identity settings for {session_name}: {e}"));
+    Arc::new(
+        WebIdentitySource::new(config)
+            .unwrap_or_else(|e| panic!("web identity for {session_name}: {e}")),
+    )
+}
+
+/// The regions a live suite may create anything in
+/// (`.claude/rules/canada-only-regions.md`).
+pub const CANADIAN_REGIONS: [&str; 2] = ["ca-central-1", "ca-west-1"];
+
+/// Fails unless `region` is Canadian ([`CANADIAN_REGIONS`]): the suite
+/// would otherwise create instances elsewhere.
+pub fn require_canadian_region(region: &str) {
+    assert!(
+        CANADIAN_REGIONS.contains(&region),
+        "the Provider's region is {region}: these suites create instances only in \
+         {CANADIAN_REGIONS:?} (.claude/rules/canada-only-regions.md)"
+    );
+}
+
+impl Fixture {
+    /// The `Provider`'s region (`connection.ec2.region`).
+    pub fn region(&self) -> String {
+        self.provider
+            .spec
+            .connection
+            .ec2
+            .as_ref()
+            .map(|c| c.region.clone())
+            .expect("connection.ec2")
     }
 }
 

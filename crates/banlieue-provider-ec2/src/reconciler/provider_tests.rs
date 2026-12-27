@@ -848,6 +848,20 @@ mod tests {
         assert_eq!(vcpu_quota_code(MAC2_M2_METAL), None);
     }
 
+    /// A running Mac takes nothing from the On-Demand vCPU headroom, even
+    /// of unknown size (ADR-0196 Decision 5): it runs on a host, not under
+    /// the vCPU quota.
+    #[test]
+    fn a_running_mac_takes_no_vcpu_headroom() {
+        let limits = std::collections::BTreeMap::from([(QUOTA_STANDARD.to_string(), PRESET_QUOTA)]);
+        let headroom = quota_headroom(
+            &limits,
+            &[active(MAC2_M2_METAL, None), active(MAC2_M2_METAL, None)],
+            &std::collections::BTreeMap::new(),
+        );
+        assert_eq!(headroom[QUOTA_STANDARD], PRESET_QUOTA);
+    }
+
     #[tokio::test]
     async fn a_mac_only_zone_publishes_mac_hosts_from_the_view() {
         let fake = FakeEc2::ca_central_1_with_macs();

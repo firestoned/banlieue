@@ -969,10 +969,12 @@ spec:
                         architecture:
                           description: |-
                             The AMI's architecture: EC2's `x86_64` is `amd64`, `arm64` is
-                            `arm64`. An AMI of any other architecture is not made ready.
+                            `arm64`, and `arm64_mac` (macOS on Apple silicon) is `arm64_mac`. An
+                            AMI of any other architecture is not made ready.
                           enum:
                           - amd64
                           - arm64
+                          - arm64_mac
                           type: string
                         bootMode:
                           description: |-

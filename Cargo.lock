@@ -620,6 +620,7 @@ version = "0.7.4"
 dependencies = [
  "anyhow",
  "async-trait",
+ "aws-lc-rs",
  "banlieue-api",
  "banlieue-aws",
  "banlieue-cloud",
@@ -627,17 +628,21 @@ dependencies = [
  "banlieue-guest-ec2",
  "banlieue-provider-sdk",
  "banlieue-tls",
+ "base64 0.23.1",
  "clap",
  "futures",
  "jiff 0.2.46",
  "k8s-openapi",
  "kube",
  "prometheus-client",
+ "rcgen",
+ "reqwest",
  "serde_json",
  "sha2",
  "thiserror",
  "tokio",
  "tracing",
+ "x509-parser",
 ]
 
 [[package]]

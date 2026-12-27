@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -932,6 +932,43 @@ ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new
 	  --ignored --nocapture --test-threads=1
 
 ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+
+# ----- EC2 Nitro Enclaves live e2e (roadmap 27 phase F) ----------------------
+# As above, in ca-central-1 or ca-west-1 only (the suites refuse any other
+# region). BANLIEUE_E2E_ENCLAVE_IMAGE is a VMImage with a measured
+# enclaveImage; for ec2-enclave-e2e it must be the test enclave image whose
+# contract tests/e2e_enclave.rs documents. Every setting is in the tests'
+# module docs (crates/banlieue-provider-ec2/tests/e2e_enclave*.rs).
+#
+# $(call EC2_ENCLAVE_E2E_HELP,<variables>,<target>,<test file>)
+EC2_ENCLAVE_E2E_HELP = \
+  echo "Set BANLIEUE_E2E_PROVIDER and $(1), plus the observer's AWS"; \
+  echo "credentials. Example:"; \
+  echo "  export KUBECONFIG=~/.kube/<cluster>.yaml"; \
+  echo "  BANLIEUE_E2E_PROVIDER=ec2-cc BANLIEUE_E2E_ENCLAVE_IMAGE=kairos-ec2-enclave"; \
+  echo "  BANLIEUE_E2E_ENCLAVE_CLASS=ec2-enclave-small BANLIEUE_E2E_ZONES=ca-central-1a,ca-central-1b"; \
+  echo "  AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=..."; \
+  echo "    make $(2)"; \
+  echo "See crates/banlieue-provider-ec2/tests/$(3).rs for the rest."; \
+  exit 1
+
+ec2-enclave-e2e: ## EC2: Nitro Enclave VM -> GuestReady with EnclaveRunning; in-enclave attestation verifies against the AWS root with the published PCRs; a PCR0-bound KMS key decrypts for the enclave, refuses the parent -> delete leaves nothing (roadmap 27 phase F; needs the actor role and the test EIF; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ACTOR_ROLE_ARN" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ACTOR_ROLE_ARN,ec2-enclave-e2e,e2e_enclave); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-pool-e2e: ## EC2: Nitro Enclave GuestReady pool warms across two zones, every member EnclaveRunning -> claim mirrors it -> refill -> release terminates (roadmap 27 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-pool-e2e,e2e_enclave_pool); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_pool -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-refusal-e2e: ## EC2: a nitroEnclave class on a type without enclaves stays unscheduled (NitroEnclavesUnsupported); an enclaveImage on a class without one (EnclaveImageWithoutEnclave); nothing created (roadmap 27 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_IMAGE BANLIEUE_E2E_CLASS BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-refusal-e2e,e2e_enclave_refusal); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_refusal -- \
+	  --ignored --nocapture --test-threads=1
 
 # ----- Lambda MicroVMs live tests (roadmap 25) -------------------------------
 # Against a real AWS account (and, for the e2e suites, a real cluster running

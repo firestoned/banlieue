@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests {
     use banlieue_api::banlieue::{
-        Architecture, ImageSource, ImageSourceKind, ProviderCapabilities,
+        Ec2ImageArchitecture, ImageSource, ImageSourceKind, OsFamily, ProviderCapabilities,
     };
     use banlieue_aws::FakeEc2;
     use banlieue_aws::types::ImageInfo;
@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(row.reason.as_deref(), Some(reasons::RECONCILED));
         assert_eq!(row.min_os_disk_size_gib, Some(10), "the snapshot's size");
         let a = row.ec2.expect("attributes recorded");
-        assert_eq!(a.architecture, Architecture::Amd64);
+        assert_eq!(a.architecture, Ec2ImageArchitecture::Amd64);
         assert_eq!(a.root_device_name, "/dev/sda1");
         assert_eq!(a.boot_mode.as_deref(), Some("uefi"));
         assert_eq!(a.tpm_support.as_deref(), Some("v2.0"));
@@ -131,7 +131,10 @@ mod tests {
         let mut i = info(IMAGE_ID);
         i.architecture = "arm64".into();
         let row = row_from_image(&provider(), IMAGE_ID, Some(&i));
-        assert_eq!(row.ec2.map(|a| a.architecture), Some(Architecture::Arm64));
+        assert_eq!(
+            row.ec2.map(|a| a.architecture),
+            Some(Ec2ImageArchitecture::Arm64)
+        );
     }
 
     #[test]
@@ -193,6 +196,57 @@ mod tests {
             assert!(row.message.unwrap_or_default().contains(named), "{reason}");
             assert!(row.ec2.is_none(), "{reason}");
         }
+    }
+
+    /// A macOS AMI is ready as `arm64_mac`, never as Linux `arm64`
+    /// (ADR-0196 Decision 1).
+    #[test]
+    fn a_mac_ami_is_ready_and_recorded_as_a_mac() {
+        let mut i = info(IMAGE_ID);
+        i.architecture = "arm64_mac".into();
+        let row = row_from_image(&provider(), IMAGE_ID, Some(&i));
+        assert!(row.ready);
+        assert_eq!(
+            row.ec2.map(|a| a.architecture),
+            Some(Ec2ImageArchitecture::Arm64Mac)
+        );
+    }
+
+    #[test]
+    fn an_intel_mac_ami_is_refused() {
+        let mut i = info(IMAGE_ID);
+        i.architecture = "x86_64_mac".into();
+        let row = row_from_image(&provider(), IMAGE_ID, Some(&i));
+        assert!(!row.ready);
+        assert_eq!(
+            row.reason.as_deref(),
+            Some(reasons::AMI_ARCHITECTURE_UNSUPPORTED)
+        );
+    }
+
+    #[test]
+    fn a_mac_ami_and_os_family_macos_go_together() {
+        for (arch, family, ready) in [
+            ("arm64_mac", OsFamily::Macos, true),
+            ("arm64_mac", OsFamily::Linux, false),
+            ("arm64", OsFamily::Macos, false),
+            ("arm64", OsFamily::Linux, true),
+            ("x86_64", OsFamily::Windows, true),
+        ] {
+            let mut i = info(IMAGE_ID);
+            i.architecture = arch.into();
+            let row = row_from_image(&provider(), IMAGE_ID, Some(&i));
+            let row = check_os_family(&provider(), &family, row);
+            assert_eq!(row.ready, ready, "{arch} {family:?}");
+            if !ready {
+                assert_eq!(row.reason.as_deref(), Some(reasons::AMI_OS_FAMILY_MISMATCH));
+                assert!(row.ec2.is_none() && row.resolved_ref.is_none());
+            }
+        }
+        // A row refused for another reason keeps its own.
+        let missing = row_from_image(&provider(), IMAGE_ID, None);
+        let row = check_os_family(&provider(), &OsFamily::Macos, missing);
+        assert_eq!(row.reason.as_deref(), Some(reasons::AMI_NOT_FOUND));
     }
 
     #[test]

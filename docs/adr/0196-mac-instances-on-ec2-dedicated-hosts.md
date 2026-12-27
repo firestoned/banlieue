@@ -7,6 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Proposed
 - **Date:** 2026-12-19
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-12-26 (Decisions 1, 3 and 5: the recorded AMI
+  architecture, the `osFamily` check, waiting for a new host, and the
+  scheduling reasons, as built)
 - **Related:** Roadmap 28 (macOS on EC2 Mac instances), which first reserved
   ADR-0194 for this decision. Extends
   [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md) (the
@@ -21,7 +24,8 @@ SPDX-License-Identifier: Apache-2.0
   and [ADR-0187](0187-nitro-enclaves-on-ec2.md), the class's other optional
   capabilities.
 
-Not implemented. Roadmap 28 implements it. Its phase 0 answers the questions
+Implemented in part by roadmap 28: phases A to E are written and unit tested,
+and nothing has run against AWS. Its phase 0 answers the questions
 at the end, on live hosts, before this ADR is Accepted.
 
 ## Context
@@ -83,6 +87,14 @@ ordinary `EC2Machine`.
 - A `tpmEnabled` class on a Mac type is already refused in scheduling,
   because the type is absent from `tpmVmClasses`. Admission cannot make this
   check: the type is a per-`Provider` mapping.
+- *Amended 2026-12-26.* The AMI's `arm64_mac` is recorded in its own type,
+  `Ec2ImageArchitecture`, so `VMImage.spec.architecture` stays `amd64` or
+  `arm64`. An Intel macOS AMI (`x86_64_mac`) is refused: `ca-central-1` offers
+  Apple silicon only, and one `macVmClasses` list cannot tell the two apart.
+  An image whose `osFamily` and AMI disagree is refused as
+  `AmiOsFamilyMismatch`, before it can cost a host. The scheduling reasons
+  are `MacTypeRequired` (a macOS image on another type) and
+  `MacImageRequired` (another image on a Mac).
 
 ### 2. banlieue owns the hosts, and the `Provider` caps them
 
@@ -134,6 +146,12 @@ writes `hostID` a moment after it is given a host, so the lock also counts a
 host it handed out as assigned for ten minutes, or until a machine's status
 names it. Without the first a second machine could pass `maxHosts`; without
 the second a release pass could take the host in between.
+
+*Amended 2026-12-26.* A machine launches only on a host `DescribeHosts` shows
+`available`. One allocated under 30 minutes ago that is not listed yet, or is
+still `pending`, is waited for: giving it up would allocate, and bill, a second
+host for one machine. An older `pending` host is being scrubbed and is given up
+as above. Phase 0 measures how long a new host takes.
 
 The machine's `HostAssigned` condition says where it is: `AllocatingHost`,
 `HostScrubbing` (at the limit, with a host in the zone being scrubbed),
@@ -208,6 +226,11 @@ missing from the list would read as free.
 - With neither free nor allocatable hosts, a new VM stays unscheduled with
   reason `MacHostLimitReached`. The message counts the hosts in use and
   scrubbing. The `Provider` stays Ready, as with any used-up quota.
+- *Amended 2026-12-26.* The scheduler subtracts Macs it has placed that are
+  not provisioned yet, first from their zone's free hosts, then from the
+  shared `allocatable`. A Mac that already has its host can be counted twice
+  until it is provisioned, so a VM may wait a little longer than it must;
+  the limit is never passed.
 
 ### 6. `PoweredOff` parks the Mac; `PoweredOn` finds it a host
 

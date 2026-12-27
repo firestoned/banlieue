@@ -376,6 +376,14 @@ impl FakeEc2 {
         self.lock().scrub_describes = describes;
     }
 
+    /// Describes that show a host allocated from now on `pending` before it
+    /// is `available` (0 by default; `u32::MAX` never ends). A launch onto it
+    /// is refused meanwhile. Whether EC2 does this to a new Mac host is one
+    /// of ADR-0196's phase 0 questions.
+    pub fn set_new_host_pending_describes(&self, describes: u32) {
+        self.lock().new_host_describes = describes;
+    }
+
     /// `AllocateHosts` with these Query parameters, as EC2 receives them;
     /// tests use it to send what [`crate::host::AllocateHostRequest`] never
     /// would.
@@ -409,16 +417,21 @@ impl FakeEc2 {
         );
         s.next_dedicated_host += 1;
         let hidden_describes = s.visibility_delay;
+        let pending = s.new_host_describes;
         s.hosts.insert(
             host_id.clone(),
             FakeHost {
                 instance_type,
                 zone_name,
-                state: HostState::Available,
+                state: if pending > 0 {
+                    HostState::Pending
+                } else {
+                    HostState::Available
+                },
                 allocation_time: jiff::Timestamp::now(),
                 tags: spec_tags(&params, TagResourceType::DedicatedHost),
                 occupant: None,
-                scrub_left: 0,
+                scrub_left: pending,
                 hidden_describes,
             },
         );

@@ -41,11 +41,11 @@ use std::sync::Arc;
 use banlieue_api::aws;
 use banlieue_api::banlieue::vmimage::{MAX_EC2_IMAGE_ATTRIBUTE_LEN, MAX_EC2_ROOT_DEVICE_NAME_LEN};
 use banlieue_api::banlieue::{
-    Architecture, Ec2ImageAttributes, ImagePerProviderStatus, ImageSource, ImageSourceKind,
-    Provider, VMImage,
+    Ec2ImageArchitecture, Ec2ImageAttributes, ImagePerProviderStatus, ImageSource, ImageSourceKind,
+    OsFamily, Provider, VMImage,
 };
 use banlieue_aws::Ec2Api;
-use banlieue_aws::types::ImageInfo;
+use banlieue_aws::types::{ARCH_ARM64_MAC, ImageInfo};
 use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::reconciler::{
     list_providers_of_class, providers_in_scope, requeue_default, requeue_long, serves,
@@ -92,8 +92,10 @@ pub mod reasons {
     pub const AMI_NOT_AVAILABLE: &str = "AmiNotAvailable";
     /// The AMI is instance-store backed; banlieue launches EBS only.
     pub const AMI_NOT_EBS_BACKED: &str = "AmiNotEbsBacked";
-    /// The AMI's architecture is neither `x86_64` nor `arm64`.
+    /// The AMI's architecture is not `x86_64`, `arm64` or `arm64_mac`.
     pub const AMI_ARCHITECTURE_UNSUPPORTED: &str = "AmiArchitectureUnsupported";
+    /// The AMI is macOS and `spec.osFamily` is not `macos`, or the reverse.
+    pub const AMI_OS_FAMILY_MISMATCH: &str = "AmiOsFamilyMismatch";
     /// The AMI's root device name is not a `/dev/` device name.
     pub const AMI_ROOT_DEVICE_INVALID: &str = "AmiRootDeviceInvalid";
     /// The AMI could not be read yet (throttled, EC2 or the network
@@ -156,12 +158,14 @@ pub fn row_for(provider: &Provider, source: &ImageSource) -> ImagePerProviderSta
     }
 }
 
-/// The `banlieue` architecture of EC2's `architecture`, or `None` for one
-/// banlieue does not run (`i386`, `x86_64_mac`, `arm64_mac`).
-fn architecture_of(ec2: &str) -> Option<Architecture> {
+/// The recorded architecture of EC2's `architecture`, or `None` for one
+/// banlieue does not run (`i386`, and `x86_64_mac`: ADR-0196 covers Apple
+/// silicon only). `arm64_mac` is never read as Linux `arm64`.
+fn architecture_of(ec2: &str) -> Option<Ec2ImageArchitecture> {
     match ec2 {
-        EC2_ARCH_X86_64 => Some(Architecture::Amd64),
-        EC2_ARCH_ARM64 => Some(Architecture::Arm64),
+        EC2_ARCH_X86_64 => Some(Ec2ImageArchitecture::Amd64),
+        EC2_ARCH_ARM64 => Some(Ec2ImageArchitecture::Arm64),
+        ARCH_ARM64_MAC => Some(Ec2ImageArchitecture::Arm64Mac),
         _ => None,
     }
 }
@@ -220,7 +224,7 @@ pub fn row_from_image(
         return refused(
             reasons::AMI_ARCHITECTURE_UNSUPPORTED,
             format!(
-                "{ami} is {}; banlieue runs x86_64 (amd64) and arm64",
+                "{ami} is {}; banlieue runs x86_64 (amd64), arm64 and arm64_mac",
                 image.architecture
             ),
         );
@@ -246,6 +250,36 @@ pub fn row_from_image(
         }),
         ..image_row(provider, true, reasons::RECONCILED, None)
     }
+}
+
+/// `row`, refused when the AMI it records is macOS and the image's
+/// `os_family` is not, or the reverse. The scheduler places by `osFamily`
+/// (ADR-0196 Decision 1), so a wrong one would allocate a Mac host for a
+/// Linux AMI, or launch a macOS AMI on a Linux type.
+#[must_use]
+pub fn check_os_family(
+    provider: &Provider,
+    os_family: &OsFamily,
+    row: ImagePerProviderStatus,
+) -> ImagePerProviderStatus {
+    let Some(attributes) = row.ec2.as_ref().filter(|_| row.ready) else {
+        return row;
+    };
+    let mac_ami = attributes.architecture.is_mac();
+    if mac_ami == (*os_family == OsFamily::Macos) {
+        return row;
+    }
+    let message = if mac_ami {
+        "the AMI is macOS (arm64_mac) but spec.osFamily is not macos"
+    } else {
+        "spec.osFamily is macos but the AMI is not a macOS one"
+    };
+    image_row(
+        provider,
+        false,
+        reasons::AMI_OS_FAMILY_MISMATCH,
+        Some(message.to_string()),
+    )
 }
 
 /// Whether `error` may clear by waiting: throttling, an EC2 server error or
@@ -403,7 +437,11 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             }
         };
         any_transient |= decision.transient;
-        rows.push(decision.row);
+        rows.push(check_os_family(
+            provider,
+            &image.spec.os_family,
+            decision.row,
+        ));
     }
 
     // ADR-0087 (Amendment 2026-11-01): started for one Provider, this

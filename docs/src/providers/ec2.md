@@ -325,7 +325,7 @@ spec:
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
 | `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
-| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. No machine runs on a host yet (roadmap 28 phase D) |
+| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. **Set it only if you accept the bill**: creating a `VirtualMachine` of a Mac class can then allocate a host, and deleting the machine does not end that host's 24 hours. Not yet run against AWS |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN), an optional `kmsKeyId` for the imported snapshot and, with `credentialsRef` and `roleArn`, an optional `sessionDurationSeconds` (900 to 43200, default 3600) for the session each publish Job runs on. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
@@ -1060,6 +1060,7 @@ names a `subnetId` and `securityGroupIds`, and `attributes.raw`:
 | `vmClasses` | The `VMClass`es whose mapped type is offered in the zone |
 | `tpmVmClasses` | Those whose type supports NitroTPM 2.0 and UEFI boot |
 | `amd64VmClasses`, `arm64VmClasses` | Those whose type runs `x86_64` or `arm64` |
+| `macVmClasses` | Those whose type is a Mac. Only a macOS image is placed on them |
 
 A zone EC2 reports `unavailable` or `impaired` publishes no failure domain.
 **`capacity.cpus`** is the On-Demand vCPU **headroom**: for each mapped type
@@ -1095,7 +1096,8 @@ A `Template` source's row:
 | `AmiNotFound` | EC2 does not know the AMI, or the provider role may not see it |
 | `AmiNotAvailable` | The AMI's state is not `available` (`pending`, `failed`, `deregistered`) |
 | `AmiNotEbsBacked` | Instance-store backed; banlieue launches EBS only |
-| `AmiArchitectureUnsupported` | Neither `x86_64` nor `arm64` |
+| `AmiArchitectureUnsupported` | Not `x86_64`, `arm64` or `arm64_mac` (macOS on Apple silicon). Intel macOS AMIs are refused |
+| `AmiOsFamilyMismatch` | The AMI is macOS and `spec.osFamily` is not `macos`, or the reverse |
 | `AmiRootDeviceInvalid` | The root device name is not a `/dev/` name |
 | `AmiDescribeFailed` | EC2 refused `DescribeImages` (policy, credentials, a malformed ID) |
 | `AmiUnverified` | The AMI could not be read yet (throttled, EC2 or the network failing) and no earlier reading exists. A row already ready stays ready through such failures |
@@ -1134,6 +1136,12 @@ Three conditions:
   in the zone), `QuotaExceeded`, `CreateRefused` (anything else EC2 or the
   role's policy refused) or `ForeignResource` (the stored instance ID names
   an instance not tagged as this machine's; it is never touched).
+
+A Mac also has **`HostAssigned`**: `True` once a Dedicated Host is recorded in
+`status.hostID`, otherwise `False` with `AllocatingHost`, `HostScrubbing` (at
+`maxHosts`, and a host in the zone is being scrubbed, up to 4.5 hours) or
+`AwaitingHost` (at `maxHosts`, every host in use). `PoweredOff` keeps the disk
+and gives the host back; `PoweredOn` waits for any free host in the same zone.
 
 A refused create waits 5 minutes before it is retried in place, doubling
 with each consecutive failure (`status.createFailures`) to at most an hour.
@@ -1180,6 +1188,9 @@ placement is not yet readable.
 | `NitroTpmUnsupported` | A `tpmEnabled` class on an instance type without NitroTPM (`tpmVmClasses`) |
 | `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI recorded without `TpmSupport=v2.0` and `BootMode=uefi` |
 | `TrustedBootUnsupported` | The image sets `trustedBoot` |
+| `MacTypeRequired` | The image is macOS and the class's type is not a Mac in any candidate zone (`macVmClasses`) |
+| `MacImageRequired` | The class's type is a Mac and the image is not macOS |
+| `MacHostLimitReached` | No Mac host is free and no more may be allocated (`maxHosts` or the AWS host quota). The message counts the hosts held |
 | `ImageNotReady` | The image's row is not ready on any candidate `Provider` (see the row's reason) |
 
 ## Troubleshooting

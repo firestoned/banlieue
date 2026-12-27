@@ -167,7 +167,7 @@ pub const THROTTLED_CONDITION: &str = "Throttled";
 /// Condition type: the Mac Dedicated Hosts this `Provider` holds (ADR-0196
 /// Decision 4). `True` while it holds any, `False` when none, `Unknown` when
 /// they could not be read. Present only when the `Provider` manages hosts.
-pub const HOSTS_CONDITION: &str = "DedicatedHosts";
+pub const HOSTS_CONDITION: &str = banlieue_api::common::condition_types::DEDICATED_HOSTS;
 
 /// Stable `reason` strings.
 pub mod reasons {
@@ -1003,7 +1003,7 @@ async fn read_host_quota(api: &dyn Ec2Api, provider: &Provider) -> Option<u32> {
 
 /// Every host ID a live `EC2Machine` this provider can see names in
 /// `status.hostID`, deleting machines included.
-async fn assigned_host_ids(ctx: &Context, home: &str) -> Result<BTreeSet<String>> {
+pub(crate) async fn assigned_host_ids(ctx: &Context, home: &str) -> Result<BTreeSet<String>> {
     let api: Api<EC2Machine> = match ctx.scope() {
         Some(scope) => scope.api(&ctx.client),
         None => Api::namespaced(ctx.client.clone(), home),

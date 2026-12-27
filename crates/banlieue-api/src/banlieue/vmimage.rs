@@ -1445,6 +1445,39 @@ pub const EC2_TPM_SUPPORT_V2: &str = "v2.0";
 /// `bootMode` NitroTPM requires (ADR-0167 finding 5).
 pub const EC2_BOOT_MODE_UEFI: &str = "uefi";
 
+/// An AMI's architecture. Wider than [`Architecture`], because a macOS AMI
+/// is its own kind: it never boots on a Linux `arm64` instance type, nor the
+/// other way round (ADR-0196 Decision 1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum Ec2ImageArchitecture {
+    /// EC2's `x86_64`.
+    #[serde(rename = "amd64")]
+    Amd64,
+    /// EC2's `arm64`.
+    #[serde(rename = "arm64")]
+    Arm64,
+    /// EC2's `arm64_mac`: macOS on Apple silicon.
+    #[serde(rename = "arm64_mac")]
+    Arm64Mac,
+}
+
+impl Ec2ImageArchitecture {
+    /// Whether this is a macOS AMI's architecture.
+    #[must_use]
+    pub fn is_mac(self) -> bool {
+        self == Self::Arm64Mac
+    }
+
+    /// The guest CPU architecture.
+    #[must_use]
+    pub fn cpu(self) -> Architecture {
+        match self {
+            Self::Amd64 => Architecture::Amd64,
+            Self::Arm64 | Self::Arm64Mac => Architecture::Arm64,
+        }
+    }
+}
+
 /// An AMI's attributes, as `DescribeImages` reported them to an `ec2`
 /// provider (ADR-0167 Decision 5, ADR-0174). The owner account is not
 /// recorded.
@@ -1452,8 +1485,9 @@ pub const EC2_BOOT_MODE_UEFI: &str = "uefi";
 #[serde(rename_all = "camelCase")]
 pub struct Ec2ImageAttributes {
     /// The AMI's architecture: EC2's `x86_64` is `amd64`, `arm64` is
-    /// `arm64`. An AMI of any other architecture is not made ready.
-    pub architecture: Architecture,
+    /// `arm64`, and `arm64_mac` (macOS on Apple silicon) is `arm64_mac`. An
+    /// AMI of any other architecture is not made ready.
+    pub architecture: Ec2ImageArchitecture,
     /// The AMI's root device name (`/dev/xvda`, `/dev/sda1`): the device the
     /// `EC2Machine`'s root volume mapping must name, or EC2 adds the volume
     /// beside the AMI's own instead of resizing it.
