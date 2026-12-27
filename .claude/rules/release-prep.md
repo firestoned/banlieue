@@ -1,4 +1,4 @@
-# Release Prep: Version Bumps, VEX Statements and `deny.toml` Exceptions
+# Release Prep: Dependency Updates, Version Bumps, VEX Statements and `deny.toml` Exceptions
 
 > **When Erick says "prep a release", the version moves only for a minor or
 > major release (CI stamps patch releases from the tag), and every curated VEX statement and every
@@ -7,6 +7,46 @@
 > image moves, Debian ships fixes, a crate drops out of `Cargo.lock`. A
 > statement that outlives its reason hides nothing today, but it will hide
 > the next finding that happens to share its id.
+>
+> **Release prep starts by finding out what needs updating, before any edit.**
+> Crates, the fuzz lockfile, base image digests, actions and docs tooling are
+> listed with what is current and what is available, Erick picks, and what he
+> picks lands before the reviews below, which must see the final lockfile and
+> images.
+
+## First: what needs updating
+
+Run every check in the table, change nothing yet, and hand Erick one table
+(what, current, available, compatible or breaking, recommendation). Do this
+even when Erick has already run `cargo update`: it shows what is left, such as
+a semver-breaking bump or the fuzz lockfile, which the root `cargo update`
+never touches.
+
+| Surface | Check (read-only) |
+|---|---|
+| Crates, within current requirements | `cargo update --dry-run --verbose`: `Updating` lines are what a plain `cargo update` would take; `Unchanged x (available: y)` lines are semver-breaking bumps |
+| Crates, requirements in `Cargo.toml` | `cargo upgrade --dry-run --incompatible --verbose` (cargo-edit): the requirement each breaking bump needs, per manifest |
+| Fuzz lockfile | `cargo update --dry-run --verbose --manifest-path crates/banlieue-libvirt/fuzz/Cargo.toml` |
+| Base images | each `pinned-base` digest in `Dockerfile`, `Dockerfile.chainguard` and `Dockerfile.prelay` against `crane digest <image>:<tag>` |
+| Actions | `gh pr list --author app/dependabot \| tee` for the open bumps; the `firestoned/github-actions` SHA in `.github/workflows/` against `gh release list -R firestoned/github-actions --limit 1 \| tee` |
+| Docs tooling | the open Dependabot `pip` PRs for `docs/`, or `poetry show --outdated` in `docs/` |
+| Pinned upstreams | `VMM_VERSION` in `crates/banlieue-host/src/pins.rs` against `gh release view -R cloud-hypervisor/cloud-hypervisor --json tagName \| tee` |
+
+What goes where once Erick has picked:
+
+- **Within-requirement crate updates, the fuzz lockfile, base image digests
+  and open Dependabot PRs** land before the release-prep commit, in it or in
+  a dependencies PR merged first (as #387 did). Then the full quality gate
+  runs again on the build host (`cargo fmt`, `cargo clippy`, `cargo test`).
+- **A semver-breaking bump** (a new major, or a new `0.x` minor) gets its own
+  PR with its own tests, never folded into the release-prep commit. If it
+  waits for a later release, the CHANGELOG entry says so.
+- **A VMM or firmware pin** changes what every guest runs on: report it, do
+  not bump it as part of release prep.
+- **`rust-version`** moves only when a dependency or a feature needs it.
+
+The VEX and `deny.toml` reviews below come after this, because the scan and
+`cargo deny` must see the lockfile and base images that will ship.
 
 ## Version bumps: minor and major only
 
@@ -154,6 +194,8 @@ Same idea, checked with cargo-deny instead of Grype:
 
 ## Checklist
 
+- [ ] What needs updating checked first (crates, fuzz lockfile, base images, actions, docs, VMM pin) and the table handed to Erick before any edit
+- [ ] Picked updates landed and the quality gate rerun; breaking bumps in their own PR
 - [ ] Patch or minor/major decided against the latest tag; version strings bumped to `X.Y.0` only for minor/major
 - [ ] `grype db update`, then both images scanned without `--vex`
 - [ ] Every `.vex/*.json` and `.vex/prelay/*.json` walked through questions 1 to 4

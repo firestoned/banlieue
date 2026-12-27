@@ -7,6 +7,23 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-26 21:00] - Release prep starts with what needs updating
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `.claude/rules/release-prep.md`: a new first section, "First: what needs updating". Before any edit, release prep runs read-only checks over the crates (`cargo update --dry-run --verbose`, `cargo upgrade --dry-run --incompatible`), the libvirt fuzz lockfile, the three pinned base image digests, the open Dependabot PRs and the `firestoned/github-actions` SHA, the docs tooling and the Cloud Hypervisor pin, and hands Erick one table to pick from. Picked updates land before the VEX and `deny.toml` reviews; semver-breaking bumps get their own PR; the VMM pin is reported, never bumped as part of release prep. The checklist gains two lines.
+- `.claude/CLAUDE.md`: the release-prep summary line says the update check comes first.
+
+### Why
+For v0.7.8 the dependency update was run by hand after the release-prep PR had merged. Checking first means the reviews see the lockfile and images that ship, and nothing is left behind silently: on 2026-12-26, after a root `cargo update`, `jiff` 0.2 to 1.1 and `quick-xml` 0.42 to 0.43 were still pending, and the fuzz lockfile was 27 crates behind.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-26 17:00] - build(deps): the open Dependabot PRs for v0.7.8, Clippy 1.101 fixed
 
 **Author:** Erick Bourgeois
