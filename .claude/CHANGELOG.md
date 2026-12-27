@@ -7,6 +7,37 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-26 23:55] - feat(ec2): Mac machines and scheduling (roadmap 28 D, E), enclave e2e suites (roadmap 27 F), AWS roadmap audit
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-ec2/src/reconciler/mac_machine.rs`: an `EC2Machine` of a Mac type takes a Dedicated Host, launches on it, gives it back on `PoweredOff` and finds another in its zone on `PoweredOn` (ADR-0196 Decisions 3 and 6). A new host EC2 has not made `available` yet is waited for, so one machine never allocates two.
+- `crates/banlieue-controller/src/reconciler/scheduler.rs`: `MacTypeRequired`, `MacImageRequired` and `MacHostLimitReached`; Macs are counted in hosts, never vCPUs; a zone with a free host is preferred (Decisions 1 and 5).
+- `crates/banlieue-api/src/banlieue/vmimage.rs`: `Ec2ImageArchitecture` (`amd64`, `arm64`, `arm64_mac`) for `status.perProvider[].ec2.architecture`, so a macOS `Template` AMI becomes ready. CRDs and API reference regenerated.
+- `crates/banlieue-provider-ec2/src/reconciler/image.rs`: `AmiOsFamilyMismatch` when `osFamily` and the AMI disagree. Intel macOS AMIs stay refused.
+- `crates/banlieue-provider-ec2/tests/e2e_enclave{,_pool,_refusal}.rs`, `tests/common/nitro.rs`, `tests/enclave_attestation.rs`: the Nitro Enclaves live suites and an attestation verifier on aws-lc-rs, tested offline. `make ec2-enclave-e2e`, `ec2-enclave-pool-e2e`, `ec2-enclave-refusal-e2e`. **None has run live.**
+- `deploy/provider-ec2/iam/e2e/enclave-kms-actor.json`: the test actor's policy; it grants nothing on an existing KMS key.
+
+### Changed
+- `crates/banlieue-api/src/common.rs`: `condition_types::DEDICATED_HOSTS`, shared by the EC2 provider and the scheduler.
+- `crates/banlieue-aws/src/fake_hosts.rs`: a new host can start `pending` (`set_new_host_pending_describes`).
+- `crates/banlieue-provider-ec2/Cargo.toml`: dev-dependencies `aws-lc-rs`, `x509-parser` (`verify-aws`), `rcgen` (`aws_lc_rs`, no default features), `base64` and `reqwest`, all already in the lockfile, for the attestation verifier and the KMS calls in the enclave suites.
+- Roadmaps 22, 24, 25, 27 and 28 audited against the tree: 22 phase F, 25 phases D and F and three definition-of-done items ticked; `ROADMAPS.md` updated.
+- ADR-0196 amended (Decisions 1, 3 and 5), still Proposed; CALM, the EC2 guide and example 42 updated.
+- Threat model pass: a user who can create a `VirtualMachine` of a Mac class can now cause spending, up to `maxHosts` (two new rows, one new accepted risk); last full pass advanced to 2026-12-26, against ADR-0001 to ADR-0197.
+
+### Why
+The open AWS roadmap items that need no AWS account. The live runs wait for v0.7.8.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+With `maxHosts` above 0 and `provider-mac.json` attached, creating a `VirtualMachine` of a Mac class now allocates a host that bills for at least 24 hours. Both are off by default.
+
 ## [2026-12-26 23:00] - build(deps): cargo update and the fuzz lockfile before v0.7.8
 
 **Author:** Erick Bourgeois

@@ -4,11 +4,11 @@
 # One macOS instance on Amazon EC2, such as a machine that builds iOS apps
 # (ADR-0196, roadmap 28).
 #
-# NOT USABLE YET. The API accepts this, and nothing more: no host is
-# allocated and the image is refused. It shows the shape to write tooling
-# against, such as a Flux ResourceSet that renders the VirtualMachine.
+# NOT YET RUN AGAINST AWS. The code is written and unit tested only, and with
+# maxHosts above 0 it does allocate a host. It shows the shape to write
+# tooling against, such as a Flux ResourceSet that renders the VirtualMachine.
 #
-# COST, once it works: a Mac runs only on a Dedicated Host, and AWS bills each
+# COST: a Mac runs only on a Dedicated Host, and AWS bills each
 # host for at least 24 hours from its allocation, even if the VirtualMachine is
 # deleted after a minute. maxHosts below caps how many can bill at once.
 #

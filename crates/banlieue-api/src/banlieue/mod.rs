@@ -63,12 +63,12 @@ pub use vmclass::{
 };
 pub use vmimage::{
     Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, DiskController,
-    EC2_BOOT_MODE_UEFI, EC2_TPM_SUPPORT_V2, Ec2ImageAttributes, EnclaveMeasurements,
-    FirstBootSealingProvenance, GuestAgent, ImagePerProviderStatus, ImageSource, ImageSourceKind,
-    InstallMode, IsoOverlayFile, IsoOverlaySource, LAMBDA_MICROVMS_VM_IMAGE_FINALIZER,
-    LambdaMicrovmImage, LambdaMicrovmImages, MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB,
-    MicrovmBuildSpec, MicrovmHooks, NicAdapter, OciArtifactPhase, OciArtifactStatus, OsFamily,
-    PrelaySpec, ServedArtifactPhase, ServedArtifactStatus, TrustedBootSource, VMImage, VMImageSpec,
-    VMImageStatus, VMImageTemplate, VMImageTemplateDisk, VMImageTemplateNic, ZoneImageStatus,
-    vmimage_condition_types,
+    EC2_BOOT_MODE_UEFI, EC2_TPM_SUPPORT_V2, Ec2ImageArchitecture, Ec2ImageAttributes,
+    EnclaveMeasurements, FirstBootSealingProvenance, GuestAgent, ImagePerProviderStatus,
+    ImageSource, ImageSourceKind, InstallMode, IsoOverlayFile, IsoOverlaySource,
+    LAMBDA_MICROVMS_VM_IMAGE_FINALIZER, LambdaMicrovmImage, LambdaMicrovmImages,
+    MAX_PRELAY_DISK_SIZE_GIB, MIN_PRELAY_DISK_SIZE_GIB, MicrovmBuildSpec, MicrovmHooks, NicAdapter,
+    OciArtifactPhase, OciArtifactStatus, OsFamily, PrelaySpec, ServedArtifactPhase,
+    ServedArtifactStatus, TrustedBootSource, VMImage, VMImageSpec, VMImageStatus, VMImageTemplate,
+    VMImageTemplateDisk, VMImageTemplateNic, ZoneImageStatus, vmimage_condition_types,
 };

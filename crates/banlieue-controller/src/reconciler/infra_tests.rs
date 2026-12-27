@@ -2891,6 +2891,42 @@ mod tests {
         )
     }
 
+    /// A macOS `Template` on a class mapped to a Mac type builds like any
+    /// other machine (ADR-0196 Decision 1): the host is the provider's to
+    /// choose, so the spec names none.
+    #[test]
+    fn ec2_macos_template_builds_a_machine_of_the_mac_type() {
+        const MAC_TYPE: &str = "mac2-m2.metal";
+        const MAC_ROOT_DEVICE: &str = "/dev/sda1";
+        let mut img = ec2_image(EC2_AMI);
+        img.spec.os_family = OsFamily::Macos;
+        img.spec.architecture = Architecture::Arm64;
+        img.status.as_mut().expect("status").per_provider[0].ec2 =
+            Some(banlieue_api::banlieue::Ec2ImageAttributes {
+                architecture: banlieue_api::banlieue::Ec2ImageArchitecture::Arm64Mac,
+                root_device_name: MAC_ROOT_DEVICE.into(),
+                boot_mode: None,
+                tpm_support: None,
+                ena_support: true,
+            });
+        let mut provider = ec2_provider();
+        provider.spec.capabilities.instance_sizes[0].size = MAC_TYPE.into();
+        let m = build_ec2(
+            &parent_vm(),
+            &parent_class(),
+            &img,
+            &ec2_decision(EC2_ZONE_A),
+            &provider,
+            None,
+        )
+        .expect("a macOS machine builds");
+        assert_eq!(m.spec.instance_type, MAC_TYPE);
+        assert_eq!(m.spec.image_id, EC2_AMI);
+        assert_eq!(m.spec.root_device_name, MAC_ROOT_DEVICE);
+        assert_eq!(m.spec.zone, EC2_ZONE_A);
+        m.spec.validate().expect("validates");
+    }
+
     #[test]
     fn ec2_happy_path_resolves_every_field_for_the_zone() {
         use banlieue_api::infrastructure::Ec2VolumeType;
@@ -3413,7 +3449,7 @@ mod tests {
         let mut img = ec2_image(EC2_AMI);
         img.status.as_mut().expect("status").per_provider[0].ec2 =
             Some(banlieue_api::banlieue::Ec2ImageAttributes {
-                architecture: Architecture::Amd64,
+                architecture: banlieue_api::banlieue::Ec2ImageArchitecture::Amd64,
                 root_device_name: "/dev/sda1".into(),
                 boot_mode: None,
                 tpm_support: None,

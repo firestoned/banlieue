@@ -425,6 +425,8 @@ struct State {
     hosts: BTreeMap<String, hosts::FakeHost>,
     host_tokens: BTreeMap<String, hosts::HostTokenUse>,
     scrub_describes: u32,
+    /// Describes that show a new host `pending` before it is `available`.
+    new_host_describes: u32,
     next_dedicated_host: u64,
 }
 
@@ -902,6 +904,7 @@ impl FakeEc2 {
                 visibility_delay: DEFAULT_VISIBILITY_DELAY,
                 terminated_describes: DEFAULT_TERMINATED_DESCRIBES,
                 scrub_describes: hosts::DEFAULT_SCRUB_DESCRIBES,
+                new_host_describes: 0,
                 throttling: Throttling::default(),
                 ..State::default()
             }),

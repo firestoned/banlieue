@@ -54,3 +54,16 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"
 # The live e2e suites (tests/e2e_*.rs): teardown runs after a failed case
 # (`catch_unwind` on the case's future). Already in the workspace graph.
 futures.workspace = true
+# The Nitro Enclaves suites (tests/e2e_enclave*.rs, tests/common/nitro.rs),
+# all already in the lockfile: the attestation document's certificate chain
+# is checked by x509-parser on aws-lc-rs (`verify-aws`; `verify` would pull
+# in `ring`), its ES384 COSE signature by aws-lc-rs directly (ADR-0187
+# Decision 7), the document arrives base64 on the console, and the test
+# identities call KMS over the workspace's reqwest.
+aws-lc-rs = "1"
+x509-parser = { workspace = true, features = ["verify-aws"] }
+base64.workspace = true
+reqwest.workspace = true
+# The offline tests of the attestation verifier sign a synthetic P-384
+# chain (aws-lc-rs backend only; the default features would add `ring`).
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }

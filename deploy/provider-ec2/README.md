@@ -244,7 +244,8 @@ Never attached to anything banlieue runs, and not needed to run banlieue.
 
 | File | What it is |
 | --- | --- |
-| `iam/e2e/enclave-kms-consumer.json` | The inline policy of the test-only consumer role phase F's enclave e2e uses: `kms:Decrypt` on the one test key (`ENCLAVE_KMS_KEY_ID`), only with the published PCR0 in the attestation, nothing else. Its key carries `setup/kms-enclave-key-policy.json` rendered for this role. The test proves the enclave decrypts and the parent, with the same credentials, is refused. |
+| `iam/e2e/enclave-kms-actor.json` | The inline policy of the test-only role `make ec2-enclave-e2e` assumes (`BANLIEUE_E2E_ACTOR_ROLE_ARN`): `kms:CreateKey` and `kms:TagResource` with the `banlieue-e2e-run` tag only, `kms:CreateAlias` under `alias/e2e-ec2-enclave-`, and `kms:ListAliases`. It grants nothing on an existing key: the suite creates a key per run, and that key's own policy (`setup/kms-enclave-key-policy.json` plus one statement) lets the actor encrypt, change the policy and schedule its deletion, never decrypt outside the enclave. |
+| `iam/e2e/enclave-kms-consumer.json` | Only for trying the flow by hand with a key made beforehand; the e2e suite does not need it, because its key's policy names the consumer role directly. The inline policy of a test-only consumer role: `kms:Decrypt` on the one test key (`ENCLAVE_KMS_KEY_ID`), only with the published PCR0 in the attestation, nothing else. Its key carries `setup/kms-enclave-key-policy.json` rendered for this role. The enclave then decrypts and the parent, with the same credentials, is refused. |
 
 ### Nitro Enclaves
 

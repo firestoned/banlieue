@@ -1179,7 +1179,7 @@ mod tests {
 
     fn ec2_attributes() -> Ec2ImageAttributes {
         Ec2ImageAttributes {
-            architecture: Architecture::Amd64,
+            architecture: Ec2ImageArchitecture::Amd64,
             root_device_name: "/dev/xvda".into(),
             boot_mode: Some("uefi".into()),
             tpm_support: Some("v2.0".into()),
@@ -1198,6 +1198,36 @@ mod tests {
         assert_eq!(json["enaSupport"], true);
         let back: Ec2ImageAttributes = serde_json::from_value(json).unwrap();
         assert_eq!(back, a);
+    }
+
+    #[test]
+    fn an_ec2_image_architecture_keeps_a_mac_apart_from_linux_arm64() {
+        for (arch, wire, mac, cpu) in [
+            (
+                Ec2ImageArchitecture::Amd64,
+                "amd64",
+                false,
+                Architecture::Amd64,
+            ),
+            (
+                Ec2ImageArchitecture::Arm64,
+                "arm64",
+                false,
+                Architecture::Arm64,
+            ),
+            (
+                Ec2ImageArchitecture::Arm64Mac,
+                "arm64_mac",
+                true,
+                Architecture::Arm64,
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(arch).unwrap(), wire);
+            let back: Ec2ImageArchitecture = serde_json::from_value(wire.into()).unwrap();
+            assert_eq!(back, arch);
+            assert_eq!(arch.is_mac(), mac, "{wire}");
+            assert_eq!(arch.cpu(), cpu, "{wire}");
+        }
     }
 
     #[test]

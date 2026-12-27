@@ -118,6 +118,21 @@
 //! `EC2Machine` kind and this `Provider`. A volume already gone when deleted
 //! is success. The finalizer is removed only once no such volume remains.
 //!
+//! # Mac instances
+//!
+//! A machine whose instance type is an EC2 Mac ([`mac_machine`]) runs only
+//! on a Dedicated Host the `Provider` holds (ADR-0196). Before its launch it
+//! gets one in its zone, written to `status.hostID` first
+//! ([`mac_machine::host_for`]), and it is launched onto that host by ID with
+//! a client token that covers the UID, the zone and the host
+//! ([`client_token_for_host`]). The lookup by ownership tag still runs
+//! first, so a lost launch response is adopted, never launched twice.
+//! `PoweredOff` stops it and, once `stopped`, clears `hostID`; `PoweredOn`
+//! gets a host in the same zone, points the instance at it with
+//! `ModifyInstancePlacement` and starts it, or waits with `Ready=False`,
+//! reason `AwaitingHost`. A Mac is read on its own, slower cadence
+//! ([`mac_machine::mac_poll_interval`]).
+//!
 //! # An instance that ends outside banlieue
 //!
 //! An instance terminated by someone else is reported (`Ready=False`,
@@ -134,11 +149,14 @@ use banlieue_api::banlieue::Provider;
 use banlieue_api::common::{
     MachineAddress, MachineAddressType, PowerState, allocation, condition_reasons, condition_types,
 };
+use banlieue_api::infrastructure::ec2_machine::host_conditions;
 use banlieue_api::infrastructure::{
     EC2Machine, EC2MachineSpec, EC2MachineStatus, Ec2VolumeType, ec2_provider_id,
 };
 use banlieue_aws::console::{ReadyState, ready_state};
-use banlieue_aws::instance::{EkKeyType, RunInstancesRequest, VolumeType, client_token_for};
+use banlieue_aws::instance::{
+    EkKeyType, RunInstancesRequest, VolumeType, client_token_for, client_token_for_host,
+};
 use banlieue_aws::tags::{
     OwnershipTags, ResourceTags, TAG_OWNER_KIND, TAG_OWNER_UID, TAG_PROVIDER, owned_by,
 };
@@ -162,7 +180,10 @@ use crate::context::Context;
 use crate::enclave_console::{EnclaveReport, latest_enclave_report};
 use crate::enclave_envelope::launch_user_data;
 use crate::error::{Error, Result};
+use crate::reconciler::hosts::ProviderFinalizer;
 use crate::reconciler::instances::{OWNER_KIND, owned_instances};
+use crate::reconciler::mac_machine::{self, HostAccess, HostGate};
+use crate::reconciler::provider::assigned_host_ids;
 use crate::reconciler::zone_skip::{FIELD_MANAGER_ZONE_SKIPS, zone_refusal};
 
 /// Finalizer holding an `EC2Machine` until its instances are terminated and
@@ -352,6 +373,27 @@ pub fn run_request(
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
 ) -> banlieue_aws::Result<RunInstancesRequest> {
+    run_request_on_host(target, m, spec, None)
+}
+
+/// [`run_request`], placed on the Dedicated Host `host_id` when it is
+/// `Some` (a Mac, ADR-0196 Decision 3): `Placement.HostId` names it, and the
+/// client token covers the UID, the zone and the host
+/// ([`client_token_for_host`]), so a second try on another host is a new
+/// request rather than a mismatch.
+///
+/// # Errors
+/// As [`run_request`]; a Mac type without a host among them.
+pub fn run_request_on_host(
+    target: &Target,
+    m: &MachineRef<'_>,
+    spec: &EC2MachineSpec,
+    host_id: Option<&str>,
+) -> banlieue_aws::Result<RunInstancesRequest> {
+    let client_token = match host_id {
+        Some(host) => client_token_for_host(m.uid, &spec.zone, host),
+        None => client_token_for(m.uid, &spec.zone),
+    };
     let user_data = launch_user_data(spec).map_err(banlieue_aws::Error::Invalid)?;
     let tags = target
         .ownership(m.uid, m.namespace)
@@ -372,11 +414,11 @@ pub fn run_request(
             .clone()
             .or_else(|| spec.kms_key_id.clone()),
         user_data,
-        client_token: client_token_for(m.uid, &spec.zone),
+        client_token,
         instance_tags: tags.clone(),
         volume_tags: tags.clone(),
         network_interface_tags: tags,
-        host_id: None,
+        host_id: host_id.map(str::to_string),
         enclave_enabled: spec.enclave_enabled,
     };
     request.validate()?;
@@ -585,6 +627,23 @@ fn aws_error(
     }
 }
 
+/// The pass after a failure outside EC2 (the API server): reported, and
+/// tried again after [`AWS_ERROR_REQUEUE`].
+fn failed(
+    mut status: EC2MachineStatus,
+    message: &str,
+    provider_id: Option<String>,
+    generation: i64,
+) -> Pass {
+    warn!(error = message, "machine pass failed");
+    not_ready(&mut status, reasons::AWS_ERROR, message, generation);
+    Pass {
+        status,
+        provider_id,
+        requeue: AWS_ERROR_REQUEUE,
+    }
+}
+
 /// The `providerID` of the stored instance in `spec.zone`, if one is stored.
 fn stored_provider_id(status: &EC2MachineStatus, spec: &EC2MachineSpec) -> Option<String> {
     status
@@ -625,13 +684,30 @@ async fn adoptable(
 /// Brings EC2 in line with `spec` and reports what was observed.
 ///
 /// Never fails: an EC2 error becomes a condition and a requeue interval, so
-/// the status always says why the machine is where it is.
+/// the status always says why the machine is where it is. A Mac machine
+/// needs [`converge_with_hosts`]; here it is refused before any launch.
 pub async fn converge(
     api: &dyn Ec2Api,
     target: &Target,
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
     prior: Option<&EC2MachineStatus>,
+    generation: i64,
+    now: jiff::Timestamp,
+) -> Pass {
+    converge_with_hosts(api, target, m, spec, prior, None, generation, now).await
+}
+
+/// [`converge`], with what a Mac machine needs to get a Dedicated Host
+/// (ADR-0196 Decisions 3 and 6). `hosts` is ignored for any other type.
+#[allow(clippy::too_many_arguments)]
+pub async fn converge_with_hosts(
+    api: &dyn Ec2Api,
+    target: &Target,
+    m: &MachineRef<'_>,
+    spec: &EC2MachineSpec,
+    prior: Option<&EC2MachineStatus>,
+    hosts: Option<&HostAccess<'_>>,
     generation: i64,
     now: jiff::Timestamp,
 ) -> Pass {
@@ -678,7 +754,9 @@ pub async fn converge(
                 status.instance_id = Some(instance.instance_id.clone());
                 instance
             }
-            Ok(None) => return create(api, target, m, spec, status, generation, now).await,
+            Ok(None) => {
+                return create(api, target, m, spec, status, hosts, generation, now).await;
+            }
             Err(e) => return aws_error(status, &e, None, generation),
         },
     };
@@ -718,7 +796,7 @@ pub async fn converge(
         generation,
     );
     status.create_failures = 0;
-    observe(api, spec, instance, status, generation, now).await
+    observe(api, m, spec, instance, status, hosts, generation, now).await
 }
 
 /// Words for an instance's Nitro Enclaves option.
@@ -803,6 +881,9 @@ fn instance_terminated(status: &mut EC2MachineStatus, id: &str, generation: i64)
     status.instance_state = Some(InstanceState::Terminated.as_str().to_string());
     status.addresses.clear();
     status.observed_power_state = None;
+    // A Mac's host is scrubbed once its instance is gone: a hostID kept here
+    // would hold it, unreleased and billing, until the machine is deleted.
+    mac_machine::park(status);
     not_ready(
         status,
         reasons::INSTANCE_TERMINATED,
@@ -813,13 +894,16 @@ fn instance_terminated(status: &mut EC2MachineStatus, id: &str, generation: i64)
     );
 }
 
-/// Launches the instance. Called only when none is stored or tagged.
+/// Launches the instance. Called only when none is stored or tagged. A Mac
+/// gets its host first ([`mac_machine::host_for`]), which may take passes.
+#[allow(clippy::too_many_arguments)]
 async fn create(
     api: &dyn Ec2Api,
     target: &Target,
     m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
     mut status: EC2MachineStatus,
+    hosts: Option<&HostAccess<'_>>,
     generation: i64,
     now: jiff::Timestamp,
 ) -> Pass {
@@ -831,7 +915,40 @@ async fn create(
             requeue: wait,
         };
     }
-    let request = match run_request(target, m, spec) {
+    let host_id = if mac_machine::is_mac(spec) {
+        match mac_machine::host_for(api, hosts, m.uid, spec, &mut status, generation, now).await {
+            HostGate::Use(host_id) => Some(host_id),
+            HostGate::Wait { requeue, waiting } => {
+                if let Some(message) = waiting {
+                    not_ready(
+                        &mut status,
+                        host_conditions::REASON_AWAITING,
+                        message,
+                        generation,
+                    );
+                }
+                return Pass {
+                    status,
+                    provider_id: None,
+                    requeue,
+                };
+            }
+            HostGate::Refused { reason, message } => {
+                record_create_failure(&mut status, reason, &message, generation, now);
+                let requeue = create_backoff(status.create_failures);
+                return Pass {
+                    status,
+                    provider_id: None,
+                    requeue,
+                };
+            }
+            HostGate::Aws(e) => return aws_error(status, &e, None, generation),
+            HostGate::Failed(message) => return failed(status, &message, None, generation),
+        }
+    } else {
+        None
+    };
+    let request = match run_request_on_host(target, m, spec, host_id.as_deref()) {
         Ok(request) => request,
         Err(e) => {
             record_create_failure(
@@ -876,6 +993,20 @@ async fn create(
             Pass {
                 status,
                 provider_id: Some(ec2_provider_id(&spec.zone, &id)),
+                requeue: FAST_POLL,
+            }
+        }
+        Err(e) if e.is_host_unavailable() && host_id.is_some() => {
+            mac_machine::drop_host(&mut status, &e.status_message(), generation);
+            not_ready(
+                &mut status,
+                host_conditions::REASON_AWAITING,
+                e.status_message(),
+                generation,
+            );
+            Pass {
+                status,
+                provider_id: None,
                 requeue: FAST_POLL,
             }
         }
@@ -924,16 +1055,123 @@ async fn endorsement_keys(api: &dyn Ec2Api, id: &str) -> banlieue_aws::Result<Ve
     Ok(keys)
 }
 
+/// When to look at the instance again while it boots: a Mac on its own
+/// cadence ([`mac_machine::mac_poll_interval`]), any other type on
+/// [`guest_poll_interval`].
+#[must_use]
+pub fn poll_interval(
+    spec: &EC2MachineSpec,
+    launched: Option<jiff::Timestamp>,
+    now: jiff::Timestamp,
+) -> Duration {
+    if mac_machine::is_mac(spec) {
+        return mac_machine::mac_poll_interval(launched, now);
+    }
+    guest_poll_interval(launched, now)
+}
+
+/// What starting a stopped Mac came to.
+enum MacStart {
+    /// `StartInstances` answered with this state.
+    Started(InstanceState),
+    /// Not started this pass: come back after `requeue`; `Ready=False`,
+    /// reason `AwaitingHost`, with `message`.
+    Wait { requeue: Duration, message: String },
+    /// An AWS failure that may pass.
+    Aws(AwsError),
+    /// Any other failure.
+    Failed(String),
+}
+
+/// Whether `error` says the host named cannot take the instance now, or is
+/// gone: another host in the zone is needed.
+fn host_refused(error: &AwsError) -> bool {
+    error.is_host_unavailable() || error.is_not_found()
+}
+
+/// Starts a stopped Mac (ADR-0196 Decision 6): a host in its own zone first
+/// ([`mac_machine::host_for`]), then `ModifyInstancePlacement` onto it when
+/// the instance names another, then `StartInstances`. A machine that cannot
+/// have a host waits; it is never re-created elsewhere, which would lose its
+/// disk.
+#[allow(clippy::too_many_arguments)]
+async fn start_mac(
+    api: &dyn Ec2Api,
+    m: &MachineRef<'_>,
+    spec: &EC2MachineSpec,
+    instance: &Instance,
+    status: &mut EC2MachineStatus,
+    hosts: Option<&HostAccess<'_>>,
+    generation: i64,
+    now: jiff::Timestamp,
+) -> MacStart {
+    let id = instance.instance_id.as_str();
+    let host_id = match mac_machine::host_for(api, hosts, m.uid, spec, status, generation, now)
+        .await
+    {
+        HostGate::Use(host_id) => host_id,
+        HostGate::Wait { requeue, waiting } => {
+            return MacStart::Wait {
+                requeue,
+                message: waiting.unwrap_or_else(|| {
+                    format!("instance {id} is stopped; finding a Dedicated Host to start it on")
+                }),
+            };
+        }
+        HostGate::Refused { message, .. } => {
+            return MacStart::Wait {
+                requeue: mac_machine::HOST_WAIT_REQUEUE,
+                message: format!(
+                    "instance {id} is stopped and no Dedicated Host can be had in {}: {message}; it waits there, since its disk cannot leave the zone",
+                    spec.zone
+                ),
+            };
+        }
+        HostGate::Aws(e) => return MacStart::Aws(e),
+        HostGate::Failed(message) => return MacStart::Failed(message),
+    };
+    if instance.host_id.as_deref() != Some(host_id.as_str()) {
+        match api.set_instance_host(id, &host_id).await {
+            Ok(()) => {
+                info!(instance_id = id, host = %host_id, "pointed the stopped Mac at its new host")
+            }
+            Err(e) if host_refused(&e) => return host_lost(status, &e, generation),
+            Err(e) => return MacStart::Aws(e),
+        }
+    }
+    match api.start_instance(id).await {
+        Ok(after) => MacStart::Started(after),
+        Err(e) if host_refused(&e) => host_lost(status, &e, generation),
+        Err(e) => MacStart::Aws(e),
+    }
+}
+
+/// The host could not take the instance: drop it and find another soon.
+fn host_lost(status: &mut EC2MachineStatus, error: &AwsError, generation: i64) -> MacStart {
+    let message = error.status_message();
+    mac_machine::drop_host(status, &message, generation);
+    MacStart::Wait {
+        requeue: FAST_POLL,
+        message: format!(
+            "the Dedicated Host could not take the instance ({message}); choosing another"
+        ),
+    }
+}
+
 /// Folds an owned instance's state, address, guest and power into status,
 /// changing power state when it differs from `spec`.
+#[allow(clippy::too_many_arguments)]
 async fn observe(
     api: &dyn Ec2Api,
+    m: &MachineRef<'_>,
     spec: &EC2MachineSpec,
     instance: Instance,
     mut status: EC2MachineStatus,
+    hosts: Option<&HostAccess<'_>>,
     generation: i64,
     now: jiff::Timestamp,
 ) -> Pass {
+    let mac = mac_machine::is_mac(spec);
     let id = instance.instance_id.clone();
     let zone = if instance.zone_name.is_empty() {
         spec.zone.clone()
@@ -964,6 +1202,17 @@ async fn observe(
     let provisioned =
         status.initialization.provisioned == Some(true) || instance.state == InstanceState::Running;
     status.initialization.provisioned = Some(provisioned);
+    // A Mac on a host names it in status: an adopted instance, or one whose
+    // status write was lost, so the host is never read as free.
+    if mac
+        && matches!(
+            instance.state,
+            InstanceState::Pending | InstanceState::Running
+        )
+        && let Some(host_id) = instance.host_id.as_deref()
+    {
+        mac_machine::record_running_host(&mut status, host_id, generation);
+    }
 
     let running = instance.state == InstanceState::Running;
     let mut poll_soon = !running && instance.state != InstanceState::Stopped;
@@ -993,7 +1242,12 @@ async fn observe(
         );
     }
 
-    // IMDS off once the guest is ready (ADR-0174 Decision 3), once.
+    // IMDS off once the guest is ready (ADR-0174 Decision 3), once. A Mac
+    // too (ADR-0196 Decision 7), unless phase 0 shows that it stops one from
+    // booting again. TODO(ADR-0196 Decision 7): if GuestReady ever comes from
+    // the instance status check (`InstanceReachable`) for macOS, this must
+    // not run under that weaker signal, since user data may not have been
+    // read yet.
     if status.guest_installed && !status.imds_disabled {
         match api.disable_instance_metadata(&id).await {
             Ok(()) => {
@@ -1027,6 +1281,29 @@ async fn observe(
     if let Some(change) = power_change(&spec.desired_power_state, &state) {
         info!(instance_id = %id, ?change, "changing power state");
         let changed = match change {
+            PowerChange::Start if mac => {
+                match start_mac(api, m, spec, &instance, &mut status, hosts, generation, now).await
+                {
+                    MacStart::Started(after) => Ok(after),
+                    MacStart::Wait { requeue, message } => {
+                        not_ready(
+                            &mut status,
+                            host_conditions::REASON_AWAITING,
+                            message,
+                            generation,
+                        );
+                        return Pass {
+                            status,
+                            provider_id,
+                            requeue,
+                        };
+                    }
+                    MacStart::Aws(e) => Err(e),
+                    MacStart::Failed(message) => {
+                        return failed(status, &message, provider_id, generation);
+                    }
+                }
+            }
             PowerChange::Start => api.start_instance(&id).await,
             PowerChange::Stop => api.stop_instance(&id).await,
         };
@@ -1037,6 +1314,12 @@ async fn observe(
         status.instance_state = Some(state.as_str().to_string());
         status.observed_power_state = observed_power(&state);
         poll_soon = true;
+    }
+    // A parked Mac holds no host (ADR-0196 Decision 6): once it is stopped,
+    // its host is scrubbed and the Provider pass may release it.
+    if mac && state == InstanceState::Stopped && spec.desired_power_state == PowerState::PoweredOff
+    {
+        mac_machine::park(&mut status);
     }
     if state != InstanceState::Running {
         // A parent that is not running runs no enclave, including one this
@@ -1058,7 +1341,7 @@ async fn observe(
         return Pass {
             status,
             provider_id,
-            requeue: guest_poll_interval(instance.launch_time, now),
+            requeue: poll_interval(spec, instance.launch_time, now),
         };
     }
     if !at_desired_power(&spec.desired_power_state, &state) {
@@ -1075,7 +1358,7 @@ async fn observe(
         return Pass {
             status,
             provider_id,
-            requeue: guest_poll_interval(instance.launch_time, now),
+            requeue: poll_interval(spec, instance.launch_time, now),
         };
     }
     cond(
@@ -1087,7 +1370,7 @@ async fn observe(
         generation,
     );
     let requeue = if poll_soon {
-        guest_poll_interval(instance.launch_time, now)
+        poll_interval(spec, instance.launch_time, now)
     } else {
         STEADY_REQUEUE
     };
@@ -1444,12 +1727,26 @@ pub async fn reconcile(machine: Arc<EC2Machine>, ctx: Arc<Context>) -> Result<Ac
     // that terminates it.
     ensure_finalizer(&api, machine.as_ref(), MACHINE_FINALIZER).await?;
 
-    let pass = converge(
+    // A Mac gets its Dedicated Host under the Provider's lock (ADR-0196
+    // Decision 3), knowing every host the live machines name.
+    let finalizer = ProviderFinalizer::new(ctx.client.clone(), home, &provider.name_any());
+    let access = if mac_machine::is_mac(&machine.spec) {
+        Some(HostAccess {
+            locks: &ctx.host_locks,
+            provider: &provider,
+            finalizer: &finalizer,
+            assigned: assigned_host_ids(&ctx, home).await?,
+        })
+    } else {
+        None
+    };
+    let pass = converge_with_hosts(
         ec2.as_ref(),
         &target,
         &m,
         &machine.spec,
         machine.status.as_ref(),
+        access.as_ref(),
         generation,
         jiff::Timestamp::now(),
     )

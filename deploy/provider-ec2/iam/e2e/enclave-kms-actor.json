@@ -1,0 +1,56 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "CreateOnlyRunTaggedKeys",
+      "Effect": "Allow",
+      "Action": "kms:CreateKey",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        },
+        "Null": {
+          "aws:RequestTag/banlieue-e2e-run": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["banlieue-e2e-run"]
+        },
+        "BoolIfExists": {
+          "kms:BypassPolicyLockoutSafetyCheck": "false"
+        }
+      }
+    },
+    {
+      "Sid": "TagOnlyWithTheRunTag",
+      "Effect": "Allow",
+      "Action": "kms:TagResource",
+      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:key/*",
+      "Condition": {
+        "Null": {
+          "aws:RequestTag/banlieue-e2e-run": "false"
+        },
+        "ForAllValues:StringEquals": {
+          "aws:TagKeys": ["banlieue-e2e-run"]
+        }
+      }
+    },
+    {
+      "Sid": "AliasOnlyTheSuitesNames",
+      "Effect": "Allow",
+      "Action": "kms:CreateAlias",
+      "Resource": "arn:aws:kms:REGION:ACCOUNT_ID:alias/e2e-ec2-enclave-*"
+    },
+    {
+      "Sid": "ListAliasesInRegion",
+      "Effect": "Allow",
+      "Action": "kms:ListAliases",
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestedRegion": "REGION"
+        }
+      }
+    }
+  ]
+}

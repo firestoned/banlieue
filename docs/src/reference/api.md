@@ -2621,7 +2621,7 @@ on every other backend, and until the provider has read the AMI.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `architecture` | string | Yes | The AMI's architecture: EC2's `x86_64` is `amd64`, `arm64` is `arm64`. An AMI of any other architecture is not made ready. Allowed: `amd64`, `arm64`. |
+| `architecture` | string | Yes | The AMI's architecture: EC2's `x86_64` is `amd64`, `arm64` is `arm64`, and `arm64_mac` (macOS on Apple silicon) is `arm64_mac`. An AMI of any other architecture is not made ready. Allowed: `amd64`, `arm64`, `arm64_mac`. |
 | `bootMode` | string |  | `bootMode` (`uefi`, `legacy-bios`, `uefi-preferred`); unset when the AMI leaves it to the instance type. |
 | `enaSupport` | boolean |  | `enaSupport`. |
 | `rootDeviceName` | string | Yes | The AMI's root device name (`/dev/xvda`, `/dev/sda1`): the device the `EC2Machine`'s root volume mapping must name, or EC2 adds the volume beside the AMI's own instead of resizing it. |

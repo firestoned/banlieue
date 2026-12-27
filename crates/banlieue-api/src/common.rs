@@ -719,6 +719,10 @@ pub mod condition_reasons {
 
 /// Standard condition types used across banlieue CRDs.
 pub mod condition_types {
+    /// On an `ec2` `Provider`: the Dedicated Hosts it holds for Macs, in
+    /// use, empty and scrubbing (ADR-0196 Decision 4). Written by the EC2
+    /// provider, quoted by the scheduler at the host limit.
+    pub const DEDICATED_HOSTS: &str = "DedicatedHosts";
     pub const READY: &str = "Ready";
     pub const INFRASTRUCTURE_READY: &str = "InfrastructureReady";
     /// The *installed* guest has announced itself (ADR-0043).

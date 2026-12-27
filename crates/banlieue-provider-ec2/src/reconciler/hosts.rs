@@ -24,7 +24,7 @@
 //! and the count cannot pass `maxHosts`. It makes sure the `Provider`
 //! carries [`EC2_HOSTS_FINALIZER`] before any allocation, from a fresh read,
 //! so a host can never bill with nothing left to release it. The machine
-//! reconciler (roadmap 28 phase D) calls it and writes `status.hostID`.
+//! reconciler (`mac_machine.rs`) calls it and writes `status.hostID`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
