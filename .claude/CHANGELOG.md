@@ -7,6 +7,29 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-26 23:00] - build(deps): cargo update and the fuzz lockfile before v0.7.8
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`: `serde-saphyr` requirement 3.1 to 3.2.
+- `Cargo.lock`: `cargo update` within the current requirements, about 45 crates, among them `thiserror` 2.0.24, `uuid` 1.30, `indexmap` 2.15, `hyper-rustls` 0.27.11, `zbus` 6.9, `proc-macro2` 1.0.112, `libc` 0.2.192; `combine`, `walkdir`, `same-file` and `winapi-util` drop out of the tree.
+- `crates/banlieue-libvirt/fuzz/Cargo.lock`: brought up to date (the root `cargo update` does not touch it), among them `aws-lc-rs` 1.20, `rustls` 0.23.49, `rustls-webpki` 0.103.17, `tokio` 1.55, `arbitrary` 1.5.
+- `deny.toml`: the `hashbrown@0.16` skip comment names `indexmap` 2.15; the duplicate (0.16 via `kube-runtime` 5.3, 0.17 via `indexmap`) is still there, so the skip stays.
+
+### Review
+- Left for later, on purpose: `jiff` 0.2 to 1.1 and `quick-xml` 0.42 to 0.43, both semver-breaking; each gets its own PR.
+- Base image digests (chainguard, distroless, debian-slim), `firestoned/github-actions` v1.4.1 and the Cloud Hypervisor pin v55.0 are already the latest; no Dependabot PRs open.
+
+### Why
+The first run of the release-prep update check: v0.7.8 ships the current lockfiles.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-26 21:00] - Release prep starts with what needs updating
 
 **Author:** Erick Bourgeois
