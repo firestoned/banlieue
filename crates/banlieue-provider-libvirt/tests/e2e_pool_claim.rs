@@ -837,15 +837,22 @@ async fn bumping_the_image_rolls_the_pool_without_dropping_below_warm() {
             .await
             .expect("create scratch image");
 
+        // Ready for the Provider under test, which is the only one the pool uses. The
+        // image's own Ready condition needs every Provider of its class, so one unrelated
+        // Provider that is down would hold it False for the whole run.
         wait_for(
-            "the scratch image to be Ready",
+            "the scratch image to be ready for the Provider under test",
             TEARDOWN_TIMEOUT,
             || async {
                 let img = images.get(&image).await.ok()?;
                 img.status?
-                    .conditions
+                    .per_provider
                     .iter()
-                    .any(|c| c.type_ == "Ready" && c.status == "True")
+                    .any(|p| {
+                        p.provider_name == f.provider
+                            && p.provider_namespace == s.namespace
+                            && p.ready
+                    })
                     .then_some(())
             },
         )

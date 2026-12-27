@@ -57,6 +57,8 @@ const DESTINATION: &str = "dst";
 const STORAGE_CLASS: &str = "ssd";
 const NETWORK_CLASS: &str = "zone";
 const VMM: &str = "cloud-hypervisor v53.0";
+/// The guest's running VMM as its machine reports it: the host's, so the move admits.
+const GUEST_VMM: &str = "53.0.0";
 const CPU: &str = "Intel(R) Xeon(R) CPU E5-2630 v3 @ 2.40GHz";
 /// Passes allowed for one step to settle.
 const MAX_PASSES: usize = 4;
@@ -251,8 +253,12 @@ impl World {
                 break;
             }
         }
-        self.host_reports(VM, json!({ "observedPowerState": "PoweredOn" }))
-            .await;
+        // A host reports the guest's running VMM; a move is refused without it.
+        self.host_reports(
+            VM,
+            json!({ "observedPowerState": "PoweredOn", "vmmVersion": GUEST_VMM }),
+        )
+        .await;
         self.reconcile_vm().await;
         let vm = self.vms().get(VM).await.unwrap();
         let s = vm.status.unwrap();

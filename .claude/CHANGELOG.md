@@ -7,6 +7,25 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-27 22:00] - test: three live and e2e fixtures caught up with the code
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-controller/tests/live_provider_ref_policy.rs`: the `VSphereMachine` fixture gets one disk and one network interface, which the CRD has required (`minItems: 1`) for months, so the API server stopped rejecting it before the policies under test ran. A new `ensure_tenant_namespace` is called by both tests, since the test runner orders them by name and the selector test ran first, in a namespace only the other test created.
+- `crates/banlieue-controller/tests/live_move.rs`: the stand-in host reports the guest's running VMM (`vmmVersion`), as a real host does. Without it the move is refused with `GuestVmmDiffers`, the check added with the move VMM gate.
+- `crates/banlieue-provider-libvirt/tests/e2e_pool_claim.rs`: the image-roll test waits for the scratch image to be ready on the Provider under test (`status.perProvider`), not for its top-level Ready, which needs every Provider of the class and stays False while any unrelated one is down.
+
+### Why
+Found running the full live and e2e tiers for the v0.7.9 candidate: all three failed on stale fixtures, not on the product. With the fixes, `make provider-ref-policy-live-test` passes 2/2, `make move-live-test` 3/3 (both on a scratch kind cluster with each suite's documented setup), and `bumping_the_image_rolls_the_pool_without_dropping_below_warm` passes against a live libvirt Provider while another Provider of its class is down. `cargo fmt --check` and `cargo clippy -D warnings` pass on both crates.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Tests only.
+
 ## [2026-12-27 14:00] - fix(host, operator): the three v0.7.8 upgrade bugs
 
 **Author:** Erick Bourgeois
