@@ -6,7 +6,7 @@
 mod tests {
     use super::super::*;
     use crate::fake::FakeHost;
-    use crate::settings::{Registry, Settings};
+    use crate::settings::{DEFAULT_TPM_UID_BASE, Registry, Settings};
 
     fn source(a: &crate::pins::Artifact) -> crate::pins::Source {
         crate::pins::Source {
@@ -35,6 +35,7 @@ mod tests {
             accounts_reason: "test".into(),
             accepted_reduced: vec![],
             attestation: None,
+            openbao_signer: None,
             r#move: None,
             devices: Default::default(),
         }
@@ -146,7 +147,10 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
+        assert_eq!(
+            with_managed(&text, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None
+        );
 
         let newer = Release::new(
             "v54.0",
@@ -155,7 +159,9 @@ mod tests {
             source(&pinned.artifacts[1]),
             source(&pinned.artifacts[2]),
         );
-        let updated = with_managed(&text, &newer, &[], None).unwrap().unwrap();
+        let updated = with_managed(&text, &newer, &[], None, DEFAULT_TPM_UID_BASE)
+            .unwrap()
+            .unwrap();
         let (before, after) = (
             HostConfig::parse(&text).unwrap(),
             HostConfig::parse(&updated).unwrap(),
@@ -175,9 +181,39 @@ mod tests {
         );
         assert!(updated.starts_with("# banlieue Cloud Hypervisor host configuration."));
         assert!(matches!(
-            with_managed("not = [toml", &newer, &[], None),
+            with_managed("not = [toml", &newer, &[], None, DEFAULT_TPM_UID_BASE),
             Err(Error::Config(_))
         ));
+    }
+
+    /// A config written before ADR-0195 has no `tpm_uid_base`, and a provider
+    /// refuses every vTPM without it. The installer adds the base it registered
+    /// the accounts from, and never changes one that is there.
+    #[test]
+    fn with_managed_adds_a_missing_tpm_uid_base_and_keeps_a_present_one() {
+        const OTHER_BASE: u32 = 2_200_000;
+        let h = FakeHost::debian();
+        let pinned = Release::pinned();
+        let current = host_config(&settings(), &h, &pinned).unwrap();
+        let mut old = HostConfig::parse(&current).unwrap();
+        old.guests.tpm_uid_base = None;
+        let old_text = toml::to_string(&old).unwrap();
+        assert!(!old_text.contains("tpm_uid_base"));
+
+        let updated = with_managed(&old_text, &pinned, &[], None, OTHER_BASE)
+            .unwrap()
+            .expect("a missing base is an update");
+        let after = HostConfig::parse(&updated).unwrap();
+        assert_eq!(after.guests.tpm_uid_base, Some(OTHER_BASE));
+        let mut without = after;
+        without.guests.tpm_uid_base = None;
+        assert_eq!(without, old, "nothing else changes");
+
+        assert_eq!(
+            with_managed(&updated, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None,
+            "a base that is there is kept"
+        );
     }
 
     /// The vTPM's sockets live in their own root, which only the provider
@@ -327,9 +363,12 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
+        assert_eq!(
+            with_managed(&text, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None
+        );
 
-        let updated = with_managed(&text, &pinned, &accepted(), None)
+        let updated = with_managed(&text, &pinned, &accepted(), None, DEFAULT_TPM_UID_BASE)
             .unwrap()
             .unwrap();
         let (before, after) = (
@@ -346,11 +385,13 @@ mod tests {
         );
         // Unchanged now: nothing to write.
         assert_eq!(
-            with_managed(&updated, &pinned, &accepted(), None).unwrap(),
+            with_managed(&updated, &pinned, &accepted(), None, DEFAULT_TPM_UID_BASE).unwrap(),
             None
         );
         // And dropping the acceptance removes the section again.
-        let cleared = with_managed(&updated, &pinned, &[], None).unwrap().unwrap();
+        let cleared = with_managed(&updated, &pinned, &[], None, DEFAULT_TPM_UID_BASE)
+            .unwrap()
+            .unwrap();
         assert!(!cleared.contains("hardening"), "{cleared}");
     }
 

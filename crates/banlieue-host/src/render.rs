@@ -209,8 +209,12 @@ fn hardening_section(accepted: &[String]) -> Option<HardeningSection> {
 /// to date, or `None` when they already are: `[vmm]` names `release`
 /// (ADR-0084 Decision 5) and `[hardening]` holds exactly `accepted`
 /// (ADR-0139), and `[move]` is `moves`, the settings' resolution of
-/// `--move-listen` against the kept section (ADR-0127 Decision 10). Every
-/// other key keeps its value; comments an admin added are not kept.
+/// `--move-listen` against the kept section (ADR-0127 Decision 10). A config
+/// written before ADR-0195 has no `guests.tpm_uid_base`, and a provider
+/// refuses every vTPM without it: it gets `tpm_uid_base`, the base the
+/// installer registered the vTPM accounts from. A base that is there is never
+/// changed. Every other key keeps its value; comments an admin added are not
+/// kept.
 ///
 /// # Errors
 /// [`Error::Config`] if `existing` does not parse as the provider would.
@@ -219,16 +223,23 @@ pub fn with_managed(
     release: &Release,
     accepted: &[String],
     moves: Option<&MoveSection>,
+    tpm_uid_base: u32,
 ) -> Result<Option<String>, Error> {
     let mut config = HostConfig::parse(existing).map_err(|e| Error::Config(e.to_string()))?;
     let (vmm, hardening) = (vmm_section(release), hardening_section(accepted));
     let moves = moves.cloned();
-    if config.vmm == vmm && config.hardening == hardening && config.r#move == moves {
+    let tpm_base = config.guests.tpm_uid_base.or(Some(tpm_uid_base));
+    if config.vmm == vmm
+        && config.hardening == hardening
+        && config.r#move == moves
+        && config.guests.tpm_uid_base == tpm_base
+    {
         return Ok(None);
     }
     config.vmm = vmm;
     config.hardening = hardening;
     config.r#move = moves;
+    config.guests.tpm_uid_base = tpm_base;
     serialize(&config).map(Some)
 }
 
@@ -300,7 +311,10 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .attestation
             .as_ref()
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
-            .map(|a| attestation::section(a.ttl)),
+            .map(|a| attestation::section(a.ttl))
+            // An OpenBao signer (ADR-0193) is carried whole: dropping it would
+            // leave every guest on the host unable to attest.
+            .or_else(|| s.openbao_signer.clone()),
         device_classes: s.devices.iter().cloned().collect(),
         // A move's link (ADR-0127 Decision 10): the flag's, or the kept section whole.
         r#move: s.r#move.clone(),

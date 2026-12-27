@@ -184,7 +184,8 @@ Guest uids are reused after a machine is deleted, so the provider clears
 re-owns the socket directory before each swtpm start, and removes it with
 the machine. A provider on a host config without `tpm_uid_base` (one
 written before this layout) refuses to start a vTPM instead of running it
-as the guest: re-run `install`.
+as the guest: re-run `install`, which adds the key to the kept config and
+never changes one that is there.
 
 Why manufacture is not the guest's: signing reads the CA's private key,
 and any uid that can read it can mint EK certificates this host vouches

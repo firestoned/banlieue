@@ -7,6 +7,27 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-27 14:00] - fix(host, operator): the three v0.7.8 upgrade bugs
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-host/src/render.rs`, `stages.rs`: `with_managed` takes the vTPM uid base and adds `guests.tpm_uid_base` to a kept host config that has none, never changing one that is there; `refresh_managed_sections` passes the settings' base and its note names it. A host upgraded to v0.7.8 kept a config without the key, and its provider refused every vTPM with "re-run install" for ever (ADR-0195).
+- `crates/banlieue-host/src/settings.rs`, `render.rs`, `stages.rs`: a kept `[attestation.openbao]` (ADR-0193) is no longer read as an opt-in to a local CA. `Settings.openbao_signer` carries the section; the attestation plan is empty; every host-CA flag (`--attestation`, `--attestation-ca-name`, `--attestation-certificate-ttl`, `--rotate-attestation-ca`, `--attestation-ca-csr`, `--attestation-ca-import`, `--attestation-ca-openbao-*`) is refused naming the flag and the section; `--force` keeps the section; the attestation stage and `status` name the OpenBao address. In v0.7.8 a plain re-run or `--only host` would have made a host CA and replaced the section.
+- `crates/banlieue-operator/src/bootstrap.rs`: `bootstrap imagebuilder` installs the operator's Role and RoleBinding `banlieue-operator-artifact-fetch` in the build namespace (`build_operator_artifact_role`, `build_operator_artifact_role_binding`), equal to `deploy/operator/rbac/build-role.yaml` apart from the CLI's managed-by label. No rendered install carried it, so on an upgraded cluster the operator could not grant External Cloud Hypervisor hosts their artifact Role (ADR-0190 Decision 5). Not in `install.yaml`, which is also the clusterctl components file and is applied where no build namespace exists.
+- Tests (written first by the banlieue-aws session, made to compile and pass here): `with_managed_adds_a_missing_tpm_uid_base_and_keeps_a_present_one`; `an_openbao_signer_plans_no_local_ca_and_is_kept`, `a_ca_flag_on_an_openbao_signed_host_is_refused`, `a_local_ca_host_has_no_openbao_signer`; `a_rerun_adds_the_vtpm_range_and_keeps_the_openbao_signer`, `force_keeps_the_openbao_signer_and_makes_no_ca`, `status_names_the_openbao_signer`; `an_imagebuilder_install_ships_the_operators_artifact_role_as_the_manifest_declares`, `an_operator_install_puts_nothing_in_the_build_namespace`, `the_operators_artifact_binding_follows_the_install_namespace`. Each bug's tests fail with its fix reverted.
+- Docs: `docs/src/guides/upgrading-to-0.7.md` (0.7.7 to 0.7.8: re-run `bootstrap imagebuilder` or apply `build-role.yaml`; `install` adds `tpm_uid_base`; OpenBao hosts keep their section), `docs/src/providers/cloud-hypervisor.md` (re-running `install` on an OpenBao-signed host, where the operator's artifact Role comes from, two troubleshooting rows), `docs/src/providers/cloud-hypervisor-host-systemd.md`.
+- `docs/src/security/threat-model.md`: TB-29 gains a row for an installer re-run replacing the OpenBao signer with a host CA, with its control and tests; the artifact Role row cites the bootstrap renderer as well as the manifest. Bug fixes under ADR-0190, ADR-0193 and ADR-0195, so no full pass; the `Last full pass` line is unchanged.
+
+### Why
+Found rolling v0.7.8 to the lab (worked around by hand there). v0.7.8 is re-created from main once this merges.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-26 23:55] - feat(ec2): Mac machines and scheduling (roadmap 28 D, E), enclave e2e suites (roadmap 27 F), AWS roadmap audit
 
 **Author:** Erick Bourgeois
