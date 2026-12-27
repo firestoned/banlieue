@@ -419,6 +419,15 @@ No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
 - **Controller, operator and RBAC:** re-apply `install.yaml`. The operator
   renders the `ec2` provider's ClusterRole, which gains `patch` on
   `providers` for the Mac host finalizer.
+- **Image builder:** re-run `banlieue bootstrap imagebuilder` with your usual
+  flags (or, for a GitOps install, apply `deploy/operator/rbac/build-role.yaml`).
+  It now also installs the operator's Role and RoleBinding
+  `banlieue-operator-artifact-fetch` in the build namespace. The operator
+  grants every External Cloud Hypervisor host a port-forward to the artifact
+  store's pod and must hold that grant itself, so without the Role such a
+  `Provider` cannot be reconciled. `install.yaml` does not carry it: it is
+  also the clusterctl components file, applied where no build namespace
+  exists.
 - **Admission:** apply the two new policies from `admission-policies.yaml`
   (they are in `deploy/admission/`):
     - `provider-ec2-hosts-finalizer.yaml`, with any `ec2` `Provider`: it
@@ -469,7 +478,11 @@ No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
       files are the same ones, re-owned, not a new TPM
       ([details](../providers/cloud-hypervisor-host-systemd.md)).
     - **Upgrade the host before the provider.** A provider whose host config
-      has no `tpm_uid_base` refuses to start a vTPM; `install` writes both.
+      has no `tpm_uid_base` refuses to start a vTPM; `install` adds the key
+      to a kept host config and writes the accounts.
+    - **A host whose certificates OpenBao signs** (`[attestation.openbao]`)
+      keeps that section through `install`, and no CA is made on it. Flags
+      about a host CA are refused there.
     - The `banlieue-vfio@` grant unit now sees `/dev`, `/sys` and `/proc`
       read-only; `install` rewrites it with the others.
 

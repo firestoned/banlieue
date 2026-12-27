@@ -796,10 +796,11 @@ mod tests {
 
         assert_eq!(
             non_lease_count(&manifests.roles),
-            1,
-            "the imagebuilder reads cloudConfigs Secrets through a namespaced Role (ADR-0041)"
+            2,
+            "the imagebuilder's cloudConfigs Role (ADR-0041) and the operator's artifact Role \
+             (ADR-0190)"
         );
-        assert_eq!(non_lease_binding_count(&manifests.role_bindings), 1);
+        assert_eq!(non_lease_binding_count(&manifests.role_bindings), 2);
 
         let role = &manifests.roles[0];
         assert_eq!(
@@ -825,6 +826,89 @@ mod tests {
             !rule.verbs.iter().any(|v| v == "delete"),
             "nothing in the merge path deletes a Secret"
         );
+    }
+
+    /// The operator grants each External Cloud Hypervisor host a Role on the
+    /// artifact store's pod (ADR-0190 Decision 5), and RBAC refuses a grant
+    /// the grantor does not hold. v0.7.8 shipped the operator's own Role only
+    /// as a file no install rendered, so on an upgraded cluster every such
+    /// `Provider` failed to reconcile. It ships with the namespace it is in.
+    #[test]
+    fn an_imagebuilder_install_ships_the_operators_artifact_role_as_the_manifest_declares() {
+        let manifest = include_str!("../../../deploy/operator/rbac/build-role.yaml");
+        let mut docs = manifest.split("\n---\n");
+        let role: Role = serde_saphyr::from_str(docs.next().unwrap()).unwrap();
+        let binding: RoleBinding = serde_saphyr::from_str(docs.next().unwrap()).unwrap();
+        assert_eq!(
+            role.rules.as_deref(),
+            Some(&crate::workload::artifact_fetch_rules()[..]),
+            "the operator holds exactly what it grants"
+        );
+
+        let install = build_role_install(&InstallRole::Imagebuilder, &opts()).unwrap();
+        assert!(install.imagebuild_namespace.is_some());
+        // The CLI adds its managed-by label to everything it renders; every
+        // other field is the manifest's.
+        let unlabelled = |mut m: ObjectMeta| {
+            m.labels = m.labels.map(|mut l| {
+                l.remove("app.kubernetes.io/managed-by");
+                l
+            });
+            m
+        };
+        let mut rendered_role = install
+            .roles
+            .iter()
+            .find(|r| r.metadata.name == role.metadata.name)
+            .cloned()
+            .expect("the operator's artifact Role");
+        rendered_role.metadata = unlabelled(rendered_role.metadata);
+        assert_eq!(rendered_role, role);
+        let mut rendered_binding = install
+            .role_bindings
+            .iter()
+            .find(|b| b.metadata.name == binding.metadata.name)
+            .cloned()
+            .expect("the operator's artifact RoleBinding");
+        rendered_binding.metadata = unlabelled(rendered_binding.metadata);
+        assert_eq!(rendered_binding, binding);
+    }
+
+    /// `install.yaml` and the clusterctl components are the operator install,
+    /// applied to clusters with no build namespace: an object in it would fail
+    /// `kubectl apply` and `clusterctl init`.
+    #[test]
+    fn an_operator_install_puts_nothing_in_the_build_namespace() {
+        let install = build_operator_install(&opts(), &["cloud-hypervisor"], false).unwrap();
+        let build = Some(DEFAULT_IMAGEBUILD_NAMESPACE);
+        assert!(install.imagebuild_namespace.is_none());
+        assert!(
+            install
+                .roles
+                .iter()
+                .all(|r| r.metadata.namespace.as_deref() != build)
+        );
+        assert!(
+            install
+                .role_bindings
+                .iter()
+                .all(|b| b.metadata.namespace.as_deref() != build)
+        );
+    }
+
+    /// The binding names the operator where it is installed.
+    #[test]
+    fn the_operators_artifact_binding_follows_the_install_namespace() {
+        let mut o = opts();
+        o.namespace = "platform".into();
+        let binding = build_operator_artifact_role_binding(&o);
+        assert_eq!(
+            binding.metadata.namespace.as_deref(),
+            Some(DEFAULT_IMAGEBUILD_NAMESPACE)
+        );
+        let subject = &binding.subjects.unwrap()[0];
+        assert_eq!(subject.name, "banlieue-operator");
+        assert_eq!(subject.namespace.as_deref(), Some("platform"));
     }
 
     /// The Role lives with the objects it grants (the build namespace); the

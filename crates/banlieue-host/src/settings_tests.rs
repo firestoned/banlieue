@@ -1503,6 +1503,88 @@ lan = "br0"
         assert_eq!(plan.new_ca_name, None);
     }
 
+    // ------------------------------- the OpenBao signer (ADR-0193)
+
+    const OPENBAO_SECTION: &str = r#"[attestation]
+certificate_ttl_secs = 7200
+
+[attestation.openbao]
+address = "https://bao.example.com:8200"
+auth_mount = "kubernetes"
+auth_role = "x509pop-provider"
+pki_mount = "x509pop"
+pki_role = "node"
+trust_domain = "example.org"
+"#;
+
+    fn openbao_host() -> FakeHost {
+        let h = FakeHost::debian();
+        provider_user(&h);
+        let text = format!("{KEPT}\n{OPENBAO_SECTION}");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        h
+    }
+
+    /// `[attestation.openbao]` means the host holds no CA: it is no opt-in to a
+    /// local one. v0.7.8 planned one, and a plain re-run replaced the section.
+    #[test]
+    fn an_openbao_signer_plans_no_local_ca_and_is_kept() {
+        let h = openbao_host();
+        for s in [
+            resolve(&args(&[]), &h).unwrap(),
+            resolve_fresh(&args(&[]), &h).unwrap(),
+        ] {
+            assert_eq!(s.attestation, None);
+            let kept = s.openbao_signer.expect("the section is carried");
+            assert_eq!(kept.certificate_ttl_secs, 7200);
+            assert_eq!(kept.ca_dir, None);
+            assert_eq!(kept.openbao.unwrap().pki_role, "node");
+        }
+    }
+
+    /// Any flag about a host CA contradicts the kept signer: refused before
+    /// anything is made, never a silent switch.
+    #[test]
+    fn a_ca_flag_on_an_openbao_signed_host_is_refused() {
+        let h = openbao_host();
+        for (argv, flag) in [
+            (&["--attestation"][..], "--attestation"),
+            (&["--attestation-ca-name", "bar"], "--attestation-ca-name"),
+            (
+                &["--attestation-certificate-ttl", "30m"],
+                "--attestation-certificate-ttl",
+            ),
+            (
+                &["--rotate-attestation-ca", "--attestation-ca-name", "bar"],
+                "--attestation-ca-name",
+            ),
+            (&["--rotate-attestation-ca"], "--rotate-attestation-ca"),
+            (&["--attestation-ca-csr"], "--attestation-ca-csr"),
+            (
+                &["--attestation-ca-import", "/tmp/ca.crt"],
+                "--attestation-ca-import",
+            ),
+            (
+                &["--attestation-ca-openbao-addr", "https://bao.example.com"],
+                "--attestation-ca-openbao-addr",
+            ),
+        ] {
+            assert_eq!(flag_of(resolve(&args(argv), &h)), flag, "{argv:?}");
+            assert!(
+                why(resolve(&args(argv), &h)).contains("[attestation.openbao]"),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_ca_host_has_no_openbao_signer() {
+        let h = host_with_ca("bar");
+        let text = format!("{KEPT}\n{SECTION_TEXT}");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        assert_eq!(resolve(&args(&[]), &h).unwrap().openbao_signer, None);
+    }
+
     #[test]
     fn a_kept_isolated_class_stays_isolated_without_the_flag() {
         let h = kept_isolated_host();

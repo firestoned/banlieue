@@ -810,8 +810,9 @@ process runs here. Three steps, in order.
     (`banlieue-artifact-serve-0`) and read that pod, so a host can fetch a
     built disk from the cluster. The Role names the pod and nothing else: no
     `exec`, no logs, no other pod, no Secret. The operator must hold the same
-    two rules in the build namespace to grant them
-    (`deploy/operator/rbac/build-role.yaml`).
+    two rules in the build namespace to grant them: `banlieue bootstrap
+    imagebuilder` installs that Role with the build namespace, and a GitOps
+    install applies `deploy/operator/rbac/build-role.yaml`.
 
     To let one host serve VMs in tenant namespaces, set
     `spec.namespaceSelector` on its `Provider`. The
@@ -1584,6 +1585,14 @@ address or one with a path, a mount or role with characters other than letters,
 digits, `.`, `-`, `_`, a trust domain with uppercase letters). Restart the
 provider unit after editing the file.
 
+Re-running `install` (all stages, `--only host`, or `--force`) keeps this
+section as it is and makes no CA on the host. A flag about a host CA
+(`--attestation`, `--attestation-ca-name`, `--attestation-certificate-ttl`,
+`--rotate-attestation-ca`, `--attestation-ca-csr`, `--attestation-ca-import` or
+any `--attestation-ca-openbao-*`) is refused on such a host before anything is
+changed: to change the signer or the certificate lifetime, edit the section.
+`banlieue host cloud-hypervisor status` names the OpenBao address that signs.
+
 For each guest request the provider:
 
 1. asks the API server for a **new token for its own ServiceAccount**, scoped to
@@ -2138,7 +2147,8 @@ keeps the old unit file, and with it the old sandbox.
 | `no network class, and no virbr0 bridge` | No bridge was named and libvirt's isn't present. Create one and pass `--network-class`. |
 | `account ... uses uid ..., inside the guest range` or `... overlaps guest uids` | Move `--guest-uid-base` to a free range, clear of `/etc/subuid` and `/etc/subgid` (rootless containers). |
 | `account ... uses uid ..., inside the vTPM range` or `the vTPM range ... overlaps the guest range` | Give `--tpm-uid-base` a free range of `--guest-uid-count` uids, clear of the guests, `/etc/subuid` and `/etc/subgid`. |
-| `vTPM: the host config has no guests.tpm_uid_base` | The provider is newer than the host's install: re-run `banlieue host cloud-hypervisor install`. |
+| `vTPM: the host config has no guests.tpm_uid_base` | The provider is newer than the host's install: re-run `banlieue host cloud-hypervisor install` (0.7.8 or later adds the key to a kept host config). |
+| `--attestation...: OpenBao signs for this host ([attestation.openbao] ...)` | The host has no CA, so CA flags do not apply: drop the flag, or edit the `[attestation]` section to change the signer. |
 | `...: sha256 ..., expected ...; nothing was installed` | The download (or the file in `--artifacts-dir`) is not the file its digest names: a wrong mirror URL, or a wrong `--*-sha256`. Nothing was installed. |
 | `... is not on PATH: install it with this host's package manager` in `preflight` | banlieue installs no packages. Install `systemd`, `swtpm` and `swtpm-tools` (see [Requirements](#requirements)). |
 | `invalid --vmm-version: ... is older than v53.0` | The provider cannot drive that release. Pick the pinned one or newer. |

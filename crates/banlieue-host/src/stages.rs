@@ -765,17 +765,22 @@ fn refresh_managed_sections(
         }
         Err(e) => return Err(e.into()),
     };
-    let updated =
-        match render::with_managed(&existing, release, &s.accepted_reduced, s.r#move.as_ref()) {
-            Ok(Some(text)) => text,
-            Ok(None) => return Ok(()),
-            Err(e) => {
-                note(format!(
-                    "!!! {HOST_CONFIG} is left as it is, its [vmm] not updated: {e}"
-                ));
-                return Ok(());
-            }
-        };
+    let updated = match render::with_managed(
+        &existing,
+        release,
+        &s.accepted_reduced,
+        s.r#move.as_ref(),
+        s.tpm_uid_base,
+    ) {
+        Ok(Some(text)) => text,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            note(format!(
+                "!!! {HOST_CONFIG} is left as it is, its [vmm] not updated: {e}"
+            ));
+            return Ok(());
+        }
+    };
     put(
         host,
         Path::new(HOST_CONFIG),
@@ -785,13 +790,15 @@ fn refresh_managed_sections(
     )?;
     note(format!(
         "[vmm] in {HOST_CONFIG} now names cloud-hypervisor {} and firmware {}; \
-         [hardening] accepts {}; [move] listens on {}; restart {PROVIDER_UNIT} so it reads them",
+         [hardening] accepts {}; [move] listens on {}; vTPM accounts start at uid {}; \
+         restart {PROVIDER_UNIT} so it reads them",
         release.version,
         release.firmware_tag,
         accepted_display(&s.accepted_reduced),
         s.r#move
             .as_ref()
-            .map_or_else(|| "nothing".to_string(), |m| m.listen.to_string())
+            .map_or_else(|| "nothing".to_string(), |m| m.listen.to_string()),
+        s.tpm_uid_base
     ));
     Ok(())
 }
@@ -965,6 +972,13 @@ fn attestation_state(probe: &dyn Probe) -> Option<Result<CaInfo, Vec<String>>> {
 /// The I/O error, or [`Error::Config`] if the host config would not load.
 pub fn attestation_ca(host: &dyn Host, s: &Settings, o: &Options) -> Result<(), Error> {
     log("Attestation CA");
+    if let Some(bao) = s.openbao_signer.as_ref().and_then(|a| a.openbao.as_ref()) {
+        note(format!(
+            "OpenBao at {} signs for this host (ADR-0193): no CA here; nothing changed",
+            bao.address
+        ));
+        return Ok(());
+    }
     let Some(plan) = &s.attestation else {
         note("not opted in (--attestation-ca-name NAME or --attestation); nothing changed");
         return Ok(());
@@ -1684,6 +1698,12 @@ fn present(probe: &dyn Probe, path: &str) -> &'static str {
 /// One line for `status`: the attestation CA's name and expiry, or why it
 /// is not sound.
 fn attestation_status(probe: &dyn Probe) -> String {
+    if let Some(bao) = attestation::existing_section(probe).and_then(|s| s.openbao) {
+        return format!(
+            "OpenBao at {} signs (mount {}, role {}); no CA on this host",
+            bao.address, bao.pki_mount, bao.pki_role
+        );
+    }
     match attestation_state(probe) {
         None if probe.is_root() => "none (opt in with --attestation-ca-name)".into(),
         None => "none, or unknown (run as root)".into(),

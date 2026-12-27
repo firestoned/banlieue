@@ -10,7 +10,9 @@ use crate::error::Error;
 use crate::hardening;
 use crate::ops::{CgroupMode, Probe};
 use crate::paths::HOST_CONFIG;
-use banlieue_provider_cloud_hypervisor::host_config::{HostConfig, MoveSection};
+use banlieue_provider_cloud_hypervisor::host_config::{
+    AttestationSection, HostConfig, MoveSection,
+};
 use banlieue_provider_cloud_hypervisor::vfio;
 use clap::Args;
 use std::collections::{BTreeMap, BTreeSet};
@@ -438,6 +440,10 @@ pub struct Settings {
     pub accepted_reduced: Vec<String>,
     /// The attestation CA, when the host opted in (now or earlier).
     pub attestation: Option<AttestationPlan>,
+    /// The kept `[attestation]` section when OpenBao signs for this host
+    /// (ADR-0193): it holds no CA, so [`Settings::attestation`] is `None`, and
+    /// the installer carries the section as it is.
+    pub openbao_signer: Option<AttestationSection>,
     /// Device classes and their PCI addresses (ADR-0136), in the kept
     /// config's order when there is one.
     pub devices: Vec<(String, Vec<String>)>,
@@ -1052,7 +1058,11 @@ fn resolve_with(
     };
     let (guest_accounts, accounts_reason) = accounts::choose(args.guest_accounts, probe)?;
     let accepted_reduced = accepted_hardening(args, probe, kept)?;
-    let attestation = attestation_plan(args, probe)?;
+    let openbao_signer = openbao_signer(args, probe)?;
+    let attestation = match openbao_signer {
+        Some(_) => None,
+        None => attestation_plan(args, probe)?,
+    };
     Ok(Settings {
         provider_name,
         namespace,
@@ -1070,11 +1080,70 @@ fn resolve_with(
         accounts_reason,
         accepted_reduced,
         attestation,
+        openbao_signer,
         devices: agree_devices(
             device_classes(&args.device_classes)?,
             kept.map(|c| &c.device_classes),
         )?,
     })
+}
+
+/// The kept `[attestation]` section when it names the OpenBao signer
+/// (ADR-0193), `None` otherwise. Such a host holds no CA, so every flag about
+/// a host CA contradicts it and is refused before anything is made: switching
+/// signers is an edit of the host config, never a side effect of a re-run.
+fn openbao_signer(args: &HostArgs, probe: &dyn Probe) -> Result<Option<AttestationSection>, Error> {
+    let Some(section) = attestation::existing_section(probe).filter(|s| s.openbao.is_some()) else {
+        return Ok(None);
+    };
+    let given = [
+        ("--attestation", args.attestation),
+        ("--attestation-ca-name", args.attestation_ca_name.is_some()),
+        (
+            "--attestation-certificate-ttl",
+            args.attestation_certificate_ttl.is_some(),
+        ),
+        ("--rotate-attestation-ca", args.rotate_attestation_ca),
+        ("--attestation-ca-csr", args.attestation_ca_csr),
+        (
+            "--attestation-ca-import",
+            args.attestation_ca_import.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-addr",
+            args.attestation_ca_openbao_addr.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-mount",
+            args.attestation_ca_openbao_mount.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-auth-mount",
+            args.attestation_ca_openbao_auth_mount.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-role",
+            args.attestation_ca_openbao_role.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-token-file",
+            args.attestation_ca_openbao_token_file.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-ca-ttl",
+            args.attestation_ca_openbao_ca_ttl.is_some(),
+        ),
+    ];
+    if let Some((flag, _)) = given.iter().find(|(_, set)| *set) {
+        return Err(bad(
+            flag,
+            format!(
+                "OpenBao signs for this host ([attestation.openbao] in {HOST_CONFIG}), which \
+                 holds no CA; to change the signer or its lifetime, edit that section"
+            ),
+        ));
+    }
+    Ok(Some(section))
 }
 
 fn ca_files_present(probe: &dyn Probe) -> bool {
