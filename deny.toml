@@ -67,7 +67,7 @@ allow-wildcard-paths = true
 
 skip = [
     # hashbrown 0.16 (via kube-runtime 5.3) vs hashbrown 0.17 (via indexmap
-    # 2.14, under h2 and hyper). Transitive only.
+    # 2.15, under h2 and hyper). Transitive only.
     { crate = "hashbrown@0.16" },
 ]
 
