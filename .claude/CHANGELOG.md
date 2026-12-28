@@ -7,6 +7,28 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-28 01:00] - fix(ec2): a Mac reports GuestReady, and keeps its metadata endpoint
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-aws`: `DescribeInstanceStatus` (`Ec2Api::instance_reachable`). `FakeEc2` gives a Mac no console output, as EC2 does.
+- `crates/banlieue-provider-ec2/src/reconciler/ec2machine.rs`: a Mac's `GuestReady` comes from the instance status check, reason `InstanceReachable`; IMDS is never turned off on a Mac.
+- `deploy/provider-ec2/iam/runtime/provider-mac.json`, `runtime-base.json`: `ec2:DescribeInstanceStatus`, region-wide read.
+- `crates/banlieue-provider-ec2/tests/e2e_mac.rs`, `Makefile`: `make ec2-mac-e2e`, the live Mac suite. It refuses to start without `BANLIEUE_E2E_MAC_ACCEPT_COST=yes`. Written, not yet run live.
+- ADR-0196 (Decisions 7 and 8, phase 0 answers and timings), ADR-0174, the EC2 guide (scrub time, the reason shown at the host limit), CRD field docs, CALM, roadmap 28.
+
+### Why
+The first live Mac (roadmap 28 phase 0) showed that EC2 returns no console output for a Mac, whatever the guest writes, so its `GuestReady` could never turn `True`. With IMDS off, `ec2-macos-init` waits for it on every boot, gives up after ten minutes and starts over, so it never applies its per-boot SSH and network settings.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- A site that runs Macs re-attaches `provider-mac.json` and re-renders its boundary.
+- Threat model: full pass; two STRIDE rows and one accepted risk added (user data stays readable on a Mac; the weaker ready signal), the Mac live-run risk updated.
+
 ## [2026-12-27 22:00] - test: three live and e2e fixtures caught up with the code
 
 **Author:** Erick Bourgeois

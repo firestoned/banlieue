@@ -248,7 +248,12 @@ pub mod reasons {
     pub const AWAITING_POWER_STATE: &str = "AwaitingPowerState";
     /// `GuestReady=True`: the console carries this instance's ready line.
     pub const GUEST_REPORTED_READY: &str = "GuestReportedReady";
-    /// `GuestReady=False`: no ready line yet.
+    /// `GuestReady=True` on a Mac: EC2's instance status check passes. Weaker
+    /// than a ready line: the guest booted and answers on the network, not
+    /// that its user data ran (ADR-0196 Decision 7).
+    pub const INSTANCE_REACHABLE: &str = "InstanceReachable";
+    /// `GuestReady=False`: no ready line yet, or on a Mac no passing status
+    /// check yet.
     pub const AWAITING_GUEST: &str = "AwaitingGuest";
     /// `GuestReady=False`: a ready line names another instance, which is
     /// never taken as this one's.
@@ -1222,7 +1227,12 @@ async fn observe(
     // pass including after GuestReady (ADR-0197 Decision 3). The enclave
     // asks for no shorter requeue of its own.
     let enclave = spec.enclave_enabled;
-    if running && (!status.guest_installed || enclave) {
+    if running && mac {
+        // A Mac has no serial console output (ADR-0196 Decision 7).
+        if !status.guest_installed {
+            poll_soon |= read_mac_guest(api, &id, &mut status, generation).await;
+        }
+    } else if running && (!status.guest_installed || enclave) {
         let console = api.console_output(&id).await;
         if !status.guest_installed {
             poll_soon |= read_guest(&console, &id, &mut status, generation);
@@ -1232,23 +1242,32 @@ async fn observe(
         }
     }
     if status.guest_installed {
+        let (reason, message) = if mac {
+            (
+                reasons::INSTANCE_REACHABLE,
+                "EC2's instance status check passed; a Mac has no console to report on, so this does not show that its user data ran",
+            )
+        } else {
+            (
+                reasons::GUEST_REPORTED_READY,
+                "the guest reported ready on the serial console",
+            )
+        };
         cond(
             &mut status,
             condition_types::GUEST_READY,
             condition_status::TRUE,
-            reasons::GUEST_REPORTED_READY,
-            "the guest reported ready on the serial console",
+            reason,
+            message,
             generation,
         );
     }
 
-    // IMDS off once the guest is ready (ADR-0174 Decision 3), once. A Mac
-    // too (ADR-0196 Decision 7), unless phase 0 shows that it stops one from
-    // booting again. TODO(ADR-0196 Decision 7): if GuestReady ever comes from
-    // the instance status check (`InstanceReachable`) for macOS, this must
-    // not run under that weaker signal, since user data may not have been
-    // read yet.
-    if status.guest_installed && !status.imds_disabled {
+    // IMDS off once the guest is ready (ADR-0174 Decision 3), once. Never on
+    // a Mac (ADR-0196 Decision 7): its status check can pass before user data
+    // is read, and `ec2-macos-init` waits for IMDS on every boot, before it
+    // hardens SSH and sets up the network.
+    if status.guest_installed && !status.imds_disabled && !mac {
         match api.disable_instance_metadata(&id).await {
             Ok(()) => {
                 info!(instance_id = %id, "turned the instance metadata endpoint off");
@@ -1432,6 +1451,41 @@ fn read_enclave(
             );
         }
     }
+}
+
+/// Reads a Mac's instance status check, setting `guestInstalled` once it
+/// passes and `GuestReady=False` until then. Returns whether to look again
+/// soon.
+async fn read_mac_guest(
+    api: &dyn Ec2Api,
+    id: &str,
+    status: &mut EC2MachineStatus,
+    generation: i64,
+) -> bool {
+    let message = match api.instance_reachable(id).await {
+        Ok(true) => {
+            info!(instance_id = id, "the Mac passed its instance status check");
+            status.guest_installed = true;
+            return false;
+        }
+        Ok(false) => "the instance status check has not passed yet".to_string(),
+        Err(e) => {
+            warn!(instance_id = id, error = %e, "instance status not readable this pass");
+            format!(
+                "the instance status check could not be read: {}",
+                e.status_message()
+            )
+        }
+    };
+    cond(
+        status,
+        condition_types::GUEST_READY,
+        condition_status::FALSE,
+        reasons::AWAITING_GUEST,
+        message,
+        generation,
+    );
+    true
 }
 
 /// Reads this pass's `console` for this instance's ready line, setting

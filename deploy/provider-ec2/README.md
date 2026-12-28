@@ -218,7 +218,7 @@ instance. The site's part is a quota, not a resource.
 
 | File | Grants |
 | --- | --- |
-| `iam/runtime/provider-mac.json` | `AllocateHosts` of exactly one `mac2-m2.metal` host per call, auto-placement and host recovery off, tagged `banlieue-provider` = `PROVIDER_TAG_VALUE` with an owner uid, and only banlieue's own tag keys; `CreateTags` only as part of that call; `ReleaseHosts` only on hosts tagged as this `Provider`'s; `ModifyInstancePlacement` only on instances tagged as this `Provider`'s; `DescribeHosts` in `REGION`. Placeholders: `ACCOUNT_ID`, `REGION`, `PROVIDER_TAG_VALUE`. |
+| `iam/runtime/provider-mac.json` | `AllocateHosts` of exactly one `mac2-m2.metal` host per call, auto-placement and host recovery off, tagged `banlieue-provider` = `PROVIDER_TAG_VALUE` with an owner uid, and only banlieue's own tag keys; `CreateTags` only as part of that call; `ReleaseHosts` only on hosts tagged as this `Provider`'s; `ModifyInstancePlacement` only on instances tagged as this `Provider`'s; `DescribeHosts` and `DescribeInstanceStatus` (a Mac's ready signal) in `REGION`. Placeholders: `ACCOUNT_ID`, `REGION`, `PROVIDER_TAG_VALUE`. |
 
 Never granted: `ModifyHosts` (auto-placement and recovery stay off),
 releasing or placing on a host another `Provider` or a person allocated,
@@ -702,7 +702,8 @@ just moves the date.
   off on the subnets too, since a request that omits the parameter is not
   refused by the policy.
 - **No IMDSv1.** `RunInstances` requires `HttpTokens=required` and a hop
-  limit of 1; the provider turns IMDS off after `GuestReady`.
+  limit of 1; the provider turns IMDS off after `GuestReady`, except on a Mac,
+  whose startup agent needs it on every boot.
 - **IMDS can only be turned off, never back on.** `ModifyInstanceMetadataOptions`
   is allowed only when the request sets `HttpEndpoint=disabled` and changes
   nothing else. The condition is on `ec2:Attribute/HttpEndpoint`, the value in

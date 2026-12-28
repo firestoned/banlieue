@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -899,6 +899,12 @@ ec2-e2e: ## EC2: VM with userData -> one hardened instance, GuestReady, address,
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
 	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-e2e,e2e_machine); }
 	cargo test -p banlieue-provider-ec2 --test e2e_machine -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-mac-e2e: ## EC2: macOS VM on a Mac Dedicated Host -> GuestReady, power off/on, delete (roadmap 28 phase G; each new host BILLS 24 HOURS, needs BANLIEUE_E2E_MAC_ACCEPT_COST=yes; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-mac-e2e,e2e_mac); }
+	cargo test -p banlieue-provider-ec2 --test e2e_mac -- \
 	  --ignored --nocapture --test-threads=1
 
 ec2-pool-e2e: ## EC2: GuestReady pool warms across two zones -> claim binds -> refill -> release terminates (roadmap 24 phase F; LOCAL ONLY, never CI)

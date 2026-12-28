@@ -54,6 +54,8 @@ pub const ACTION_STOP_INSTANCES: &str = "StopInstances";
 pub const ACTION_START_INSTANCES: &str = "StartInstances";
 /// `DescribeInstances`.
 pub const ACTION_DESCRIBE_INSTANCES: &str = "DescribeInstances";
+/// `DescribeInstanceStatus`.
+pub const ACTION_DESCRIBE_INSTANCE_STATUS: &str = "DescribeInstanceStatus";
 /// `GetConsoleOutput`.
 pub const ACTION_GET_CONSOLE_OUTPUT: &str = "GetConsoleOutput";
 /// `GetInstanceTpmEkPub`.
@@ -619,6 +621,17 @@ pub fn get_console_output(instance_id: &str) -> Result<Ec2Request> {
     Ok(Ec2Request::new(ACTION_GET_CONSOLE_OUTPUT)
         .with(P_INSTANCE_ID, instance_id)
         .with("Latest", TRUE))
+}
+
+/// `DescribeInstanceStatus` for one instance: whether EC2's status check
+/// reaches the guest, which is all a Mac offers (ADR-0196 Decision 7). EC2
+/// lists running instances only.
+///
+/// # Errors
+/// [`Error::Invalid`] when `instance_id` is empty.
+pub fn describe_instance_status(instance_id: &str) -> Result<Ec2Request> {
+    require(INSTANCE_ID_FIELD, instance_id)?;
+    Ok(Ec2Request::new(ACTION_DESCRIBE_INSTANCE_STATUS).with("InstanceId.1", instance_id))
 }
 
 /// `GetInstanceTpmEkPub` for `key_type`, in the `der` format (ADR-0167

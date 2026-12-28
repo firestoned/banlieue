@@ -78,6 +78,14 @@ pub trait Ec2Api: Send + Sync {
     /// Any EC2 error.
     async fn console_output(&self, instance_id: &str) -> Result<String>;
 
+    /// `DescribeInstanceStatus`: whether EC2's instance status check is `ok`.
+    /// `false` while it initializes, fails, or the instance is not running
+    /// (ADR-0196 Decision 7).
+    ///
+    /// # Errors
+    /// Any EC2 error.
+    async fn instance_reachable(&self, instance_id: &str) -> Result<bool>;
+
     /// `GetInstanceTpmEkPub` in DER (ADR-0167).
     ///
     /// # Errors

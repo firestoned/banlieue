@@ -9,7 +9,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Deciders:** Erick Bourgeois
 - **Amended:** 2026-12-26 (Decisions 1, 3 and 5: the recorded AMI
   architecture, the `osFamily` check, waiting for a new host, and the
-  scheduling reasons, as built)
+  scheduling reasons, as built); 2026-12-28 (Decisions 7 and 8, from the
+  first live run: `GuestReady` is the instance status check, and IMDS stays
+  on)
 - **Related:** Roadmap 28 (macOS on EC2 Mac instances), which first reserved
   ADR-0194 for this decision. Extends
   [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md) (the
@@ -24,9 +26,9 @@ SPDX-License-Identifier: Apache-2.0
   and [ADR-0187](0187-nitro-enclaves-on-ec2.md), the class's other optional
   capabilities.
 
-Implemented in part by roadmap 28: phases A to E are written and unit tested,
-and nothing has run against AWS. Its phase 0 answers the questions
-at the end, on live hosts, before this ADR is Accepted.
+Implemented in part by roadmap 28: phases A to E are written and unit tested.
+Its phase 0 answers the questions at the end, on live hosts, before this ADR
+is Accepted; it started on 2026-12-28 and is under way.
 
 ## Context
 
@@ -269,6 +271,29 @@ shows that it stops one from booting again. Under the weaker signal, IMDS
 could be turned off before user data has been read, so that combination is
 not allowed until phase 0 shows it is safe.
 
+*Amended 2026-12-28, from the first live run* (macOS 26.7.4 on
+`mac2-m2.metal`, `ca-central-1`): **the fallback applies, and IMDS is never
+turned off on a Mac.**
+
+- `GetConsoleOutput` stayed empty after a root process wrote to
+  `/dev/console`, to each of the eight PCI serial ports and to the system
+  log, and `GetConsoleScreenshot` refuses the instance type. A write to
+  `/dev/cu.debug-console` blocks for good and stalls user data.
+- So `GuestReady=True` on a Mac has reason `InstanceReachable` and comes from
+  the *instance* status check of `DescribeInstanceStatus` being `ok`. It is
+  sticky, like the ready line. The console is not read.
+- `ec2-macos-init` read user data with IMDSv2 required and a hop limit of 1.
+- With IMDS off, a restarted Mac booted and answered SSH, but
+  `ec2-macos-init` waited for its instance ID from IMDS, retrying for up to
+  600 seconds, before the modules it runs on every boot (SSH hardening and
+  the network set-up among them). When it gave up, it started again and
+  waited again. The status check turned `ok` all the same. The provider therefore leaves IMDS on: ADR-0174 Decision 3's "IMDS off
+  after `GuestReady`" does not apply to a Mac. IMDSv2 and the hop limit of 1
+  still do.
+- The cost: any process on the Mac can read the user data for the life of
+  the instance. A Mac's user data must carry no long-lived secret, signing
+  keys above all.
+
 ### 8. A separate, minimal IAM policy
 
 `deploy/provider-ec2/iam/runtime/provider-mac.json` is attached only where
@@ -280,7 +305,7 @@ Macs are used. `provider-ec2.json` does not change.
 | `ec2:CreateTags` on a host | part of that `AllocateHosts` call |
 | `ec2:ReleaseHosts` | the host carries the `Provider`'s tag |
 | `ec2:ModifyInstancePlacement` | the instance and the host both carry the `Provider`'s tag |
-| `ec2:DescribeHosts` | in the `Provider`'s region; AWS allows no narrower scope |
+| `ec2:DescribeHosts`, `ec2:DescribeInstanceStatus` | in the `Provider`'s region; AWS allows no narrower scope (the second added 2026-12-28, for Decision 7) |
 
 `ec2:ModifyHosts` is not granted. The number of hosts is limited by
 `maxHosts` in the controller and by the AWS quota behind it. Sites should
@@ -346,9 +371,14 @@ Each item names the decision it can change.
 
 1. Does a stopped Mac start on a **different** host with its disk and users
    intact? If not, Decision 6 falls and `PoweredOff` is refused for a Mac.
-2. Can a macOS process write to the console output? (Decision 7)
+   **Yes, 2026-12-28.** Stopping took 9 m 20 s, and SSH answered 5 m 33 s
+   after `PoweredOn`. The first host was scrubbed for 1 h 39 m, the second,
+   after a delete, for 1 h 43 m; a Mac then launched on a scrubbed host.
+2. Can a macOS process write to the console output? (Decision 7) **No,
+   2026-12-28.**
 3. Does `ec2-macos-init` read user data with IMDSv2 required and a hop limit
-   of 1, and does a Mac restart cleanly with IMDS off? (Decision 7)
+   of 1, and does a Mac restart cleanly with IMDS off? (Decision 7) **It
+   reads it; it does not restart cleanly, 2026-12-28.**
 4. Does `AllocateHosts` return the same host for a repeated client token,
    and for how long? (Decision 3)
 5. Which error codes mean "no Macs in this zone", "host quota reached" and
@@ -362,7 +392,8 @@ Each item names the decision it can change.
 7. Does a Mac instance count against the On-Demand vCPU quota? Decision 5
    assumes it does not.
 8. Does every condition in Decision 8 refuse what it should? The run uses
-   this policy, never an administrator's.
+   this policy, never an administrator's. **In IAM's policy simulator, yes,
+   2026-12-28**; no refusal has been tried against EC2 itself.
 
 ## References
 

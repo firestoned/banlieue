@@ -184,6 +184,46 @@ mod tests {
         assert_eq!(parse_console_output(empty).expect("parses"), "");
     }
 
+    fn instance_status(instance: &str, system: &str) -> String {
+        format!(
+            r#"<DescribeInstanceStatusResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <requestId>r</requestId><instanceStatusSet><item><instanceId>i-a</instanceId>
+            <availabilityZone>ca-central-1a</availabilityZone>
+            <instanceState><code>16</code><name>running</name></instanceState>
+            <systemStatus><status>{system}</status><details><item><name>reachability</name><status>passed</status></item></details></systemStatus>
+            <instanceStatus><status>{instance}</status><details><item><name>reachability</name><status>passed</status></item></details></instanceStatus>
+            </item></instanceStatusSet></DescribeInstanceStatusResponse>"#
+        )
+    }
+
+    #[test]
+    fn only_an_ok_instance_status_check_is_reachable() {
+        for (instance, want) in [
+            ("ok", true),
+            ("initializing", false),
+            ("impaired", false),
+            ("insufficient-data", false),
+            ("not-applicable", false),
+        ] {
+            let body = instance_status(instance, "ok");
+            assert_eq!(
+                parse_instance_reachable(&body, "i-a").expect("parses"),
+                want,
+                "{instance}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_of_another_instance_or_of_none_is_not_reachable() {
+        let body = instance_status("ok", "ok");
+        assert!(!parse_instance_reachable(&body, "i-b").expect("parses"));
+        // EC2 lists running instances only: a stopped one gives an empty set.
+        let empty =
+            "<DescribeInstanceStatusResponse><instanceStatusSet/></DescribeInstanceStatusResponse>";
+        assert!(!parse_instance_reachable(empty, "i-a").expect("parses"));
+    }
+
     #[test]
     fn console_output_that_is_not_base64_is_a_decode_error() {
         let body =
