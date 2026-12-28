@@ -26,6 +26,118 @@ Found running the full live and e2e tiers for the v0.7.9 candidate: all three fa
 - [ ] Documentation only
 - Tests only.
 
+## [2026-12-27 16:50] - fix(lambda-microvms): an idle MicroVM sleeps instead of ending
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-lambda-microvms/src/reconciler/machine.rs`: an `idlePolicy` without `suspendedSeconds` sends the machine's maximum duration as `suspendedDurationSeconds`. It sent 0, taken to mean "no limit"; the service ends an idle MicroVM at once with it. So the documented warm-pool setup (`maxIdleSeconds` with `autoResume`) lost every idle member, reported as `Failed`, "MicroVM exceeded maximum lifetime.".
+- `crates/banlieue-aws/src/fake_lambda_microvms.rs`: the fake had the same wrong rule. With 0 it now ends an idle MicroVM, with the service's own message.
+
+### Added
+- Tests, written first: the fake's rule, the value sent, and the two existing idle-suspend tests, which fail against the old value once the fake is right.
+
+### Changed
+- The Lambda MicroVMs guide (`idlePolicy`, troubleshooting with the v0.7.8 workaround), ADR-0169 Decision 1, roadmap 25, `ROADMAPS.md`.
+
+### Why
+Found by leaving a MicroVM to reach its 8-hour limit: it ended after five minutes. Measured with two MicroVMs that differed only in this field (0 ended, 1200 suspended), and again with the values now sent (equal to the maximum duration, 1800 and 28800: both suspended). No new boundary, identity or credential path.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-27 14:35] - fix(ec2, aws): one STS session per key, and no hot loop while IAM refuses
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-aws/src/error.rs`: `status_message` leaves out IAM's console link and authorization ID (and the older encoded failure message), not only the request ID. They are new on every call, so each status write differed and woke the reconciler: an EC2 `Provider` missing one permission was probed 973 times in about four minutes. It is now retried every 5 s, the error interval. The Lambda MicroVMs provider uses the same message. Logs keep the IDs.
+- `crates/banlieue-provider-ec2/src/client.rs`: a static key `Provider` (ADR-0185) keeps its client, and so its assumed session, while the key and the connection are unchanged. It built a client and called `sts:AssumeRole` on every reconcile. The Secret is still read every time: a rotated key replaces the client, and an unreadable Secret drops it. The key is compared by SHA-256, so no second copy is held.
+
+### Added
+- Tests, written first: three in `error_tests.rs` (the live message, one cut inside the ID, the encoded form) and four in `client_tests.rs` (reuse, rotation, another connection or `Provider`, an unreadable Secret).
+- `docs/src/providers/ec2.md`: a troubleshooting row and the rotation text. ADR-0185 Decision 4: a note.
+
+### Changed
+- Roadmap 24, `ROADMAPS.md`, the EC2 guide, the comparison and threat model §8: the static access key mode has run live (`ec2-e2e` in both modes, `ec2-orphan-e2e`, publish and delete, v0.7.8), so it is no longer a known limitation. Roadmap 25 and the same pages: L2 met; the §8 entry for Lambda's prune path removed.
+
+### Why
+Both found on the first live run of a static key `Provider` (roadmap 24), and both proven fixed on it: one `AssumeRole` for the whole machine suite, against over 100 before. No new boundary, identity or credential path.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-27 13:55] - fix(ec2): the rendered permissions boundary fits IAM's limit again
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `scripts/render-ec2-iam.sh`: `boundary.json` leaves out the statements' `Sid`s, which grant nothing. Since the Mac host actions (#377) the rendered policy was over IAM's 6,144 characters (6,248 with ordinary names), so `CreatePolicy` refused it with `LimitExceeded`; it is now about 5,450, and 5,632 with the longest names a site may use. IAM accepted it live.
+- The same script's check measured the policy with its placeholders unfilled and passed. It now fills in the longest value AWS allows for each, and fails for a placeholder with no known length.
+
+### Added
+- `scripts/render-ec2-iam-test.sh`: the boundary fits with the longest names, its statements are the bases' apart from the IDs, and a base that fits only while unfilled is refused. The older size case pads a resource rather than a `Sid`.
+
+### Changed
+- `deploy/provider-ec2/README.md`: says the merged policy has no `Sid`s, and why.
+- `docs/src/providers/ec2.md`: `publisher` with `credentialsRef` needs `roleArn`; one sentence still said it is refused.
+
+### Why
+Found while making the roles for the static access key live run. The boundary grants exactly what it did, so no threat-model change. A site that attached a boundary before Mac support keeps a working one; it needs the new one only for Mac hosts.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [x] Config change only
+- [ ] Documentation only
+
+## [2026-12-27 13:12] - fix(lambda-microvms): a re-created VMImage publishes again
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-lambda-microvms/src/publish.rs`: the client token of `CreateMicrovmImage` is derived from the owner's UID, the `Provider` and the extra tags too. The request sends them as tags, but the token left them out, and the service remembers a token after its image is deleted (17 days, measured). A `VMImage` deleted and made again with the same name and context failed on every retry with `ValidationException: The provided clientToken was used with different request parameters`.
+
+### Added
+- Tests: `a_vmimage_made_again_with_the_same_name_and_context_publishes` (fails with AWS's error without the fix; the fake already refused a reused token) and the owner and tag cases in `the_client_token_changes_with_the_inputs_and_the_salt`.
+- `docs/src/providers/lambda-microvms.md`: a troubleshooting row, with the workaround for v0.7.8 and earlier.
+
+### Why
+Found on the live run of roadmap 25 L2 on v0.7.8. A bug fix with no boundary change, so no threat-model pass.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2026-12-27 12:54] - docs(ec2): the Nitro Enclaves guide section (roadmap 27 G)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/src/providers/ec2.md`, section 10: the enclave class and image, what a machine reports, a KMS key policy from the published PCRs, verifying an attestation document, and waiting for time sync on Hadron. Reasons, troubleshooting rows and a known limitation: not yet run live through a `Provider`. The `enclaveImage` repository must be readable anonymously, which no user-facing page said.
+- `docs/src/providers/comparison.md`: a confidential enclave row.
+
+### Changed
+- `examples/41-vmclass-ec2-nitro-enclave.yaml`: the comment no longer says the API is not honoured; it is since v0.7.8.
+- `.github/community/27-nitro-enclaves.md`, `ROADMAPS.md`: phase G has only the graduation checklist left (needs phase F); the `cargo deny` and docs boxes ticked.
+
+### Why
+Phase G's documentation was open while the code shipped in v0.7.8. No behaviour or boundary changes, so no threat-model pass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-27 14:00] - fix(host, operator): the three v0.7.8 upgrade bugs
 
 **Author:** Erick Bourgeois

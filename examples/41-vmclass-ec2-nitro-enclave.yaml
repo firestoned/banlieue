@@ -5,11 +5,10 @@
 # is an enclave parent, and a VMImage whose build carries the enclave image
 # file (EIF) the VM starts.
 #
-# NOT YET HONOURED END TO END. This is the API roadmap 27 phase B adds; the
-# scheduler's enclave filter, the provider's EnclaveOptions and the guest's
-# carving and start come in later phases. Until they land, do not rely on a
-# VM of this class having an enclave: status.enclaveEnabled on the
-# VirtualMachine says whether EC2 launched the instance with enclaves.
+# Honoured end to end since v0.7.8, but not yet run live through a Provider:
+# status.enclaveEnabled and the EnclaveRunning condition on the VirtualMachine
+# say what you got, and the attestation document is the only proof. Guide:
+# docs/src/providers/ec2.md, section 10.
 #
 # Pairs with examples/33-virtualmachine-ec2.yaml (Provider, storage and
 # network classes) and examples/32-vmimage-kairos-ec2.yaml (the rest of an

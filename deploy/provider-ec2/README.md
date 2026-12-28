@@ -80,7 +80,8 @@ than this.
 
 A boundary is one managed policy, so `make ec2-iam-render` writes
 `boundary.json` beside the two bases whenever both are rendered: their
-statements in one policy. A site whose cloud team sets its own boundary
+statements in one policy, without their `Sid`s, which grant nothing and
+would put it over IAM's 6,144 characters. A site whose cloud team sets its own boundary
 uses the two bases as review documents instead.
 
 They are deliberately free of everything a cloud team owns. They grant **no**:
