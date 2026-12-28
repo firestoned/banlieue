@@ -210,7 +210,9 @@ spec:
                           data; at most 16,384 bytes before encoding, less the envelope of the
                           enclave request on an enclave machine. The provider reads no
                           Secret or ConfigMap. IMDS is disabled once the guest is ready, so the
-                          guest reads it only during its first boot (ADR-0174 Decision 3).
+                          guest reads it only during its first boot (ADR-0174 Decision 3); on a
+                          Mac IMDS stays on, so it stays readable from the guest (ADR-0196
+                          Decision 7).
                         maxLength: 16384
                         nullable: true
                         type: string

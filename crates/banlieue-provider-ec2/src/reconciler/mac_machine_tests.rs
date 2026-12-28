@@ -25,7 +25,7 @@ mod tests {
     use crate::error::Result;
     use crate::reconciler::ec2machine::{
         self, FAST_POLL, FAST_POLL_WINDOW, MachineRef, Pass, Target, VM_CREATED, converge,
-        converge_with_hosts, poll_interval, run_request_on_host,
+        converge_with_hosts, poll_interval, reasons, run_request_on_host,
     };
     use crate::reconciler::hosts::{HostLocks, HostsFinalizer, host_tags};
     use crate::test_support::{
@@ -819,6 +819,51 @@ mod tests {
             .await;
         assert_eq!(p.status.host_id, None);
         assert_eq!(host_assigned(&p.status), None);
+    }
+
+    // ----- GuestReady (Decision 7) ----------------------------------------
+
+    fn guest_ready(status: &EC2MachineStatus) -> Option<(String, String)> {
+        condition(status, condition_types::GUEST_READY)
+    }
+
+    #[tokio::test]
+    async fn a_mac_is_ready_once_its_status_check_passes_and_keeps_imds() {
+        let rig = Rig::new(1);
+        let spec = mac_spec();
+        let up = rig.running(&spec).await;
+        assert_eq!(
+            guest_ready(&up.status),
+            pair(condition_status::FALSE, reasons::AWAITING_GUEST)
+        );
+        let id = up.status.instance_id.clone().expect("launched");
+        rig.fake.passes_status_check(&id);
+        let ready = rig.pass(&spec, Some(&up.status)).await;
+        assert_eq!(
+            guest_ready(&ready.status),
+            pair(condition_status::TRUE, reasons::INSTANCE_REACHABLE)
+        );
+        assert!(ready.status.guest_installed);
+        // ec2-macos-init waits for IMDS on every boot (roadmap 28 phase 0).
+        let after = rig.pass(&spec, Some(&ready.status)).await;
+        assert!(!after.status.imds_disabled);
+        assert!(rig.fake.imds_enabled(&id).expect("known"));
+    }
+
+    #[tokio::test]
+    async fn a_mac_has_no_console_so_a_ready_line_changes_nothing() {
+        let rig = Rig::new(1);
+        let spec = mac_spec();
+        let up = rig.running(&spec).await;
+        let id = up.status.instance_id.clone().expect("launched");
+        rig.fake.guest_reports_ready(&id);
+        let p = rig.pass(&spec, Some(&up.status)).await;
+        assert_eq!(rig.fake.console_output(&id).await.expect("ok"), "");
+        assert_eq!(
+            guest_ready(&p.status),
+            pair(condition_status::FALSE, reasons::AWAITING_GUEST)
+        );
+        assert!(!p.status.guest_installed);
     }
 
     #[tokio::test]

@@ -227,7 +227,8 @@
         "ec2:DescribeImages",
         "ec2:DescribeSnapshots",
         "ec2:DescribeImportSnapshotTasks",
-        "ec2:DescribeHosts"
+        "ec2:DescribeHosts",
+        "ec2:DescribeInstanceStatus"
       ],
       "Resource": "*",
       "Condition": {

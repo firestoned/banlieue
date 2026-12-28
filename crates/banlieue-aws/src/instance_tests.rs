@@ -430,6 +430,7 @@ mod tests {
         assert!(start_instances("").is_err());
         assert!(describe_instance("").is_err());
         assert!(get_console_output("").is_err());
+        assert!(describe_instance_status("").is_err());
         assert!(get_instance_tpm_ek_pub("", EkKeyType::Rsa2048).is_err());
         assert!(disable_instance_metadata("").is_err());
     }
@@ -460,6 +461,13 @@ mod tests {
         let call = get_console_output("i-1").expect("ok");
         assert_eq!(call.action, "GetConsoleOutput");
         assert_eq!(pairs(&call), [("InstanceId", "i-1"), ("Latest", "true")]);
+    }
+
+    #[test]
+    fn instance_status_asks_for_the_one_instance() {
+        let call = describe_instance_status("i-1").expect("ok");
+        assert_eq!(call.action, "DescribeInstanceStatus");
+        assert_eq!(pairs(&call), [("InstanceId.1", "i-1")]);
     }
 
     #[test]

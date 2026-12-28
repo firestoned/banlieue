@@ -421,6 +421,20 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn instance_reachable_reads_the_status_check() {
+        let body = format!(
+            "<DescribeInstanceStatusResponse><instanceStatusSet><item><instanceId>{INSTANCE}</instanceId><instanceStatus><status>ok</status></instanceStatus></item></instanceStatusSet></DescribeInstanceStatusResponse>"
+        );
+        let (endpoint, _server) = serve(vec![ok(&body)]).await;
+        assert!(
+            client(&endpoint)
+                .instance_reachable(INSTANCE)
+                .await
+                .unwrap()
+        );
+    }
+
     // ----- pagination ------------------------------------------------------
 
     fn instances_page(id: &str, next: Option<&str>) -> String {

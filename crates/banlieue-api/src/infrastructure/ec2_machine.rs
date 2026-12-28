@@ -459,7 +459,9 @@ pub struct EC2MachineSpec {
     /// data; at most 16,384 bytes before encoding, less the envelope of the
     /// enclave request on an enclave machine. The provider reads no
     /// Secret or ConfigMap. IMDS is disabled once the guest is ready, so the
-    /// guest reads it only during its first boot (ADR-0174 Decision 3).
+    /// guest reads it only during its first boot (ADR-0174 Decision 3); on a
+    /// Mac IMDS stays on, so it stays readable from the guest (ADR-0196
+    /// Decision 7).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = MAX_USER_DATA_BYTES))]
     pub user_data: Option<String>,
@@ -745,13 +747,14 @@ pub struct EC2MachineStatus {
     pub instance_state: Option<String>,
 
     /// Sticky: the guest reported ready once on the serial console
-    /// (ADR-0175, ADR-0043 Decision 5).
+    /// (ADR-0175, ADR-0043 Decision 5), or on a Mac, which has no console
+    /// output, passed the instance status check once (ADR-0196 Decision 7).
     #[serde(default, skip_serializing_if = "is_false")]
     pub guest_installed: bool,
 
     /// Sticky: the provider turned the instance metadata endpoint off after
     /// the guest reported ready (ADR-0174 Decision 3). Never turned back on
-    /// automatically.
+    /// automatically. Never set on a Mac (ADR-0196 Decision 7).
     #[serde(default, skip_serializing_if = "is_false")]
     pub imds_disabled: bool,
 

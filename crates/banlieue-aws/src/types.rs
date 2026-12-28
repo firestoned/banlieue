@@ -14,6 +14,7 @@
 //!   instance.
 //! - [`parse_instance_state_changes`]: the state after
 //!   `TerminateInstances`, `StopInstances` or `StartInstances`.
+//! - [`parse_instance_reachable`]: whether the instance status check passes;
 //! - [`parse_console_output`]: the serial console, decoded, for
 //!   [`crate::console`].
 //! - [`parse_tpm_ek_pub`] and [`to_pem_spki`]: the NitroTPM EK public key
@@ -402,6 +403,50 @@ pub fn parse_console_output(body: &str) -> Result<String> {
     };
     let bytes = decode_base64("console output", &encoded)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+// ----- instance status check ---------------------------------------------
+
+/// The status of a check that reaches the guest.
+const STATUS_CHECK_OK: &str = "ok";
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawInstanceStatusItem {
+    #[serde(default)]
+    instance_id: String,
+    #[serde(default)]
+    instance_status: Option<RawStatusSummary>,
+}
+
+#[derive(Deserialize)]
+struct RawStatusSummary {
+    #[serde(default)]
+    status: String,
+}
+
+#[derive(Deserialize)]
+struct RawInstanceStatuses {
+    #[serde(rename = "instanceStatusSet", default)]
+    instance_status_set: Items<RawInstanceStatusItem>,
+}
+
+/// Whether a `DescribeInstanceStatus` response says the **instance** status
+/// check of `instance_id` is `ok`: the guest booted and answers on the
+/// network. Any other status (`initializing`, `impaired`,
+/// `insufficient-data`, ...) and an instance not listed (not running) are
+/// `false`.
+///
+/// # Errors
+/// [`Error::Decode`] for malformed XML.
+pub fn parse_instance_reachable(body: &str, instance_id: &str) -> Result<bool> {
+    let raw: RawInstanceStatuses = decode("DescribeInstanceStatus", body)?;
+    Ok(raw.instance_status_set.item.iter().any(|i| {
+        i.instance_id == instance_id
+            && i.instance_status
+                .as_ref()
+                .is_some_and(|s| s.status == STATUS_CHECK_OK)
+    }))
 }
 
 // ----- NitroTPM EK -------------------------------------------------------

@@ -567,6 +567,9 @@ mod tests {
                 None => self.inner.console_output(i).await,
             }
         }
+        async fn instance_reachable(&self, i: &str) -> banlieue_aws::Result<bool> {
+            self.inner.instance_reachable(i).await
+        }
         async fn tpm_ek_pub(&self, i: &str, k: EkKeyType) -> banlieue_aws::Result<TpmEkPub> {
             self.inner.tpm_ek_pub(i, k).await
         }

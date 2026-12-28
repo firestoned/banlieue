@@ -77,9 +77,12 @@
       }
     },
     {
-      "Sid": "DescribeHostsInRegion",
+      "Sid": "DescribeHostsAndStatusInRegion",
       "Effect": "Allow",
-      "Action": "ec2:DescribeHosts",
+      "Action": [
+        "ec2:DescribeHosts",
+        "ec2:DescribeInstanceStatus"
+      ],
       "Resource": "*",
       "Condition": {
         "StringEquals": {

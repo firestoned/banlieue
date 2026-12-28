@@ -343,6 +343,8 @@ struct FakeInstance {
     /// Describes that showed it `running` since its last start.
     running_describes: u32,
     console_ready: bool,
+    /// The instance status check passes, until the next start.
+    status_check_ok: bool,
     imds_enabled: bool,
     /// EK reads left that answer not found since the last launch or start.
     ek_not_found_left: u32,
@@ -579,6 +581,7 @@ impl State {
                 terminated_shown: 0,
                 running_describes: 0,
                 console_ready: false,
+                status_check_ok: false,
                 imds_enabled,
                 ek_not_found_left: self.ek_not_found_reads,
                 host_id,
@@ -1119,6 +1122,13 @@ impl FakeEc2 {
         }
     }
 
+    /// EC2's instance status check now passes, until the next start.
+    pub fn passes_status_check(&self, instance_id: &str) {
+        if let Some(instance) = self.lock().instances.get_mut(instance_id) {
+            instance.status_check_ok = true;
+        }
+    }
+
     // ----- inspection ----------------------------------------------------
 
     /// Instances the fake holds, vanished ones excepted.
@@ -1305,18 +1315,29 @@ impl Ec2Api for FakeEc2 {
         instance.launch_time = jiff::Timestamp::now();
         instance.running_describes = 0;
         instance.console_ready = false;
+        instance.status_check_ok = false;
         Ok(InstanceState::Pending)
     }
 
     async fn console_output(&self, instance_id: &str) -> Result<String> {
         instance::get_console_output(instance_id)?;
         let mut s = self.call()?;
-        if !s.instance(instance_id)?.console_ready {
+        let instance = s.instance(instance_id)?;
+        // A Mac has no console output, whatever its guest writes (measured,
+        // roadmap 28 phase 0).
+        if !instance.console_ready || is_mac_type(&instance.instance_type) {
             return Ok(String::new());
         }
         Ok(format!(
             "{CONSOLE_BOOT_LINE}{CONSOLE_READY_TIMESTAMP}{READY_MARKER}{instance_id}{CONSOLE_LINE_END}"
         ))
+    }
+
+    async fn instance_reachable(&self, instance_id: &str) -> Result<bool> {
+        instance::describe_instance_status(instance_id)?;
+        let mut s = self.call()?;
+        let instance = s.instance(instance_id)?;
+        Ok(instance.state == InstanceState::Running && instance.status_check_ok)
     }
 
     async fn tpm_ek_pub(&self, instance_id: &str, key_type: EkKeyType) -> Result<TpmEkPub> {

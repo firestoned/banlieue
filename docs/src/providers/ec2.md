@@ -325,7 +325,7 @@ spec:
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
 | `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
-| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. **Set it only if you accept the bill**: creating a `VirtualMachine` of a Mac class can then allocate a host, and deleting the machine does not end that host's 24 hours. Not yet run against AWS |
+| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. **Set it only if you accept the bill**: creating a `VirtualMachine` of a Mac class can then allocate a host, and deleting the machine does not end that host's 24 hours. Run by hand against AWS on `mac2-m2.metal` with v0.7.8 (launch, power off and on, delete); a Mac's `GuestReady` has not been run live yet |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN), an optional `kmsKeyId` for the imported snapshot and, with `credentialsRef` and `roleArn`, an optional `sessionDurationSeconds` (900 to 43200, default 3600) for the session each publish Job runs on. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
@@ -460,6 +460,14 @@ the same itself; the simplest way is to publish it with banlieue. Without
 the line, the instance runs but `GuestReady` stays `False`
 (`AwaitingGuest`), IMDS is never turned off, and a pool with
 `readiness: GuestReady` never fills.
+
+A **Mac** is different, because EC2 gives it no console output: its
+`GuestReady` comes from EC2's instance status check (`InstanceReachable`).
+That shows the Mac booted and answers on the network, not that its user data
+finished. Its metadata endpoint also stays on, because macOS's startup agent
+needs it on every boot, so **any process on the Mac can read the user data at
+any time**: put no signing key or other lasting secret in it. In a Mac's user
+data, never write to `/dev/cu.debug-console`: the write blocks for good.
 
 ### The class and the `VirtualMachine`
 
@@ -1323,8 +1331,9 @@ Three conditions:
   `Throttled`, `AwsError`, `InvalidSpec`, or a create failure reason below.
 - **`GuestReady`**: `True` (`GuestReportedReady`) once the console carries
   this instance's ready line; `False` with `AwaitingGuest` before that, or
-  `ReadyLineMismatch` when a ready line names another instance. Sticky once
-  `True` (`status.guestInstalled`).
+  `ReadyLineMismatch` when a ready line names another instance. On a Mac,
+  `True` (`InstanceReachable`) once the instance status check passes. Sticky
+  once `True` (`status.guestInstalled`).
 - **`VMCreated`**: `True` (`InstanceExists`) once `RunInstances` returned or
   an instance was adopted. `False` after a refused create, with
   `ZoneUnavailable` (`InsufficientInstanceCapacity`, or the type not offered
@@ -1337,9 +1346,12 @@ An enclave machine also has **`EnclaveRunning`**
 
 A Mac also has **`HostAssigned`**: `True` once a Dedicated Host is recorded in
 `status.hostID`, otherwise `False` with `AllocatingHost`, `HostScrubbing` (at
-`maxHosts`, and a host in the zone is being scrubbed, up to 4.5 hours) or
+`maxHosts`, and a host in the zone is being scrubbed: about 1 h 40 min each
+time on `mac2-m2.metal` in our runs, up to 4.5 hours by AWS's documentation) or
 `AwaitingHost` (at `maxHosts`, every host in use). `PoweredOff` keeps the disk
 and gives the host back; `PoweredOn` waits for any free host in the same zone.
+Every stop, power off or delete scrubs the host, so a new Mac needs another
+host, or that wait: prefer one longer-lived Mac over one per build.
 
 A refused create waits 5 minutes before it is retried in place, doubling
 with each consecutive failure (`status.createFailures`) to at most an hour.
@@ -1390,7 +1402,7 @@ placement is not yet readable.
 | `TrustedBootUnsupported` | The image sets `trustedBoot` |
 | `MacTypeRequired` | The image is macOS and the class's type is not a Mac in any candidate zone (`macVmClasses`) |
 | `MacImageRequired` | The class's type is a Mac and the image is not macOS |
-| `MacHostLimitReached` | No Mac host is free and no more may be allocated (`maxHosts` or the AWS host quota). The message counts the hosts held |
+| `MacHostLimitReached` | No Mac host is free and no more may be allocated (`maxHosts` or the AWS host quota). The message counts the hosts held. When the cluster also has Providers or zones that refuse the machine for another reason, the reason is `NoFailureDomainMatched` and the message says "no Dedicated Host for a Mac" |
 | `ImageNotReady` | The image's row is not ready on any candidate `Provider` (see the row's reason) |
 
 ## Troubleshooting
@@ -1428,6 +1440,7 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 | `VMCreated=False`, `ForeignResource` | The stored instance ID names an instance not tagged as this machine's. It is never stopped or terminated; check who changed its tags |
 | `Ready=False`, `InstanceTerminated` | The instance was terminated outside banlieue. Delete the `VirtualMachine` (or let the pool replace the member) |
 | `GuestReady=False`, `AwaitingGuest`, for minutes | The image writes no ready line (no guest layer, see [What the image must do](#what-the-image-must-do)), the console log level hides it (`kairos-splash.service` not masked), `console=ttyS0` is missing, or first boot is slow. Read the console output |
+| A Mac stays at `GuestReady=False`, `AwaitingGuest` | Up to v0.7.9 it never turns `True`, since banlieue waited for a console line a Mac cannot write. Later versions use the instance status check, which needs `ec2:DescribeInstanceStatus`: attach the current `provider-mac.json` and re-render the boundary. The condition's message says when the check cannot be read |
 | `GuestReady=False`, `ReadyLineMismatch` | The console carries a ready line for another instance (a disk cloned from another instance). It is never taken; rebuild the image from source |
 | The instance boots but ignores its user data | The image does not read user data over IMDSv2, reads it after it reports ready, or the user data is not a `#cloud-config` document. IMDS is turned off after `GuestReady`, so a later read fails by design |
 | `Ready=False`, `Throttled` | EC2 throttles per account and API. The client retries with jittered back-off; the next pass waits 30 s. Spread bursts |
@@ -1449,7 +1462,9 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
   step that ends every session of a role is in
   [`deploy/provider-ec2/README.md`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md).
 - IMDS is turned off once the guest is ready, so a process in the guest
-  cannot read the user data (which may carry a join secret) afterwards.
+  cannot read the user data (which may carry a join secret) afterwards. A Mac
+  is the exception: its metadata endpoint stays on, so keep secrets out of its
+  user data.
 - The EK public keys come from the EC2 API, host-side, never from the guest.
   On EC2 there is no EK certificate: the key itself is the anchor, and only
   an EC2 provider identity may set or change it

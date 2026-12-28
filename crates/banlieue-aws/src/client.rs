@@ -31,7 +31,7 @@ use crate::host::{
 };
 use crate::instance::{
     Ec2Request, EkKeyType, RunInstancesRequest, describe_active_instances,
-    describe_availability_zones, describe_image, describe_instance,
+    describe_availability_zones, describe_image, describe_instance, describe_instance_status,
     describe_instance_type_offerings, describe_instance_types, describe_instances_by_tag,
     disable_instance_metadata, get_console_output, get_instance_tpm_ek_pub, require,
     start_instances, stop_instances, terminate_instances,
@@ -48,9 +48,9 @@ use crate::sigv4::{Payload, SigningOptions, SigningRequest, canonical_query, sig
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceStateChange, InstanceTypeInfo,
     InstanceTypeOffering, TpmEkPub, parse_availability_zones, parse_console_output,
-    parse_describe_images, parse_describe_instances, parse_error, parse_instance_state_changes,
-    parse_instance_type_offerings, parse_instance_types, parse_next_token, parse_run_instances,
-    parse_tpm_ek_pub,
+    parse_describe_images, parse_describe_instances, parse_error, parse_instance_reachable,
+    parse_instance_state_changes, parse_instance_type_offerings, parse_instance_types,
+    parse_next_token, parse_run_instances, parse_tpm_ek_pub,
 };
 use crate::volume::{Volume, delete_volume, describe_volumes_by_tag, parse_describe_volumes};
 
@@ -627,6 +627,11 @@ impl Ec2Api for Ec2Client {
     async fn console_output(&self, instance_id: &str) -> Result<String> {
         let body = self.send(&get_console_output(instance_id)?).await?;
         parse_console_output(&body)
+    }
+
+    async fn instance_reachable(&self, instance_id: &str) -> Result<bool> {
+        let body = self.send(&describe_instance_status(instance_id)?).await?;
+        parse_instance_reachable(&body, instance_id)
     }
 
     async fn tpm_ek_pub(&self, instance_id: &str, key_type: EkKeyType) -> Result<TpmEkPub> {

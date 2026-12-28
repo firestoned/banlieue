@@ -171,39 +171,56 @@ What IAM cannot do, and what covers it instead:
 `ca-central-1` only. The live items share one 24-hour host allocation,
 except the restart on a different host, which needs a second.
 
-- [ ] Maintainer: accept the cost, and have the `L-B90B5B66` quota raised
+- [x] Maintainer: accept the cost, and have the `L-B90B5B66` quota raised
       to the number of build Macs wanted at once (phase 0 needs 2). The
-      quota was raised to 2 on 2026-12-20; the cost is not accepted yet.
-- [ ] Maintainer: read the licence for the macOS version used, and AWS's
-      terms, and confirm that building and signing an iOS app is allowed.
-- [ ] Does `GetConsoleOutput` return anything from a Mac, and can a process
-      in the guest write to it?
-- [ ] Does `ec2-macos-init` read user data with IMDSv2 required and a hop
+      quota was raised to 2 on 2026-12-20; the cost was accepted
+      2026-12-27.
+- [x] Maintainer: read the licence for the macOS version used, and AWS's
+      terms, and confirm that building and signing an iOS app is allowed
+      (confirmed 2026-12-27).
+- [x] Does `GetConsoleOutput` return anything from a Mac, and can a process
+      in the guest write to it? **No to both** (2026-12-28).
+- [x] Does `ec2-macos-init` read user data with IMDSv2 required and a hop
       limit of 1? Does the Mac restart cleanly with IMDS turned off, as
-      banlieue does after `GuestReady` (ADR-0174 Decision 3)?
-- [ ] Does `RunInstances` with `Tenancy=host` accept what banlieue always
-      sends (client token, tags, encrypted root, no public IP)?
-- [ ] Boot an AMI with Xcode baked in, on a root volume larger than the
+      banlieue does after `GuestReady` (ADR-0174 Decision 3)? **It reads it.
+      With IMDS off it waits on every boot, over and over, so IMDS stays
+      on** (2026-12-28).
+- [x] Does `RunInstances` with `Tenancy=host` accept what banlieue always
+      sends (client token, tags, encrypted root, no public IP)? **Yes**
+      (2026-12-28).
+- [x] Boot an AMI with Xcode baked in, on a root volume larger than the
       AMI's. AWS documents that the APFS container must then be grown with
       `diskutil` (no restart when sized at launch): confirm it works from
-      user data. Build and sign a sample iOS app over SSH.
-- [ ] Measure: launch to SSH, `stopping` to `stopped`, terminate to host
-      `available`.
+      user data. Build and sign a sample iOS app over SSH. **Works**
+      (2026-12-28): an AMI made from a Mac with Xcode 27.3 booted on another
+      host and built and signed the sample (ad hoc) in 10 s. The root grows
+      from 100 to 200 GiB by itself, by AWS's own boot module, so user data
+      does nothing for it. Not covered: a larger root than the baked AMI's,
+      and a real Apple signing certificate.
+- [x] Measure: launch to SSH, `stopping` to `stopped`, terminate to host
+      `available`. **5 m 44 s and 6 m 52 s to SSH; 9 m 20 s to stop; about
+      9 m 30 s to terminate, then a scrub of 1 h 43 m (1 h 39 m after a
+      stop)** (2026-12-28, `mac2-m2.metal`).
 - [ ] Run everything here under the IAM policy above, never as an
       administrator, and confirm each condition refuses what it should
       (another type, quantity 2, an untagged host, another tag's host).
-- [ ] Stop a Mac, then start it on a **different** host: does it boot with
-      its disk, users and Xcode intact? This needs a second host and so a
-      second 24-hour minimum; without it, `PoweredOff` stays refused.
+      *Partly, 2026-12-28:* the provider ran under the policy, and IAM's
+      policy simulator refused every wrong variant. No refusal was tried
+      against EC2 itself.
+- [x] Stop a Mac, then start it on a **different** host: does it boot with
+      its disk, users and Xcode intact? **Yes for the disk and users**
+      (2026-12-28: 9 m 20 s to stop, SSH back 5 m 33 s after `PoweredOn`).
+      Xcode was not installed yet at that point.
 - [ ] Does `AllocateHosts` with a client token return the same host when
       retried? Can a host be released while it is being scrubbed, or only
       once `available`? What error does a zone without free Macs give?
 - [ ] Which `VirtualMachine` conditions does Flux's health check read as in
       progress, ready and failed during a 20-minute launch?
 - [ ] Release the host at the end and confirm that nothing is left billing.
-- [ ] What state does a new Mac host report right after `AllocateHosts`, and
+- [x] What state does a new Mac host report right after `AllocateHosts`, and
       for how long before it takes a launch? banlieue waits up to 30 minutes
-      for `available`.
+      for `available`. **`available` at once; the launch followed one
+      second after the allocation** (2026-12-28).
 - [ ] Does a Mac instance count against the On-Demand vCPU quota? Which error
       codes mean no Macs in the zone, host quota reached, and host taken?
 - [x] Write ADR-0196 (Proposed, 2026-12-19).
@@ -213,14 +230,14 @@ except the restart on a different host, which needs a second.
 
 | Phase | What | Status |
 | --- | --- | --- |
-| 0 | Investigation above; ADR-0196 Accepted | 🔶 ADR Proposed; nothing run live |
+| 0 | Investigation above; ADR-0196 Accepted | 🔶 ADR Proposed; live run started 2026-12-28 |
 | A | Client: `banlieue-aws` gains `AllocateHosts`, `DescribeHosts`, `ReleaseHosts`, `ModifyInstancePlacement`, host placement in `RunInstances`, and `arm64_mac`; `FakeEc2` **refuses** what EC2 refuses (a Mac without a host, a second instance on a host, a launch onto a `pending` host, a release before 24 hours or with a running instance on it, a start in another zone) | 🔶 Written and unit tested 2026-12-20, from AWS's API reference. The codes the fake assumes are listed in `fake.rs` and wait for phase 0. No caller yet |
 | B | API: `OsFamily` `macos`; `maxHosts` on the `Provider`'s `ec2` connection; `macHosts` and `macVmClasses` on the failure domain; `hostID` and the allocation attempt in `EC2Machine.status`; conditions for allocating, launching and scrubbing; `regen-crds`, examples, API reference | ✅ Done 2026-12-20: the fields, the `HostAssigned` condition and its reasons, `examples/42-virtualmachine-ec2-mac.yaml`, CRDs and API reference. `macVmClasses` is a key of `attributes.raw`, `macHosts` a typed part of `capacity`. Nothing reads or writes them until phases C to E |
 | C | Host lifecycle, in `banlieue-provider-ec2`: allocate when none is free, up to `maxHosts`; try the other zone when one has no Macs; reuse a free host; release empty hosts past 24 hours, also after a controller restart; a `Provider` finalizer while hosts are held, which the operator waits for before removing the workload; a metric and condition for hosts held; `provider-mac.json` as above, covered by `make ec2-iam-check` | ✅ Done 2026-12-20, unit tested against the fake: `reconciler/hosts.rs` (ownership by the three tags; free, held and releasable hosts; `acquire` under a per-`Provider` lock, which adds the finalizer from a fresh read before an allocation, uses the youngest free host, and remembers unseen allocations and just-assigned hosts so neither `maxHosts` nor a release can race it) and the `Provider` pass (`macVmClasses`, `capacity.macHosts`, releases at 24 hours with a requeue for the next one, finalizer removal, the `DedicatedHosts` condition, the `banlieue_ec2_dedicated_hosts` gauge). No Macs in a zone comes back as `InsufficientCapacity`, for phase D to re-place on (ADR-0173). The operator keeps a deleting `Provider`'s workload while `banlieue.io/ec2-hosts` is on it. `patch` on `providers` confined by `deploy/admission/provider-ec2-hosts-finalizer.yaml`; `provider-mac.json` passes `make ec2-iam-check`. Not yet: a caller of `acquire` (phase D), and `allocatable` subtracts only this `Provider`'s hosts from the quota |
 | D | Machine, in the existing `EC2Machine` reconciler: launch onto a chosen host, safe when two machines race for one; `PoweredOff` and `PoweredOn` as decision 4; Mac timeouts; a macOS AMI made ready as a `Template` | ✅ 2026-12-26, unit tested against the fake, not run live: `reconciler/mac_machine.rs` takes a host under the per-`Provider` lock, one status write per step (`hostAllocationAttempt`, then `hostID`, then the launch), and launches only on a host a fresh read shows is this `Provider`'s; two machines racing get different hosts or one waits. `PoweredOff` keeps the disk and clears `hostID` once stopped; `PoweredOn` moves the instance to a host in its own zone, or waits as `AwaitingHost`. The poll is 15 s for a Mac's first 20 minutes and 60 s while waiting for a host. A macOS `Template` is ready with its architecture recorded as `arm64_mac`; `osFamily` must agree with the AMI (`AmiOsFamilyMismatch`). Decision 7's console line stays; its fallback waits for phase 0 |
-| E | Scheduler and controller: capacity as decision 3; Macs left out of the vCPU arithmetic; a zone with a free host preferred over spreading; a macOS image lands only on a Mac type and a Linux image never does; a test that a `tpmEnabled` class is refused on a Mac type (`tpmVmClasses` already does it); a named reason at the host limit | ✅ 2026-12-26, unit tested: `MacTypeRequired`, `MacImageRequired` and `MacHostLimitReached` in the scheduler; Macs fit by free or allocatable hosts, with Macs in flight counted and `allocatable` shared across zones; no vCPU charge either way; a zone with a free host wins over spreading. A `tpmEnabled` class on a Mac type is `NitroTpmUnsupported` |
-| F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0196 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | ⛔ |
-| G | Live e2e in `ca-central-1`: `make ec2-mac-e2e` (allocate, launch, user data, `GuestReady`, SSH, power off, host released, power on elsewhere, delete, scrub, relaunch, release), and one run applied by a Flux `ResourceSet`. Run by hand, never nightly, because each run costs a 24-hour minimum per newly allocated host | ⛔ |
+| E | Scheduler and controller: capacity as decision 3; Macs left out of the vCPU arithmetic; a zone with a free host preferred over spreading; a macOS image lands only on a Mac type and a Linux image never does; a test that a `tpmEnabled` class is refused on a Mac type (`tpmVmClasses` already does it); a named reason at the host limit | ✅ 2026-12-26, unit tested, the limit seen live 2026-12-28 (a third Mac was refused and no host allocated; in a cluster with other Providers the reason is `NoFailureDomainMatched`, with the host limit in the message): `MacTypeRequired`, `MacImageRequired` and `MacHostLimitReached` in the scheduler; Macs fit by free or allocatable hosts, with Macs in flight counted and `allocatable` shared across zones; no vCPU charge either way; a zone with a free host wins over spreading. A `tpmEnabled` class on a Mac type is `NitroTpmUnsupported` |
+| F | Guest: user data through `ec2-macos-init`; the root volume grown to its full size; `GuestReady` by the path ADR-0196 chose. If a helper is needed it is a Rust build for `aarch64-apple-darwin`, which the current build hosts cannot produce as is | 🔶 2026-12-28: `GuestReady` from the instance status check (`InstanceReachable`) and IMDS kept on, written and unit tested, not yet run live. User data runs and the root volume grows by itself (AWS's `GrowRootAPFSVolume` module), seen live. No guest helper is needed |
+| G | Live e2e in `ca-central-1`: `make ec2-mac-e2e` (`crates/banlieue-provider-ec2/tests/e2e_mac.rs`: a host, one hardened instance, `GuestReady`, IMDS left on, power off and the host given up, power on, delete), **written 2026-12-28, not yet run live**. Seen live by hand the same day, outside the suite: user data ran (over SSH), and a relaunch on a scrubbed host. Open: the suite's run, the release at 24 hours, and one run applied by a Flux `ResourceSet`. Run by hand, never nightly, because each newly allocated host bills at least 24 hours (`BANLIEUE_E2E_MAC_ACCEPT_COST=yes`) | 🔶 |
 | H | Docs and threat model: a macOS section in `docs/src/providers/ec2.md` (cost and `maxHosts`, baking an Xcode AMI, user data, keeping signing keys out of banlieue) with a Flux `ResourceSet` example, the comparison row, a full threat-model pass (a user who can create a `VirtualMachine` can now cause at least 24 hours of billing), ADR-0186's graduation checklist | ⛔ |
 
 Phases A to E need no Mac and no quota: they are unit tested against the
