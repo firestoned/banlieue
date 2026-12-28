@@ -80,7 +80,9 @@ add a second way to read a Secret.
 4. **Memory only, re-read on rotation.** The provider holds the key in memory,
    never logs it, never writes it to a file or an environment variable, and
    re-reads the Secret when it builds a client, so a rotated key takes effect
-   without a restart. A malformed connection, a missing Secret or key, or a
+   without a restart. (Since 2026-12-27 the client, and with it the assumed
+   session, is kept while the key and the connection are unchanged; it was
+   built anew on every reconcile, one `AssumeRole` each time.) A malformed connection, a missing Secret or key, or a
    bad session name or ExternalId is `ConnectionInvalid`. A key that AWS
    refuses, or an `AssumeRole` AWS denies, fails on the first AWS call and is
    `Unauthorized`, the same as web identity; either message carries the AWS

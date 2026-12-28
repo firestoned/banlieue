@@ -265,6 +265,69 @@ mod tests {
         );
     }
 
+    /// EC2's refusal as answered on 2026-12-27: IAM adds a console link and
+    /// an authorization ID, both new on every call.
+    fn denied_with_authorization_id(id: &str, request_id: &str, action: &str) -> Error {
+        classify(AwsFault::new(
+            403,
+            "UnauthorizedOperation",
+            &format!(
+                "You are not authorized to perform this operation. User: arn:aws:iam::111122223333:user/banlieue is not authorized to perform: {action} because no identity-based policy allows the {action} action. Go to https://ca-central-1.console.aws.amazon.com/iam/home?region=ca-central-1#/authorization-details/{id} for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: {id}"
+            ),
+            request_id,
+        ))
+    }
+
+    #[test]
+    fn status_message_leaves_out_iams_authorization_id() {
+        let first = denied_with_authorization_id("avolp7vyb8mo", "req-1", "ec2:DescribeImages");
+        let second = denied_with_authorization_id("d85ie7j9mcqd", "req-2", "ec2:DescribeImages");
+        assert_eq!(first.status_message(), second.status_message());
+        assert!(
+            first
+                .status_message()
+                .ends_with("no identity-based policy allows the ec2:DescribeImages action."),
+            "{}",
+            first.status_message()
+        );
+        assert!(first.to_string().contains("avolp7vyb8mo"), "logs keep it");
+    }
+
+    /// A long message is cut at [`MAX_MESSAGE_LEN`], which can fall inside
+    /// the ID.
+    #[test]
+    fn an_authorization_id_cut_short_is_left_out_too() {
+        let action = "a".repeat(80);
+        let first = denied_with_authorization_id("avolp7vyb8mo", "req-1", &action);
+        let second = denied_with_authorization_id("d85ie7j9mcqd", "req-2", &action);
+        assert!(
+            !first
+                .to_string()
+                .contains("with the following authorization id")
+        );
+        assert_eq!(first.status_message(), second.status_message());
+    }
+
+    /// The older form: a blob encoded anew for each refusal.
+    #[test]
+    fn status_message_leaves_out_an_encoded_authorization_failure() {
+        let refused = |blob: &str| {
+            classify(AwsFault::new(
+                403,
+                "UnauthorizedOperation",
+                &format!(
+                    "You are not authorized to perform this operation. Encoded authorization failure message: {blob}"
+                ),
+                "",
+            ))
+        };
+        assert_eq!(
+            refused("Zm9v").status_message(),
+            refused("YmFy").status_message()
+        );
+        assert!(!refused("Zm9v").status_message().contains("Zm9v"));
+    }
+
     #[test]
     fn status_message_without_a_request_id_is_the_display_text() {
         let e = denied("");

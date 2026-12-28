@@ -30,6 +30,7 @@ mod tests {
     const PROVIDER: &str = "lmvm-cc";
     const OWNER_TAG: &str = "banlieue-system.lmvm-cc";
     const UID: &str = "0f3c5a2e-1111-4222-8333-444455556666";
+    const OTHER_UID: &str = "9b1d7c40-2222-4333-8444-555566667777";
     const BUCKET: &str = "banlieue-staging-example";
     const URL: &str = "https://bar.foo.io/context.zip";
     const SMALL: u32 = 512;
@@ -251,6 +252,14 @@ mod tests {
             token(&p, SMALL, ""),
             token(&plan(OTHER_CONTEXT, &[SMALL]), SMALL, "")
         );
+        // Every input of the create request is in the token, the tags
+        // included: the service refuses a token it saw with other parameters.
+        let mut other = plan(CONTEXT, &[SMALL]);
+        other.vmimage_uid = OTHER_UID.into();
+        assert_ne!(token(&p, SMALL, ""), token(&other, SMALL, ""));
+        let mut other = plan(CONTEXT, &[SMALL]);
+        other.extra_tags = BTreeMap::from([("team".to_string(), "a".to_string())]);
+        assert_ne!(token(&p, SMALL, ""), token(&other, SMALL, ""));
         let config = p.config(SMALL, "");
         config.validate().unwrap();
         assert_eq!(
@@ -291,6 +300,35 @@ mod tests {
         let line = serde_json::to_string(&out).unwrap();
         assert!(line.contains("\"imageArn\""), "{line}");
         assert!(line.contains("\"baseVersion\":\"4.2\""), "{line}");
+    }
+
+    /// The service remembers a client token long after the image it created
+    /// is deleted (measured: 17 days), so a `VMImage` deleted and made again
+    /// with the same name and context needs a token of its own.
+    #[tokio::test(start_paused = true)]
+    async fn a_vmimage_made_again_with_the_same_name_and_context_publishes() {
+        let (fake, s3) = fakes();
+        let fetcher = StaticFetcher::new(CONTEXT);
+        let first = plan(CONTEXT, &[SMALL]);
+        let out = run_publish(&fake, &s3, &fetcher, &first, Builds::Complete)
+            .await
+            .unwrap();
+        let arn = out.image_for(SMALL).unwrap().image_arn.clone();
+        delete(&fake, &OURS, std::slice::from_ref(&arn), timings())
+            .await
+            .unwrap();
+
+        let mut again = plan(CONTEXT, &[SMALL]);
+        again.vmimage_uid = OTHER_UID.into();
+        assert_eq!(first.image_name(SMALL), again.image_name(SMALL));
+        let out = run_publish(&fake, &s3, &fetcher, &again, Builds::Complete)
+            .await
+            .unwrap();
+        let tags = fake
+            .list_tags(&out.image_for(SMALL).unwrap().image_arn)
+            .await
+            .unwrap();
+        assert_eq!(tags[TAG_OWNER_UID], OTHER_UID);
     }
 
     #[tokio::test(start_paused = true)]

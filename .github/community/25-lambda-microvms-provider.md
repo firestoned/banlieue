@@ -29,9 +29,11 @@
 > shared (boot ID, build-time keys) with the kernel random source reseeded.
 > Roadmap 22 phase C (the shared crate) is in. Phases A to G next.
 >
-> **Stays alpha (ADR-0186, amended 2026-12-10): L1 and L3 met, L4
-> measured, L2 open** (see [Exit from alpha](#exit-from-alpha-adr-0186)
-> below). The production-topology run of 2026-12-09/10 on v0.7.4 (an
+> **L1 to L4 met (2026-12-27); the class keeps the alpha label until the
+> maintainer moves it** (see [Exit from alpha](#exit-from-alpha-adr-0186)
+> below). L2 passed on v0.7.8 and found one more bug, fixed in the tree for
+> the next release: a `VMImage` deleted and made again with the same name
+> and context could not publish. The production-topology run of 2026-12-09/10 on v0.7.4 (an
 > operator-rendered `Provider`, the shipped IAM with the source binding,
 > web identity, publish and delete as the provider's own Jobs) passed both
 > e2e suites, publish, a new version, delete and the client's run test, and
@@ -39,8 +41,7 @@
 > with tests first: the IAM `NotResource` refused at `CreatePolicy`, the
 > client's decode of a just-launched MicroVM's `null` fields, prune never
 > running with a major-pinned base, and the `Provider` reconciler looping
-> while its role was refused. L2 waits on `e2e_pool_claim` and publish,
-> new version, prune and delete on the release that carries them. Known
+> while its role was refused. Known
 > limitations it may keep after graduation: a `Provider` with `kmsKeyArn`
 > not run live, and OCI build contexts (refused as `OciContextUnsupported`).
 >
@@ -204,16 +205,22 @@ The class leaves alpha by an amendment to ADR-0186 once all of these hold:
       session issued 2 s before the cutoff refused within 16 s, one after
       it unaffected); off-site refusal by the IAM policy simulator; the
       threat-model pass of 2026-12-10 cites both.*
-- [ ] **L2.** `e2e_machine` and `e2e_pool_claim` pass with the `Provider`
+- [x] **L2.** `e2e_machine` and `e2e_pool_claim` pass with the `Provider`
       rendered by the operator (its own ServiceAccount, Role and the
       shipped `ClusterRole`), on v0.7.4 or later, and in the same run the
       provider's own publish Job publishes a `BuildContext` source, prunes a
       superseded version and, on `VMImage` delete, deletes the images it
       created while leaving a hand-built `Template` image untouched.
       *2026-12-10 on v0.7.4: both suites, publish, a new version and delete
-      passed in this topology; prune did not run (fixed). Remaining:
-      `e2e_pool_claim` and publish, new version, prune and delete on the
-      release that carries the fixes.*
+      passed in this topology; prune did not run (fixed). Done 2026-12-27 on
+      v0.7.8: `e2e_pool_claim` 2 of 2 in 167 s (827 s on v0.7.4),
+      `e2e_machine` 1 of 1 in 25 s, a new version published, the prune Job
+      deleted the superseded version only, and deleting the `VMImage`
+      deleted its image and left the hand-built `Template` image and its
+      `VMImage` as they were. The first publish failed: the `VMImage` had
+      the name and context of one deleted on 2026-12-10, and the client
+      token left out the owner's UID (fixed, with tests; the run went on
+      under another name).*
 - [x] **L3.** `live_lambda_microvms.rs` `run_suspend_resume_terminate`
       passes with a site egress connector. *Done 2026-12-10: 3 of 3, as the
       provider role by web identity from the site egress.*
@@ -246,3 +253,7 @@ Roadmaps 20 and 22, ADR-0052, 0097, 0108, 0109, 0135 and 0137, and roadmap
       (2026-12-07, 2026-12-10). Not yet seen live: a MicroVM terminated at
       its maximum lifetime with the `VirtualMachine` saying so (the suites
       check `expiresAt`, not the expiry itself).*
+      *2026-12-27: a MicroVM left to reach 8 hours on v0.7.8 was ended after
+      five idle minutes instead: an unset `suspendedSeconds` was sent as 0,
+      which the service reads as "end it when idle". Fixed in the tree for
+      the next release; the expiry itself is still to be seen.*

@@ -26,7 +26,7 @@ SPDX-License-Identifier: Apache-2.0
     - the AWS client's run, suspend, resume and terminate through a site
       egress connector, and the [comparison](comparison.md)'s measurements.
 
-    The run found bugs that are fixed in the next release: the Lambda IAM
+    The run found bugs, fixed in v0.7.8: the Lambda IAM
     documents as shipped in v0.7.4 are refused by IAM (section 2); a
     just-launched MicroVM's status could not be read for about ten minutes;
     pruning superseded image versions never ran when the base is pinned to a
@@ -34,10 +34,11 @@ SPDX-License-Identifier: Apache-2.0
     tight loop.
 
     **Leaves alpha when** (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)):
-    `e2e_pool_claim` passes again on the release that carries those fixes,
-    and in the same run the provider's publish Job publishes, prunes a
-    superseded version (prune has not run live yet) and, when the `VMImage`
-    is deleted, deletes the images it created.
+    `e2e_pool_claim` passes on a release that carries those fixes, and in
+    the same run the provider's publish Job publishes, prunes a superseded
+    version and, when the `VMImage` is deleted, deletes the images it
+    created. That passed on v0.7.8 (2026-12-27); the label stays until the
+    maintainer moves it.
 
     **Known limitations** (off the default path, and allowed to remain
     after the class leaves alpha):
@@ -279,7 +280,7 @@ spec:
 | `serviceQuotasEndpoint` | no | Where the baseline-memory quota is read. Unset: `https://servicequotas.<region>.amazonaws.com`. Pinned like `stsEndpoint` |
 | `executionRoleArn` | no | A role passed to each MicroVM. Unset (the default): the guest has **no AWS credentials at all**. Needs `bootstrap/provider-iam.json` |
 | `kmsKeyArn` | no | A customer managed key for this `Provider`'s images and run payloads. Unset: the service's own key. Needs `bootstrap/provider-kms.json`, `bootstrap/publisher-kms.json` and the key policy statements in `setup/kms-key-policy-lambda.json` |
-| `idlePolicy` | no | `maxIdleSeconds` (at least 60): suspend a MicroVM after that long without traffic; `autoResume`: resume it on its next request; `suspendedSeconds`: terminate one suspended that long. Unset: a MicroVM never suspends on its own |
+| `idlePolicy` | no | `maxIdleSeconds` (at least 60): suspend a MicroVM after that long without traffic; `autoResume`: resume it on its next request; `suspendedSeconds`: terminate one suspended that long (unset: it may stay suspended until its maximum duration; on v0.7.8 and earlier set it yourself, see Troubleshooting). Without an `idlePolicy` a MicroVM never suspends on its own |
 | `extraTags` | no | Tags added to every image the publisher creates, for accounts whose tag or service control policies require them. MicroVMs cannot be tagged |
 | `publisher` | no | `roleArn`, `stagingBucket` (a name in the `Provider`'s region; no dots) and `buildRoleArn`. Unset: a `BuildContext` source is not published to this `Provider` |
 
@@ -786,10 +787,12 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 | `Provider` `Ready=False`, `CapabilitiesIncomplete` | A mapped class's `cpus` or `memoryMiB` exceed its size's peak (map a larger size), a mapped `VMClass` does not exist, or a network class names no `networkConnectorArn` |
 | Admission refuses the `Provider` | A `credentialsRef`, an endpoint that is not the region's own, `maxIdleSeconds` under 60, a reserved or invalid extra tag, the same role used twice, or a size not in the list |
 | `Scheduled=False`, `LambdaMicrovmsRefused` | Read the message: it names the field (section 9) |
+| `VMImage` row `ApiError`, "The provided clientToken was used with different request parameters" | v0.7.8 and earlier: the `VMImage` was deleted and made again with the same name and context, and AWS still remembers the first one's token. Upgrade, or give the new `VMImage` another name |
 | The VM waits with "no ready lambdaMicrovms image" | No image of the class's size is recorded on the `VMImage` row yet: the publish is running, failed, or the size was mapped after the last publish |
 | `VMCreated=False`, `CreateRefused` | IAM refused the launch: the image is not tagged `banlieue-provider=<namespace>.<name>`, a connector is not in `provider-network.json`, the machine's class names no network class (the default internet egress is refused), an execution role is set without `provider-iam.json`, or a key without `provider-kms.json` and its key policy |
 | `VMCreated=False`, `QuotaExceeded` | The account's baseline-memory quota for the architecture. Raise it in Service Quotas, or delete machines |
 | `terminationReason: RunHookFailed` | The `/run` hook did not answer 200: read your guest's logs. A payload the hook cannot parse is the usual cause |
+| `terminationReason: Failed`, "MicroVM exceeded maximum lifetime.", long before `expiresAt` | The service uses this message for an idle MicroVM it ended, too. On v0.7.8 and earlier, an `idlePolicy` without `suspendedSeconds` ends a MicroVM at its first idle instead of suspending it: set `suspendedSeconds: 28800`, or upgrade. Otherwise the MicroVM stayed suspended for `suspendedSeconds` |
 | `terminationReason: Expired` on a pool member | Normal: the member reached 8 hours. The pool refills |
 | `VMImage` `BaseImageDeprecated` or `BaseImageUnavailable` | The pinned base is being retired. Bump `baseImageVersion` and let the image rebuild |
 | `VMImage` `BaseImageUnavailable` on a new image | `baseImageVersion` is not a version the region lists for the base; pin a listed major, such as `4` |

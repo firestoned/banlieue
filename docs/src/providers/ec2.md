@@ -45,12 +45,6 @@ SPDX-License-Identifier: Apache-2.0
 
     **Known limitations:**
 
-    - The [static access key fallback](#when-federation-is-not-possible) has
-      not run live through a `Provider`: a key assuming a role ran live
-      from the AWS client's test tier, and the provider's path that reads
-      the key `Secret` is covered by unit tests only. It is off the default
-      path: federation is the default, and the fallback is used only when
-      `credentialsRef` is set.
     - Graviton (`arm64`): `make ec2-e2e` and `make ec2-sealed-pool-e2e`
       passed on `t4g.small` with `arm64` images (2026-12-03), run by hand
       with the cluster's own steps rather than by an operator-rendered
@@ -60,6 +54,11 @@ SPDX-License-Identifier: Apache-2.0
     - The zone retry on `InsufficientInstanceCapacity` is verified against
       banlieue's EC2 fake only: EC2 cannot be made to refuse capacity on
       demand.
+    - [Nitro Enclaves](#10-nitro-enclaves) have not run live through a
+      `Provider`: the mechanism was measured by hand in `ca-central-1`
+      (2026-12-19 and 2026-12-20) and the code is covered by offline tests.
+      They are off the default path: only a `VMClass` that sets
+      `nitroEnclave` uses them.
 
     Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
     profiles, data disks, a second network interface, `installMode: Deferred`
@@ -98,6 +97,7 @@ this page links to it rather than repeating it.
 | `VMImage` | A hand-published AMI by ID (`kind: Template`), or an AMI banlieue publishes from a `Url` source through VM Import |
 | `spec.userData` | Instance user data, at most 16,384 bytes |
 | `tpmEnabled` | NitroTPM 2.0: an AMI registered with `BootMode=uefi` and `TpmSupport=v2.0`, on an instance type that supports it (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md)) |
+| `nitroEnclave` | `EnclaveOptions.Enabled` at launch, on an instance type that supports it, with CPUs and memory carved for one enclave ([section 10](#10-nitro-enclaves)) |
 | `desiredPowerState: PoweredOff` | `StopInstances`: compute billing stops, the EBS volume is still billed |
 | Address | The primary private IPv4 and the private DNS name; no public or Elastic IP |
 | Infrastructure CR | `EC2Machine` (short name `ec2m`) in `infrastructure.banlieue.io`, deliberately not `AWSMachine`, which Cluster API's AWS provider (CAPA) owns. Its `providerID` is `aws:///<zone>/<instance-id>` |
@@ -862,6 +862,200 @@ touch /opt/spire/.data/hashes/<hash>
 
 More details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0167-nitrotpm-and-the-ek-public-key.md).
 
+## 10. Nitro Enclaves
+
+!!! warning "Not yet run live through a `Provider`"
+    Do not build a production service on this yet. Check
+    `status.enclaveEnabled` and the `EnclaveRunning` condition on your own
+    machines, and verify the attestation document: it is the only proof that
+    an enclave runs.
+
+A [Nitro Enclave](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html)
+is a second, isolated VM carved out of an instance's own CPUs and memory. It
+has no disk, no network and no login; it talks only to its parent, over
+vsock. banlieue launches the parent, carves the resources, builds the enclave
+image file (EIF) into the AMI, starts it and reports whether it runs. What the
+enclave is **for** (attestation, KMS, a broker) is yours: banlieue never calls
+KMS and never judges an attestation document. More details
+[here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0187-nitro-enclaves-on-ec2.md).
+
+### The class
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMClass
+metadata:
+  name: ec2-enclave
+spec:
+  hardware:
+    cpus: 4                   # c6a.xlarge: the enclave is carved out of these
+    memoryMiB: 8192
+    disks:
+      - name: os
+        sizeGiB: 10
+        storageClass: ssd
+  network:
+    interfaces:
+      - name: eth0
+        networkClass: lan
+        ipam: {}
+  nitroEnclave:
+    cpus: 2                   # whole cores: 2 vCPUs is one core on c6a
+    memoryMiB: 2048
+```
+
+Map the class to a type in `capabilities.instanceSizes`, as for any class.
+The type must:
+
+- **support enclaves.** `c6g.large` (arm64) and `c6a.xlarge` (amd64) are small
+  ones that do. No `t*`, `.metal`, `-flex` or single-core type does. Read it
+  with `aws ec2 describe-instance-types --region ca-central-1
+  --instance-types c6a.xlarge --query 'InstanceTypes[].NitroEnclavesSupport'`;
+- **leave the parent room.** `cpus` is a multiple of the type's threads per
+  core and leaves at least one full core; `memoryMiB` leaves at least 1 GiB.
+  A kernel sees less than the nominal memory (about 300 MiB less on a 4 GiB
+  type), so a request that only just fits is placed and then refused in the
+  guest (`ParentMemoryFloor`).
+
+Each machine keeps the enclave it was built with: a later edit of the class
+applies to new machines only. User data on an enclave machine is limited to
+15,800 bytes, because banlieue sends the enclave request beside it. A class
+may set `tpmEnabled` too, on a type that supports both.
+
+### The image
+
+`enclaveImage` names a container image, pinned by digest, that holds the EIF
+and nothing else. Build the EIF on any Linux machine with AWS's `nitro-cli`,
+then wrap it:
+
+```dockerfile
+FROM scratch
+COPY enclave.eif /usr/share/banlieue/enclave/enclave.eif
+```
+
+Push it for **one** architecture and use the digest of that manifest. An
+image index, a second layer or a second file is refused, and so is an EIF of
+another architecture or one over 2 GiB. If your build tool pushes an index
+(BuildKit does when it attaches provenance), turn attestations off with
+`--provenance=false --sbom=false`. The repository must be readable without
+credentials from the cluster: both the measuring pull and the build pull it
+anonymously. Keep secrets out of an EIF; release them to the running enclave
+instead (below).
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: kairos-hadron-ec2-enclave
+spec:
+  osFamily: linux
+  osDistribution: hadron
+  osVersion: "0.6.3"
+  architecture: amd64
+  guestAgent: cloud-init
+  sources:
+    - providerClass: ec2
+      kind: Url
+      ref: unused-for-url-sources
+      importFrom: <registry>/<os image>@sha256:<digest>
+  prelay:
+    diskSizeGiB: 10
+  enclaveImage: <registry>/<enclave image>@sha256:<digest>
+```
+
+The rest of the image is as in [section 7](#7-publishing-an-ami-from-a-url-source),
+and a complete file is
+[`examples/41-vmclass-ec2-nitro-enclave.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/41-vmclass-ec2-nitro-enclave.yaml).
+The image builder measures the EIF itself before it builds, and publishes the
+result:
+
+```sh
+kubectl get vmimage kairos-hadron-ec2-enclave \
+  -o jsonpath='{.status.enclaveMeasurements}'
+```
+
+`pcr0`, `pcr1` and `pcr2` are the values the enclave's attestation document
+carries (`pcr8` too, when the EIF is signed). Always take them from here: the
+same application built with another toolchain gives other values. Leave
+`enclaveImage` out if the guest starts an enclave of its own; banlieue then
+only carves the resources.
+
+The enclave always starts in production mode, with vsock CID 16, and needs
+`memoryMiB` of at least four times the EIF's size. There is no debug mode,
+because a debug enclave's measurements are all zero.
+
+### What the machine reports
+
+| Field or condition | Meaning |
+| --- | --- |
+| `status.enclaveEnabled` | EC2 says the instance has enclaves enabled |
+| `EnclaveRunning=True` | The guest started the EIF and its boot heartbeat was answered |
+| `EnclaveRunning=False`, `EnclaveStopped` | It ran and has stopped; the message carries the guest's reason |
+
+Both are mirrored to the `VirtualMachine` and a bound
+`VirtualMachineClaim`. `GuestReady` waits for the enclave: with an
+`enclaveImage`, a guest that cannot start it never reports ready.
+
+banlieue never restarts a stopped enclave. A pool deletes and replaces an
+unclaimed member whose enclave stopped; a claimed member or a single machine
+is left alone for its owner to decide, and a reboot starts the enclave again.
+The provider reads the console every five minutes once a machine is ready, so
+a stop takes about that long to show. The condition is the guest's own word:
+use it for housekeeping, never as proof.
+
+### Releasing a secret only to the enclave
+
+AWS KMS can decrypt for one enclave image and nobody else. Start from
+[`kms-enclave-key-policy.json`](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/iam/setup/kms-enclave-key-policy.json)
+and fill it with the published PCR0:
+
+```sh
+PCR0=$(kubectl get vmimage kairos-hadron-ec2-enclave \
+  -o jsonpath='{.status.enclaveMeasurements.pcr0}')
+sed -e "s/ACCOUNT_ID/111122223333/g" \
+    -e "s/ENCLAVE_CONSUMER_ROLE_NAME/my-enclave-consumer/g" \
+    -e "s/ENCLAVE_PCR0/$PCR0/g" \
+    deploy/provider-ec2/iam/setup/kms-enclave-key-policy.json > key-policy.json
+aws kms create-key --region ca-central-1 --policy file://key-policy.json
+```
+
+The enclave sends its attestation document as the `Recipient` of `Decrypt`,
+and KMS answers with data only that enclave can open. The same role is refused
+outside the enclave. When you ship a new EIF, list both PCR0 values in both
+statements, and remove the old one once no machine runs it. Whoever may change
+the key's policy can undo all of this, so keep that right narrow.
+
+banlieue gives the parent no instance profile, so your software brings its
+own credentials.
+
+!!! note "Wait for the clock"
+    On Kairos Hadron the clock can be months behind until the first time
+    sync. A signed AWS request made before that is refused, and a certificate
+    or an attestation document can look not yet valid. Order the parent's
+    unit after time sync (`After=time-sync.target` with a unit that really
+    waits for it, such as `systemd-time-wait-sync.service`), or retry.
+
+### Verifying an attestation document yourself
+
+A verifier other than KMS must check all of these:
+
+1. The document is a COSE_Sign1 message signed with `ES384`, and the signature
+   verifies with the key of the `certificate` inside it.
+2. That certificate chains through `cabundle` to the AWS Nitro Enclaves root,
+   whose DER SHA-256 is
+   `641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b`. Pin
+   that value; never trust the root the document brings because it is there.
+   Every certificate is valid at the document's time.
+3. PCR0, PCR1 and PCR2 equal `status.enclaveMeasurements`, and none is all
+   zeros (a debug enclave's are).
+4. The `nonce` is the one you sent, so an old document cannot be replayed.
+5. If you will encrypt to the enclave, use the `public_key` in the document
+   and no other.
+
+AWS describes the format in
+[Verifying the root of trust](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html).
+The signature is ECDSA P-384, chosen by AWS, and is not post-quantum.
+
 ## When federation is not possible
 
 Federation (sections 2 to 5) is the way to run this provider, and the one the
@@ -890,8 +1084,8 @@ three modes:
 
 Neither `credentialsRef` nor `roleArn` is refused at admission and is
 `ConnectionInvalid` if it gets past it. Nothing else selects the mode: there is
-no flag and no environment variable. `publisher` is refused with
-`credentialsRef`. The request endpoints are pinned to the region's own AWS
+no flag and no environment variable. `publisher` with
+`credentialsRef` needs `roleArn` too. The request endpoints are pinned to the region's own AWS
 names (or its VPC endpoints) exactly as in federation, so a signed request goes
 only to AWS.
 
@@ -1000,9 +1194,10 @@ provider `ClusterRole` still grants no `Secret` access.
 
 ### Rotation and revocation
 
-The provider reads the `Secret` again every time it builds a client, so a
-rotated key takes effect without a restart: write the new values into the same
-`Secret`. Rotate on the cloud team's schedule. The message never carries the
+The provider reads the `Secret` again on every reconcile and keeps its session
+only while the key is unchanged, so a rotated key takes effect without a
+restart: write the new values into the same `Secret`. (Up to v0.7.8 it asked
+STS for a new session on every reconcile, about 5 to 50 times a minute.) Rotate on the cloud team's schedule. The message never carries the
 key. To end a key's use, the cloud team deactivates it in IAM; the key itself
 has no expiry. With `roleArn`, a session already issued lasts until it ends
 (900 s by default).
@@ -1137,6 +1332,9 @@ Three conditions:
   role's policy refused) or `ForeignResource` (the stored instance ID names
   an instance not tagged as this machine's; it is never touched).
 
+An enclave machine also has **`EnclaveRunning`**
+([section 10](#what-the-machine-reports)).
+
 A Mac also has **`HostAssigned`**: `True` once a Dedicated Host is recorded in
 `status.hostID`, otherwise `False` with `AllocatingHost`, `HostScrubbing` (at
 `maxHosts`, and a host in the zone is being scrubbed, up to 4.5 hours) or
@@ -1187,6 +1385,8 @@ placement is not yet readable.
 | `ArchitectureMismatch` | The class's instance type does not run the image's architecture (`amd64VmClasses`, `arm64VmClasses` against the AMI's recorded architecture, else `VMImage.spec.architecture`) |
 | `NitroTpmUnsupported` | A `tpmEnabled` class on an instance type without NitroTPM (`tpmVmClasses`) |
 | `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI recorded without `TpmSupport=v2.0` and `BootMode=uefi` |
+| `NitroEnclavesUnsupported` | A `nitroEnclave` class on a type without Nitro Enclaves (`enclaveVmClasses`), or on one the enclave does not fit beside its parent |
+| `EnclaveImageWithoutEnclave` | The image has an `enclaveImage` and the class has no `nitroEnclave`, so the EIF would never start |
 | `TrustedBootUnsupported` | The image sets `trustedBoot` |
 | `MacTypeRequired` | The image is macOS and the class's type is not a Mac in any candidate zone (`macVmClasses`) |
 | `MacImageRequired` | The class's type is a Mac and the image is not macOS |
@@ -1210,11 +1410,17 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 | `Scheduled=False`, `NitroTpmUnsupported` | A `tpmEnabled` class on a type without NitroTPM. Map a type that supports it (`NitroTpmSupport` in `describe-instance-types`) |
 | `Scheduled=False`, `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI registered without `TpmSupport=v2.0` and `BootMode=uefi`. These are fixed at registration: register a new AMI, or publish from a `Url` source with `tpmEnabled` or `firstBootSealing` |
 | `Scheduled=False`, `TrustedBootUnsupported`, or admission refuses the `VMImage` naming `trustedBoot` | UEFI Secure Boot is not offered on EC2 in v1. Drop `trustedBoot` from the image |
+| `Scheduled=False`, `NitroEnclavesUnsupported` | Map the class to a type that supports enclaves, and leave the parent one full core and 1 GiB ([section 10](#the-class)) |
+| `VMImage` build refused, `EnclaveImageRefused` | The `enclaveImage` is an index, holds anything but the one EIF file, or is for another architecture. The message says which |
+| `VMImage` build waiting, `EnclaveImageUnavailable` | The `enclaveImage` could not be pulled: wrong digest, a repository that cannot be read anonymously, or the registry failing. It is retried |
+| `GuestReady=False`, `AwaitingGuest`, on an enclave machine | The guest refused the enclave; the console names the reason. `ParentMemoryFloor`, `NotEnoughCores` and `NotWholeCores`: the class asks too much of the type. `EifTooLarge`: give the enclave four times the EIF's size. `HeartbeatTimeout`: the EIF did not boot |
+| `EnclaveRunning=False`, `EnclaveStopped` | The enclave ended; the message carries the guest's word (`EnclaveExited`: the application returned or crashed; `OomKill`: the parent ran out of memory). Reboot or replace the machine |
 | `VMImage` row `AmiNotFound` | Wrong AMI ID or region, or the provider role cannot see it (an AMI shared from another account is refused by the launch policy anyway: the account must own it) |
 | `VMImage` row `AmiNotAvailable`, `AmiNotEbsBacked`, `AmiArchitectureUnsupported`, `AmiRootDeviceInvalid` | The AMI itself is unusable: still `pending` or deregistered, instance-store backed, or of an unsupported architecture or root device |
 | `VMImage` row `AmiDescribeFailed` | `DescribeImages` refused: the provider role lacks it, or the source binding refused the call |
 | `VMImage` row `PublisherNotConfigured` or `PublishNotEnabled` | No `connection.ec2.publisher` on the `Provider`, or the provider has no publish image (see [What it needs](#what-it-needs)) |
 | `VMImage` row `PublishFailed` | The publish Job failed; its log and the row's message carry the error. Common causes: the staging bucket policy or the VM Import role's trust, a missing `iam:PassRole`, an extra tag key not in the publisher's allowed list |
+| `Ready=False`, `Unauthorized`, naming an `ec2:` action IAM refuses | The role (or the key's user) lacks that action, or its policy has just changed and IAM has not caught up: wait a minute or two. The message leaves out IAM's console link and authorization ID, which change on every call; the provider's log has them. Up to v0.7.8 they were in the message, and the provider retried about 200 times a minute until the refusal ended |
 | `VMCreated=False`, `CreateRefused`, `UnauthorizedOperation` | The launch policy refused it: the security group or AMI is not tagged `banlieue-provider=<namespace>.<name>`, the subnet is in another account, an extra tag key is not in the policy's allowed list, or a KMS key the role may not use |
 | `VMCreated=False`, `ZoneUnavailable` | No capacity for the type in that zone, or the type is not offered there. The controller moves the machine to another zone when its placement allows; otherwise it retries in place with the back-off |
 | New VMs of one instance type avoid a zone that has capacity again | The zone is in the `Provider`'s `status.zoneSkips` for that type: it refused a create in the last few minutes (at most an hour). It is a preference and expires on its own; nothing needs doing |

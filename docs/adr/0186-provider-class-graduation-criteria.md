@@ -10,7 +10,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Amended:** 2026-12-10 (Decision 6: the `lambda-microvms` row and L1
   to L4 after the production-topology run of 2026-12-09/10; L1 and L3 met,
   L4 measured, L2 open until a release carries the run's fixes; the class
-  stays alpha)
+  stays alpha); 2026-12-27 (Decision 6: L2 met on v0.7.8; the label moves
+  when the maintainer decides; the static access key fallback's exit met)
 - **Related:** Applies to the cloud classes of roadmaps 22 to 25
   ([ADR-0158](0158-shape-of-a-cloud-provider-class.md),
   [ADR-0164](0164-azure-inframachine-and-a-first-party-arm-client.md),
@@ -218,7 +219,7 @@ by an amendment here; it is never left first-class by silence.
 | Class | C1 live, production topology | C2 fakes | C3 least privilege | C4 threat model | C5 docs and model | Verdict |
 | --- | --- | --- | --- | --- | --- | --- |
 | `ec2` | Met. 2026-11-30: an operator-rendered `Provider` Ready through web identity under the `runtime-base.json` boundary; `make ec2-e2e` (232 s), `ec2-orphan-e2e` (137 s), `ec2-pool-e2e` (332 s), `ec2-sealed-pool-e2e` (319 s, a distinct NitroTPM EK per member); an in-cluster publish Job registered AMIs. Re-run on pre-laid images 2026-12-01 (20 of 20 first boots). 2026-12-02: sealing isolation (`e2e_sealing_isolation.rs`), a customer managed KMS key, both NetworkPolicies. 2026-12-05: the image deletion lifecycle (`ROADMAPS.md` row 22). Roadmap 24 row: ✅, "Open: nothing" | Met. `FakeEc2` refuses capacity per zone as EC2 does; the zone retry is fake-only and recorded (§8, guide) | Met. `deploy/provider-ec2/iam/` split into `setup/`, `bootstrap/`, `runtime/` (with `source-binding.json`), `incident/revoke-sessions.json`, one `runtime-base.json` boundary; `make ec2-iam-check` and `ec2-iam-check-test` in `build.yaml`; split applied live 2026-12-03 | Met. Last full pass 2026-12-08 to ADR-0185; no EC2 §8 entry waits on graduation | Met. `docs/src/providers/ec2.md` with Known limitations; comparison column ✅ (control plane and `GuestReady`, no guest rows without SSH, named); CALM nodes updated by this ADR | **First-class** from the next release, with the known limitations below |
-| `lambda-microvms` | **Not yet met** (amended 2026-12-10). 2026-12-09/10 in `ca-central-1`, production topology on v0.7.4 images: an operator-rendered `Provider` on its own ServiceAccount, the IAM rendered from the shipped documents, each role assumed by web identity, publish and delete as the provider's in-cluster Jobs. `e2e_machine` passed once per power path (with `autoResume`, 64.5 s, `PoweredOn` leaving a suspended MicroVM suspended and `GuestReady` through a 45 s hold; without it, 24.7 s). `e2e_pool_claim` passed both cases (826.8 s; the recycle case slowed by a client decode bug, fixed). Publish 2m7s, a new version 2m6s; deleting the `VMImage` removed its image with both versions in 18 s and left a hand-built `Template` image untouched. Prune did not run (a pinned major base never settled the row, fixed), so L2 waits on a release with the fixes. Earlier: 2026-12-07 against kind with local binaries | Met. `FakeLambdaMicrovms` refuses the last version's delete, an update or delete while the image settles, and lists the base by major (fixed 2026-12-08, `107f9f4d`); since 2026-12-10 it accepts a resume of a `RUNNING` and a suspend of a `SUSPENDED` MicroVM as no-ops, as the service does | **Met** (2026-12-10). `iam/runtime/source-binding.json` attached to the provider and publisher roles for every run above (the address condition only: the site uses no VPC endpoint); `iam/incident/revoke-sessions.json` exercised on the provider role (pre-cutoff sessions refused, the provider re-assumed with no restart, a post-cutoff session unaffected). Off-site refusal shown with the IAM policy simulator (no off-site vantage). The run found `NotResource: arn:*:*:*:*:*` refused at `CreatePolicy`; now `arn:PARTITION:lambda:*:*:*`, the check refuses the wildcard | **Met** (2026-12-10). The pass of that date closes the A-40 and A-41 entry by citing both documents; what stays unmeasured (the `kmsKeyArn` exemption) is the `kmsKeyArn` known limitation | **Met** (2026-12-10). Guide and CALM updated; the comparison column carries the harness's numbers (`make provider-bench`, no SSH, 1 vCPU and 1 GiB, 4 of 5 runs) | **Alpha until L2 holds**: L1 met, L3 met, L4 measured, L2 open |
+| `lambda-microvms` | **Met** (2026-12-27, v0.7.8, same topology: `e2e_machine` 24.7 s, `e2e_pool_claim` both cases 167 s, a new version, prune of the superseded version only, delete leaving a hand-built image untouched). Before that, 2026-12-09/10 in `ca-central-1`, production topology on v0.7.4 images: an operator-rendered `Provider` on its own ServiceAccount, the IAM rendered from the shipped documents, each role assumed by web identity, publish and delete as the provider's in-cluster Jobs. `e2e_machine` passed once per power path (with `autoResume`, 64.5 s, `PoweredOn` leaving a suspended MicroVM suspended and `GuestReady` through a 45 s hold; without it, 24.7 s). `e2e_pool_claim` passed both cases (826.8 s; the recycle case slowed by a client decode bug, fixed). Publish 2m7s, a new version 2m6s; deleting the `VMImage` removed its image with both versions in 18 s and left a hand-built `Template` image untouched. Prune did not run (a pinned major base never settled the row, fixed), so L2 waited for a release with the fixes. Earlier: 2026-12-07 against kind with local binaries | Met. `FakeLambdaMicrovms` refuses the last version's delete, an update or delete while the image settles, and lists the base by major (fixed 2026-12-08, `107f9f4d`); since 2026-12-10 it accepts a resume of a `RUNNING` and a suspend of a `SUSPENDED` MicroVM as no-ops, as the service does | **Met** (2026-12-10). `iam/runtime/source-binding.json` attached to the provider and publisher roles for every run above (the address condition only: the site uses no VPC endpoint); `iam/incident/revoke-sessions.json` exercised on the provider role (pre-cutoff sessions refused, the provider re-assumed with no restart, a post-cutoff session unaffected). Off-site refusal shown with the IAM policy simulator (no off-site vantage). The run found `NotResource: arn:*:*:*:*:*` refused at `CreatePolicy`; now `arn:PARTITION:lambda:*:*:*`, the check refuses the wildcard | **Met** (2026-12-10). The pass of that date closes the A-40 and A-41 entry by citing both documents; what stays unmeasured (the `kmsKeyArn` exemption) is the `kmsKeyArn` known limitation | **Met** (2026-12-10). Guide and CALM updated; the comparison column carries the harness's numbers (`make provider-bench`, no SSH, 1 vCPU and 1 GiB, 4 of 5 runs) | **L1 to L4 met** (2026-12-27); alpha until the maintainer moves the label |
 
 **`ec2`: known limitations at graduation** (each off the default path,
 marked in `docs/src/providers/ec2.md` and recorded in §8):
@@ -238,6 +239,10 @@ marked in `docs/src/providers/ec2.md` and recorded in §8):
   `Provider` (the assumed-role mode at least), `credentialsRef` on an `ec2`
   `Provider` and the fields `roleSessionName`, `externalId` and
   `sessionDurationSeconds` are not under Decision 4.
+  **Exit met 2026-12-27** on v0.7.8 with an operator-rendered `Provider`:
+  `make ec2-e2e` in both key modes, `make ec2-orphan-e2e` in the
+  assumed-role mode, and a publish and a delete on minted sessions. From
+  the next release the mode and these fields are under Decision 4.
 - **The zone retry on `InsufficientInstanceCapacity`** is verified against
   `FakeEc2` only (C2): EC2 cannot be made to refuse capacity on demand.
 - **Graviton (`arm64`)** passed `make ec2-e2e` (623 s) and
@@ -277,7 +282,12 @@ amendment to this ADR once all of these hold:
   just-launched MicroVM's `null` fields failed the client's decode, which
   slowed the pool suite's recycle case. Both are fixed on the branch with
   tests first. L2 is met when `e2e_pool_claim` and publish, a new version,
-  prune and delete pass on the release that carries the fixes.
+  prune and delete pass on the release that carries the fixes. **Met
+  2026-12-27** on v0.7.8: all of them passed in one run. Its first publish
+  failed, because a `VMImage` made again with the name and context of a
+  deleted one reused that one's client token with other tags; the token now
+  covers the owner's UID, the `Provider` and the extra tags (tests first,
+  in the release after v0.7.8).
 - **L3 (C1, live protocol tier).** `crates/banlieue-aws/tests/live_lambda_microvms.rs`
   `run_suspend_resume_terminate` passes with a site egress connector
   (`BANLIEUE_LIVE_MICROVM_EGRESS_CONNECTOR_ARN`). **Met 2026-12-10:** 3 of

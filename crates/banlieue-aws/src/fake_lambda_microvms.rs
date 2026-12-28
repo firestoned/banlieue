@@ -54,7 +54,8 @@
 //!   ([`FakeLambdaMicrovms::advance`]) passes `startedAt` plus the
 //!   duration, the MicroVM is `TERMINATING`, then `TERMINATED` at that time.
 //!   A suspension longer than the idle policy's `suspendedDurationSeconds`
-//!   ends it the same way.
+//!   ends it the same way. One of 0 ends an idle MicroVM instead of
+//!   suspending it, with [`FAKE_IDLE_ENDED_REASON`] (measured).
 //! - **A `/run` hook that fails** ([`FakeLambdaMicrovms::fail_run`]) takes
 //!   a `PENDING` MicroVM to `TERMINATING` without reaching `RUNNING`.
 //! - **The baseline-memory quota**, per architecture, over MicroVMs not
@@ -88,7 +89,6 @@
 //!   service documents no reason code, so banlieue decides `Expired` from
 //!   the times ([`crate::lambda_microvms::Microvm::reached_maximum_duration`]),
 //!   never from this text.
-//! - **A `suspendedDurationSeconds` of 0** never ends a suspension.
 //! - **The quota** counts `PENDING`, `RUNNING`, `SUSPENDING` and
 //!   `SUSPENDED` MicroVMs (the guide names only running and suspended).
 //! - **An unknown or recalled base image version** on create:
@@ -131,6 +131,10 @@ pub const FAKE_ACCOUNT: &str = "111122223333";
 /// The fake's `stateReason` for a MicroVM ended by its maximum duration.
 /// Not the service's: it documents none.
 pub const FAKE_EXPIRED_REASON: &str = "Maximum duration reached";
+/// The service's own `stateReason` for a MicroVM that went idle with a
+/// `suspendedDurationSeconds` of 0 (measured), long before its maximum
+/// duration.
+pub const FAKE_IDLE_ENDED_REASON: &str = "MicroVM exceeded maximum lifetime.";
 /// The fake's `stateReason` for a suspension ended by the idle policy.
 pub const FAKE_SUSPENDED_TOO_LONG_REASON: &str = "Suspended duration reached";
 /// Images per region before `ServiceQuotaExceededException`.
@@ -308,8 +312,7 @@ impl State {
                 .view
                 .idle_policy
                 .as_ref()
-                .map(|p| p.suspended_duration_seconds)
-                .filter(|s| *s > 0);
+                .map(|p| p.suspended_duration_seconds);
             if let (Some(since), Some(limit)) = (vm.suspended_since, limit) {
                 let deadline = add_seconds(since, limit);
                 if now >= deadline {
@@ -729,21 +732,33 @@ impl FakeLambdaMicrovms {
     }
 
     /// The idle policy suspends a `RUNNING` MicroVM (no traffic for
-    /// `maxIdleDurationSeconds`).
+    /// `maxIdleDurationSeconds`), or ends it when its
+    /// `suspendedDurationSeconds` is 0.
     ///
     /// # Errors
     /// [`Error::Invalid`] when it is unknown, not running, or has no idle
     /// policy: the service would never do it.
     pub fn idle_suspend(&self, microvm_id: &str) -> Result<()> {
         let mut s = self.lock();
+        let now = s.now;
         let vm = s
             .microvms
             .get_mut(microvm_id)
             .ok_or_else(|| Error::Invalid(format!("no MicroVM {microvm_id}")))?;
-        if vm.view.idle_policy.is_none() || vm.view.state != MicrovmState::Running {
-            return Err(Error::Invalid(format!(
-                "{microvm_id} has no idle policy or is not running"
-            )));
+        let not_idle =
+            || Error::Invalid(format!("{microvm_id} has no idle policy or is not running"));
+        let suspended_for = vm
+            .view
+            .idle_policy
+            .as_ref()
+            .map(|p| p.suspended_duration_seconds)
+            .ok_or_else(not_idle)?;
+        if vm.view.state != MicrovmState::Running {
+            return Err(not_idle());
+        }
+        if suspended_for == 0 {
+            end(vm, now, FAKE_IDLE_ENDED_REASON);
+            return Ok(());
         }
         vm.view.state = MicrovmState::Suspending;
         Ok(())

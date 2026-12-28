@@ -214,16 +214,14 @@ pub struct Target {
     /// The customer-managed key for the payload and snapshots.
     pub kms_key_arn: Option<String>,
     /// When a MicroVM suspends itself; `None`: never on its own.
-    pub idle_policy: Option<IdlePolicy>,
+    pub idle_policy: Option<LambdaMicrovmsIdlePolicy>,
 }
 
 impl Target {
     /// Whether the service resumes a suspended MicroVM on its first request.
     #[must_use]
     pub fn auto_resume(&self) -> bool {
-        self.idle_policy
-            .as_ref()
-            .is_some_and(|p| p.auto_resume_enabled)
+        self.idle_policy.as_ref().is_some_and(|p| p.auto_resume)
     }
 }
 
@@ -238,20 +236,21 @@ impl Target {
             region: lmvm.region.clone(),
             execution_role_arn: lmvm.execution_role_arn.clone(),
             kms_key_arn: lmvm.kms_key_arn.clone(),
-            idle_policy: lmvm.idle_policy.as_ref().map(idle_policy),
+            idle_policy: lmvm.idle_policy.clone(),
         })
     }
 }
 
-/// The service's idle policy for a `Provider`'s: every field is required on
-/// the wire, and an unset `suspendedSeconds` is sent as 0, which the service
-/// reads as "no limit" (the MicroVM stays suspended until its maximum
-/// duration).
+/// The service's idle policy for a `Provider`'s, for a machine that may live
+/// `maximum_duration_seconds`. Every field is required on the wire, so an
+/// unset `suspendedSeconds` is sent as the machine's maximum duration: it
+/// may stay suspended for as long as it may live. Never 0, with which the
+/// service ends an idle MicroVM instead of suspending it (measured).
 #[must_use]
-pub fn idle_policy(policy: &LambdaMicrovmsIdlePolicy) -> IdlePolicy {
+pub fn idle_policy(policy: &LambdaMicrovmsIdlePolicy, maximum_duration_seconds: u32) -> IdlePolicy {
     IdlePolicy {
         max_idle_duration_seconds: policy.max_idle_seconds,
-        suspended_duration_seconds: policy.suspended_seconds.unwrap_or(0),
+        suspended_duration_seconds: policy.suspended_seconds.unwrap_or(maximum_duration_seconds),
         auto_resume_enabled: policy.auto_resume,
     }
 }
@@ -299,7 +298,10 @@ pub fn run_request(
         client_token: client_token_for(uid),
         run_hook_payload: spec.run_hook_payload.clone(),
         maximum_duration_seconds: spec.maximum_duration_seconds,
-        idle_policy: target.idle_policy.clone(),
+        idle_policy: target
+            .idle_policy
+            .as_ref()
+            .map(|p| idle_policy(p, spec.maximum_duration_seconds)),
         execution_role_arn: target.execution_role_arn.clone(),
         kms_key_identifier: target.kms_key_arn.clone(),
         ingress_network_connectors: Vec::new(),

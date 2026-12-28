@@ -21,6 +21,12 @@ use std::time::Duration;
 /// condition message.
 pub const MAX_MESSAGE_LEN: usize = 512;
 
+/// Where IAM starts the part of a refusal that is new on every call: a
+/// console link and an authorization ID, or the older encoded message. What
+/// comes before them (who, which action, why) is the same each time.
+const PER_REQUEST_MARKERS: [&str; 2] =
+    [" Go to https://", " Encoded authorization failure message:"];
+
 const HTTP_CLIENT_ERROR_MIN: u16 = 400;
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 const HTTP_SERVER_ERROR_MIN: u16 = 500;
@@ -262,25 +268,31 @@ impl Error {
     }
 
     /// This error as a status condition message: the `Display` text without
-    /// the AWS request ID.
+    /// the AWS request ID and IAM's authorization ID.
     ///
-    /// AWS gives every response a new request ID, so a message that carries
-    /// it changes on every failed call even when the failure is the same.
+    /// AWS gives every response a new request ID, and every refusal by IAM a
+    /// new authorization ID (or encoded message), so a message that carries
+    /// one changes on every failed call even when the failure is the same.
     /// Written into a status, that change is a watch event that wakes the
     /// reconciler at once, and a persistent failure is retried in a hot loop
-    /// instead of on the error requeue. Logs keep the ID (`Display`); every
+    /// instead of on the error requeue. Logs keep the IDs (`Display`); every
     /// status message takes this instead, so the same failure twice is the
     /// same status and the second apply changes nothing.
     #[must_use]
     pub fn status_message(&self) -> String {
         let full = self.to_string();
-        let Some(fault) = self.fault().filter(|f| !f.request_id.is_empty()) else {
+        let Some(fault) = self.fault() else {
             return full;
         };
-        match full.strip_suffix(&request_suffix(&fault.request_id)) {
-            Some(without) => without.to_string(),
-            None => full,
-        }
+        let without_request = full
+            .strip_suffix(&request_suffix(&fault.request_id))
+            .unwrap_or(&full);
+        let end = PER_REQUEST_MARKERS
+            .iter()
+            .filter_map(|marker| without_request.find(marker))
+            .min()
+            .unwrap_or(without_request.len());
+        without_request[..end].to_string()
     }
 
     /// The AWS fault, when AWS answered.

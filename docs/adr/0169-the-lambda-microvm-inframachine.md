@@ -38,7 +38,7 @@ The class is `lambda-microvms`, deployment `Managed` (ADR-0158 Decision 2).
 | `stsEndpoint`, `serviceQuotasEndpoint` | Optional, pinned to the region (as `connection.ec2`); the Lambda endpoint is `connection.endpoint`, as the EC2 endpoint is for `ec2` |
 | `executionRoleArn` | Optional role passed to each MicroVM; absent means the guest has no AWS credentials (the default) |
 | `kmsKeyArn` | Optional customer-managed key for images and run payloads |
-| `idlePolicy` | Optional: `maxIdleSeconds` (at least 60), `autoResume` and `suspendedSeconds`; absent means a MicroVM never suspends on its own |
+| `idlePolicy` | Optional: `maxIdleSeconds` (at least 60), `autoResume` and `suspendedSeconds` (unset: the machine's maximum duration is sent, since the service ends an idle MicroVM at once when sent 0, measured 2026-12-27); absent means a MicroVM never suspends on its own |
 | `extraTags` | Tags added to every image (ADR-0158 Decision 4 keys reserved) |
 | `publisher` | `roleArn`, `stagingBucket` and `buildRoleArn` for the publish Job (ADR-0162 Decision 1) |
 
