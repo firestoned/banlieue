@@ -1098,6 +1098,109 @@ mod tests {
         assert!(!s.units.contains_key(&plan.unit));
     }
 
+    // ------------------------------------------- vTPM uid upgrade (ADR-0195)
+
+    /// A guest brought up to `Running`, then its swtpm marked as one from
+    /// before ADR-0195: the VMM keeps its connection to the old socket.
+    async fn running_on_a_legacy_vtpm(h: &FakeHost, plan: &MachinePlan) {
+        tpm_pass(h, plan).await.unwrap();
+        h.finish_tpm_setup(plan);
+        for _ in 0..3 {
+            tpm_pass(h, plan).await.unwrap();
+        }
+        let unit = plan.tpm.as_ref().unwrap().unit.clone();
+        h.state.lock().unwrap().legacy_tpms.insert(unit);
+    }
+
+    /// A host config without a vTPM range (install not re-run) refuses the
+    /// vTPM before anything is manufactured or started: never as the
+    /// guest's uid (ADR-0195 Decision 4).
+    #[tokio::test]
+    async fn a_vtpm_is_refused_when_the_host_config_has_no_vtpm_range() {
+        let mut s = spec();
+        s.tpm_enabled = true;
+        let mut c = with_tpm(config());
+        c.guests.tpm_uid_base = None;
+        let plan = plan_machine(UID, MACHINE_NAME, "ch-a", &s, &c, HOST_UID).unwrap();
+        let h = host(&plan);
+        let e = tpm_pass(&h, &plan).await.unwrap_err();
+        assert!(e.to_string().contains("tpm_uid_base"), "{e}");
+        let st = h.state.lock().unwrap();
+        assert!(st.units.is_empty(), "nothing started: {:?}", st.units);
+        assert!(
+            !st.calls.iter().any(|c| c.starts_with("start_unit")),
+            "{:?}",
+            st.calls
+        );
+    }
+
+    /// While its VMM runs, a guest on a vTPM from before the upgrade keeps
+    /// it: the VMM holds the only connection, and restarting swtpm under it
+    /// would take the TPM away from a running guest.
+    #[tokio::test]
+    async fn a_legacy_vtpm_under_a_running_vmm_is_left_alone() {
+        let plan = tpm_plan();
+        let t = plan.tpm.clone().unwrap();
+        let h = host(&plan);
+        running_on_a_legacy_vtpm(&h, &plan).await;
+        let before = h.state.lock().unwrap().calls.len();
+        let o = tpm_pass(&h, &plan).await.unwrap();
+        assert_eq!(o.phase, Phase::Running);
+        let st = h.state.lock().unwrap();
+        let calls = &st.calls[before..];
+        assert!(
+            !calls.iter().any(|c| c.contains(&t.unit)),
+            "swtpm untouched: {calls:?}"
+        );
+        assert!(st.legacy_tpms.contains(&t.unit));
+    }
+
+    /// With its VMM down, a legacy vTPM is stopped, its state handed to the
+    /// vTPM uid, and swtpm started under the new template; only then is
+    /// the VMM started, against the new socket.
+    #[tokio::test]
+    async fn a_legacy_vtpm_moves_to_its_own_uid_when_the_vmm_is_down() {
+        let plan = tpm_plan();
+        let t = plan.tpm.clone().unwrap();
+        let h = host(&plan);
+        running_on_a_legacy_vtpm(&h, &plan).await;
+        {
+            let mut st = h.state.lock().unwrap();
+            st.units.remove(&plan.unit);
+            st.vms.remove(&plan.unit);
+            st.adopted.clear();
+        }
+        let before = h.state.lock().unwrap().calls.len();
+        let o = tpm_pass(&h, &plan).await.unwrap();
+        assert_eq!(o.phase, Phase::StartingTpm);
+        {
+            let st = h.state.lock().unwrap();
+            let calls = &st.calls[before..];
+            let stop = calls
+                .iter()
+                .position(|c| c == &format!("stop_unit {}", t.unit));
+            let adopt = calls.iter().position(|c| c == "adopt_tpm_state");
+            let start = calls
+                .iter()
+                .position(|c| c.starts_with("start_unit") && c.contains(&t.unit));
+            assert!(
+                stop.is_some() && adopt.is_some() && start.is_some(),
+                "{calls:?}"
+            );
+            assert!(
+                stop < adopt && adopt < start,
+                "stop, adopt, start: {calls:?}"
+            );
+            assert!(!st.legacy_tpms.contains(&t.unit));
+            assert!(st.adopted.contains(&plan.uid));
+            assert!(!st.units.contains_key(&plan.unit), "the VMM waits");
+        }
+        let o = tpm_pass(&h, &plan).await.unwrap();
+        assert_eq!(o.phase, Phase::StartingVmm);
+        let o = tpm_pass(&h, &plan).await.unwrap();
+        assert_eq!(o.phase, Phase::Running);
+    }
+
     /// A swtpm that died is restarted before the VMM is trusted again.
     #[tokio::test]
     async fn a_failed_swtpm_is_reported_and_the_vmm_is_not_started() {

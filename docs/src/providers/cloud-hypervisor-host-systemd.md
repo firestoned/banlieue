@@ -90,6 +90,9 @@ the provider then creates and boots the VM through that socket.
 | `PrivateIPC=yes` | Its own IPC namespace. POSIX message queues are not reached through `/dev/mqueue`, so the read-only mount does not cover them; this does, and SysV IPC too. | Two escaped VMMs could talk over a world-accessible queue or segment. |
 | `ReadWritePaths=` its run directory and the storage roots | A template cannot name the machine directory (`<storage class>/<machine UID>/`), so the storage roots are listed; each machine directory is `2770 guest:banlieue` under a `0711` root, so the guest can write only its own. | — |
 | `DevicePolicy=closed` + `DeviceAllow=/dev/kvm rw`, `/dev/net/tun rw` | Only the two devices it needs, plus the standard pseudo-devices (`/dev/null`, `/dev/urandom`, …) that `closed` always allows. | Every device node its uid can open would be open to it. |
+| `RestrictAddressFamilies=AF_UNIX` | The VMM may create unix sockets and nothing else. Everything it talks over is one: its API, the migration socket a move uses (the provider holds the connection to the other host and relays it), the vsock backend and the vTPM. It attaches to its tap through `/dev/net/tun` and sets the tap's flags through an `AF_UNIX` socket; guest frames move on the tap's file descriptor, not on a socket. | An escaped VMM could open TCP, UDP, netlink, packet or vsock sockets from the host's own addresses: reach the host's services and anything the host routes to, around the sandbox bridge's isolation and the egress gateways. |
+| `IPAddressDeny=any` | A second, independent layer: no IP packet passes a socket of the unit. Guest traffic is unaffected (it does not go through a socket of the unit). Enforced only on a unified (v2) cgroup hierarchy. | The family filter alone stands between an escaped VMM and IP. |
+| `CapabilityBoundingSet=`, `RestrictNamespaces=yes`, `ProtectKernelModules=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `MemoryDenyWriteExecute=yes`, `SystemCallArchitectures=native` | Kernel surface a VMM never uses: capabilities, new namespaces, module loading, personality changes, realtime scheduling, writable-and-executable memory, the 32-bit syscall entry points. Measured: a guest with a tap, vsock and vTPM boots, and a live migration between two VMMs completes, with all of them set. | An escaped VMM keeps those routes into the kernel. |
 
 The VMM also sandboxes itself: seccomp filters per thread (on by default) and
 **Landlock** (`landlock_enable`, set by the provider). Landlock denies reading
@@ -159,12 +162,30 @@ the guest's uid:
 | Unit | Runs as | Does |
 | --- | --- | --- |
 | `banlieue-swtpm-setup@<uid>.service` | the provider's user (`banlieue`) | Once, before the guest ever starts: `swtpm_setup` creates the TPM in `/var/lib/banlieue/tpm/<uid>/`, signs its EK and platform certificates with the host's `swtpm_localca` (`--vmid <machine-name>:<machine UID>` becomes the EK's CN), and writes the EK certificates to `/var/lib/banlieue/ek/<machine UID>/`. The two machine-specific values come from `/var/lib/banlieue/units/swtpm-setup-<uid>.env`, which the provider writes (`0600`, single safe words only). Writable: the state, the EK directories and the CA directory (its serial number). |
-| `banlieue-swtpm@<uid>.service` | the guest's uid and private group | `swtpm socket --tpm2 --tpmstate dir=/var/lib/banlieue/tpm/<uid> --ctrl type=unixio,path=/run/banlieue/ch/<uid>/swtpm.sock`, started before the VMM, which is given that socket. Writable: its state and run directories. |
+| `banlieue-swtpm@<uid>.service` | the guest's own vTPM account `banlieue-t<uid>` and its private group, never the guest's uid | `swtpm socket --tpm2 --tpmstate dir=/var/lib/banlieue/tpm/<uid> --ctrl type=unixio,path=/run/banlieue/ch/tpm/<uid>/swtpm.sock`, started before the VMM, which is given that socket. `UMask=0007`. Writable: its state directory and its socket directory. |
 
-`/var/lib/banlieue` is `0751` so a guest can reach its own `tpm/<uid>/`
-(`tpm/` is `0711`); everything else there is `0700`. Guest uids are reused
-after a machine is deleted, so the provider clears `tpm/<uid>/` just before
-a fresh manufacture, and only then.
+swtpm does not run as the guest's uid, so a guest that breaks out into its
+VMM can neither read its vTPM's state (the EK and platform private keys,
+the seeds, sealed secrets) nor swtpm's memory, and so cannot carry the
+vTPM's identity off the host. Each guest uid `<uid>` has a vTPM account
+`banlieue-t<uid>` whose number sits at the same offset in a second range,
+`--tpm-uid-base` (`guests.tpm_uid_base` in the host config, default
+`2100000`, as many uids as guests, clear of the guest range).
+
+| Path | Owner and mode | Why |
+| --- | --- | --- |
+| `/var/lib/banlieue/tpm/<uid>/` | `banlieue-t<uid>:banlieue` `2770`, files `0660` | swtpm and the provider, which manufactures the TPM; not the guest |
+| `/run/banlieue/ch/tpm/` | `banlieue:banlieue` `0711` | created by tmpfiles at boot; nobody lists it |
+| `/run/banlieue/ch/tpm/<uid>/` | `banlieue-t<uid>:banlieue-g<uid>` `2751` (setgid) | swtpm creates its socket here; the setgid bit gives the socket the guest's group |
+| `/run/banlieue/ch/tpm/<uid>/swtpm.sock` | `banlieue-t<uid>:banlieue-g<uid>` `0770` | the guest's VMM connects through its group; no other guest can |
+
+Guest uids are reused after a machine is deleted, so the provider clears
+`tpm/<uid>/` just before a fresh manufacture, and only then. It creates and
+re-owns the socket directory before each swtpm start, and removes it with
+the machine. A provider on a host config without `tpm_uid_base` (one
+written before this layout) refuses to start a vTPM instead of running it
+as the guest: re-run `install`, which adds the key to the kept config and
+never changes one that is there.
 
 Why manufacture is not the guest's: signing reads the CA's private key,
 and any uid that can read it can mint EK certificates this host vouches
@@ -173,10 +194,19 @@ uid owns its machine directory and could swap a certificate there for its
 own. That directory is also how the provider knows a TPM was already made,
 so deleting its own state never gets a guest a second manufacture.
 
-Both units share the guest unit's sandbox: `NoNewPrivileges=yes`,
+Both units share the guest unit's base sandbox: `NoNewPrivileges=yes`,
 `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`,
 `ReadOnlyPaths=/dev`, `PrivateIPC=yes` and `DevicePolicy=closed` with no
-device allowed.
+device allowed. `banlieue-swtpm@` also has the guest unit's socket and kernel
+restrictions (`RestrictAddressFamilies=AF_UNIX`, `IPAddressDeny=any` and the
+list after them) and, since its only channel is the control socket in the
+filesystem, `PrivateNetwork=yes`.
+
+swtpm runs as the guest's own uid, so a guest that escapes into its VMM can read
+its vTPM's state, the endorsement key's private half included, and swtpm's
+memory. Running swtpm under a separate uid per guest is designed and not built
+yet; until it is, treat a VMM escape as exposing that guest's vTPM identity (see
+the [threat model](../security/threat-model.md)).
 
 Between the two units the provider hands the state to the guest's uid,
 file by file through handles opened without following links. Power-off and
@@ -298,16 +328,17 @@ for `passwd` and `group`: userdb; otherwise files), and it prints which and why.
 An explicit `userdb` on a host that cannot do it is refused.
 
 `files` creates one user `banlieue-g<uid>` and one private group of the same
-number per uid with the host's own `groupadd` and `useradd` (system account,
+number per uid, and the same for its vTPM account `banlieue-t<uid>` (numbered
+from `--tpm-uid-base`), with the host's own `groupadd` and `useradd` (system account,
 no home, no login shell, no password, `--no-log-init`); it never edits
 `/etc/passwd` or `/etc/group` by hand, and an existing record with the right
 name and number is kept. A guest cannot tell the modes apart. The default
-range adds 2048 lines to the host's databases; `preflight` prints the count,
+range adds 4096 lines to the host's databases; `preflight` prints the count,
 and `--guest-uid-count` lowers it. The `nsswitch.conf` check is per mode
 (`userdb`: `systemd`; `files`: `files` or `compat`), and the installer never
 edits that file, which `authselect` often manages. There is no uninstall verb:
-to remove the accounts, `userdel` and `groupdel` only the `banlieue-g` names
-inside your range.
+to remove the accounts, `userdel` and `groupdel` only the `banlieue-g` and
+`banlieue-t` names inside your ranges.
 
 ## Directives an old systemd cannot enforce
 
@@ -379,6 +410,14 @@ Removed after an audit on 2026-09-26, because nothing uses them:
 | Transient units | Replaced by root-owned templates: polkit cannot see what a transient unit runs. |
 
 Each comes back in the change that needs it.
+
+Never set on the guest, vTPM and VFIO grant units, on purpose:
+
+| Setting | Why not |
+| --- | --- |
+| guest `PrivateNetwork=yes` | The tap lives in the host's network namespace and the VMM attaches to it by name, so a private namespace would hide it. `RestrictAddressFamilies=AF_UNIX` and `IPAddressDeny=any` take its place. |
+| guest, vTPM and VFIO grant `ProtectKernelTunables=`, `ProtectControlGroups=` | Both imply `MountAPIVFS=yes`, which mounts `/dev` afresh over `ReadOnlyPaths=/dev` and makes `/dev/shm` writable again (measured on systemd 257). For a process without capabilities they add little: `/proc/sys`, `/sys` and the cgroup tree are root's to write. The VFIO grant is root, so its unit makes `/sys` and `/proc` read-only mounts instead (`ReadOnlyPaths=/dev /sys /proc`). |
+| guest `ProtectClock=` | It implies read access to rtc devices, and an unprivileged process cannot set the clock. |
 
 ## Inspecting a host
 

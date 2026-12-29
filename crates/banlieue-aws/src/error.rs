@@ -21,6 +21,12 @@ use std::time::Duration;
 /// condition message.
 pub const MAX_MESSAGE_LEN: usize = 512;
 
+/// Where IAM starts the part of a refusal that is new on every call: a
+/// console link and an authorization ID, or the older encoded message. What
+/// comes before them (who, which action, why) is the same each time.
+const PER_REQUEST_MARKERS: [&str; 2] =
+    [" Go to https://", " Encoded authorization failure message:"];
+
 const HTTP_CLIENT_ERROR_MIN: u16 = 400;
 const HTTP_TOO_MANY_REQUESTS: u16 = 429;
 const HTTP_SERVER_ERROR_MIN: u16 = 500;
@@ -38,18 +44,31 @@ const THROTTLED_CODES: [&str; 7] = [
 ];
 /// Codes meaning the zone (or, for Lambda MicroVMs, the region) has no
 /// capacity right now.
-const INSUFFICIENT_CAPACITY_CODES: [&str; 3] = [
+const INSUFFICIENT_CAPACITY_CODES: [&str; 4] = [
     "InsufficientInstanceCapacity",
+    "InsufficientHostCapacity",
     "InsufficientCapacity",
     "InsufficientCapacityException",
 ];
-/// EC2's code for an instance type (or another feature) not offered in the
-/// requested zone.
-const UNSUPPORTED_CODE: &str = "Unsupported";
+/// EC2's codes for an instance type (or another feature) not offered in the
+/// requested zone: of a launch, and of a Dedicated Host's allocation.
+const UNSUPPORTED_CODES: [&str; 2] = ["Unsupported", "UnsupportedHostConfiguration"];
+/// Codes meaning the one Dedicated Host named cannot take the instance (or
+/// cannot be released) now: taken, of another type or zone, or not
+/// `available`, as while it is scrubbed (ADR-0196).
+const HOST_UNAVAILABLE_CODES: [&str; 3] = [
+    "InsufficientCapacityOnHost",
+    "IncompatibleHostRequirements",
+    "InvalidHostState",
+];
+/// The sides at fault EC2 puts before some codes, as in
+/// `Client.InvalidHost.Occupied`.
+const FAULT_SIDE_PREFIXES: [&str; 2] = ["Client.", "Server."];
 /// Codes meaning an account limit would be exceeded. Lambda MicroVMs
 /// answers `ServiceQuotaExceededException` with HTTP 402.
-const QUOTA_EXCEEDED_CODES: [&str; 3] = [
+const QUOTA_EXCEEDED_CODES: [&str; 4] = [
     "VcpuLimitExceeded",
+    "HostLimitExceeded",
     "InstanceLimitExceeded",
     "ServiceQuotaExceededException",
 ];
@@ -70,8 +89,13 @@ const NOT_FOUND_CODES: [&str; 6] = [
 ];
 /// The request conflicts with the resource's current state: Lambda
 /// MicroVMs' `ConflictException` (a suspend of a MicroVM that is not
-/// running, say) and the Lambda tag API's `ResourceConflictException`.
-const CONFLICT_CODES: [&str; 2] = ["ConflictException", "ResourceConflictException"];
+/// running, say), the Lambda tag API's `ResourceConflictException`, and the
+/// release of a Dedicated Host with an instance on it.
+const CONFLICT_CODES: [&str; 3] = [
+    "ConflictException",
+    "ResourceConflictException",
+    "InvalidHost.Occupied",
+];
 /// The identity is known, but policy does not allow the action.
 const FORBIDDEN_CODES: [&str; 3] = [
     "UnauthorizedOperation",
@@ -156,7 +180,11 @@ pub enum Error {
     /// The instance type is not offered in the requested zone (ADR-0173).
     #[error("not offered here: {0}")]
     NotOffered(AwsFault),
-    /// An account limit (vCPU quota, instance count) would be exceeded.
+    /// The Dedicated Host named cannot be used now (ADR-0196): another may
+    /// do. Not a zone failure.
+    #[error("host unavailable: {0}")]
+    HostUnavailable(AwsFault),
+    /// An account limit (vCPU, instance or host quota) would be exceeded.
     #[error("quota exceeded: {0}")]
     QuotaExceeded(AwsFault),
     /// The same client token was used with different parameters.
@@ -214,6 +242,13 @@ impl Error {
         matches!(self, Self::InsufficientCapacity(_) | Self::NotOffered(_))
     }
 
+    /// True when the Dedicated Host named cannot be used now, and another
+    /// host should be chosen (ADR-0196 Decision 3).
+    #[must_use]
+    pub fn is_host_unavailable(&self) -> bool {
+        matches!(self, Self::HostUnavailable(_))
+    }
+
     /// True when the resource is gone (or not visible yet).
     #[must_use]
     pub fn is_not_found(&self) -> bool {
@@ -233,25 +268,31 @@ impl Error {
     }
 
     /// This error as a status condition message: the `Display` text without
-    /// the AWS request ID.
+    /// the AWS request ID and IAM's authorization ID.
     ///
-    /// AWS gives every response a new request ID, so a message that carries
-    /// it changes on every failed call even when the failure is the same.
+    /// AWS gives every response a new request ID, and every refusal by IAM a
+    /// new authorization ID (or encoded message), so a message that carries
+    /// one changes on every failed call even when the failure is the same.
     /// Written into a status, that change is a watch event that wakes the
     /// reconciler at once, and a persistent failure is retried in a hot loop
-    /// instead of on the error requeue. Logs keep the ID (`Display`); every
+    /// instead of on the error requeue. Logs keep the IDs (`Display`); every
     /// status message takes this instead, so the same failure twice is the
     /// same status and the second apply changes nothing.
     #[must_use]
     pub fn status_message(&self) -> String {
         let full = self.to_string();
-        let Some(fault) = self.fault().filter(|f| !f.request_id.is_empty()) else {
+        let Some(fault) = self.fault() else {
             return full;
         };
-        match full.strip_suffix(&request_suffix(&fault.request_id)) {
-            Some(without) => without.to_string(),
-            None => full,
-        }
+        let without_request = full
+            .strip_suffix(&request_suffix(&fault.request_id))
+            .unwrap_or(&full);
+        let end = PER_REQUEST_MARKERS
+            .iter()
+            .filter_map(|marker| without_request.find(marker))
+            .min()
+            .unwrap_or(without_request.len());
+        without_request[..end].to_string()
     }
 
     /// The AWS fault, when AWS answered.
@@ -261,6 +302,7 @@ impl Error {
             Self::Throttled(f)
             | Self::InsufficientCapacity(f)
             | Self::NotOffered(f)
+            | Self::HostUnavailable(f)
             | Self::QuotaExceeded(f)
             | Self::IdempotentParameterMismatch(f)
             | Self::NotFound(f)
@@ -278,18 +320,25 @@ impl Error {
 ///
 /// A known code wins over the status (EC2 answers `RequestLimitExceeded`
 /// with 503, `Unsupported` with 400); an unknown code falls back to the
-/// status class.
+/// status class. A `Client.` or `Server.` prefix is not part of the code;
+/// the fault keeps it.
 #[must_use]
 pub fn classify(fault: AwsFault) -> Error {
-    let code = fault.code.as_str();
+    let code = FAULT_SIDE_PREFIXES
+        .iter()
+        .find_map(|side| fault.code.strip_prefix(side))
+        .unwrap_or(&fault.code);
     if THROTTLED_CODES.contains(&code) {
         return Error::Throttled(fault);
     }
     if INSUFFICIENT_CAPACITY_CODES.contains(&code) {
         return Error::InsufficientCapacity(fault);
     }
-    if code == UNSUPPORTED_CODE {
+    if UNSUPPORTED_CODES.contains(&code) {
         return Error::NotOffered(fault);
+    }
+    if HOST_UNAVAILABLE_CODES.contains(&code) {
+        return Error::HostUnavailable(fault);
     }
     if QUOTA_EXCEEDED_CODES.contains(&code) {
         return Error::QuotaExceeded(fault);
@@ -331,9 +380,9 @@ fn truncate(message: &str) -> String {
 
 /// What a refused `RunInstances` means (ADR-0158 Decision 7): no capacity
 /// or the type not offered in the zone is the zone's; the vCPU or instance
-/// quota is the account's; throttling, a 5xx, the transport, a body that
-/// did not parse and the credential may pass soon; anything else is a
-/// refusal.
+/// quota is the account's; throttling, a Dedicated Host that cannot take the
+/// instance now, a 5xx, the transport, a body that did not parse and the
+/// credential may pass soon; anything else is a refusal.
 impl banlieue_cloud::create_retry::CreateFailure for Error {
     fn create_failure(&self) -> banlieue_cloud::create_retry::CreateFailureClass {
         use banlieue_cloud::create_retry::CreateFailureClass;
@@ -343,6 +392,7 @@ impl banlieue_cloud::create_retry::CreateFailure for Error {
         match self {
             Self::QuotaExceeded(_) => CreateFailureClass::QuotaExceeded,
             Self::Throttled(_)
+            | Self::HostUnavailable(_)
             | Self::Server(_)
             | Self::Transport(_)
             | Self::Decode(_)

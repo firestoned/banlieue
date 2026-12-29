@@ -6,7 +6,7 @@
 mod tests {
     use super::super::*;
     use crate::fake::FakeHost;
-    use crate::settings::{Registry, Settings};
+    use crate::settings::{DEFAULT_TPM_UID_BASE, Registry, Settings};
 
     fn source(a: &crate::pins::Artifact) -> crate::pins::Source {
         crate::pins::Source {
@@ -27,6 +27,7 @@ mod tests {
             isolate_ports: vec![],
             uid_base: 2_000_000,
             uid_count: 1024,
+            tpm_uid_base: 2_100_000,
             registry: None,
             allow_virtualized: false,
             guest_slice: crate::settings::GuestSlice::default(),
@@ -34,6 +35,7 @@ mod tests {
             accounts_reason: "test".into(),
             accepted_reduced: vec![],
             attestation: None,
+            openbao_signer: None,
             r#move: None,
             devices: Default::default(),
         }
@@ -107,6 +109,8 @@ mod tests {
             crate::pins::firmware_path(crate::pins::FIRMWARE_TAG)
         );
         assert_eq!(c.guests.uid_base, 2_000_000);
+        assert_eq!(c.guests.tpm_uid_base, Some(2_100_000), "ADR-0195");
+        assert_eq!(c.guests.tpm_uid(2_000_007), Some(2_100_007));
         assert_eq!(c.storage_path("fast"), Some(Path::new("/nvme/banlieue/ch")));
         assert_eq!(c.bridge("default"), Some("virbr0"));
         let tpm = c.tpm.unwrap();
@@ -143,7 +147,10 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
+        assert_eq!(
+            with_managed(&text, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None
+        );
 
         let newer = Release::new(
             "v54.0",
@@ -152,7 +159,9 @@ mod tests {
             source(&pinned.artifacts[1]),
             source(&pinned.artifacts[2]),
         );
-        let updated = with_managed(&text, &newer, &[], None).unwrap().unwrap();
+        let updated = with_managed(&text, &newer, &[], None, DEFAULT_TPM_UID_BASE)
+            .unwrap()
+            .unwrap();
         let (before, after) = (
             HostConfig::parse(&text).unwrap(),
             HostConfig::parse(&updated).unwrap(),
@@ -172,14 +181,74 @@ mod tests {
         );
         assert!(updated.starts_with("# banlieue Cloud Hypervisor host configuration."));
         assert!(matches!(
-            with_managed("not = [toml", &newer, &[], None),
+            with_managed("not = [toml", &newer, &[], None, DEFAULT_TPM_UID_BASE),
             Err(Error::Config(_))
         ));
     }
 
+    /// A config written before ADR-0195 has no `tpm_uid_base`, and a provider
+    /// refuses every vTPM without it. The installer adds the base it registered
+    /// the accounts from, and never changes one that is there.
+    #[test]
+    fn with_managed_adds_a_missing_tpm_uid_base_and_keeps_a_present_one() {
+        const OTHER_BASE: u32 = 2_200_000;
+        let h = FakeHost::debian();
+        let pinned = Release::pinned();
+        let current = host_config(&settings(), &h, &pinned).unwrap();
+        let mut old = HostConfig::parse(&current).unwrap();
+        old.guests.tpm_uid_base = None;
+        let old_text = toml::to_string(&old).unwrap();
+        assert!(!old_text.contains("tpm_uid_base"));
+
+        let updated = with_managed(&old_text, &pinned, &[], None, OTHER_BASE)
+            .unwrap()
+            .expect("a missing base is an update");
+        let after = HostConfig::parse(&updated).unwrap();
+        assert_eq!(after.guests.tpm_uid_base, Some(OTHER_BASE));
+        let mut without = after;
+        without.guests.tpm_uid_base = None;
+        assert_eq!(without, old, "nothing else changes");
+
+        assert_eq!(
+            with_managed(&updated, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None,
+            "a base that is there is kept"
+        );
+    }
+
+    /// The vTPM's sockets live in their own root, which only the provider
+    /// writes and nobody lists (ADR-0195 Decision 3): a guest reaches its own
+    /// socket directory by name, not another's.
+    #[test]
+    fn the_run_root_has_a_vtpm_socket_root_only_the_provider_writes() {
+        let h = FakeHost::debian();
+        let text = render(&TMPFILES, &values(&settings(), &h)).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l == "d /run/banlieue/ch/tpm 0711 banlieue banlieue -"),
+            "{text}"
+        );
+    }
+
+    /// A vTPM account is a user and its private group, named after the guest
+    /// uid it serves and numbered from the vTPM range (ADR-0195 Decision 1).
+    #[test]
+    fn vtpm_records_are_named_for_the_guest_and_numbered_in_the_vtpm_range() {
+        let (user, group) = account_records("banlieue-t2000007", 2_100_007, TPM_REAL_NAME);
+        let u: serde_json::Value = serde_json::from_str(&user).unwrap();
+        let g: serde_json::Value = serde_json::from_str(&group).unwrap();
+        assert_eq!(u["userName"], "banlieue-t2000007");
+        assert_eq!(u["uid"], 2_100_007);
+        assert_eq!(u["gid"], 2_100_007);
+        assert_eq!(u["realName"], "banlieue vTPM");
+        assert_eq!(u["locked"], true);
+        assert_eq!(g["groupName"], "banlieue-t2000007");
+        assert_eq!(g["gid"], 2_100_007);
+    }
+
     #[test]
     fn guest_records_are_a_user_and_its_private_group() {
-        let (user, group) = guest_records("banlieue-g2000007", 2_000_007);
+        let (user, group) = account_records("banlieue-g2000007", 2_000_007, GUEST_REAL_NAME);
         let u: serde_json::Value = serde_json::from_str(&user).unwrap();
         let g: serde_json::Value = serde_json::from_str(&group).unwrap();
         assert_eq!(u["userName"], "banlieue-g2000007");
@@ -294,9 +363,12 @@ mod tests {
         let h = FakeHost::debian();
         let pinned = Release::pinned();
         let text = host_config(&settings(), &h, &pinned).unwrap();
-        assert_eq!(with_managed(&text, &pinned, &[], None).unwrap(), None);
+        assert_eq!(
+            with_managed(&text, &pinned, &[], None, DEFAULT_TPM_UID_BASE).unwrap(),
+            None
+        );
 
-        let updated = with_managed(&text, &pinned, &accepted(), None)
+        let updated = with_managed(&text, &pinned, &accepted(), None, DEFAULT_TPM_UID_BASE)
             .unwrap()
             .unwrap();
         let (before, after) = (
@@ -313,11 +385,13 @@ mod tests {
         );
         // Unchanged now: nothing to write.
         assert_eq!(
-            with_managed(&updated, &pinned, &accepted(), None).unwrap(),
+            with_managed(&updated, &pinned, &accepted(), None, DEFAULT_TPM_UID_BASE).unwrap(),
             None
         );
         // And dropping the acceptance removes the section again.
-        let cleared = with_managed(&updated, &pinned, &[], None).unwrap().unwrap();
+        let cleared = with_managed(&updated, &pinned, &[], None, DEFAULT_TPM_UID_BASE)
+            .unwrap()
+            .unwrap();
         assert!(!cleared.contains("hardening"), "{cleared}");
     }
 
@@ -408,7 +482,9 @@ mod tests {
 
     /// The grant runs as root on a request the provider writes: nothing the
     /// provider controls may reach its environment, and it holds only what
-    /// changing an owner needs (ADR-0136 Decision 5).
+    /// changing an owner needs (ADR-0136 Decision 5). Root writes `/sys` and
+    /// `/proc/sys` without a capability, so they are read-only mounts
+    /// beside `/dev` (ADR-0136, amended 2026-12-20).
     #[test]
     fn the_vfio_grant_unit_is_root_hardened_and_takes_no_environment() {
         let text = rendered("banlieue-vfio@.service");
@@ -431,15 +507,13 @@ mod tests {
             "PrivateNetwork=yes",
             "PrivateIPC=yes",
             "RestrictAddressFamilies=AF_UNIX",
-            "ProtectKernelTunables=yes",
             "ProtectKernelModules=yes",
-            "ProtectControlGroups=yes",
             "LockPersonality=yes",
             "MemoryDenyWriteExecute=yes",
             "SystemCallArchitectures=native",
             "SystemCallFilter=@system-service",
             "DevicePolicy=closed",
-            "ReadOnlyPaths=/dev",
+            "ReadOnlyPaths=/dev /sys /proc",
             "ReadWritePaths=/dev/vfio",
         ] {
             assert!(l.contains(&want), "missing {want:?}");
@@ -472,6 +546,121 @@ mod tests {
         ] {
             assert!(l.contains(&want), "missing {want:?}");
         }
+    }
+
+    // ------------------------------------------- VMM sandbox (ADR-0194)
+
+    /// What ADR-0194 adds to the guest VMM and to its swtpm: the escaped
+    /// process keeps only `AF_UNIX`, and no IP socket of the unit passes
+    /// the cgroup filter.
+    const NO_NETWORK_SANDBOX: [&str; 10] = [
+        "RestrictAddressFamilies=AF_UNIX",
+        "IPAddressDeny=any",
+        "RestrictNamespaces=yes",
+        "ProtectKernelModules=yes",
+        "LockPersonality=yes",
+        "RestrictRealtime=yes",
+        "MemoryDenyWriteExecute=yes",
+        "SystemCallArchitectures=native",
+        "CapabilityBoundingSet=",
+        "PrivateIPC=yes",
+    ];
+
+    /// An escaped VMM has no IP, netlink, packet or vsock socket on the
+    /// host (ADR-0194 Decision 1): the tap is a character device and every
+    /// other channel it has (API, migration, vsock, vTPM) is a unix socket.
+    #[test]
+    fn the_guest_vmm_opens_unix_sockets_only() {
+        let text = rendered("banlieue-ch@.service");
+        let l = lines(&text);
+        for want in NO_NETWORK_SANDBOX {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+        let families: Vec<&&str> = l
+            .iter()
+            .filter(|x| x.starts_with("RestrictAddressFamilies="))
+            .collect();
+        assert_eq!(
+            families,
+            [&"RestrictAddressFamilies=AF_UNIX"],
+            "one list, unix only"
+        );
+        assert!(
+            !l.iter().any(|x| x.starts_with("IPAddressAllow")),
+            "no address is let back in"
+        );
+    }
+
+    /// The tap lives in the host's network namespace and Cloud Hypervisor
+    /// attaches to it by name, so the VMM cannot have a private one
+    /// (ADR-0194 Decision 2); it needs the tap, kvm and vfio devices and
+    /// nothing a sandbox option would add.
+    #[test]
+    fn the_guest_vmm_keeps_the_host_network_namespace_and_its_devices() {
+        let text = rendered("banlieue-ch@.service");
+        let l = lines(&text);
+        assert!(!l.iter().any(|x| x.starts_with("PrivateNetwork")), "{l:?}");
+        assert!(!l.iter().any(|x| x.starts_with("PrivateUsers")), "{l:?}");
+        assert!(!l.iter().any(|x| x.starts_with("ProtectClock")), "{l:?}");
+        let devices: Vec<&&str> = l.iter().filter(|x| x.starts_with("DeviceAllow")).collect();
+        assert_eq!(
+            devices,
+            [
+                &"DeviceAllow=/dev/kvm rw",
+                &"DeviceAllow=/dev/net/tun rw",
+                &"DeviceAllow=/dev/vfio/vfio rw",
+                &"DeviceAllow=char-vfio rw",
+            ]
+        );
+    }
+
+    /// `ProtectKernelTunables=`, `ProtectControlGroups=` and `MountAPIVFS=`
+    /// mount `/dev` afresh over `ReadOnlyPaths=/dev`, so `/dev/shm` is
+    /// writable again and two escaped VMMs could share files there (measured
+    /// on systemd 257, ADR-0194 Decision 3). `PrivateDevices=` would take
+    /// away `/dev/kvm` and `/dev/net/tun`. The VFIO grant runs as root with
+    /// `CAP_CHOWN` and `CAP_FOWNER`: with a fresh `/dev` it could re-own and
+    /// write any node there, not only `/dev/vfio` (ADR-0136, amended
+    /// 2026-12-20).
+    #[test]
+    fn the_guest_units_set_nothing_that_undoes_the_read_only_dev() {
+        for name in [
+            "banlieue-ch@.service",
+            "banlieue-swtpm@.service",
+            "banlieue-vfio@.service",
+        ] {
+            let text = rendered(name);
+            let l = lines(&text);
+            let mut read_only = l
+                .iter()
+                .filter_map(|x| x.strip_prefix("ReadOnlyPaths="))
+                .flat_map(|v| v.split_whitespace());
+            assert!(read_only.any(|p| p == "/dev"), "{name}");
+            for key in [
+                "ProtectKernelTunables",
+                "ProtectControlGroups",
+                "MountAPIVFS",
+                "PrivateDevices",
+            ] {
+                assert!(!l.iter().any(|x| x.starts_with(key)), "{name} sets {key}");
+            }
+        }
+    }
+
+    /// The guest's swtpm talks to its VMM over one unix socket and nothing
+    /// else (ADR-0194 Decision 3).
+    #[test]
+    fn the_vtpm_opens_unix_sockets_only() {
+        let text = rendered("banlieue-swtpm@.service");
+        let l = lines(&text);
+        for want in NO_NETWORK_SANDBOX {
+            assert!(l.contains(&want), "missing {want:?}");
+        }
+        assert!(l.contains(&"PrivateNetwork=yes"), "{l:?}");
+        assert!(
+            !l.iter().any(|x| x.starts_with("DeviceAllow")),
+            "swtpm opens no device"
+        );
     }
 
     /// The provider may only start, stop and reset the grant, for a uid in

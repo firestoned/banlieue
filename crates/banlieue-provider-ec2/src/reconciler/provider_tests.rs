@@ -38,7 +38,7 @@ mod tests {
     }
 
     async fn status_for(capabilities: ProviderCapabilities, fake: &FakeEc2) -> ProviderStatus {
-        probe(fake, &test_support::provider(capabilities), 1)
+        probe(fake, &test_support::provider(capabilities), 1, None)
             .await
             .expect("probe")
     }
@@ -60,10 +60,14 @@ mod tests {
         InstanceTypeInfo {
             instance_type: NO_TPM_TYPE.into(),
             default_vcpus: 1,
+            default_cores: 1,
+            default_threads_per_core: 1,
+            memory_mib: 1024,
             architectures: vec!["x86_64".into()],
             nitro_tpm_supported: false,
             nitro_tpm_versions: Vec::new(),
             boot_modes: vec!["legacy-bios".into()],
+            nitro_enclaves_supported: false,
         }
     }
 
@@ -131,10 +135,14 @@ mod tests {
         InstanceTypeInfo {
             instance_type: ARM_TYPE.into(),
             default_vcpus: 2,
+            default_cores: 2,
+            default_threads_per_core: 1,
+            memory_mib: 8192,
             architectures: vec!["arm64".into()],
             nitro_tpm_supported: true,
             nitro_tpm_versions: vec!["2.0".into()],
             boot_modes: vec!["uefi".into()],
+            nitro_enclaves_supported: false,
         }
     }
 
@@ -183,6 +191,143 @@ mod tests {
         };
         let lists = architecture_lists(&region, &[("small", TYPE_SMALL), ("arm", ARM_TYPE)]);
         assert_eq!(lists, Some(("small".to_string(), "arm".to_string())));
+    }
+
+    const ENCLAVE_TYPE: &str = "m7i.xlarge";
+    const ENCLAVE_VCPUS: u32 = 4;
+    const ENCLAVE_THREADS: u32 = 2;
+    const ENCLAVE_MIB: u64 = 16384;
+
+    /// `m7i.xlarge`: 4 vCPUs, 2 threads per core, 16 GiB, enclaves
+    /// supported.
+    fn enclave_type() -> InstanceTypeInfo {
+        InstanceTypeInfo {
+            instance_type: ENCLAVE_TYPE.into(),
+            default_vcpus: ENCLAVE_VCPUS,
+            default_cores: 2,
+            default_threads_per_core: ENCLAVE_THREADS,
+            memory_mib: ENCLAVE_MIB,
+            architectures: vec!["x86_64".into()],
+            nitro_tpm_supported: true,
+            nitro_tpm_versions: vec!["2.0".into()],
+            boot_modes: vec!["uefi".into()],
+            nitro_enclaves_supported: true,
+        }
+    }
+
+    /// ADR-0187 Decision 2: a class is an enclave class where its type
+    /// reports Nitro Enclaves support, with its type's sizing facts, in the
+    /// format the scheduler parses.
+    #[tokio::test]
+    async fn enclave_classes_are_published_with_their_types_sizes() {
+        let fake = FakeEc2::ca_central_1();
+        fake.add_instance_type(enclave_type());
+        fake.set_offered(ZONE_A, ENCLAVE_TYPE, true);
+        let status = status_for(
+            caps(vec![size("enc", ENCLAVE_TYPE), size("small", TYPE_SMALL)]),
+            &fake,
+        )
+        .await;
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert_eq!(raw[KEY_ZONE], ZONE_A);
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASSES], "enc");
+        assert_eq!(
+            raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES],
+            format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+        );
+        let parsed =
+            banlieue_api::banlieue::parse_enclave_class_sizes(&raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES])
+                .expect("the scheduler parses it");
+        assert_eq!(
+            parsed["enc"],
+            EnclaveTypeSizing {
+                default_vcpus: ENCLAVE_VCPUS,
+                default_threads_per_core: ENCLAVE_THREADS,
+                memory_mi_b: ENCLAVE_MIB,
+            }
+        );
+
+        // Zone B does not offer the type: neither key names the class there.
+        let b = &status.failure_domains[1].attributes.raw;
+        assert_eq!(b[KEY_ZONE], ZONE_B);
+        assert_eq!(b[RAW_EC2_ENCLAVE_VM_CLASSES], "");
+        assert_eq!(b[RAW_EC2_ENCLAVE_VM_CLASS_SIZES], "");
+    }
+
+    /// Both keys are published, empty, when no type supports enclaves: an
+    /// empty list means "none", which the scheduler refuses as it refuses an
+    /// unpublished one.
+    #[tokio::test]
+    async fn no_enclave_capable_type_publishes_both_keys_empty() {
+        let fake = FakeEc2::ca_central_1();
+        let status = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASSES], "");
+        assert_eq!(raw[RAW_EC2_ENCLAVE_VM_CLASS_SIZES], "");
+    }
+
+    #[test]
+    fn enclave_lists_never_assume_an_undescribed_type() {
+        let region = RegionView {
+            types: vec![enclave_type()],
+            ..RegionView::default()
+        };
+        let lists = enclave_lists(&region, &[("enc", ENCLAVE_TYPE), ("other", UNKNOWN_TYPE)]);
+        assert_eq!(
+            lists,
+            (
+                "enc".to_string(),
+                format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+            )
+        );
+        assert_eq!(
+            enclave_lists(&RegionView::default(), &[("enc", ENCLAVE_TYPE)]),
+            (String::new(), String::new())
+        );
+    }
+
+    /// A zero figure would make the whole value malformed to the scheduler,
+    /// so such a class is listed without sizes (the scheduler then refuses
+    /// it for want of sizing) and the other classes keep theirs.
+    #[test]
+    fn a_class_with_an_unknown_figure_gets_no_sizes() {
+        let mut odd = enclave_type();
+        odd.instance_type = "c7i.xlarge".into();
+        odd.default_threads_per_core = 0;
+        let region = RegionView {
+            types: vec![enclave_type(), odd],
+            ..RegionView::default()
+        };
+        let (classes, sizes) =
+            enclave_lists(&region, &[("enc", ENCLAVE_TYPE), ("odd", "c7i.xlarge")]);
+        assert_eq!(classes, "enc,odd");
+        assert_eq!(
+            sizes,
+            format!("enc={ENCLAVE_VCPUS}/{ENCLAVE_THREADS}/{ENCLAVE_MIB}")
+        );
+        assert!(banlieue_api::banlieue::parse_enclave_class_sizes(&sizes).is_ok());
+    }
+
+    /// Without any described type (a pure view), neither key is published.
+    #[test]
+    fn no_described_type_publishes_no_enclave_keys() {
+        let provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
+        let region = RegionView {
+            zones: vec![AvailabilityZone {
+                name: ZONE_A.into(),
+                id: ZONE_A_ID.into(),
+                state: "available".into(),
+            }],
+            offerings: vec![banlieue_aws::types::InstanceTypeOffering {
+                instance_type: TYPE_SMALL.into(),
+                location: ZONE_A_ID.into(),
+            }],
+            ..RegionView::default()
+        };
+        let status = compute_status(&provider, &region, 1);
+        let raw = &status.failure_domains[0].attributes.raw;
+        assert!(!raw.contains_key(RAW_EC2_ENCLAVE_VM_CLASSES), "{raw:?}");
+        assert!(!raw.contains_key(RAW_EC2_ENCLAVE_VM_CLASS_SIZES));
     }
 
     /// A mistyped mapping is a condition, never a probe failure that hides
@@ -294,7 +439,9 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         let mut provider = test_support::provider(caps(vec![size("small", TYPE_SMALL)]));
         provider.spec.connection.ec2 = None;
-        let err = probe(&fake, &provider, 1).await.expect_err("no ec2 block");
+        let err = probe(&fake, &provider, 1, None)
+            .await
+            .expect_err("no ec2 block");
         assert_eq!(failure_reason(&err), reasons::CONNECTION_INVALID);
     }
 
@@ -320,7 +467,7 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         let fresh = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
         fake.throttle_next(1);
-        let err = probe(&fake, &test_support::provider(Default::default()), 2)
+        let err = probe(&fake, &test_support::provider(Default::default()), 2, None)
             .await
             .expect_err("throttled");
         assert!(matches!(err, Error::Aws(ref e) if e.is_throttled()));
@@ -402,6 +549,8 @@ mod tests {
             tags: Default::default(),
             instance_type: instance_type.into(),
             lifecycle: lifecycle.map(Into::into),
+            host_id: None,
+            enclave_enabled: false,
         }
     }
 
@@ -548,7 +697,7 @@ mod tests {
         let count = u32::try_from(SUSTAINED_THROTTLE_COUNT).expect("small");
         fake.throttle_next(count);
         for _ in 0..count {
-            assert!(probe(&fake, &provider, 1).await.is_err());
+            assert!(probe(&fake, &provider, 1, None).await.is_err());
         }
         let mut conditions = Vec::new();
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
@@ -563,7 +712,7 @@ mod tests {
 
         // The window passes with no further throttling.
         fake.reset_throttling();
-        assert!(probe(&fake, &provider, 1).await.is_ok());
+        assert!(probe(&fake, &provider, 1, None).await.is_ok());
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
         assert_eq!(
             throttled(&conditions),
@@ -581,12 +730,305 @@ mod tests {
         let fake = FakeEc2::ca_central_1();
         fake.throttle_next(1);
         assert!(
-            probe(&fake, &test_support::provider(Default::default()), 1)
+            probe(&fake, &test_support::provider(Default::default()), 1, None)
                 .await
                 .is_err()
         );
         let mut conditions = Vec::new();
         set_throttling_condition(&mut conditions, fake.throttling_sustained(), 1);
         assert_eq!(throttled(&conditions).0, condition_status::FALSE);
+    }
+
+    // ---- Mac Dedicated Hosts (ADR-0196) ----------------------------------
+
+    use banlieue_aws::host::{Host, HostState, MAC2_M2_METAL};
+
+    fn mac_domain<'a>(status: &'a ProviderStatus, zone: &str) -> &'a FailureDomain {
+        status
+            .failure_domains
+            .iter()
+            .find(|fd| fd.attributes.raw.get(KEY_ZONE).is_some_and(|z| z == zone))
+            .expect("failure domain")
+    }
+
+    fn mac_host(id: &str, zone: &str, state: HostState) -> Host {
+        Host {
+            host_id: id.into(),
+            state,
+            zone_name: zone.into(),
+            instance_type: MAC2_M2_METAL.into(),
+            instance_ids: Vec::new(),
+            allocation_time: Some(jiff::Timestamp::now()),
+            tags: Default::default(),
+        }
+    }
+
+    fn mac_hosts(hosts: Vec<Host>, max_hosts: u32) -> MacHosts {
+        MacHosts {
+            view: HostView {
+                hosts,
+                ..HostView::default()
+            },
+            max_hosts,
+            ..MacHosts::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn mac_classes_are_published_where_a_mac_type_is_offered() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let status = status_for(
+            caps(vec![
+                size("small", TYPE_SMALL),
+                size("mac-m2", MAC2_M2_METAL),
+            ]),
+            &fake,
+        )
+        .await;
+        for zone in [ZONE_A, ZONE_B] {
+            let fd = mac_domain(&status, zone);
+            assert_eq!(
+                fd.attributes.raw[RAW_KEY_MAC_VM_CLASSES], "mac-m2",
+                "{zone}"
+            );
+            assert!(
+                !fd.attributes.raw[RAW_KEY_TPM_VM_CLASSES].contains("mac-m2"),
+                "no NitroTPM on a Mac"
+            );
+            assert!(!fd.attributes.raw[RAW_KEY_ARM64_VM_CLASSES].contains("mac-m2"));
+        }
+        let elsewhere = mac_domain(&status, ZONE_D);
+        assert_eq!(elsewhere.attributes.raw[RAW_KEY_MAC_VM_CLASSES], "");
+        assert!(
+            elsewhere
+                .attributes
+                .capacity
+                .as_ref()
+                .is_none_or(|c| c.mac_hosts.is_none())
+        );
+    }
+
+    /// With no hosts read (`maxHosts` 0 and no finalizer), a Mac zone is
+    /// full, never unbounded; and a Mac takes nothing from the vCPU figure.
+    #[tokio::test]
+    async fn a_mac_zone_without_hosts_read_publishes_zero_and_keeps_vcpus() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let with_mac = status_for(
+            caps(vec![
+                size("small", TYPE_SMALL),
+                size("mac-m2", MAC2_M2_METAL),
+            ]),
+            &fake,
+        )
+        .await;
+        let without = status_for(caps(vec![size("small", TYPE_SMALL)]), &fake).await;
+        let a = mac_domain(&with_mac, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("capacity");
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 0
+            })
+        );
+        let plain = mac_domain(&without, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("capacity");
+        assert_eq!(a.cpus, plain.cpus);
+        assert_eq!(a.cpus, Some(PRESET_QUOTA));
+    }
+
+    #[test]
+    fn a_mac_type_has_no_vcpu_quota_bucket() {
+        assert_eq!(vcpu_quota_code(MAC2_M2_METAL), None);
+    }
+
+    /// A running Mac takes nothing from the On-Demand vCPU headroom, even
+    /// of unknown size (ADR-0196 Decision 5): it runs on a host, not under
+    /// the vCPU quota.
+    #[test]
+    fn a_running_mac_takes_no_vcpu_headroom() {
+        let limits = std::collections::BTreeMap::from([(QUOTA_STANDARD.to_string(), PRESET_QUOTA)]);
+        let headroom = quota_headroom(
+            &limits,
+            &[active(MAC2_M2_METAL, None), active(MAC2_M2_METAL, None)],
+            &std::collections::BTreeMap::new(),
+        );
+        assert_eq!(headroom[QUOTA_STANDARD], PRESET_QUOTA);
+    }
+
+    #[tokio::test]
+    async fn a_mac_only_zone_publishes_mac_hosts_from_the_view() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let provider = test_support::provider(caps(vec![size("mac-m2", MAC2_M2_METAL)]));
+        let mac = mac_hosts(
+            vec![
+                mac_host("h-0000000000000001", ZONE_A, HostState::Available),
+                mac_host("h-0000000000000002", ZONE_B, HostState::Pending),
+            ],
+            3,
+        );
+        let status = probe(&fake, &provider, 1, Some(mac)).await.expect("probes");
+        let a = mac_domain(&status, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("a");
+        let b = mac_domain(&status, ZONE_B)
+            .attributes
+            .capacity
+            .clone()
+            .expect("b");
+        assert_eq!(a.cpus, None);
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 1,
+                allocatable: 1
+            })
+        );
+        assert_eq!(
+            b.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 1
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn unreadable_hosts_publish_zero_and_say_why() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let provider = test_support::provider(caps(vec![size("mac-m2", MAC2_M2_METAL)]));
+        let mut mac = mac_hosts(
+            vec![mac_host("h-0000000000000001", ZONE_A, HostState::Available)],
+            3,
+        );
+        mac.error = Some("forbidden".into());
+        let status = probe(&fake, &provider, 1, Some(mac)).await.expect("probes");
+        let a = mac_domain(&status, ZONE_A)
+            .attributes
+            .capacity
+            .clone()
+            .expect("a");
+        assert_eq!(
+            a.mac_hosts,
+            Some(MacHostCapacity {
+                free: 0,
+                allocatable: 0
+            })
+        );
+        let c = find_condition(&status.conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::UNKNOWN);
+        assert_eq!(c.reason, reasons::HOSTS_UNREADABLE);
+        assert!(c.message.contains("forbidden"));
+    }
+
+    #[tokio::test]
+    async fn no_hosts_condition_when_the_provider_manages_none() {
+        let fake = FakeEc2::ca_central_1_with_macs();
+        let status = status_for(caps(vec![size("mac-m2", MAC2_M2_METAL)]), &fake).await;
+        assert!(find_condition(&status.conditions, HOSTS_CONDITION).is_none());
+    }
+
+    #[test]
+    fn the_hosts_condition_counts_states_and_names_the_next_release() {
+        let mut busy = mac_host("h-0000000000000001", ZONE_A, HostState::Available);
+        busy.instance_ids = vec!["i-0123456789abcdef0".into()];
+        let mut undated = mac_host("h-0000000000000003", ZONE_A, HostState::Available);
+        undated.allocation_time = None;
+        let mut mac = mac_hosts(
+            vec![
+                busy,
+                mac_host("h-0000000000000002", ZONE_B, HostState::Pending),
+                undated,
+            ],
+            3,
+        );
+        let next = jiff::Timestamp::from_second(1_800_000_000).expect("in range");
+        mac.release.next = Some(next);
+        mac.release.failed = vec![("h-0000000000000009".into(), "too young".into())];
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac, 4);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::TRUE);
+        assert_eq!(c.reason, reasons::HOSTS_HELD);
+        assert!(
+            c.message
+                .starts_with("3 of maxHosts 3 held: 1 in use, 1 empty, 1 scrubbing")
+        );
+        assert!(c.message.contains(&format!("next release at {next}")));
+        assert!(
+            c.message
+                .contains("no allocation time for h-0000000000000003")
+        );
+        assert!(c.message.contains("h-0000000000000009 (too young)"));
+    }
+
+    #[test]
+    fn a_deleting_provider_names_the_hosts_its_deletion_waits_for() {
+        let mut mac = mac_hosts(
+            vec![mac_host("h-0000000000000001", ZONE_A, HostState::Available)],
+            1,
+        );
+        mac.deleting = true;
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac, 2);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.reason, reasons::AWAITING_RELEASE);
+        assert!(
+            c.message
+                .starts_with("deletion waits for h-0000000000000001")
+        );
+    }
+
+    #[test]
+    fn no_host_held_is_false() {
+        let mut conditions = Vec::new();
+        set_hosts_condition(&mut conditions, &mac_hosts(Vec::new(), 2), 1);
+        let c = find_condition(&conditions, HOSTS_CONDITION).expect("condition");
+        assert_eq!(c.status, condition_status::FALSE);
+        assert_eq!(c.reason, reasons::NO_HOSTS_HELD);
+    }
+
+    #[test]
+    fn hosts_are_managed_with_max_hosts_or_while_the_finalizer_remains() {
+        let mut provider = test_support::provider(caps(Vec::new()));
+        assert!(!manages_hosts(&provider));
+        provider
+            .spec
+            .connection
+            .ec2
+            .as_mut()
+            .expect("ec2")
+            .max_hosts = Some(0);
+        assert!(!manages_hosts(&provider));
+        provider.metadata.finalizers = Some(vec![EC2_HOSTS_FINALIZER.into()]);
+        assert!(
+            manages_hosts(&provider),
+            "hosts may remain after maxHosts went to 0"
+        );
+        provider.metadata.finalizers = None;
+        provider
+            .spec
+            .connection
+            .ec2
+            .as_mut()
+            .expect("ec2")
+            .max_hosts = Some(1);
+        assert!(manages_hosts(&provider));
+    }
+
+    #[test]
+    fn until_is_zero_once_the_moment_has_passed() {
+        let now = jiff::Timestamp::from_second(1_800_000_000).expect("in range");
+        let later = now.checked_add(Duration::from_secs(90)).expect("in range");
+        assert_eq!(until(later, now), Duration::from_secs(90));
+        assert_eq!(until(now, later), Duration::ZERO);
     }
 }

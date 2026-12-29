@@ -117,6 +117,7 @@ mod tests {
                             memory_available_mi_b: Some(free_mi_b),
                             storage: Vec::new(),
                             devices: Vec::new(),
+                            mac_hosts: None,
                         }),
                     },
                 }],
@@ -165,6 +166,7 @@ mod tests {
                 firmware: Firmware::Efi,
                 features: vec![],
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }
@@ -197,6 +199,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: Some(VMImageStatus {
                 per_provider: vec![ImagePerProviderStatus {
@@ -217,6 +220,7 @@ mod tests {
                 conditions: vec![],
                 observed_generation: None,
                 first_boot_sealing: None,
+                enclave_measurements: None,
             }),
         }
     }

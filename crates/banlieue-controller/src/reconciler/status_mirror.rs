@@ -16,6 +16,11 @@
 //!   `GuestReady` and `Ready`, all `False` (ADR-0169 Decision 2)
 //! - `status.tpmEndorsementCertificates` / `tpmEndorsementPublicKeys` ← the
 //!   infra CR's (ADR-0045; ADR-0167 Decision 1 for EC2's public keys)
+//! - `status.enclaveEnabled` ← the infra CR's (an `EC2Machine` whose
+//!   instance EC2 reports with Nitro Enclaves enabled, ADR-0187 Decision 1);
+//!   `false` on every other kind
+//! - `EnclaveRunning` ← the infra CR's, verbatim, and removed when the infra
+//!   CR publishes none (ADR-0197 Decision 3); it never changes `Ready`
 //! - `Ready` condition on the infra CR → `InfrastructureReady` on the VM
 //! - Aggregate `Ready` = `Scheduled` && `PlacementValid` && `InfrastructureReady`
 //!
@@ -99,13 +104,20 @@ pub trait InfraMachineRead {
     fn termination(&self) -> Option<(&'static str, Option<&str>)> {
         None
     }
+    /// Whether the backend reports the machine with Nitro Enclaves enabled
+    /// (an `EC2Machine`'s `status.enclaveEnabled`, read back from
+    /// `DescribeInstances`, ADR-0187 Decision 1). `false` for every other
+    /// kind.
+    fn enclave_enabled(&self) -> bool {
+        false
+    }
 }
 
 /// Implements [`InfraMachineRead`] for one infra CR kind. Every kind shares
 /// the CAPI v1beta2 status shape, so the accessors are identical; only the
 /// `tpm_endorsement_certificates` body differs and is supplied by the caller.
 macro_rules! impl_infra_machine_read {
-    ($kind:ty, $(#[$tpm_doc:meta])* |$this:ident| $tpm:expr, subject = |$subj_this:ident| $subj:expr, public_keys = |$pk_this:ident| $pk:expr) => {
+    ($kind:ty, $(#[$tpm_doc:meta])* |$this:ident| $tpm:expr, subject = |$subj_this:ident| $subj:expr, public_keys = |$pk_this:ident| $pk:expr, enclave = |$enc_this:ident| $enc:expr) => {
         impl InfraMachineRead for $kind {
             fn initialization(&self) -> &InitializationStatus {
                 self.status
@@ -171,7 +183,21 @@ macro_rules! impl_infra_machine_read {
             fn spec_failure_domain(&self) -> Option<&str> {
                 self.spec.failure_domain.as_deref()
             }
+
+            fn enclave_enabled(&self) -> bool {
+                let $enc_this = self;
+                $enc
+            }
         }
+    };
+    ($kind:ty, $(#[$tpm_doc:meta])* |$this:ident| $tpm:expr, subject = |$subj_this:ident| $subj:expr, public_keys = |$pk_this:ident| $pk:expr) => {
+        impl_infra_machine_read!(
+            $kind,
+            $(#[$tpm_doc])* |$this| $tpm,
+            subject = |$subj_this| $subj,
+            public_keys = |$pk_this| $pk,
+            enclave = |_e| false
+        );
     };
     ($kind:ty, $(#[$tpm_doc:meta])* |$this:ident| $tpm:expr, subject = |$subj_this:ident| $subj:expr) => {
         impl_infra_machine_read!(
@@ -242,7 +268,8 @@ impl_infra_machine_read!(
         .status
         .as_ref()
         .map(|s| s.tpm_endorsement_public_keys.as_slice())
-        .unwrap_or(&[])
+        .unwrap_or(&[]),
+    enclave = |this| this.status.as_ref().is_some_and(|s| s.enclave_enabled)
 );
 
 /// A `LambdaMicrovmMachine`'s status carries no `failureDomain`: the region
@@ -350,6 +377,10 @@ pub fn mirror_status_from_infra(
     // ADR-0169 Decision 8: replaced, not merged, so a kind with no lifetime
     // never carries one.
     next.expires_at = infra.expires_at().cloned();
+    // ADR-0187 Decision 1 (non-negotiable 6): a VM reports an enclave only
+    // when EC2 reports the instance with enclaves enabled. Replaced, not
+    // merged, so a kind without enclaves always reads false.
+    next.enclave_enabled = infra.enclave_enabled();
 
     // Mirror Ready → InfrastructureReady.
     let infra_ready = is_condition_true(infra.conditions(), condition_types::READY);
@@ -394,6 +425,24 @@ pub fn mirror_status_from_infra(
             guest.message.clone(),
             generation,
         );
+    }
+
+    // ADR-0197 Decision 3: EnclaveRunning verbatim, beside GuestReady. Unlike
+    // GuestReady it is removed when the machine publishes none: a stale
+    // `False` left by a machine that was replaced would get a fresh pool
+    // member reaped. It is the enclave's alone and never changes `Ready`.
+    match find_condition(infra.conditions(), condition_types::ENCLAVE_RUNNING) {
+        Some(enclave) => set_condition(
+            &mut next.conditions,
+            condition_types::ENCLAVE_RUNNING,
+            &enclave.status,
+            &enclave.reason,
+            enclave.message.clone(),
+            generation,
+        ),
+        None => next
+            .conditions
+            .retain(|c| c.type_ != condition_types::ENCLAVE_RUNNING),
     }
 
     // Aggregate Ready.

@@ -13,7 +13,8 @@ attach each part on its own:
   authority over the account creates **once**: the staging bucket's policy
   and lifecycle, the VM Import service role, the cluster's OIDC provider,
   banlieue's two roles and their trust, and the `banlieue-provider` tag on
-  the security groups and hand-published AMIs the provider may use. In a
+  the security groups and hand-published AMIs the provider may use, and,
+  where Macs are used, the Mac Dedicated Host quota. In a
   regulated organisation this is the cloud team's work: banlieue never
   needs, and never holds, a permission to create a bucket, a role or an
   OIDC provider. The `admin-*.json` policies are only for a site where the
@@ -26,7 +27,8 @@ attach each part on its own:
   creates.
 - **Runtime** (`iam/runtime/`): banlieue's grants on what it **creates and
   operates** itself: instances, volumes, network interfaces, import tasks,
-  snapshots and images, plus the source-binding deny.
+  snapshots and images, Mac Dedicated Hosts where Macs are used, plus the
+  source-binding deny.
 
 Bootstrap and runtime are attached to banlieue's two roles: the
 **provider** role (the `banlieue provider ec2` workload) and the
@@ -66,7 +68,8 @@ token.
 it creates: launching, starting, stopping and terminating instances,
 reading their console and NitroTPM endorsement key, turning IMDS off,
 importing a disk and registering, deregistering and deleting AMIs and their
-snapshots, and the region's reads. `iam/bootstrap-base.json` is every action
+snapshots, allocating, placing on and releasing its own Mac Dedicated
+Hosts, and the region's reads. `iam/bootstrap-base.json` is every action
 on what the site created first: a launch's subnet (no public IP) and
 banlieue-tagged security group, `iam:PassRole` of the VM Import role,
 object writes to the staging bucket, and use of an EBS key through EC2.
@@ -77,7 +80,8 @@ than this.
 
 A boundary is one managed policy, so `make ec2-iam-render` writes
 `boundary.json` beside the two bases whenever both are rendered: their
-statements in one policy. A site whose cloud team sets its own boundary
+statements in one policy, without their `Sid`s, which grant nothing and
+would put it over IAM's 6,144 characters. A site whose cloud team sets its own boundary
 uses the two bases as review documents instead.
 
 They are deliberately free of everything a cloud team owns. They grant **no**:
@@ -151,6 +155,7 @@ touches, the instance and the subnet alike.
 | --- | --- | --- |
 | `iam/runtime/provider-ec2.json` | EC2 instances, volumes, network interfaces | `RunInstances` with every hardening rule required by a condition key (IMDSv2, hop limit 1, encrypted volumes, no public IP, no instance profile, ownership tags on the request); `CreateTags` only as part of `RunInstances`; stop, start, terminate, console output, NitroTPM EK read and IMDS disable on instances tagged as this `Provider`'s; the region's instance, zone and instance-type reads. |
 | `iam/runtime/provider-ami.json` | AMIs | `RunInstances` only from an AMI the account owns **and** tagged as this `Provider`'s; `DescribeImages` in the region (a `Template` `VMImage`'s hand-published AMI). |
+| `iam/runtime/provider-mac.json` | Mac Dedicated Hosts (only where Macs are used) | `AllocateHosts` of one `mac2-m2.metal` host with auto-placement and host recovery off and this `Provider`'s tags (the host is tagged only in that call); `ReleaseHosts` and `ModifyInstancePlacement` only on hosts and instances tagged as this `Provider`'s; `DescribeHosts` in the region; never `ModifyHosts`. The host count is capped by `spec.connection.ec2.maxHosts` and the AWS quota `L-B90B5B66`, not by IAM (ADR-0196). |
 | `iam/runtime/source-binding.json` | every action (deny) | Refuses any request not from the site's egress or the site's VPC endpoint ([below](#source-binding-on-by-default)). On by default. |
 | `iam/bootstrap/provider-network.json` | subnets, security groups | `RunInstances` into a security group tagged as this `Provider`'s, and into a subnet without a public IP. |
 | `iam/bootstrap/kms.json` | KMS (optional) | Only with a customer managed EBS key: that key, only through EC2 (`kms:ViaService`), grants only for AWS resources. Attach to both roles, or to neither. |
@@ -181,6 +186,7 @@ at all.
 | `iam/setup/iam-vmimport-s3.json` | The VM Import role's S3 permissions: read the staging bucket only. |
 | `iam/setup/iam-vmimport-ec2.json` | The VM Import role's EC2 permissions: `CopySnapshot` in the region and `DescribeSnapshots`, nothing else. |
 | `iam/setup/iam-vmimport-kms.json` | Optional: the VM Import role's use of the customer managed key, on that key only. No `kms:ViaService` condition: VM Import refuses a role whose key grant carries one. |
+| `iam/setup/kms-enclave-key-policy.json` | Only for a consumer of Nitro Enclaves ([below](#nitro-enclaves)): the key policy of a KMS key only an attested enclave can decrypt. The consumer role (`ENCLAVE_CONSUMER_ROLE_NAME`) may `kms:Decrypt` only when the request carries an attestation document whose `ImageSha384` (PCR0) is the published one; every principal, the account's administrators included, is denied `kms:Decrypt` and `kms:ReEncryptFrom` otherwise (they keep the right to change the key policy, as any key's administrators do, so who may administer the key is part of the trust). The key and the role are the consumer's, not banlieue's. |
 
 ### Setup: if the banlieue administrator does it
 
@@ -192,6 +198,32 @@ Not attached to anything banlieue runs.
 | `iam/setup/admin-s3.json` | the staging bucket | Create it and set its policy, lifecycle, public access block, encryption, ownership controls and tags. That bucket only. |
 | `iam/setup/admin-iam.json` | OIDC provider, three roles | Register the cluster's issuer; create the provider, publisher and VM Import roles (`PROVIDER_ROLE_NAME`, `PUBLISHER_ROLE_NAME`, `VMIMPORT_ROLE_NAME`) and manage their inline policies and trust. Those three roles only; no `PassRole`, no managed-policy attach. |
 | `iam/setup/admin-ec2.json` | security groups, AMIs | Add the `banlieue-provider` = `PROVIDER_TAG_VALUE` tag (and no other) to security groups and AMIs; find them in the region. |
+
+### Mac Dedicated Hosts: setup and runtime
+
+Only for a `Provider` that runs macOS (`osFamily: macos`). A Mac instance
+runs only on a Dedicated Host, which banlieue allocates, places its
+instances on and releases itself, so the host is a runtime resource like an
+instance. The site's part is a quota, not a resource.
+
+**Setup** (the account owner or the cloud team, once per region):
+
+| What | How |
+| --- | --- |
+| The host quota | Raise `L-B90B5B66` ("Running Dedicated mac2-m2 Hosts", default 0) in the `Provider`'s region to at least `spec.connection.ec2.maxHosts`, through Service Quotas. It is the hard cap on how many hosts banlieue can hold, since IAM cannot count hosts. banlieue reads the quota and never requests a change. |
+| The permissions boundary | Use the current `runtime-base.json` (or the rendered `boundary.json`): it carries the host actions. A boundary rendered before Mac support refuses them even when `provider-mac.json` is attached. |
+| Nothing else | No subnet, security group, bucket, role or key is added, and nothing is tagged by hand: banlieue tags each host in the `AllocateHosts` call itself. `admin-iam.json` already covers attaching `provider-mac.json` (`iam:PutRolePolicy` on the provider role), so there is no new `admin-*.json`. |
+
+**Runtime** (attach to the provider role, beside `provider-ec2.json`):
+
+| File | Grants |
+| --- | --- |
+| `iam/runtime/provider-mac.json` | `AllocateHosts` of exactly one `mac2-m2.metal` host per call, auto-placement and host recovery off, tagged `banlieue-provider` = `PROVIDER_TAG_VALUE` with an owner uid, and only banlieue's own tag keys; `CreateTags` only as part of that call; `ReleaseHosts` only on hosts tagged as this `Provider`'s; `ModifyInstancePlacement` only on instances tagged as this `Provider`'s; `DescribeHosts` and `DescribeInstanceStatus` (a Mac's ready signal) in `REGION`. Placeholders: `ACCOUNT_ID`, `REGION`, `PROVIDER_TAG_VALUE`. |
+
+Never granted: `ModifyHosts` (auto-placement and recovery stay off),
+releasing or placing on a host another `Provider` or a person allocated,
+and anything on a host type other than `mac2-m2.metal`. The publisher role
+needs nothing for Macs.
 
 ### Incident
 
@@ -206,6 +238,38 @@ Never attached to anything banlieue runs, and not needed to run banlieue.
 | File | What it is |
 | --- | --- |
 | `iam/e2e/sealing-isolation-actor.json` | The inline policy of a test-only role that `make ec2-sealing-isolation-e2e` assumes (`BANLIEUE_E2E_ACTOR_ROLE_ARN`) to copy a sealed member's stopped root volume into a new NitroTPM AMI, which no banlieue role can do: `ec2:CreateSnapshot` of a volume tagged with the `Provider` and `owner-kind=EC2Machine`, `ec2:RegisterImage` from a snapshot carrying the run's `banlieue-e2e-run` tag, tags only at creation and only `Name`, `banlieue-provider` and `banlieue-e2e-run`, and `ec2:DeregisterImage`/`ec2:DeleteSnapshot` only on what carries the run tag. Give the role its own trust (`iam-role-trust.json` rendered for the test's ServiceAccount), never the provider's or the publisher's. |
+
+### Test only: the Nitro Enclaves e2e
+
+Never attached to anything banlieue runs, and not needed to run banlieue.
+
+| File | What it is |
+| --- | --- |
+| `iam/e2e/enclave-kms-actor.json` | The inline policy of the test-only role `make ec2-enclave-e2e` assumes (`BANLIEUE_E2E_ACTOR_ROLE_ARN`): `kms:CreateKey` and `kms:TagResource` with the `banlieue-e2e-run` tag only, `kms:CreateAlias` under `alias/e2e-ec2-enclave-`, and `kms:ListAliases`. It grants nothing on an existing key: the suite creates a key per run, and that key's own policy (`setup/kms-enclave-key-policy.json` plus one statement) lets the actor encrypt, change the policy and schedule its deletion, never decrypt outside the enclave. |
+| `iam/e2e/enclave-kms-consumer.json` | Only for trying the flow by hand with a key made beforehand; the e2e suite does not need it, because its key's policy names the consumer role directly. The inline policy of a test-only consumer role: `kms:Decrypt` on the one test key (`ENCLAVE_KMS_KEY_ID`), only with the published PCR0 in the attestation, nothing else. Its key carries `setup/kms-enclave-key-policy.json` rendered for this role. The enclave then decrypts and the parent, with the same credentials, is refused. |
+
+### Nitro Enclaves
+
+An enclave parent needs **no new grant** for banlieue's roles, so nothing
+in `runtime/`, `bootstrap/` or the bases changes:
+
+- `RunInstances` with `EnclaveOptions.Enabled` is allowed by the same
+  statement as any launch in `runtime/provider-ec2.json`. EC2 has no IAM
+  condition key for the enclave option, so it cannot be narrowed, nor
+  forbidden, by policy; banlieue fixes it at launch from the class and never
+  calls `ModifyInstanceAttribute`, which no banlieue role holds.
+- The `EnclaveRunning` condition comes from `ec2:GetConsoleOutput`, already
+  granted on the `Provider`'s instances for `GuestReady`.
+- Nothing is created before banlieue starts, so there is no bootstrap part.
+
+What an enclave is **for** (attestation, KMS, a broker) is the consumer's,
+not banlieue's: banlieue publishes the PCRs on `VMImage.status` and never
+calls KMS. A consumer that releases a secret to the enclave creates its own
+key and role; `setup/kms-enclave-key-policy.json` is the key policy to start
+from, with PCR0 taken from `status.enclaveMeasurements.pcr0`. During an EIF
+rollout list both PCR0 values in both statements, and remove the old one
+once no instance runs it. The parent has no instance profile (banlieue
+refuses one), so the consumer hands its software credentials its own way.
 
 ## Placeholders
 
@@ -228,6 +292,9 @@ longer parses:
 | `ISSUER_HOST_PATH` | The cluster's ServiceAccount issuer URL without `https://`, e.g. `oidc.example.com/cluster`. |
 | `SERVICEACCOUNT_NAMESPACE`, `SERVICEACCOUNT_NAME` | The ServiceAccount a role trusts ([below](#credential)). Differs per role, so render `iam-role-trust.json` once per role. |
 | `REVOKE_BEFORE` | ISO 8601 UTC time of revocation, e.g. `2026-11-26T12:00:00Z`. |
+| `ENCLAVE_CONSUMER_ROLE_NAME` | Nitro Enclaves only: the name (with path) of the consumer's role that decrypts in the enclave. |
+| `ENCLAVE_PCR0` | Nitro Enclaves only: the EIF's PCR0, 96 hex digits, from `VMImage.status.enclaveMeasurements.pcr0`. Add entries for a rollout. |
+| `ENCLAVE_KMS_KEY_ID` | Nitro Enclaves e2e only: the test key's ID. |
 
 Render the provider role's runtime policies:
 
@@ -316,7 +383,9 @@ from the same documents.
    done
    ```
 
-   Add `bootstrap/kms.json` the same way when a customer managed key is used.
+   Add `bootstrap/kms.json` the same way when a customer managed key is used,
+   and `runtime/provider-mac.json` only where Macs are used, after the
+   host quota is raised ([Mac Dedicated Hosts](#mac-dedicated-hosts-setup-and-runtime)).
 
 3. **Tag what the provider may use.** `RunInstances` is allowed only in a
    security group tagged `banlieue-provider` = `PROVIDER_TAG_VALUE`, and only
@@ -633,7 +702,8 @@ just moves the date.
   off on the subnets too, since a request that omits the parameter is not
   refused by the policy.
 - **No IMDSv1.** `RunInstances` requires `HttpTokens=required` and a hop
-  limit of 1; the provider turns IMDS off after `GuestReady`.
+  limit of 1; the provider turns IMDS off after `GuestReady`, except on a Mac,
+  whose startup agent needs it on every boot.
 - **IMDS can only be turned off, never back on.** `ModifyInstanceMetadataOptions`
   is allowed only when the request sets `HttpEndpoint=disabled` and changes
   nothing else. The condition is on `ec2:Attribute/HttpEndpoint`, the value in
@@ -725,3 +795,10 @@ their content is unchanged.
 
 The pool and sealed-pool e2e suites passed under the same files on
 2026-11-30, so all four suites of `make ec2-e2e-all` have passed live.
+
+**Mac Dedicated Hosts: not yet run live.** `provider-mac.json` and the
+host statements in `runtime-base.json` pass `make ec2-iam-check` and match
+the calls the `banlieue-aws` client makes against its fake, but no host has
+been allocated under them. The quota has been raised in a real account and
+nothing else. Running them live, from a boundary that carries them, is the
+first step of the Mac phase 0 run (roadmap 28).

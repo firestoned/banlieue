@@ -279,6 +279,9 @@ pub async fn run_with_factory(
     // shared reconcile series.
     let sweep_metrics = SweepMetrics::default();
     sweep_metrics.register(&metrics, &crate::metrics::SWEEP_METRIC_NAMES);
+    // The Mac hosts gauge (ADR-0196 Decision 4).
+    let host_metrics = crate::metrics::HostMetrics::default();
+    host_metrics.register(&metrics);
     let ctx = Arc::new(
         Context::new(
             client.clone(),
@@ -288,6 +291,7 @@ pub async fn run_with_factory(
         )
         .with_scope(scope.clone(), gate)
         .with_sweep_metrics(sweep_metrics)
+        .with_host_metrics(host_metrics)
         .with_publish(publish),
     );
 

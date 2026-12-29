@@ -82,8 +82,8 @@ fn refused(field: String, why: &str) -> InfraBuildError {
 /// builder: it is read after scheduling.
 ///
 /// # Errors
-/// - [`InfraBuildError::Refused`] for: a `VMClass` with `tpmEnabled`, PCI
-///   devices, more than one disk or an interface with static or pool
+/// - [`InfraBuildError::Refused`] for: a `VMClass` with `tpmEnabled`, a
+///   `nitroEnclave` (ADR-0187 Decision 1), PCI devices, more than one disk or an interface with static or pool
 ///   addressing; a `VMImage` with `trustedBoot` or `firstBootSealing`, a
 ///   `lambda-microvms` source that is not a `BuildContext` or a `Template`,
 ///   or an architecture other than the `Provider`'s; a `VirtualMachine` with
@@ -166,6 +166,12 @@ fn refuse_class(class: &VMClass) -> Result<(), InfraBuildError> {
         return Err(refused(
             format!("VMClass {name} sets tpmEnabled"),
             "a Lambda MicroVM has no vTPM",
+        ));
+    }
+    if class.spec.nitro_enclave.is_some() {
+        return Err(refused(
+            format!("VMClass {name} sets nitroEnclave"),
+            "only the ec2 provider class realises a Nitro Enclave (ADR-0187 Decision 1)",
         ));
     }
     let devices = class.spec.hardware.devices.len();

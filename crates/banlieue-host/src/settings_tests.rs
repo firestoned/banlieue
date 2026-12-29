@@ -225,6 +225,58 @@ default = "virbr0"
 lan = "br0"
 "#;
 
+    // ------------------------------------------------ vTPM uids (ADR-0195)
+
+    /// A bare host gets the documented vTPM range, as many uids as guests.
+    #[test]
+    fn the_vtpm_range_defaults_beside_the_guests() {
+        let s = resolve(&args(&[]), &FakeHost::debian()).unwrap();
+        assert_eq!(s.tpm_uid_base, DEFAULT_TPM_UID_BASE);
+        assert_eq!(s.tpm_uid(s.uid_base), DEFAULT_TPM_UID_BASE);
+        assert_eq!(s.tpm_uid_end(), DEFAULT_TPM_UID_BASE + s.uid_count - 1);
+    }
+
+    /// A config kept from before ADR-0195 has no vTPM range: the upgrade
+    /// takes the default (or the flag) and writes it.
+    #[test]
+    fn a_kept_config_without_a_vtpm_range_takes_the_default_or_the_flag() {
+        let s = resolve(&args(&[]), &kept_host()).unwrap();
+        assert_eq!(s.tpm_uid_base, DEFAULT_TPM_UID_BASE);
+        let s = resolve(&args(&["--tpm-uid-base", "3100000"]), &kept_host()).unwrap();
+        assert_eq!(s.tpm_uid_base, 3_100_000);
+        assert_eq!(s.tpm_uid(3_000_511), 3_100_511);
+    }
+
+    /// Once written, the vTPM range is kept, and a flag that contradicts it
+    /// is refused: moving it would strand every guest's TPM state on a uid
+    /// nothing runs as.
+    #[test]
+    fn a_kept_vtpm_range_is_kept_and_not_contradicted() {
+        let h = FakeHost::debian();
+        let kept = KEPT.replace("uid_count = 512", "uid_count = 512\ntpm_uid_base = 3100000");
+        h.put_file(crate::paths::HOST_CONFIG, kept.as_bytes(), Kind::File);
+        assert_eq!(resolve(&args(&[]), &h).unwrap().tpm_uid_base, 3_100_000);
+        assert!(resolve(&args(&["--tpm-uid-base", "3200000"]), &h).is_err());
+    }
+
+    /// The vTPM range may not overlap the guests (one guest's VMM would own
+    /// another's TPM state), include root or overflow.
+    #[test]
+    fn a_vtpm_range_overlapping_the_guests_or_root_is_refused() {
+        let h = FakeHost::debian();
+        for base in ["2000000", "2001023", "1999000", "0", "4294967000"] {
+            let e = resolve(&args(&["--tpm-uid-base", base]), &h);
+            assert!(e.is_err(), "--tpm-uid-base {base} should be refused");
+        }
+        let just_after = (DEFAULT_GUEST_UID_BASE + DEFAULT_GUEST_UID_COUNT).to_string();
+        assert!(resolve(&args(&["--tpm-uid-base", &just_after]), &h).is_ok());
+        let wide = resolve(&args(&["--guest-uid-count", "200000"]), &h);
+        assert!(
+            wide.is_err(),
+            "a guest range reaching the default vTPM range"
+        );
+    }
+
     /// The case found live: `/home` has the most free space, so the probe would
     /// pick `/home/banlieue/ch`, while the config `install` keeps says
     /// `/srv/banlieue/ch`.
@@ -1449,6 +1501,88 @@ lan = "br0"
         let plan = resolve_fresh(&args(&[]), &h).unwrap().attestation.unwrap();
         assert!(!plan.rotate);
         assert_eq!(plan.new_ca_name, None);
+    }
+
+    // ------------------------------- the OpenBao signer (ADR-0193)
+
+    const OPENBAO_SECTION: &str = r#"[attestation]
+certificate_ttl_secs = 7200
+
+[attestation.openbao]
+address = "https://bao.example.com:8200"
+auth_mount = "kubernetes"
+auth_role = "x509pop-provider"
+pki_mount = "x509pop"
+pki_role = "node"
+trust_domain = "example.org"
+"#;
+
+    fn openbao_host() -> FakeHost {
+        let h = FakeHost::debian();
+        provider_user(&h);
+        let text = format!("{KEPT}\n{OPENBAO_SECTION}");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        h
+    }
+
+    /// `[attestation.openbao]` means the host holds no CA: it is no opt-in to a
+    /// local one. v0.7.8 planned one, and a plain re-run replaced the section.
+    #[test]
+    fn an_openbao_signer_plans_no_local_ca_and_is_kept() {
+        let h = openbao_host();
+        for s in [
+            resolve(&args(&[]), &h).unwrap(),
+            resolve_fresh(&args(&[]), &h).unwrap(),
+        ] {
+            assert_eq!(s.attestation, None);
+            let kept = s.openbao_signer.expect("the section is carried");
+            assert_eq!(kept.certificate_ttl_secs, 7200);
+            assert_eq!(kept.ca_dir, None);
+            assert_eq!(kept.openbao.unwrap().pki_role, "node");
+        }
+    }
+
+    /// Any flag about a host CA contradicts the kept signer: refused before
+    /// anything is made, never a silent switch.
+    #[test]
+    fn a_ca_flag_on_an_openbao_signed_host_is_refused() {
+        let h = openbao_host();
+        for (argv, flag) in [
+            (&["--attestation"][..], "--attestation"),
+            (&["--attestation-ca-name", "bar"], "--attestation-ca-name"),
+            (
+                &["--attestation-certificate-ttl", "30m"],
+                "--attestation-certificate-ttl",
+            ),
+            (
+                &["--rotate-attestation-ca", "--attestation-ca-name", "bar"],
+                "--attestation-ca-name",
+            ),
+            (&["--rotate-attestation-ca"], "--rotate-attestation-ca"),
+            (&["--attestation-ca-csr"], "--attestation-ca-csr"),
+            (
+                &["--attestation-ca-import", "/tmp/ca.crt"],
+                "--attestation-ca-import",
+            ),
+            (
+                &["--attestation-ca-openbao-addr", "https://bao.example.com"],
+                "--attestation-ca-openbao-addr",
+            ),
+        ] {
+            assert_eq!(flag_of(resolve(&args(argv), &h)), flag, "{argv:?}");
+            assert!(
+                why(resolve(&args(argv), &h)).contains("[attestation.openbao]"),
+                "{argv:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_local_ca_host_has_no_openbao_signer() {
+        let h = host_with_ca("bar");
+        let text = format!("{KEPT}\n{SECTION_TEXT}");
+        h.put_file(crate::paths::HOST_CONFIG, text.as_bytes(), Kind::File);
+        assert_eq!(resolve(&args(&[]), &h).unwrap().openbao_signer, None);
     }
 
     #[test]

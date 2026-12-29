@@ -10,7 +10,9 @@ use crate::error::Error;
 use crate::hardening;
 use crate::ops::{CgroupMode, Probe};
 use crate::paths::HOST_CONFIG;
-use banlieue_provider_cloud_hypervisor::host_config::{HostConfig, MoveSection};
+use banlieue_provider_cloud_hypervisor::host_config::{
+    AttestationSection, HostConfig, MoveSection,
+};
 use banlieue_provider_cloud_hypervisor::vfio;
 use clap::Args;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,6 +24,9 @@ use std::time::Duration;
 pub const DEFAULT_GUEST_UID_BASE: u32 = 2_000_000;
 /// How many guest uids.
 pub const DEFAULT_GUEST_UID_COUNT: u32 = 1024;
+/// The first vTPM uid when none is given or kept (ADR-0195 Decision 1):
+/// clear of the default guest range, with room for 100000 guests.
+pub const DEFAULT_TPM_UID_BASE: u32 = 2_100_000;
 /// Superseded pulls kept for a rollback (ADR-0064 Decision 4).
 pub const DEFAULT_KEEP_UNREFERENCED: u32 =
     banlieue_provider_cloud_hypervisor::host_config::DEFAULT_KEEP_UNREFERENCED;
@@ -117,6 +122,12 @@ pub struct HostArgs {
     /// How many guest uids. Default: the kept host config's, else 1024.
     #[arg(long, env = "BANLIEUE_HOST_GUEST_UID_COUNT")]
     pub guest_uid_count: Option<u32>,
+    /// First uid a guest's vTPM runs as: guest uid g's swtpm runs as this
+    /// plus (g - the guest uid base), as account banlieue-t<g> (ADR-0195).
+    /// As many uids as guests, clear of the guest range. Default: the kept
+    /// host config's, else 2100000.
+    #[arg(long, env = "BANLIEUE_HOST_TPM_UID_BASE")]
+    pub tpm_uid_base: Option<u32>,
     /// The one registry repository `Url` images are pulled from, by digest
     /// (ADR-0064). Unset: the kept host config's registry, else
     /// `BackingFile` images only.
@@ -411,6 +422,8 @@ pub struct Settings {
     pub uid_base: u32,
     /// Guest uid count.
     pub uid_count: u32,
+    /// First vTPM uid (ADR-0195): `uid_count` uids, disjoint from the guests.
+    pub tpm_uid_base: u32,
     /// The registry, if any.
     pub registry: Option<Registry>,
     /// Where a move's link listens, if this host takes part in moves (ADR-0127).
@@ -427,6 +440,10 @@ pub struct Settings {
     pub accepted_reduced: Vec<String>,
     /// The attestation CA, when the host opted in (now or earlier).
     pub attestation: Option<AttestationPlan>,
+    /// The kept `[attestation]` section when OpenBao signs for this host
+    /// (ADR-0193): it holds no CA, so [`Settings::attestation`] is `None`, and
+    /// the installer carries the section as it is.
+    pub openbao_signer: Option<AttestationSection>,
     /// Device classes and their PCI addresses (ADR-0136), in the kept
     /// config's order when there is one.
     pub devices: Vec<(String, Vec<String>)>,
@@ -437,6 +454,19 @@ impl Settings {
     #[must_use]
     pub fn uid_end(&self) -> u32 {
         self.uid_base + self.uid_count - 1
+    }
+
+    /// The uid guest `uid`'s vTPM runs as (ADR-0195 Decision 1). `uid` must
+    /// be a guest uid.
+    #[must_use]
+    pub fn tpm_uid(&self, uid: u32) -> u32 {
+        self.tpm_uid_base + (uid - self.uid_base)
+    }
+
+    /// The last vTPM uid.
+    #[must_use]
+    pub fn tpm_uid_end(&self) -> u32 {
+        self.tpm_uid_base + self.uid_count - 1
     }
 }
 
@@ -661,6 +691,32 @@ fn contradicts(name: &'static str, given: &str, kept: &str) -> Error {
 
 /// `given` when there is no kept value or it agrees; the kept value when
 /// nothing is given; refused when they differ.
+/// The vTPM range (ADR-0195) is `count` uids from `tpm_base`: it must not
+/// include root, overflow, or overlap the guest range, or one guest's VMM
+/// would own another guest's TPM state.
+fn check_tpm_range(base: u32, count: u32, tpm_base: u32) -> Result<(), Error> {
+    let refuse = |why: String| Error::Setting {
+        name: "--tpm-uid-base",
+        why,
+    };
+    if tpm_base == 0 {
+        return Err(refuse(
+            "the vTPM range must not include uid 0 (root)".into(),
+        ));
+    }
+    let Some(tpm_end) = tpm_base.checked_add(count - 1) else {
+        return Err(refuse(format!("{count} uids from {tpm_base} overflows")));
+    };
+    let end = base + (count - 1);
+    if tpm_base <= end && base <= tpm_end {
+        return Err(refuse(format!(
+            "the vTPM range {tpm_base}-{tpm_end} overlaps the guest range {base}-{end}; \
+             give --tpm-uid-base a range clear of it"
+        )));
+    }
+    Ok(())
+}
+
 fn agree<T: PartialEq + std::fmt::Display + Clone>(
     name: &'static str,
     given: Option<T>,
@@ -940,6 +996,13 @@ fn resolve_with(
             why: format!("{uid_count} uids from {uid_base} is empty or overflows"),
         });
     }
+    let tpm_uid_base = agree(
+        "--tpm-uid-base",
+        args.tpm_uid_base,
+        kept.and_then(|c| c.guests.tpm_uid_base),
+    )?
+    .unwrap_or(DEFAULT_TPM_UID_BASE);
+    check_tpm_range(uid_base, uid_count, tpm_uid_base)?;
     let provider_name = agree(
         "--provider-name",
         args.provider_name.clone(),
@@ -995,7 +1058,11 @@ fn resolve_with(
     };
     let (guest_accounts, accounts_reason) = accounts::choose(args.guest_accounts, probe)?;
     let accepted_reduced = accepted_hardening(args, probe, kept)?;
-    let attestation = attestation_plan(args, probe)?;
+    let openbao_signer = openbao_signer(args, probe)?;
+    let attestation = match openbao_signer {
+        Some(_) => None,
+        None => attestation_plan(args, probe)?,
+    };
     Ok(Settings {
         provider_name,
         namespace,
@@ -1004,6 +1071,7 @@ fn resolve_with(
         isolate_ports,
         uid_base,
         uid_count,
+        tpm_uid_base,
         registry,
         r#move,
         allow_virtualized: args.allow_virtualized_host,
@@ -1012,11 +1080,70 @@ fn resolve_with(
         accounts_reason,
         accepted_reduced,
         attestation,
+        openbao_signer,
         devices: agree_devices(
             device_classes(&args.device_classes)?,
             kept.map(|c| &c.device_classes),
         )?,
     })
+}
+
+/// The kept `[attestation]` section when it names the OpenBao signer
+/// (ADR-0193), `None` otherwise. Such a host holds no CA, so every flag about
+/// a host CA contradicts it and is refused before anything is made: switching
+/// signers is an edit of the host config, never a side effect of a re-run.
+fn openbao_signer(args: &HostArgs, probe: &dyn Probe) -> Result<Option<AttestationSection>, Error> {
+    let Some(section) = attestation::existing_section(probe).filter(|s| s.openbao.is_some()) else {
+        return Ok(None);
+    };
+    let given = [
+        ("--attestation", args.attestation),
+        ("--attestation-ca-name", args.attestation_ca_name.is_some()),
+        (
+            "--attestation-certificate-ttl",
+            args.attestation_certificate_ttl.is_some(),
+        ),
+        ("--rotate-attestation-ca", args.rotate_attestation_ca),
+        ("--attestation-ca-csr", args.attestation_ca_csr),
+        (
+            "--attestation-ca-import",
+            args.attestation_ca_import.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-addr",
+            args.attestation_ca_openbao_addr.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-mount",
+            args.attestation_ca_openbao_mount.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-auth-mount",
+            args.attestation_ca_openbao_auth_mount.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-role",
+            args.attestation_ca_openbao_role.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-token-file",
+            args.attestation_ca_openbao_token_file.is_some(),
+        ),
+        (
+            "--attestation-ca-openbao-ca-ttl",
+            args.attestation_ca_openbao_ca_ttl.is_some(),
+        ),
+    ];
+    if let Some((flag, _)) = given.iter().find(|(_, set)| *set) {
+        return Err(bad(
+            flag,
+            format!(
+                "OpenBao signs for this host ([attestation.openbao] in {HOST_CONFIG}), which \
+                 holds no CA; to change the signer or its lifetime, edit that section"
+            ),
+        ));
+    }
+    Ok(Some(section))
 }
 
 fn ca_files_present(probe: &dyn Probe) -> bool {

@@ -414,7 +414,7 @@ mod tests {
 
     /// The factory reads the Secret on every build (rotation without a
     /// restart), so with no reachable API server a static-key build fails
-    /// with a kube error rather than reusing anything cached; and a
+    /// with a kube error rather than reusing a client; and a
     /// web-identity provider never touches the API server.
     #[tokio::test]
     async fn the_http_factory_reads_the_secret_for_a_static_key_provider() {
@@ -444,8 +444,7 @@ mod tests {
         }
     }
 
-    /// An `AssumeRole` Provider reads its Secret on every build too, and is
-    /// never served from the cache.
+    /// An `AssumeRole` Provider reads its Secret on every build too.
     #[tokio::test]
     async fn the_http_factory_reads_the_secret_for_an_assume_role_provider() {
         install_default_crypto_provider();
@@ -454,6 +453,75 @@ mod tests {
             panic!("the Secret cannot be read with no API server");
         };
         assert!(matches!(err, Error::Kube(_)), "{err}");
+    }
+
+    /// A client over `key`, from a factory that has just read that key.
+    fn key_client(f: &HttpClientFactory, p: &Provider, key: &str) -> Arc<dyn Ec2Api> {
+        f.key_client(p, Credentials::new("AKIDEXAMPLE", key, None))
+            .expect("client")
+    }
+
+    /// The session an `AssumeRole` client holds must outlive one reconcile:
+    /// a client built anew each time asked STS for a session every time
+    /// (68 calls in five minutes with one machine, measured live).
+    #[tokio::test]
+    async fn an_unchanged_key_keeps_its_client_and_so_its_session() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        for p in [assume_role_provider(), static_provider()] {
+            let first = key_client(&factory, &p, "one");
+            assert!(Arc::ptr_eq(&first, &key_client(&factory, &p, "one")));
+        }
+    }
+
+    /// A rotated key replaces the client, and the old key's session is not
+    /// kept to come back to.
+    #[tokio::test]
+    async fn a_rotated_key_gets_a_new_client_and_the_old_one_is_dropped() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        let p = assume_role_provider();
+        let old = key_client(&factory, &p, "one");
+        let new = key_client(&factory, &p, "two");
+        assert!(!Arc::ptr_eq(&old, &new));
+        assert_eq!(Arc::strong_count(&old), 1, "the factory still holds it");
+        assert!(!Arc::ptr_eq(&old, &key_client(&factory, &p, "one")));
+    }
+
+    /// Another role, or another `Provider` with the same key, is another
+    /// client.
+    #[tokio::test]
+    async fn a_changed_connection_or_another_provider_gets_its_own_client() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        let p = assume_role_provider();
+        let mut other = p.clone();
+        other.metadata.name = Some("another".into());
+        let first = key_client(&factory, &p, "one");
+        assert!(!Arc::ptr_eq(&first, &key_client(&factory, &other, "one")));
+        assert!(Arc::ptr_eq(&first, &key_client(&factory, &p, "one")));
+
+        let mut changed = p.clone();
+        changed
+            .spec
+            .connection
+            .ec2
+            .as_mut()
+            .expect("ec2")
+            .external_id = Some("another-external-id".into());
+        assert!(!Arc::ptr_eq(&first, &key_client(&factory, &changed, "one")));
+    }
+
+    /// A Secret that can no longer be read drops the client: the old key is
+    /// not kept in memory, and nothing is served from it.
+    #[tokio::test]
+    async fn an_unreadable_secret_drops_the_client() {
+        install_default_crypto_provider();
+        let factory = HttpClientFactory::new(PathBuf::from(TOKEN_FILE), offline_client());
+        let p = assume_role_provider();
+        let client = key_client(&factory, &p, "one");
+        assert!(factory.build(&p).await.is_err());
+        assert_eq!(Arc::strong_count(&client), 1, "the factory still holds it");
     }
 
     #[tokio::test]

@@ -10,13 +10,17 @@
 //!   as one ready row per `Provider`; publishing is roadmap 24 phase D.
 //! - [`instances`]: the tagged instances banlieue owns, and the orphan sweep
 //!   (ADR-0158 Decisions 4 to 6).
+//! - [`mac_machine`]: a Mac `EC2Machine` gets a Dedicated Host before its
+//!   launch or start, and gives it back when parked (ADR-0196).
 //! - [`zone_skip`]: a zone that refused an instance type, recorded on
 //!   `Provider.status.zoneSkips` for every placement (ADR-0178).
 
 pub mod ami;
 pub mod ec2machine;
+pub mod hosts;
 pub mod image;
 pub mod instances;
+pub mod mac_machine;
 pub mod provider;
 pub mod publish_job;
 pub mod zone_skip;

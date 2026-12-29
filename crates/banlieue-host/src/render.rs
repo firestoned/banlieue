@@ -209,8 +209,12 @@ fn hardening_section(accepted: &[String]) -> Option<HardeningSection> {
 /// to date, or `None` when they already are: `[vmm]` names `release`
 /// (ADR-0084 Decision 5) and `[hardening]` holds exactly `accepted`
 /// (ADR-0139), and `[move]` is `moves`, the settings' resolution of
-/// `--move-listen` against the kept section (ADR-0127 Decision 10). Every
-/// other key keeps its value; comments an admin added are not kept.
+/// `--move-listen` against the kept section (ADR-0127 Decision 10). A config
+/// written before ADR-0195 has no `guests.tpm_uid_base`, and a provider
+/// refuses every vTPM without it: it gets `tpm_uid_base`, the base the
+/// installer registered the vTPM accounts from. A base that is there is never
+/// changed. Every other key keeps its value; comments an admin added are not
+/// kept.
 ///
 /// # Errors
 /// [`Error::Config`] if `existing` does not parse as the provider would.
@@ -219,16 +223,23 @@ pub fn with_managed(
     release: &Release,
     accepted: &[String],
     moves: Option<&MoveSection>,
+    tpm_uid_base: u32,
 ) -> Result<Option<String>, Error> {
     let mut config = HostConfig::parse(existing).map_err(|e| Error::Config(e.to_string()))?;
     let (vmm, hardening) = (vmm_section(release), hardening_section(accepted));
     let moves = moves.cloned();
-    if config.vmm == vmm && config.hardening == hardening && config.r#move == moves {
+    let tpm_base = config.guests.tpm_uid_base.or(Some(tpm_uid_base));
+    if config.vmm == vmm
+        && config.hardening == hardening
+        && config.r#move == moves
+        && config.guests.tpm_uid_base == tpm_base
+    {
         return Ok(None);
     }
     config.vmm = vmm;
     config.hardening = hardening;
     config.r#move = moves;
+    config.guests.tpm_uid_base = tpm_base;
     serialize(&config).map(Some)
 }
 
@@ -269,6 +280,7 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
         guests: GuestsSection {
             uid_base: s.uid_base,
             uid_count: s.uid_count,
+            tpm_uid_base: Some(s.tpm_uid_base),
         },
         tpm: Some(TpmSection {
             swtpm: command_path(probe, "swtpm"),
@@ -299,7 +311,10 @@ pub fn host_config(s: &Settings, probe: &dyn Probe, release: &Release) -> Result
             .attestation
             .as_ref()
             .filter(|a| a.route == crate::settings::CaRoute::SelfSigned)
-            .map(|a| attestation::section(a.ttl)),
+            .map(|a| attestation::section(a.ttl))
+            // An OpenBao signer (ADR-0193) is carried whole: dropping it would
+            // leave every guest on the host unable to attest.
+            .or_else(|| s.openbao_signer.clone()),
         device_classes: s.devices.iter().cloned().collect(),
         // A move's link (ADR-0127 Decision 10): the flag's, or the kept section whole.
         r#move: s.r#move.clone(),
@@ -354,15 +369,21 @@ pub fn swtpm_config(probe: &dyn Probe) -> Vec<(PathBuf, String)> {
     ]
 }
 
-/// A guest's userdb records: `(user JSON, group JSON)`. One private group
-/// per guest, gid equal to uid (ADR-0063 Decision 3).
+/// The `realName` of a guest account.
+pub const GUEST_REAL_NAME: &str = "banlieue guest";
+/// The `realName` of a vTPM account (ADR-0195).
+pub const TPM_REAL_NAME: &str = "banlieue vTPM";
+
+/// The userdb records of one account and its private group, `uid` for
+/// both: a guest's (`banlieue-g<uid>`) or a vTPM's (`banlieue-t<guest uid>`,
+/// ADR-0195). Locked, no home, no shell.
 #[must_use]
-pub fn guest_records(name: &str, uid: u32) -> (String, String) {
+pub fn account_records(name: &str, uid: u32, real_name: &str) -> (String, String) {
     let user = serde_json::json!({
         "userName": name,
         "uid": uid,
         "gid": uid,
-        "realName": "banlieue guest",
+        "realName": real_name,
         "homeDirectory": "/",
         "shell": "/usr/sbin/nologin",
         "locked": true,

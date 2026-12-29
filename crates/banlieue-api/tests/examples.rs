@@ -547,6 +547,83 @@ fn ec2_sealed_pool_example_matches_the_types() {
     }
 }
 
+/// `41-vmclass-ec2-nitro-enclave.yaml` (ADR-0187, roadmap 27 phase B): a
+/// `nitroEnclave` class within the schema's floors that the Provider in
+/// `33-virtualmachine-ec2.yaml` sizes, and an `ec2` image whose EIF is
+/// pinned by digest. Every key must be a field.
+#[test]
+fn ec2_nitro_enclave_example_matches_the_types() {
+    use banlieue_api::banlieue::vmclass::{
+        MIN_NITRO_ENCLAVE_MEMORY_MIB, NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB,
+    };
+    use banlieue_api::banlieue::{VMClass, VMImage};
+
+    let provider_text = std::fs::read_to_string(format!("{EXAMPLES}/33-virtualmachine-ec2.yaml"))
+        .expect("33-virtualmachine-ec2.yaml");
+    let sized: Vec<String> = yaml_documents(&provider_text)
+        .into_iter()
+        .map(|t| serde_saphyr::from_str::<serde_json::Value>(&t).expect("valid YAML"))
+        .filter(|d| d["kind"] == "Provider")
+        .flat_map(|d| {
+            let p: Provider = serde_json::from_value(d).expect("Provider");
+            p.spec
+                .capabilities
+                .instance_sizes
+                .into_iter()
+                .map(|s| s.vm_class)
+        })
+        .collect();
+
+    let path = format!("{EXAMPLES}/41-vmclass-ec2-nitro-enclave.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut seen = Vec::new();
+    for text in yaml_documents(&text) {
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).expect("valid YAML");
+        let kind = doc["kind"].as_str().expect("kind").to_string();
+        let spec = doc.get("spec").cloned().expect("spec");
+        match kind.as_str() {
+            "VMClass" => {
+                let c: VMClass = serde_json::from_value(doc.clone()).expect("VMClass");
+                assert_no_dropped_keys(&spec, &c.spec);
+                let enclave = c.spec.nitro_enclave.as_ref().expect("a nitroEnclave class");
+                assert!(enclave.cpus >= 1);
+                assert!(
+                    enclave.cpus < c.spec.hardware.cpus,
+                    "the parent keeps vCPUs"
+                );
+                assert!(enclave.memory_mi_b >= MIN_NITRO_ENCLAVE_MEMORY_MIB);
+                assert_eq!(enclave.memory_mi_b % NITRO_ENCLAVE_MEMORY_MULTIPLE_MIB, 0);
+                assert!(enclave.memory_mi_b < c.spec.hardware.memory_mi_b);
+                let name = c.metadata.name.clone().unwrap_or_default();
+                assert!(
+                    sized.contains(&name),
+                    "the ec2 Provider does not size {name}"
+                );
+            }
+            "VMImage" => {
+                let i: VMImage = serde_json::from_value(doc.clone()).expect("VMImage");
+                assert_no_dropped_keys(&spec, &i.spec);
+                assert!(i.spec.enclave_image.is_some(), "the image carries an EIF");
+                assert_eq!(i.spec.validate_enclave_image(), Ok(()));
+                assert!(
+                    i.spec
+                        .sources
+                        .iter()
+                        .any(|s| s.provider_class
+                            == banlieue_api::infrastructure::EC2_PROVIDER_CLASS),
+                    "an enclaveImage needs an ec2 source"
+                );
+                assert!(i.spec.prelay.is_some(), "an image for EC2 is pre-laid");
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+        seen.push(kind);
+    }
+    for kind in ["VMClass", "VMImage"] {
+        assert!(seen.iter().any(|k| k == kind), "example lacks a {kind}");
+    }
+}
+
 /// The Cloud Hypervisor Provider example (ADR-0060, ADR-0107): it must parse
 /// with no dropped key, carry no credential (an External provider reads no
 /// Secret), map every class to a `hostClass`, and show the scheduling knob
@@ -940,4 +1017,62 @@ fn lambda_microvm_machine_example_matches_the_type() {
         serde_json::from_value(doc.clone()).expect("a LambdaMicrovmMachine");
     assert_no_dropped_keys(doc.get("spec").expect("spec"), &m.spec);
     assert_eq!(m.spec.validate(), Ok(()));
+}
+
+/// Example 41 (ADR-0196): one Mac. The `Provider` says how many hosts may
+/// bill, sizes the class as a Mac type, and the image is a macOS AMI.
+#[test]
+fn ec2_mac_example_matches_the_types() {
+    use banlieue_api::aws;
+    use banlieue_api::banlieue::{ImageSourceKind, OsFamily, VMClass, VMImage, VirtualMachine};
+
+    let path = format!("{EXAMPLES}/42-virtualmachine-ec2-mac.yaml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let mut seen = Vec::new();
+
+    for text in yaml_documents(&text) {
+        let doc: serde_json::Value = serde_saphyr::from_str(&text).expect("valid YAML");
+        let kind = doc["kind"].as_str().expect("kind").to_string();
+        let spec = doc["spec"].clone();
+        match kind.as_str() {
+            "Provider" => {
+                let p: Provider = serde_json::from_value(doc).expect("Provider");
+                assert_no_dropped_keys(&spec, &p.spec);
+                let ec2 = p.spec.connection.ec2.as_ref().expect("connection.ec2");
+                assert_eq!(ec2.validate(&p.spec.connection.endpoint), Ok(()));
+                assert_eq!(ec2.max_hosts(), 1);
+                let sizes = &p.spec.capabilities.instance_sizes;
+                assert_eq!(sizes.len(), 1);
+                assert_eq!(sizes[0].vm_class, "mac-m2");
+                assert_eq!(
+                    spec["capabilities"]["instanceSizes"][0]["size"],
+                    "mac2-m2.metal"
+                );
+            }
+            "VMImage" => {
+                let i: VMImage = serde_json::from_value(doc).expect("VMImage");
+                assert_no_dropped_keys(&spec, &i.spec);
+                assert_eq!(i.spec.os_family, OsFamily::Macos);
+                assert!(
+                    i.spec.sources.iter().all(|s| s.provider_class == "ec2"
+                        && s.kind == ImageSourceKind::Template
+                        && aws::is_ami_id(&s.reference)),
+                    "a macOS image is an AMI made outside banlieue"
+                );
+            }
+            "VMClass" => {
+                let c: VMClass = serde_json::from_value(doc).expect("VMClass");
+                assert_no_dropped_keys(&spec, &c.spec);
+            }
+            "VirtualMachine" => {
+                let vm: VirtualMachine = serde_json::from_value(doc).expect("VirtualMachine");
+                assert_no_dropped_keys(&spec, &vm.spec);
+                assert_eq!(vm.spec.class_ref.name, "mac-m2");
+                assert_eq!(vm.spec.image_ref.name, "macos-xcode");
+            }
+            other => panic!("unexpected kind {other}"),
+        }
+        seen.push(kind);
+    }
+    assert_eq!(seen, ["Provider", "VMImage", "VMClass", "VirtualMachine"]);
 }

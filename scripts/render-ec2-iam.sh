@@ -43,9 +43,16 @@ readonly IAM_DIR
 # IAM's limit on a customer managed policy, whitespace not counted.
 readonly MANAGED_POLICY_MAX_CHARS=6144
 
+# The longest value AWS allows for each placeholder the bases use, as
+# NAME=length: IAM counts the filled-in policy, so the check measures that. A
+# region name is at most 14 characters today (ap-southeast-1), a bucket 63, a
+# role name 64.
+readonly LONGEST_VALUES="ACCOUNT_ID=12 REGION=14 STAGING_BUCKET=63 VMIMPORT_ROLE_NAME=64"
+
 # Longest first, so a name that contains another (SERVICEACCOUNT_NAMESPACE,
 # SERVICEACCOUNT_NAME) is replaced before any shorter one could match inside it.
 readonly PLACEHOLDERS=(
+  ENCLAVE_CONSUMER_ROLE_NAME
   SERVICEACCOUNT_NAMESPACE
   SERVICEACCOUNT_NAME
   PUBLISHER_ROLE_NAME
@@ -57,7 +64,9 @@ readonly PLACEHOLDERS=(
   STAGING_BUCKET
   REVOKE_BEFORE
   SITE_VPCE_ID
+  ENCLAVE_KMS_KEY_ID
   ACCOUNT_ID
+  ENCLAVE_PCR0
   KMS_KEY_ID
   REGION
 )
@@ -141,10 +150,11 @@ check() {
 # action silently refuses it, so every action a file allows must be in its
 # base; the boundary (both bases in one policy) must fit a managed policy.
 check_layout() {
-  python3 -I - "$IAM_DIR" "$MANAGED_POLICY_MAX_CHARS" "${PLACEHOLDERS[@]}" <<'PY'
+  python3 -I - "$IAM_DIR" "$MANAGED_POLICY_MAX_CHARS" "$LONGEST_VALUES" "${PLACEHOLDERS[@]}" <<'PY'
 import glob, json, re, sys
 
-iam_dir, limit, placeholders = sys.argv[1], int(sys.argv[2]), set(sys.argv[3:])
+iam_dir, limit, placeholders = sys.argv[1], int(sys.argv[2]), set(sys.argv[4:])
+longest = {n: int(v) for n, v in (p.split("=") for p in sys.argv[3].split())}
 # Resources the site creates before banlieue starts (CCoE, Terraform): only
 # bootstrap/ and bootstrap-base.json may grant on them.
 SITE_OWNED = re.compile(
@@ -206,10 +216,16 @@ sids = [s.get("Sid") for b in bases.values() for s in b["Statement"]]
 dups = sorted({x for x in sids if sids.count(x) > 1})
 if dups:
     fail(f"runtime-base.json and bootstrap-base.json share statement IDs {dups}; boundary.json merges them")
-boundary = {"Version": "2012-10-17", "Statement": [s for b in bases.values() for s in b["Statement"]]}
-size = len(re.sub(r"\s", "", json.dumps(boundary)))
-if size > limit:
-    fail(f"the boundary (both bases) is {size} characters; a managed policy allows {limit}")
+# As boundary() writes it (no statement IDs), with the longest values filled in.
+statements = [{k: v for k, v in s.items() if k != "Sid"} for b in bases.values() for s in b["Statement"]]
+text = re.sub(r"\s", "", json.dumps({"Version": "2012-10-17", "Statement": statements}))
+for name in sorted(placeholders, key=len, reverse=True):
+    if name in text and name not in longest:
+        fail(f"the bases use {name}, which has no length in LONGEST_VALUES")
+        continue
+    text = text.replace(name, "x" * longest.get(name, 0))
+if len(text) > limit:
+    fail(f"the boundary (both bases) is up to {len(text)} characters filled in; a managed policy allows {limit}")
 
 for path in sorted(glob.glob(f"{iam_dir}/**/*.json", recursive=True)):
     for role in re.findall(r":role/([^\"]+)", open(path).read()):
@@ -220,7 +236,8 @@ PY
 }
 
 # boundary <out-dir>: when both bases were rendered, write boundary.json,
-# their statements in one policy.
+# their statements in one policy. Statement IDs are left out: they grant
+# nothing, and with them the policy is over IAM's limit.
 boundary() {
   local out="$1"
   [[ -f "$out/runtime-base.json" && -f "$out/bootstrap-base.json" ]] || return 0
@@ -229,7 +246,7 @@ import json, sys
 
 out = sys.argv[1]
 docs = [json.load(open(f"{out}/{n}-base.json")) for n in ("runtime", "bootstrap")]
-merged = {"Version": "2012-10-17", "Statement": [s for d in docs for s in d["Statement"]]}
+merged = {"Version": "2012-10-17", "Statement": [{k: v for k, v in s.items() if k != "Sid"} for d in docs for s in d["Statement"]]}
 open(f"{out}/boundary.json", "w").write(json.dumps(merged, indent=2) + "\n")
 PY
 }

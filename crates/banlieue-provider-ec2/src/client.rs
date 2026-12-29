@@ -26,9 +26,10 @@
 //!   ID and length from the connection, STS pinned to the region's), and the
 //!   session signs the requests, cached and refreshed before it expires.
 //!
-//! In both key modes the Secret is read again every time a client is built,
-//! and a key client is never cached, so a rotated key (and a session assumed
-//! with the old one) is gone with the next build. The key lives in memory
+//! In both key modes the Secret is read again on every reconcile, and the
+//! client is kept only while the key and the connection are unchanged, so a
+//! rotated key (and a session assumed with the old one) is gone with the next
+//! reconcile, and so is a key whose Secret cannot be read. The key lives in memory
 //! only and its `Debug` shows nothing of it. A refused key or `AssumeRole`
 //! surfaces on the first call as the AWS error code and message, never key
 //! material. Nothing selects the mode but the `Provider`: there is no flag
@@ -58,6 +59,7 @@ use banlieue_aws::{
 };
 use k8s_openapi::api::core::v1::Secret;
 use kube::{Api, ResourceExt};
+use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result};
 
@@ -322,7 +324,7 @@ pub fn assume_role_config(
 /// ([`ProviderConnection::ec2_assumes_role`]) the key signs one
 /// `sts:AssumeRole` call and the session signs the requests, cached inside
 /// the client's source and refreshed before it expires. The client is built
-/// per call and never cached, so a rotated key is used by the next build.
+/// per call; [`HttpClientFactory`] keeps it while the key is unchanged.
 /// Pure: no request is made.
 ///
 /// # Errors
@@ -381,6 +383,41 @@ pub use banlieue_tls::install_default_crypto_provider;
 /// Service Quotas endpoints together.
 type ClientKey = (String, String, String, String, String);
 
+/// A static key `Provider`'s client and what it was built from.
+struct KeyClient {
+    fingerprint: [u8; KEY_FINGERPRINT_LEN],
+    connection: ProviderConnection,
+    client: Arc<dyn Ec2Api>,
+}
+
+/// Bytes of a SHA-256 digest.
+const KEY_FINGERPRINT_LEN: usize = 32;
+
+/// The SHA-256 of an access key, to tell a rotated key from the same one
+/// without another copy of the secret. Each part is hashed with its length,
+/// so no two keys share an input.
+fn key_fingerprint(credentials: &Credentials) -> [u8; KEY_FINGERPRINT_LEN] {
+    let mut hash = Sha256::new();
+    for part in [
+        credentials.access_key_id.as_str(),
+        credentials.secret_access_key.as_str(),
+        credentials.session_token.as_deref().unwrap_or_default(),
+    ] {
+        hash.update(part.len().to_be_bytes());
+        hash.update(part.as_bytes());
+    }
+    hash.finalize().into()
+}
+
+/// `<namespace>/<name>` of `provider`.
+fn provider_id(provider: &Provider) -> String {
+    format!(
+        "{}/{}",
+        provider.namespace().unwrap_or_default(),
+        provider.name_any()
+    )
+}
+
 /// The real factory: signed HTTPS to EC2 with a web identity session.
 ///
 /// Clients are cached by connection, so the STS session each caches
@@ -388,12 +425,16 @@ type ClientKey = (String, String, String, String, String);
 /// of being exchanged on every one. A web identity `Provider` has no Secret
 /// to rotate (ADR-0159): a changed connection is a different key, and the
 /// kubelet-rotated token file is read again on every exchange. A static key
-/// `Provider` (ADR-0185) is never cached: its Secret is read again on every
-/// build, so a rotated key is used by the next request.
+/// `Provider` (ADR-0185) has its Secret read again on every build and keeps
+/// one client while the key and the connection are the same, so a rotated
+/// key is used by the next request and an unchanged one costs one STS
+/// session per session length, not one per reconcile.
 pub struct HttpClientFactory {
     token_file: PathBuf,
     kube: kube::Client,
     clients: Mutex<BTreeMap<ClientKey, Arc<dyn Ec2Api>>>,
+    /// The one key client of each static key `Provider`, by [`provider_id`].
+    key_clients: Mutex<BTreeMap<String, KeyClient>>,
 }
 
 impl HttpClientFactory {
@@ -405,11 +446,55 @@ impl HttpClientFactory {
             token_file,
             kube,
             clients: Mutex::new(BTreeMap::new()),
+            key_clients: Mutex::new(BTreeMap::new()),
         }
     }
 }
 
 impl HttpClientFactory {
+    /// The client for `provider` over `credentials`, the key just read from
+    /// its Secret: the one it already has while neither the key nor the
+    /// connection has changed, so an assumed session lasts its length rather
+    /// than one reconcile; otherwise a new one in its place.
+    ///
+    /// # Errors
+    /// As [`static_client`].
+    fn key_client(&self, provider: &Provider, credentials: Credentials) -> Result<Arc<dyn Ec2Api>> {
+        let fingerprint = key_fingerprint(&credentials);
+        let connection = &provider.spec.connection;
+        let mut clients = self
+            .key_clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let id = provider_id(provider);
+        if let Some(held) = clients.get(&id)
+            && held.fingerprint == fingerprint
+            && held.connection == *connection
+        {
+            return Ok(held.client.clone());
+        }
+        // Dropped first, so a refused connection leaves no old session.
+        clients.remove(&id);
+        let client = static_client(provider, credentials)?;
+        clients.insert(
+            id,
+            KeyClient {
+                fingerprint,
+                connection: connection.clone(),
+                client: client.clone(),
+            },
+        );
+        Ok(client)
+    }
+
+    /// Forget `provider`'s key client, and with it the key and the session.
+    fn drop_key_client(&self, provider: &Provider) {
+        self.key_clients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&provider_id(provider));
+    }
+
     /// The key in the Secret `provider`'s `credentialsRef` names, read now
     /// from the `Provider`'s namespace.
     ///
@@ -441,8 +526,11 @@ impl HttpClientFactory {
 impl Ec2ClientFactory for HttpClientFactory {
     async fn build(&self, provider: &Provider) -> Result<Arc<dyn Ec2Api>> {
         if is_static_key(&provider.spec.connection) {
-            let credentials = self.read_credentials(provider).await?;
-            return static_client(provider, credentials);
+            let credentials = self
+                .read_credentials(provider)
+                .await
+                .inspect_err(|_| self.drop_key_client(provider))?;
+            return self.key_client(provider, credentials);
         }
         let config = web_identity_config(provider, self.token_file.clone())?;
         let quotas_endpoint =

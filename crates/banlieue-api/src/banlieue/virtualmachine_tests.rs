@@ -666,6 +666,8 @@ mod tests {
                 "-----BEGIN PUBLIC KEY-----\nstub\n-----END PUBLIC KEY-----".to_string(),
             ],
             attestation_subject: None,
+            // ADR-0187 Decision 1: the instance has Nitro Enclaves enabled.
+            enclave_enabled: true,
             conditions: Vec::new(),
             observed_generation: Some(5),
             expires_at: None,
@@ -685,6 +687,22 @@ mod tests {
         };
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["tpmEndorsementPublicKeys"], serde_json::json!(["k"]));
+    }
+
+    /// ADR-0187 Decision 1: mirrored from the infra CR, omitted when false
+    /// so a status written before it reads back unchanged.
+    #[test]
+    fn enclave_enabled_serializes_camel_case_and_is_omitted_when_false() {
+        let json = serde_json::to_value(VirtualMachineStatus::default()).unwrap();
+        assert!(json.get("enclaveEnabled").is_none(), "{json}");
+        let s = VirtualMachineStatus {
+            enclave_enabled: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(json["enclaveEnabled"], true);
+        let back: VirtualMachineStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(back, s);
     }
 
     // ----------------------------------------------------------------------

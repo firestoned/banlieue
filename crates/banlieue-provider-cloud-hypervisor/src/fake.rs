@@ -102,8 +102,11 @@ pub struct State {
     pub removed_devices: Vec<(String, String)>,
     /// Machines (by UID) whose TPM was manufactured.
     pub manufactured: BTreeSet<String>,
-    /// TPM state handed to the guest, by machine UID.
+    /// TPM state handed to the guest's vTPM uid, by machine UID.
     pub adopted: BTreeSet<String>,
+    /// swtpm units started before ADR-0195, still running as the guest's
+    /// uid on the old socket in the run directory.
+    pub legacy_tpms: BTreeSet<String>,
     /// TPM state directories that exist, by path.
     pub tpm_states: BTreeSet<std::path::PathBuf>,
     /// VMM version `vmm.ping` reports.
@@ -231,6 +234,19 @@ impl FakeHost {
         s.manufactured.insert(plan.uid.clone());
         if let Some(t) = &plan.tpm {
             s.tpm_states.insert(t.state_dir.clone());
+        }
+    }
+
+    /// A vTPM started by a provider from before ADR-0195 is running: its
+    /// TPM manufactured, its state present, its unit active, listening on
+    /// the old socket in the guest's run directory, not the new one.
+    pub fn run_legacy_tpm(&self, plan: &MachinePlan) {
+        let mut s = self.lock();
+        s.manufactured.insert(plan.uid.clone());
+        if let Some(t) = &plan.tpm {
+            s.tpm_states.insert(t.state_dir.clone());
+            s.units.insert(t.unit.clone(), UnitState::Active);
+            s.legacy_tpms.insert(t.unit.clone());
         }
     }
 
@@ -629,9 +645,18 @@ impl HostOps for FakeHost {
 
     async fn tpm_socket_ready(&self, plan: &MachinePlan) -> bool {
         let s = self.lock();
-        plan.tpm
-            .as_ref()
-            .is_some_and(|t| s.units.get(&t.unit).is_some_and(UnitState::is_running))
+        plan.tpm.as_ref().is_some_and(|t| {
+            s.units.get(&t.unit).is_some_and(UnitState::is_running)
+                && !s.legacy_tpms.contains(&t.unit)
+        })
+    }
+
+    async fn tpm_legacy_socket_present(&self, plan: &MachinePlan) -> bool {
+        let s = self.lock();
+        plan.tpm.as_ref().is_some_and(|t| {
+            s.units.get(&t.unit).is_some_and(UnitState::is_running)
+                && s.legacy_tpms.contains(&t.unit)
+        })
     }
 
     async fn vm_remove_device(&self, plan: &MachinePlan, id: &str) -> Result<()> {
@@ -806,6 +831,7 @@ impl HostOps for FakeHost {
         s.unit_failures.remove(name);
         s.vms.remove(name);
         s.vm_vsocks.remove(name);
+        s.legacy_tpms.remove(name);
         Ok(())
     }
 
@@ -966,8 +992,11 @@ impl HostOps for FakeHost {
         s.calls.push("vm_create".into());
         Self::require_vmm(&s, plan)?;
         // The VMM connects to swtpm at create; with no socket it refuses.
+        // A legacy swtpm listens on the old path, not the one the VM config
+        // names, so it counts as none.
         if let Some(t) = &plan.tpm
-            && !s.units.get(&t.unit).is_some_and(UnitState::is_running)
+            && (!s.units.get(&t.unit).is_some_and(UnitState::is_running)
+                || s.legacy_tpms.contains(&t.unit))
         {
             return Err(Self::api_error(&[
                 "Error from API",

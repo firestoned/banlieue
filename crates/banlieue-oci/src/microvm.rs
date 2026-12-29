@@ -602,7 +602,8 @@ impl Client {
         Ok(out)
     }
 
-    async fn get_blob(&self, r: &Reference, digest: &str) -> Result<reqwest::Response> {
+    /// GET the blob `digest` of `r`'s repository, answering an auth challenge.
+    pub(crate) async fn get_blob(&self, r: &Reference, digest: &str) -> Result<reqwest::Response> {
         let url = format!("{}/blobs/{digest}", self.base(r));
         let scope = format!("repository:{}:pull", r.repository);
         let resp = self

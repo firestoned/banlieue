@@ -148,12 +148,19 @@ mod tests {
         format!("{GUEST_NAME_PREFIX}{uid}")
     }
 
+    fn tpm_name(guest_uid: u32) -> String {
+        format!("{TPM_NAME_PREFIX}{guest_uid}")
+    }
+
+    /// Each guest uid has two accounts: the guest's, and its vTPM's.
+    const ACCOUNTS_PER_GUEST: usize = 2;
+
     #[test]
     fn files_mode_creates_a_user_and_a_private_group_per_uid() {
         let h = old_host();
         let s = settings(&h, GuestAccounts::Files);
         let created = register_files(&h, &s).unwrap();
-        assert_eq!(created, TEST_UID_COUNT as usize);
+        assert_eq!(created, ACCOUNTS_PER_GUEST * TEST_UID_COUNT as usize);
         for uid in s.uid_base..=s.uid_end() {
             let user = h.getent("passwd", &name(uid)).unwrap();
             assert!(
@@ -176,7 +183,11 @@ mod tests {
         let s = settings(&h, GuestAccounts::Files);
         register_files(&h, &s).unwrap();
         let cmds = h.commands();
-        assert_eq!(cmds.len(), 2 * TEST_UID_COUNT as usize, "{cmds:?}");
+        assert_eq!(
+            cmds.len(),
+            2 * ACCOUNTS_PER_GUEST * TEST_UID_COUNT as usize,
+            "{cmds:?}"
+        );
         assert!(
             cmds.iter()
                 .all(|c| { c.starts_with("groupadd ") || c.starts_with("useradd ") })
@@ -237,7 +248,10 @@ mod tests {
             ],
         ))
         .unwrap();
-        assert_eq!(register_files(&h, &s).unwrap(), TEST_UID_COUNT as usize);
+        assert_eq!(
+            register_files(&h, &s).unwrap(),
+            ACCOUNTS_PER_GUEST * TEST_UID_COUNT as usize
+        );
         assert!(h.getent("passwd", &name(s.uid_base)).is_some());
     }
 
@@ -268,6 +282,49 @@ mod tests {
             panic!("a conflicting group was accepted");
         };
         assert!(why.contains("intruder"), "{why}");
+    }
+
+    /// Each guest uid's vTPM account (ADR-0195 Decision 1) is named after the
+    /// guest uid and numbered at the same offset in the vTPM range.
+    #[test]
+    fn files_mode_creates_each_guests_vtpm_account_in_the_vtpm_range() {
+        let h = old_host();
+        let s = settings(&h, GuestAccounts::Files);
+        register_files(&h, &s).unwrap();
+        for g in s.uid_base..=s.uid_end() {
+            let t = s.tpm_uid(g);
+            let user = h.getent("passwd", &tpm_name(g)).unwrap();
+            assert!(
+                user.starts_with(&format!("{}:x:{t}:{t}:", tpm_name(g))),
+                "{user}"
+            );
+            let group = h.getent("group", &t.to_string()).unwrap();
+            assert!(
+                group.starts_with(&format!("{}:x:{t}:", tpm_name(g))),
+                "{group}"
+            );
+        }
+    }
+
+    /// A vTPM uid held by an account the installer did not make is refused,
+    /// never adopted: its owner would read the guest's TPM state.
+    #[test]
+    fn a_vtpm_uid_held_by_another_account_is_a_conflict() {
+        let h = old_host();
+        let s = settings(&h, GuestAccounts::Files);
+        let t = s.tpm_uid(s.uid_base);
+        h.state
+            .lock()
+            .unwrap()
+            .users
+            .insert("intruder".into(), (t, t));
+        let Err(Error::Unsupported(why)) = register_files(&h, &s) else {
+            panic!("a conflicting vTPM uid was accepted");
+        };
+        assert!(
+            why.contains("intruder") || why.contains(&t.to_string()),
+            "{why}"
+        );
     }
 
     // ------------------------------------------------------------- problems
@@ -316,6 +373,22 @@ mod tests {
         let p = problems(&h, &s);
         assert_eq!(p.len(), 1, "{p:?}");
         assert!(p[0].contains("group intruder"), "{p:?}");
+        // The same in the vTPM range (ADR-0195).
+        let in_tpm = old_host();
+        let s3 = settings(&in_tpm, GuestAccounts::Files);
+        in_tpm.state.lock().unwrap().groups.insert(
+            "intruder".into(),
+            (
+                s3.tpm_uid(s3.uid_base) + 1,
+                std::collections::BTreeSet::new(),
+            ),
+        );
+        let p = problems(&in_tpm, &s3);
+        assert_eq!(p.len(), 1, "{p:?}");
+        assert!(
+            p[0].contains("group intruder") && p[0].contains("vTPM"),
+            "{p:?}"
+        );
         // Our own groups, from an earlier run, are not a conflict.
         let again = old_host();
         let s2 = settings(&again, GuestAccounts::Files);

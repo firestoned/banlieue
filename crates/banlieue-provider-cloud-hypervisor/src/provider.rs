@@ -286,6 +286,7 @@ pub fn guest_capacity(host: &HostCapacity, budget: &SliceBudget) -> FailureDomai
         memory_available_mi_b: available,
         storage: Vec::new(),
         devices: Vec::new(),
+        mac_hosts: None,
     }
 }
 

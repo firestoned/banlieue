@@ -68,6 +68,7 @@ mod tests {
                 firmware: Firmware::Efi,
                 features: vec![],
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }

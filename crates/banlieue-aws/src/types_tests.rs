@@ -184,6 +184,46 @@ mod tests {
         assert_eq!(parse_console_output(empty).expect("parses"), "");
     }
 
+    fn instance_status(instance: &str, system: &str) -> String {
+        format!(
+            r#"<DescribeInstanceStatusResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <requestId>r</requestId><instanceStatusSet><item><instanceId>i-a</instanceId>
+            <availabilityZone>ca-central-1a</availabilityZone>
+            <instanceState><code>16</code><name>running</name></instanceState>
+            <systemStatus><status>{system}</status><details><item><name>reachability</name><status>passed</status></item></details></systemStatus>
+            <instanceStatus><status>{instance}</status><details><item><name>reachability</name><status>passed</status></item></details></instanceStatus>
+            </item></instanceStatusSet></DescribeInstanceStatusResponse>"#
+        )
+    }
+
+    #[test]
+    fn only_an_ok_instance_status_check_is_reachable() {
+        for (instance, want) in [
+            ("ok", true),
+            ("initializing", false),
+            ("impaired", false),
+            ("insufficient-data", false),
+            ("not-applicable", false),
+        ] {
+            let body = instance_status(instance, "ok");
+            assert_eq!(
+                parse_instance_reachable(&body, "i-a").expect("parses"),
+                want,
+                "{instance}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_status_of_another_instance_or_of_none_is_not_reachable() {
+        let body = instance_status("ok", "ok");
+        assert!(!parse_instance_reachable(&body, "i-b").expect("parses"));
+        // EC2 lists running instances only: a stopped one gives an empty set.
+        let empty =
+            "<DescribeInstanceStatusResponse><instanceStatusSet/></DescribeInstanceStatusResponse>";
+        assert!(!parse_instance_reachable(empty, "i-a").expect("parses"));
+    }
+
     #[test]
     fn console_output_that_is_not_base64_is_a_decode_error() {
         let body =
@@ -277,7 +317,7 @@ mod tests {
     #[test]
     fn instance_types_read_vcpus_architectures_tpm_and_boot_modes() {
         let types = parse_instance_types(TYPES).expect("parses");
-        assert_eq!(types.len(), 2);
+        assert_eq!(types.len(), 3);
         let m6i = &types[0];
         assert_eq!(m6i.instance_type, "m6i.large");
         assert_eq!(m6i.default_vcpus, 2);
@@ -287,12 +327,129 @@ mod tests {
         assert_eq!(m6i.boot_modes, ["legacy-bios", "uefi"]);
         assert!(m6i.supports_uefi());
 
-        let t2 = &types[1];
+        let xlarge = &types[1];
+        assert_eq!(xlarge.instance_type, "m6i.xlarge");
+        assert_eq!(xlarge.default_vcpus, 4);
+        assert!(xlarge.nitro_tpm_supported);
+        assert!(xlarge.supports_uefi());
+
+        let t2 = &types[2];
         assert_eq!(t2.default_vcpus, 1);
         assert_eq!(t2.architectures, ["i386", "x86_64"]);
         assert!(!t2.nitro_tpm_supported);
         assert!(t2.nitro_tpm_versions.is_empty());
         assert!(!t2.supports_uefi());
+    }
+
+    #[test]
+    fn instance_types_read_cores_threads_per_core_and_memory() {
+        // What an enclave allocator needs to size a split (roadmap 27):
+        // the parent gives whole cores, so threads per core matters.
+        let types = parse_instance_types(TYPES).expect("parses");
+        let shape: Vec<(&str, u32, u32, u64)> = types
+            .iter()
+            .map(|t| {
+                (
+                    t.instance_type.as_str(),
+                    t.default_cores,
+                    t.default_threads_per_core,
+                    t.memory_mib,
+                )
+            })
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                ("m6i.large", 1, 2, 8192),
+                ("m6i.xlarge", 2, 2, 16384),
+                ("t2.micro", 1, 1, 1024),
+            ]
+        );
+    }
+
+    #[test]
+    fn absent_cores_threads_and_memory_read_as_zero() {
+        let body = r#"<DescribeInstanceTypesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <instanceTypeSet><item><instanceType>x1.bare</instanceType></item></instanceTypeSet>
+          </DescribeInstanceTypesResponse>"#;
+        let types = parse_instance_types(body).expect("parses");
+        assert_eq!(types[0].default_cores, 0);
+        assert_eq!(types[0].default_threads_per_core, 0);
+        assert_eq!(types[0].memory_mib, 0);
+    }
+
+    #[test]
+    fn instance_types_read_nitro_enclaves_support() {
+        // As live ca-central-1 reports them (2026-12-18): the smallest
+        // Intel size is below the parent's floor, the next one is not.
+        let types = parse_instance_types(TYPES).expect("parses");
+        assert!(!types[0].nitro_enclaves_supported, "m6i.large: unsupported");
+        assert!(types[1].nitro_enclaves_supported, "m6i.xlarge: supported");
+        assert!(!types[2].nitro_enclaves_supported, "t2.micro: unsupported");
+    }
+
+    #[test]
+    fn an_absent_or_unknown_nitro_enclaves_support_is_unsupported() {
+        // An enclave is never assumed (ADR-0187): only `supported` counts.
+        let body = r#"<DescribeInstanceTypesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <instanceTypeSet>
+              <item><instanceType>x1.absent</instanceType></item>
+              <item><instanceType>x1.other</instanceType><nitroEnclavesSupport>maybe</nitroEnclavesSupport></item>
+              <item><instanceType>x1.yes</instanceType><nitroEnclavesSupport>supported</nitroEnclavesSupport></item>
+            </instanceTypeSet>
+          </DescribeInstanceTypesResponse>"#;
+        let support: Vec<(String, bool)> = parse_instance_types(body)
+            .expect("parses")
+            .into_iter()
+            .map(|t| (t.instance_type, t.nitro_enclaves_supported))
+            .collect();
+        assert_eq!(
+            support,
+            [
+                ("x1.absent".to_string(), false),
+                ("x1.other".to_string(), false),
+                ("x1.yes".to_string(), true),
+            ]
+        );
+    }
+
+    #[test]
+    fn describe_instances_reads_whether_enclaves_are_enabled() {
+        let body = r#"<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <reservationSet><item><instancesSet>
+              <item><instanceId>i-a</instanceId><instanceState><name>running</name></instanceState>
+                <enclaveOptions><enabled>true</enabled></enclaveOptions></item>
+              <item><instanceId>i-b</instanceId><instanceState><name>running</name></instanceState>
+                <enclaveOptions><enabled>false</enabled></enclaveOptions></item>
+              <item><instanceId>i-c</instanceId><instanceState><name>running</name></instanceState>
+                <enclaveOptions/></item>
+            </instancesSet></item></reservationSet>
+          </DescribeInstancesResponse>"#;
+        let enabled: Vec<bool> = parse_describe_instances(body)
+            .expect("parses")
+            .iter()
+            .map(|i| i.enclave_enabled)
+            .collect();
+        assert_eq!(enabled, [true, false, false]);
+    }
+
+    #[test]
+    fn an_instance_without_enclave_options_has_enclaves_disabled() {
+        let instances = parse_describe_instances(DESCRIBE).expect("parses");
+        assert!(!instances[0].enclave_enabled);
+    }
+
+    #[test]
+    fn a_non_boolean_enclave_option_is_a_decode_error() {
+        let body = r#"<DescribeInstancesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+            <reservationSet><item><instancesSet>
+              <item><instanceId>i-a</instanceId><enclaveOptions><enabled>perhaps</enabled></enclaveOptions></item>
+            </instancesSet></item></reservationSet>
+          </DescribeInstancesResponse>"#;
+        assert!(matches!(
+            parse_describe_instances(body),
+            Err(Error::Decode(_))
+        ));
     }
 
     // ----- errors --------------------------------------------------------
@@ -467,11 +624,44 @@ mod tests {
             tags: BTreeMap::from([("k".to_string(), "v".to_string())]),
             instance_type: String::new(),
             lifecycle: None,
+            host_id: None,
+            enclave_enabled: false,
         };
         assert_eq!(instance.tag("k"), Some("v"));
         assert_eq!(instance.created(), Some(launched));
         assert!(!Tagged::is_gone(&instance));
         instance.state = InstanceState::ShuttingDown;
         assert!(Tagged::is_gone(&instance));
+    }
+
+    #[test]
+    fn an_instance_reports_the_host_it_is_on() {
+        let on = |placement: &str| {
+            let body = format!(
+                "<DescribeInstancesResponse><reservationSet><item><instancesSet><item>\
+                 <instanceId>i-1234567890abcdef0</instanceId>\
+                 <placement>{placement}</placement>\
+                 </item></instancesSet></item></reservationSet></DescribeInstancesResponse>"
+            );
+            parse_describe_instances(&body)
+                .expect("parses")
+                .remove(0)
+                .host_id
+        };
+        assert_eq!(
+            on("<tenancy>host</tenancy><hostId>h-012a3456b7890cdef</hostId>").as_deref(),
+            Some("h-012a3456b7890cdef")
+        );
+        assert_eq!(on("<tenancy>default</tenancy>"), None);
+        assert_eq!(on("<hostId/>"), None);
+    }
+
+    /// `arm64_mac` is not Linux's `arm64` (ADR-0196 Decision 1).
+    #[test]
+    fn mac_architectures_are_their_own() {
+        assert!(is_mac_architecture("arm64_mac"));
+        assert!(is_mac_architecture("x86_64_mac"));
+        assert!(!is_mac_architecture("arm64"));
+        assert!(!is_mac_architecture("x86_64"));
     }
 }

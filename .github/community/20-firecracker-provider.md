@@ -437,6 +437,13 @@ the ADR is written, not that anything is built.
       checks the other VMM's slice for overlap and over-commit instead of
       refusing the other VMM (ADR-0138 Decision 3, replacing the plan's
       refusal).
+- [ ] The Firecracker guest unit template has ADR-0194's network
+      restriction from the day it is written: `RestrictAddressFamilies=AF_UNIX`
+      (plus `AF_VSOCK` only if the attestation signer path needs it) and
+      `IPAddressDeny=any`, as `banlieue-ch@.service` has. Consider
+      `PrivatePIDs=yes` (systemd 257) too, which closes part of ADR-0140
+      Decision 2's no-pid-namespace gap without the jailer. Pinned by
+      hardening and render tests, with an ADR-0140 amendment naming ADR-0194.
 - [ ] `overhead` finds `banlieue-firecracker@` units (ADR-0106 Decision 4).
 - [ ] `--guest-io-weight` → `IOWeight=` on each VMM's slice
       (`banlieue-guests.slice` and `banlieue-firecracker.slice`; amends

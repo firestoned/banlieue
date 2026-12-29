@@ -26,6 +26,8 @@ pub mod azure_guest;
 pub mod cloud_config_merge;
 pub mod context;
 pub mod ec2_guest;
+pub mod eif;
+pub mod enclave_image;
 pub mod error;
 pub mod file_digest;
 pub mod first_boot_sealing;

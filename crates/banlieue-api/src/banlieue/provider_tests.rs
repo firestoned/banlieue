@@ -1446,6 +1446,7 @@ attestation:
                 shared: true,
             }],
             devices: Vec::new(),
+            mac_hosts: None,
         };
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(
@@ -2856,5 +2857,143 @@ attestation:
         assert_eq!(caps.lambda_microvm_size_for("sandbox"), Some(2048));
         assert_eq!(caps.lambda_microvm_size_for("odd"), None);
         assert_eq!(caps.lambda_microvm_size_for("absent"), None);
+    }
+
+    // ----------------------------------------------------------------------
+    // Mac hosts (ADR-0196 Decisions 2 and 5)
+    // ----------------------------------------------------------------------
+
+    /// Each host bills for at least a day, so no `Provider` holds one unless
+    /// its admin said how many.
+    #[test]
+    fn max_hosts_is_zero_unless_the_admin_sets_it() {
+        let conn = ec2_connection();
+        assert_eq!(conn.max_hosts(), 0);
+        let v = serde_json::to_value(&conn).unwrap();
+        assert!(v.get("maxHosts").is_none(), "{v}");
+
+        let conn: Ec2Connection =
+            serde_json::from_value(serde_json::json!({"region": "ca-central-1", "maxHosts": 2}))
+                .unwrap();
+        assert_eq!(conn.max_hosts(), 2);
+        assert_eq!(serde_json::to_value(&conn).unwrap()["maxHosts"], 2);
+    }
+
+    #[test]
+    fn max_hosts_has_no_default_and_no_negative_in_the_schema() {
+        let ec2 = connection_schema();
+        let max = &ec2["properties"]["maxHosts"];
+        assert_eq!(max["type"], "integer");
+        assert_eq!(max["minimum"].as_f64(), Some(0.0));
+        assert!(max.get("default").is_none(), "{max}");
+    }
+
+    #[test]
+    fn mac_host_capacity_round_trips_and_is_omitted_when_unpublished() {
+        let none = serde_json::to_value(FailureDomainCapacity::default()).unwrap();
+        assert!(none.get("macHosts").is_none(), "{none}");
+        let c = FailureDomainCapacity {
+            mac_hosts: Some(MacHostCapacity {
+                free: 1,
+                allocatable: 0,
+            }),
+            ..FailureDomainCapacity::default()
+        };
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"macHosts": {"free": 1, "allocatable": 0}})
+        );
+        assert_eq!(
+            serde_json::from_value::<FailureDomainCapacity>(v).unwrap(),
+            c
+        );
+    }
+
+    /// A count left out is an error, never read as zero or as unlimited.
+    #[test]
+    fn mac_host_capacity_needs_both_counts() {
+        for partial in [
+            serde_json::json!({"free": 1}),
+            serde_json::json!({"allocatable": 1}),
+        ] {
+            assert!(serde_json::from_value::<MacHostCapacity>(partial).is_err());
+        }
+    }
+
+    /// The provider writes this key and the scheduler reads it.
+    #[test]
+    fn the_mac_class_list_has_its_own_key() {
+        assert_eq!(RAW_KEY_MAC_VM_CLASSES, "macVmClasses");
+    }
+
+    /// The EC2 provider adds it, the operator waits for it, and an admission
+    /// policy names it: one string for all three.
+    #[test]
+    fn the_hosts_finalizer_is_named_once() {
+        assert_eq!(EC2_HOSTS_FINALIZER, "banlieue.io/ec2-hosts");
+    }
+
+    // ---- ec2 enclave facts per failure domain (ADR-0187 Decision 2) -----
+
+    fn c6a_xlarge() -> EnclaveTypeSizing {
+        EnclaveTypeSizing {
+            default_vcpus: 4,
+            default_threads_per_core: 2,
+            memory_mi_b: 8192,
+        }
+    }
+
+    fn c6g_large() -> EnclaveTypeSizing {
+        EnclaveTypeSizing {
+            default_vcpus: 2,
+            default_threads_per_core: 1,
+            memory_mi_b: 4096,
+        }
+    }
+
+    /// The keys sit beside `tpmVmClasses`, in the same camelCase.
+    #[test]
+    fn enclave_raw_keys_are_named_beside_tpm_vm_classes() {
+        assert_eq!(RAW_EC2_ENCLAVE_VM_CLASSES, "enclaveVmClasses");
+        assert_eq!(RAW_EC2_ENCLAVE_VM_CLASS_SIZES, "enclaveVmClassSizes");
+    }
+
+    #[test]
+    fn enclave_class_sizes_format_one_entry_per_class_in_order() {
+        let text = format_enclave_class_sizes([("large", c6a_xlarge()), ("arm", c6g_large())]);
+        assert_eq!(text, "arm=2/1/4096,large=4/2/8192");
+        assert_eq!(format_enclave_class_sizes([]), "");
+    }
+
+    #[test]
+    fn enclave_class_sizes_round_trip_and_join_by_class_name() {
+        let text = format_enclave_class_sizes([("large", c6a_xlarge()), ("arm", c6g_large())]);
+        let sizes = parse_enclave_class_sizes(&text).unwrap();
+        assert_eq!(sizes.len(), 2);
+        assert_eq!(sizes["large"], c6a_xlarge());
+        assert_eq!(sizes["arm"], c6g_large());
+        assert!(parse_enclave_class_sizes("").unwrap().is_empty());
+    }
+
+    /// A malformed value is an error, never a partial map: the scheduler
+    /// treats it as unpublished, and an unpublished fact refuses.
+    #[test]
+    fn enclave_class_sizes_refuse_a_malformed_value() {
+        for bad in [
+            "large",
+            "large=4/2",
+            "large=4/2/8192/1",
+            "large=four/2/8192",
+            "large=4/0/8192",
+            "large=0/2/8192",
+            "large=4/2/0",
+            "=4/2/8192",
+            "large=4/2/8192,large=4/2/8192",
+            "large=4/2/8192,",
+            "large=-4/2/8192",
+        ] {
+            assert!(parse_enclave_class_sizes(bad).is_err(), "{bad}");
+        }
     }
 }

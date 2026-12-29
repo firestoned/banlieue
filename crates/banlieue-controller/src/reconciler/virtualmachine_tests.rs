@@ -752,6 +752,36 @@ mod tests {
         ));
     }
 
+    /// ADR-0197 Decision 2: an EIF not measured yet makes a new enclave
+    /// machine wait, and leaves a running one alone.
+    #[test]
+    fn missing_enclave_measurements_keep_a_provisioned_infra_cr_and_wait_otherwise() {
+        let missing = InfraBuildError::MissingEnclaveMeasurements {
+            image: "enclave-image".into(),
+            enclave_image: "registry.internal:5000/enclave@sha256:0123".into(),
+        };
+        assert!(keeps_provisioned_infra(
+            &missing,
+            Some(&initialization(Some(true)))
+        ));
+        assert!(!keeps_provisioned_infra(&missing, None));
+    }
+
+    /// ADR-0187 Decision 1: an EC2 machine's enclave is frozen by copying it
+    /// from the live object, so the build freezes only when that object was
+    /// read. A machine gone between the existence check and the read is
+    /// built afresh from the class: built from the frozen class instead, an
+    /// enclave class would be applied as a plain machine.
+    #[test]
+    fn an_ec2_build_freezes_only_from_a_machine_it_read() {
+        assert!(builds_frozen(InfraKind::Ec2, true, true));
+        assert!(!builds_frozen(InfraKind::Ec2, true, false));
+        assert!(!builds_frozen(InfraKind::Ec2, false, false));
+        // Other kinds keep the existence check alone.
+        assert!(builds_frozen(InfraKind::Libvirt, true, false));
+        assert!(!builds_frozen(InfraKind::Libvirt, false, false));
+    }
+
     /// A refusal by the class is reported even on a running machine.
     #[test]
     fn a_class_refusal_is_reported_on_a_provisioned_machine() {

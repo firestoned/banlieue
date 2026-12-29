@@ -4,7 +4,7 @@
 name = "banlieue-guest-ec2"
 # Internal to the workspace: only banlieue-api is published (ADR-0100).
 publish = false
-description = "In-guest helper for Kairos images on EC2: reads user data through IMDSv2, grows the persistent partition online and reports ready on the serial console (ADR-0163, ADR-0175)."
+description = "In-guest helper for Kairos images on EC2: reads user data through IMDSv2, grows the persistent partition online, carves and starts a Nitro Enclave, and reports ready on the serial console (ADR-0163, ADR-0175, ADR-0187, ADR-0197)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,7 +23,11 @@ authors.workspace = true
 # (plain HTTP on a link-local address, so no TLS stack and no reqwest),
 # `libc`, and the grow (GPT, CRC-32, ext4 superblock, the partition-resize
 # ioctl) from the workspace's own `banlieue-guest-disk` (ADR-0184). No
-# async runtime, no logging framework, no CLI parser.
+# async runtime, no logging framework, no CLI parser. The Nitro Enclaves
+# launcher (ADR-0187 Decision 5) is the driver's ioctls through `libc`, and
+# the EIF check is `sha2` (hash only: no key agreement, no signature).
+#
+# Also built for aarch64-unknown-linux-musl (Graviton).
 
 [[bin]]
 name = "banlieue-ec2-guest"
@@ -32,6 +36,7 @@ path = "src/main.rs"
 [dependencies]
 banlieue-guest-disk.workspace = true
 libc.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

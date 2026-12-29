@@ -43,6 +43,21 @@ rules:
     resources:
       - providers/status
     verbs: ["get", "update", "patch"]
+  # The finalizer banlieue.io/ec2-hosts on this provider's own Provider
+  # (ADR-0196 Decision 4): added before the first Mac Dedicated Host is
+  # allocated, removed once the provider holds none, so a Provider is never
+  # deleted while a host is still billing. Added and removed by a merge patch
+  # of metadata.finalizers on the Provider itself, so `patch` (and not
+  # `update`) on the main resource. No `providers/finalizers`: that
+  # subresource only gates an ownerReference with blockOwnerDeletion, which
+  # nothing of this provider sets. Bound cluster-wide, this verb alone would
+  # let the provider rewrite any Provider's spec, so
+  # deploy/admission/provider-ec2-hosts-finalizer.yaml confines a provider's
+  # writes to adding or removing that one finalizer.
+  - apiGroups: ["banlieue.io"]
+    resources:
+      - providers
+    verbs: ["patch"]
 
   # VMImage is cluster-scoped. Read every one, write only this provider's own
   # row of status.perProvider (server-side apply, merge-keyed, ADR-0015), and

@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -729,6 +729,24 @@ recreate-live-test: ## Run the migrationPolicy recreate round trip against a REA
 	cargo test -p banlieue-controller --test live_recreate -- \
 	  --ignored --nocapture --test-threads=1
 
+.PHONY: pool-scale-live-test
+pool-scale-live-test: ## Run pool scale-down, the scale subresource and the spread report against a REAL API server (needs KUBECONFIG; no hypervisor)
+	@# What the pool unit tests cannot prove: `kubectl scale` reaches
+	@# spec.warmReplicas through the installed CRD, a scale-down deletes
+	@# provisioning members in one pass (unplaced first), and
+	@# status.failureDomains and the Spread condition survive the CRD schema.
+	@# Needs the banlieue CRDs and NO controller running:
+	@#
+	@#   kind create cluster --name banlieue-pool-scale-test
+	@#   kubectl --context kind-banlieue-pool-scale-test apply -f deploy/crds/
+	@#   make pool-scale-live-test
+	@test -n "$$KUBECONFIG" -o -f "$$HOME/.kube/config" || { \
+	  echo "No kubeconfig. Point KUBECONFIG at a cluster with the banlieue CRDs."; \
+	  exit 1; }
+	@echo "Running pool scaling and the spread report against $$(kubectl config current-context) ..."
+	cargo test -p banlieue-controller --test live_pool_scale -- \
+	  --ignored --nocapture --test-threads=1
+
 pool-claim-e2e: ## Pool -> real libvirt domains -> claim -> release (LOCAL ONLY, never CI)
 	@# The top tier, and the only one that can check ADR-0047's actual
 	@# promise: after a claim is deleted, libvirtd must not still have the
@@ -846,6 +864,12 @@ ec2-governance-policy-test: ## Evaluate the ec2 Provider extra-tags admission po
 ec2-attestation-keys-policy-test: ## Evaluate the EC2Machine EK-public-key admission policy (ADR-0167) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-ec2machine-attestation-keys-policy.py
 
+enclave-measurements-policy-test: ## Evaluate the VMImage enclave-measurements admission policy (ADR-0187) offline as CEL (needs: pip install cel-python pyyaml)
+	python3 scripts/test-vmimage-enclave-measurements-policy.py
+
+ec2-hosts-finalizer-policy-test: ## Evaluate the Provider ec2-hosts finalizer admission policy (ADR-0196) offline as CEL (needs: pip install cel-python pyyaml)
+	python3 scripts/test-provider-ec2-hosts-finalizer-policy.py
+
 lambda-microvms-policy-test: ## Evaluate the lambda-microvms Provider, LambdaMicrovmMachine and VMImage admission policies (ADR-0169) offline as CEL (needs: pip install cel-python pyyaml)
 	python3 scripts/test-lambda-microvms-policies.py
 
@@ -875,6 +899,12 @@ ec2-e2e: ## EC2: VM with userData -> one hardened instance, GuestReady, address,
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
 	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-e2e,e2e_machine); }
 	cargo test -p banlieue-provider-ec2 --test e2e_machine -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-mac-e2e: ## EC2: macOS VM on a Mac Dedicated Host -> GuestReady, power off/on, delete (roadmap 28 phase G; each new host BILLS 24 HOURS, needs BANLIEUE_E2E_MAC_ACCEPT_COST=yes; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-mac-e2e,e2e_mac); }
+	cargo test -p banlieue-provider-ec2 --test e2e_mac -- \
 	  --ignored --nocapture --test-threads=1
 
 ec2-pool-e2e: ## EC2: GuestReady pool warms across two zones -> claim binds -> refill -> release terminates (roadmap 24 phase F; LOCAL ONLY, never CI)
@@ -908,6 +938,43 @@ ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new
 	  --ignored --nocapture --test-threads=1
 
 ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ## EC2: every live e2e suite above, in order (LOCAL ONLY, never CI)
+
+# ----- EC2 Nitro Enclaves live e2e (roadmap 27 phase F) ----------------------
+# As above, in ca-central-1 or ca-west-1 only (the suites refuse any other
+# region). BANLIEUE_E2E_ENCLAVE_IMAGE is a VMImage with a measured
+# enclaveImage; for ec2-enclave-e2e it must be the test enclave image whose
+# contract tests/e2e_enclave.rs documents. Every setting is in the tests'
+# module docs (crates/banlieue-provider-ec2/tests/e2e_enclave*.rs).
+#
+# $(call EC2_ENCLAVE_E2E_HELP,<variables>,<target>,<test file>)
+EC2_ENCLAVE_E2E_HELP = \
+  echo "Set BANLIEUE_E2E_PROVIDER and $(1), plus the observer's AWS"; \
+  echo "credentials. Example:"; \
+  echo "  export KUBECONFIG=~/.kube/<cluster>.yaml"; \
+  echo "  BANLIEUE_E2E_PROVIDER=ec2-cc BANLIEUE_E2E_ENCLAVE_IMAGE=kairos-ec2-enclave"; \
+  echo "  BANLIEUE_E2E_ENCLAVE_CLASS=ec2-enclave-small BANLIEUE_E2E_ZONES=ca-central-1a,ca-central-1b"; \
+  echo "  AWS_ACCESS_KEY_ID=... AWS_SECRET_ACCESS_KEY=... AWS_SESSION_TOKEN=..."; \
+  echo "    make $(2)"; \
+  echo "See crates/banlieue-provider-ec2/tests/$(3).rs for the rest."; \
+  exit 1
+
+ec2-enclave-e2e: ## EC2: Nitro Enclave VM -> GuestReady with EnclaveRunning; in-enclave attestation verifies against the AWS root with the published PCRs; a PCR0-bound KMS key decrypts for the enclave, refuses the parent -> delete leaves nothing (roadmap 27 phase F; needs the actor role and the test EIF; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ACTOR_ROLE_ARN" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ACTOR_ROLE_ARN,ec2-enclave-e2e,e2e_enclave); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-pool-e2e: ## EC2: Nitro Enclave GuestReady pool warms across two zones, every member EnclaveRunning -> claim mirrors it -> refill -> release terminates (roadmap 27 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-pool-e2e,e2e_enclave_pool); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_pool -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-refusal-e2e: ## EC2: a nitroEnclave class on a type without enclaves stays unscheduled (NitroEnclavesUnsupported); an enclaveImage on a class without one (EnclaveImageWithoutEnclave); nothing created (roadmap 27 phase F; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_IMAGE BANLIEUE_E2E_CLASS BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-refusal-e2e,e2e_enclave_refusal); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_refusal -- \
+	  --ignored --nocapture --test-threads=1
 
 # ----- Lambda MicroVMs live tests (roadmap 25) -------------------------------
 # Against a real AWS account (and, for the e2e suites, a real cluster running
@@ -1001,6 +1068,18 @@ ch-pool-claim-e2e: ## Cloud Hypervisor: pool -> warm guests -> claim -> release 
 	  echo "BANLIEUE_E2E_STORAGE_DIR (see tests/e2e_pool_claim.rs)."; \
 	  exit 1; }
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+ch-pool-spread-e2e: ## Cloud Hypervisor: a pool across several hosts spreads, scales through the subresource, sheds provisioning surplus at once, reports a cordoned host (LOCAL ONLY, never CI)
+	@# ADR-0046 Decisions 12 and 13, ADR-0182. Assumes the controller and one
+	@# provider per host are running, each Provider Ready with one failure
+	@# domain (tests/e2e_pool_spread.rs module docs). Cordons and uncordons the
+	@# first Provider named.
+	@test -n "$$BANLIEUE_E2E_PROVIDERS" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Set BANLIEUE_E2E_PROVIDERS (comma-separated, one per host), BANLIEUE_E2E_IMAGE"; \
+	  echo "and BANLIEUE_E2E_CLASS (see tests/e2e_pool_spread.rs)."; \
+	  exit 1; }
+	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_spread -- \
 	  --ignored --nocapture --test-threads=1
 
 azure-pool-claim-e2e: ## Azure: pool -> VMs across zones -> claim -> release leaves nothing at ARM; prints warm-up, refill and release times (LOCAL ONLY, never CI)
@@ -1677,6 +1756,78 @@ set-version-test: ## Prove set-version moves the workspace version, and only it,
 	  cargo metadata --locked --offline --filter-platform "$$host" --format-version 1 --manifest-path "$$tmp/Cargo.toml" >/dev/null || { echo "cargo refused the rewritten Cargo.lock with --locked"; exit 1; }; \
 	  $(MAKE) --no-print-directory set-version VERSION=0.0.0-set-version-test VERSION_FILE="$$tmp/Cargo.toml" VERSION_LOCK="$$tmp/Cargo.lock" >/dev/null || { echo "set-version is not idempotent"; exit 1; }; \
 	  echo "set-version-test: ok ($$ws workspace crates)"
+
+# Cargo.toml moves only on a minor or major release (release prep bumps it to
+# X.Y.0); a patch release is a tag alone, and CI stamps the tag's version into
+# everything it ships. `set-version` above covers the binaries and the crate.
+# These two cover the rest: the image tags in the deploy/ tarball attached to
+# the release, and the pinned version on the docs page for banlieue-api.
+#
+# STAMP_DEPLOY_DIR: every `image: ghcr.io/firestoned/banlieue...:vX.Y.Z` line
+# under it takes the new version, whatever version it said before (a suffix
+# such as `-distroless` is kept). Comment lines are left alone. Fails on a
+# banlieue image pinned by digest (the digest would name the old image), and
+# unless at least one image line moved and none is left at another version.
+#
+# STAMP_DOCS: each occurrence of the workspace version (Cargo.toml) in these
+# pages becomes the new one. Fails if a page no longer names the workspace
+# version, so a page that drifted is caught rather than silently skipped.
+STAMP_DEPLOY_DIR ?= deploy
+STAMP_DOCS ?= docs/src/developer/rust-api-crate.md
+
+.PHONY: stamp-manifests
+stamp-manifests: ## Stamp VERSION into every banlieue image tag under STAMP_DEPLOY_DIR (release CI; patch releases leave deploy/ at the workspace version)
+	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make stamp-manifests VERSION=1.2.3"; exit 1; }
+	@printf '%s' "$(VERSION)" | grep -q -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || { echo "VERSION '$(VERSION)' is not X.Y.Z[-pre]"; exit 1; }
+	@files=$$(find $(STAMP_DEPLOY_DIR) -type f \( -name '*.yaml' -o -name '*.yml' \) | sort); \
+	  test -n "$$files" || { echo "$(STAMP_DEPLOY_DIR): no YAML files"; exit 1; }; \
+	  pinned=$$(grep -H -n -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:[^[:space:]]*@sha256:' $$files || true); \
+	  if [ -n "$$pinned" ]; then echo "$(STAMP_DEPLOY_DIR): banlieue images pinned by digest cannot be re-tagged:"; echo "$$pinned"; exit 1; fi; \
+	  NEW="$(VERSION)" perl -i -pe 's{^(\s*-?\s*image:\s*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v)\d+\.\d+\.\d+(?:-(?!distroless)[0-9A-Za-z.]+)*}{$${1}$$ENV{NEW}}' $$files; \
+	  moved=$$(grep -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v' $$files | grep -c -F ":v$(VERSION)" || true); \
+	  stale=$$(grep -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v[0-9]' $$files | grep -v -F ":v$(VERSION)" || true); \
+	  if [ -n "$$stale" ]; then echo "$(STAMP_DEPLOY_DIR): image lines not at v$(VERSION):"; echo "$$stale"; exit 1; fi; \
+	  if [ "$$moved" = "0" ]; then echo "$(STAMP_DEPLOY_DIR): no banlieue image line found"; exit 1; fi; \
+	  echo "$(STAMP_DEPLOY_DIR): $$moved banlieue image lines at v$(VERSION)"
+
+.PHONY: stamp-docs
+stamp-docs: ## Replace the workspace version with VERSION in STAMP_DOCS (release docs build)
+	@test -n "$(VERSION)" || { echo "set VERSION, e.g. make stamp-docs VERSION=1.2.3"; exit 1; }
+	@printf '%s' "$(VERSION)" | grep -q -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$' || { echo "VERSION '$(VERSION)' is not X.Y.Z[-pre]"; exit 1; }
+	@old=$$(awk -F'"' '/^\[workspace\.package\]/ { p = 1; next } /^\[/ { p = 0 } p && /^version *=/ { print $$2; exit }' $(VERSION_FILE)); \
+	  test -n "$$old" || { echo "$(VERSION_FILE): no [workspace.package] version"; exit 1; }; \
+	  for f in $(STAMP_DOCS); do \
+	    if [ "$$old" = "$(VERSION)" ]; then echo "$$f: already at $(VERSION)"; continue; fi; \
+	    grep -q -F "$$old" "$$f" || { echo "$$f: does not name the workspace version $$old; bring it back in step at release prep"; exit 1; }; \
+	    OLD="$$old" NEW="$(VERSION)" perl -i -pe 's/(?<![0-9.])\Q$$ENV{OLD}\E(?![0-9])/$$ENV{NEW}/g' "$$f"; \
+	    if grep -q -E "(^|[^0-9.])$$(printf '%s' "$$old" | sed 's/\./\\./g')([^0-9]|$$)" "$$f"; then echo "$$f: still names $$old"; exit 1; fi; \
+	    echo "$$f: $$old -> $(VERSION)"; \
+	  done
+
+# Runs both stamps on scratch copies: only banlieue image lines and docs
+# version strings change, a second run changes nothing, and a stale page fails.
+.PHONY: stamp-version-test
+stamp-version-test: ## Prove stamp-manifests and stamp-docs change only what they should, and are idempotent
+	@tmp=$$(mktemp -d); trap 'rm -rf "$$tmp"' EXIT; \
+	  git ls-files -z -- $(STAMP_DEPLOY_DIR) $(STAMP_DOCS) Cargo.toml | tar --null -T - -cf - | tar -xf - -C "$$tmp"; \
+	  v=0.0.0-stamp-test; \
+	  $(MAKE) --no-print-directory stamp-manifests VERSION=$$v STAMP_DEPLOY_DIR="$$tmp/$(STAMP_DEPLOY_DIR)" || exit 1; \
+	  imgs=$$(grep -r -h -E '^[[:space:]]*-?[[:space:]]*image:[[:space:]]*"?ghcr\.io/firestoned/banlieue[a-z0-9-]*:v[0-9]' $(STAMP_DEPLOY_DIR) | grep -c . || true); \
+	  diff=$$(diff -r $(STAMP_DEPLOY_DIR) "$$tmp/$(STAMP_DEPLOY_DIR)" | grep '^>' || true); \
+	  n=$$(printf '%s\n' "$$diff" | grep -c . || true); \
+	  if [ "$$n" != "$$imgs" ]; then echo "stamp-manifests changed $$n lines, expected $$imgs (one per banlieue image line)"; exit 1; fi; \
+	  if printf '%s\n' "$$diff" | grep -v -F ":v$$v" | grep -q .; then echo "stamp-manifests changed a line other than an image tag:"; printf '%s\n' "$$diff" | grep -v -F ":v$$v"; exit 1; fi; \
+	  cp -R "$$tmp/$(STAMP_DEPLOY_DIR)" "$$tmp/again"; \
+	  $(MAKE) --no-print-directory stamp-manifests VERSION=$$v STAMP_DEPLOY_DIR="$$tmp/$(STAMP_DEPLOY_DIR)" >/dev/null || { echo "stamp-manifests is not idempotent"; exit 1; }; \
+	  diff -r -q "$$tmp/again" "$$tmp/$(STAMP_DEPLOY_DIR)" >/dev/null || { echo "stamp-manifests changed files on a second run"; exit 1; }; \
+	  docs=""; for f in $(STAMP_DOCS); do docs="$$docs $$tmp/$$f"; done; \
+	  $(MAKE) --no-print-directory stamp-docs VERSION=$$v VERSION_FILE="$$tmp/Cargo.toml" STAMP_DOCS="$$docs" || exit 1; \
+	  for f in $(STAMP_DOCS); do \
+	    if diff "$$f" "$$tmp/$$f" | grep '^>' | grep -v -F "$$v" | grep -q .; then echo "stamp-docs changed a line without the new version in $$f"; exit 1; fi; \
+	  done; \
+	  if $(MAKE) --no-print-directory stamp-docs VERSION=9.9.9 VERSION_FILE="$$tmp/Cargo.toml" STAMP_DOCS="$$docs" >/dev/null 2>&1; then echo "stamp-docs accepted a page that no longer names the workspace version"; exit 1; fi; \
+	  if $(MAKE) --no-print-directory stamp-manifests 'VERSION=1.2.3;x' STAMP_DEPLOY_DIR="$$tmp/again" >/dev/null 2>&1; then echo "stamp-manifests accepted a malformed VERSION"; exit 1; fi; \
+	  echo "stamp-version-test: ok ($$imgs image lines, $(words $(STAMP_DOCS)) docs pages)"
 
 # The one crate published to crates.io (ADR-0100), and the Kubernetes version
 # its packaged copy is built against. A library must not enable a k8s-openapi

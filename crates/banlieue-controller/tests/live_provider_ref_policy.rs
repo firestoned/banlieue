@@ -64,8 +64,9 @@ fn machine_spec(provider_ref: &Value) -> Value {
         "numCpus": 1,
         "memoryMiB": 1024,
         "firmware": "efi",
-        "disks": [],
-        "network": []
+        // The CRD needs at least one of each; the policies under test read neither.
+        "disks": [{ "name": "os", "sizeGiB": 10 }],
+        "network": [{ "name": "eth0", "portGroup": "pg", "ipam": {} }]
     })
 }
 
@@ -135,9 +136,9 @@ async fn may_patch_machine(user: &str, patch: Value) -> bool {
     )
 }
 
-#[tokio::test]
-#[ignore = "needs a real API server with the CRDs and the provider-ref policy"]
-async fn only_the_controller_writes_the_provider_ref_namespace() {
+/// Create the tenant namespace if it is missing. Every test calls this: the test runner orders
+/// them by name, so none may count on another having made it.
+async fn ensure_tenant_namespace() {
     let ns: Api<k8s_openapi::api::core::v1::Namespace> = Api::all(admin().await);
     let _ = ns
         .create(
@@ -149,6 +150,12 @@ async fn only_the_controller_writes_the_provider_ref_namespace() {
             .unwrap(),
         )
         .await;
+}
+
+#[tokio::test]
+#[ignore = "needs a real API server with the CRDs and the provider-ref policy"]
+async fn only_the_controller_writes_the_provider_ref_namespace() {
+    ensure_tenant_namespace().await;
     let machines: Api<VSphereMachine> = Api::namespaced(admin().await, TENANT_NAMESPACE);
     let _ = machines.delete(FIXTURE, &DeleteParams::default()).await;
 
@@ -318,6 +325,7 @@ async fn may_create_provider(user: &str, selector: Option<Value>) -> bool {
 #[tokio::test]
 #[ignore = "needs a real API server with the CRDs and the namespace-selector policy"]
 async fn only_platform_admins_set_a_provider_namespace_selector() {
+    ensure_tenant_namespace().await;
     let admin = admin().await;
     revoke(&admin).await;
     grant(&admin, false).await;

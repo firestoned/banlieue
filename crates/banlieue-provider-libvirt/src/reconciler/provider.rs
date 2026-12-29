@@ -344,6 +344,7 @@ fn guest_capacity(
         memory_available_mi_b: available_memory_mib(host.available_mib, host.memory_mib),
         storage,
         devices: Vec::new(),
+        mac_hosts: None,
     })
 }
 

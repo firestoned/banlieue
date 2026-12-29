@@ -133,6 +133,11 @@ spec:
       # m7i supports NitroTPM, so the class lands in each zone's tpmVmClasses.
       - vmClass: ec2-small-tpm
         size: m7i.large
+      # The nitroEnclave class of examples/41-vmclass-ec2-nitro-enclave.yaml:
+      # c6a.xlarge supports Nitro Enclaves (m7i.large does not: no 2-vCPU
+      # x86 type does) and leaves the parent a full core beside the enclave.
+      - vmClass: ec2-enclave
+        size: c6a.xlarge
 ---
 # `Template`: ref is the ID of an AMI you registered (EBS-backed, x86_64 or
 # arm64), UEFI with TpmSupport=v2.0 if the class asks for a TPM (ADR-0167

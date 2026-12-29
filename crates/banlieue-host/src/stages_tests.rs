@@ -689,10 +689,17 @@ mod tests {
             h.exists(Path::new("/dev/net/tun")),
             "the tun node exists before the provider starts"
         );
-        // One user and one group record per guest uid, plus a uid link each.
+        // One user and one group record per guest uid and per guest's vTPM
+        // (ADR-0195), plus a uid link each.
         let records = h.list(Path::new(USERDB_DIR));
-        assert_eq!(records.len(), 4 * TEST_UID_COUNT as usize, "{records:?}");
+        assert_eq!(records.len(), 8 * TEST_UID_COUNT as usize, "{records:?}");
         assert!(h.getent("passwd", "2000003").is_some());
+        assert!(
+            h.getent("passwd", "2100000")
+                .is_some_and(|l| l.starts_with("banlieue-t2000000:")),
+            "the first guest's vTPM account"
+        );
+
         // The host config is the provider's own.
         let text = String::from_utf8(h.read(Path::new(HOST_CONFIG)).unwrap()).unwrap();
         let config = HostConfig::parse(&text).unwrap();
@@ -1372,11 +1379,18 @@ mod tests {
         for uid in s.uid_base..=s.uid_end() {
             let line = h.getent("passwd", &format!("banlieue-g{uid}")).unwrap();
             assert!(line.contains(&format!(":{uid}:{uid}:")), "{line}");
+            // And its vTPM's account (ADR-0195).
+            let t = s.tpm_uid(uid);
+            let line = h.getent("passwd", &format!("banlieue-t{uid}")).unwrap();
+            assert!(line.contains(&format!(":{t}:{t}:")), "{line}");
         }
-        assert_eq!(count(&h, "useradd --system --uid"), TEST_UID_COUNT as usize);
+        assert_eq!(
+            count(&h, "useradd --system --uid"),
+            2 * TEST_UID_COUNT as usize
+        );
         assert_eq!(
             count(&h, "groupadd --system --gid"),
-            TEST_UID_COUNT as usize
+            2 * TEST_UID_COUNT as usize
         );
 
         for unit in GUEST_UNITS {
@@ -1643,6 +1657,92 @@ mod tests {
         install_all(&h, &settings(&h), &opts()).await.unwrap();
         assert_eq!(without_serial(h.snapshot()), before);
         assert!(config_text(&h).contains("certificate_ttl_secs = 7200"));
+    }
+
+    /// Turn an installed host into one as it was before v0.7.8 with OpenBao as
+    /// its signer (ADR-0193): that section, and no `tpm_uid_base` (ADR-0195).
+    fn make_openbao_host_from_before_the_vtpm_range(h: &FakeHost) -> HostConfig {
+        let mut c = kept_config(h);
+        c.guests.tpm_uid_base = None;
+        c.attestation = Some(
+            toml::from_str(
+                r#"certificate_ttl_secs = 7200
+[openbao]
+address = "https://bao.example.com:8200"
+auth_mount = "kubernetes"
+auth_role = "x509pop-provider"
+pki_mount = "x509pop"
+pki_role = "node"
+trust_domain = "example.org"
+"#,
+            )
+            .unwrap(),
+        );
+        // Rewritten with the owner the installed file already has.
+        let owner = h.stat(Path::new(HOST_CONFIG)).unwrap().owner;
+        h.write(
+            Path::new(HOST_CONFIG),
+            toml::to_string(&c).unwrap().as_bytes(),
+            0o640,
+            &owner,
+        )
+        .unwrap();
+        c
+    }
+
+    /// Found on the v0.7.8 upgrade: a plain re-run must add the vTPM range and
+    /// leave the OpenBao signer alone, with no CA made on the host.
+    #[tokio::test]
+    async fn a_rerun_adds_the_vtpm_range_and_keeps_the_openbao_signer() {
+        let h = fake_host();
+        install_all(&h, &settings(&h), &opts()).await.unwrap();
+        let before = make_openbao_host_from_before_the_vtpm_range(&h);
+        install_all(&h, &settings(&h), &opts()).await.unwrap();
+
+        let after = kept_config(&h);
+        assert_eq!(
+            after.guests.tpm_uid_base,
+            Some(crate::settings::DEFAULT_TPM_UID_BASE)
+        );
+        assert_eq!(after.attestation, before.attestation);
+        assert!(!h.exists(Path::new(CA_DIR)), "no CA on the host");
+        assert!(!h.exists(Path::new(PENDING_DIR)));
+
+        let settled = without_serial(h.snapshot());
+        install_all(&h, &settings(&h), &opts()).await.unwrap();
+        assert_eq!(without_serial(h.snapshot()), settled, "and then a no-op");
+    }
+
+    /// `--force` regenerates the config; dropping the signer would leave every
+    /// guest unable to attest.
+    #[tokio::test]
+    async fn force_keeps_the_openbao_signer_and_makes_no_ca() {
+        let h = fake_host();
+        install_all(&h, &settings(&h), &opts()).await.unwrap();
+        let before = make_openbao_host_from_before_the_vtpm_range(&h);
+        let fresh = crate::settings::resolve_fresh(&host_args(), &h).unwrap();
+        install_all(&h, &fresh, &force()).await.unwrap();
+        assert_eq!(kept_config(&h).attestation, before.attestation);
+        assert!(!h.exists(Path::new(CA_DIR)));
+    }
+
+    #[test]
+    fn status_names_the_openbao_signer() {
+        let h = fake_host();
+        h.put_dir("/etc/banlieue");
+        let s = settings(&h);
+        let text = render::host_config(&s, &h, &release()).unwrap();
+        h.write(
+            Path::new(HOST_CONFIG),
+            text.as_bytes(),
+            0o640,
+            &crate::ops::Owner::root(),
+        )
+        .unwrap();
+        make_openbao_host_from_before_the_vtpm_range(&h);
+        let line = attestation_status(&h);
+        assert!(line.contains("OpenBao"), "{line}");
+        assert!(line.contains("https://bao.example.com:8200"), "{line}");
     }
 
     #[tokio::test]

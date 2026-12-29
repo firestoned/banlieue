@@ -1,0 +1,13 @@
+<ReleaseHostsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>d4904fd9-82c2-4ea5-adfe-a9cc3EXAMPLE</requestId>
+    <unsuccessful>
+        <item>
+            <error>
+                <message>Dedicated host 'h-012a3456b7890cdef' cannot be released as it is occupied</message>
+                <code>Client.InvalidHost.Occupied</code>
+            </error>
+            <resourceId>h-012a3456b7890cdef</resourceId>
+        </item>
+    </unsuccessful>
+    <successful/>
+</ReleaseHostsResponse>

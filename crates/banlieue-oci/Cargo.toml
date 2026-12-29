@@ -2,7 +2,7 @@
 name = "banlieue-oci"
 # Internal to the workspace: only banlieue-api is published (ADR-0100).
 publish = false
-description = "Minimal first-party OCI distribution client: push one file as a single-layer OCI artifact, and pull it back by digest into a sparse file. Pure Rust (ADR-0064)."
+description = "Minimal first-party OCI distribution client: push one file as a single-layer OCI artifact, pull it back by digest into a sparse file, and read one file out of a single-layer container image. Pure Rust (ADR-0064, ADR-0197)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,7 +16,9 @@ authors.workspace = true
 
 [dependencies]
 reqwest.workspace = true
-tokio = { workspace = true, features = ["fs", "io-util"] }
+# `sync`: the channel that hands a streamed layer to the blocking tar walk
+# (image_file.rs).
+tokio = { workspace = true, features = ["fs", "io-util", "sync"] }
 tokio-util.workspace = true
 futures.workspace = true
 serde.workspace = true

@@ -103,7 +103,7 @@ edit bootstrap-base.json '.Statement += [.Statement[0]]'
 expect_fail "the two bases share a statement ID (the boundary merges them)"
 
 fresh
-edit runtime-base.json ".Statement += [$(allow "$(printf 'P%.0s' $(seq 1 6200))" ec2:DescribeInstances '*')]"
+edit runtime-base.json ".Statement += [$(allow Pad ec2:DescribeInstances "$(printf 'P%.0s' $(seq 1 6200))")]"
 expect_fail "the boundary outgrows a managed policy"
 
 fresh
@@ -127,6 +127,36 @@ else
   echo "FAIL: rendering both bases writes boundary.json with every statement of both"
   failures=$((failures + 1))
 fi
+
+# IAM refuses a managed policy over 6,144 characters, whitespace not counted,
+# and counts the site's values, not the placeholders.
+size_of() { tr -d '[:space:]' <"$1" | wc -c | tr -d ' '; }
+readonly LONGEST_REGION=ap-southeast-1
+LONGEST_BUCKET="$(printf 'b%.0s' {1..63})"
+LONGEST_ROLE="$(printf 'r%.0s' {1..64})"
+rm -rf "$out"
+if ACCOUNT_ID=111122223333 REGION="$LONGEST_REGION" STAGING_BUCKET="$LONGEST_BUCKET" VMIMPORT_ROLE_NAME="$LONGEST_ROLE" \
+  EC2_IAM_DIR="$WORK/iam" "$RENDER" "$out" runtime-base.json bootstrap-base.json >/dev/null 2>&1 &&
+  [[ "$(size_of "$out/boundary.json")" -le 6144 ]]; then
+  echo "ok: the boundary fits a managed policy with the longest names a site may use"
+else
+  echo "FAIL: the boundary fits a managed policy with the longest names a site may use ($(size_of "$out/boundary.json") characters)"
+  failures=$((failures + 1))
+fi
+
+# The merged boundary grants exactly what the bases grant.
+if [[ "$(jq -S -c '[.Statement[] | del(.Sid)]' "$out/boundary.json")" == \
+  "$(jq -S -c -s '[.[].Statement[] | del(.Sid)]' "$out/runtime-base.json" "$out/bootstrap-base.json")" ]]; then
+  echo "ok: the boundary's statements are the bases', statement IDs aside"
+else
+  echo "FAIL: the boundary's statements are the bases', statement IDs aside"
+  failures=$((failures + 1))
+fi
+
+# A base that fits only while its placeholders are unfilled fails the check.
+fresh
+edit runtime-base.json '.Statement += [range(6) | {Sid: "Pad\(.)", Effect: "Allow", Action: "ec2:DescribeHosts", Resource: "arn:aws:ec2:REGION:ACCOUNT_ID:dedicated-host/*"}]'
+expect_fail "the boundary outgrows a managed policy once the site's values are filled in"
 
 rm -rf "$out"
 if ACCOUNT_ID=111122223333 REGION=ca-central-1 PROVIDER_TAG_VALUE=ns.name \

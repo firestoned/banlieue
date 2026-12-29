@@ -103,7 +103,7 @@ pub trait RawDisk: Send + Sync {
 
 impl RawDisk for Vec<u8> {
     fn len(&self) -> u64 {
-        self.as_slice().len() as u64
+        Vec::len(self) as u64
     }
 
     fn open(&self) -> io::Result<Box<dyn Read + Send>> {

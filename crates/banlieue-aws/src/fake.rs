@@ -58,6 +58,17 @@
 //!   (none by default): EC2 answered not found for an instance that had
 //!   just reached `running` and the key on the next read (ADR-0167
 //!   Decision 1, seen live 2026-11-27).
+//! - **Nitro Enclaves** (ADR-0187; each answer is EC2's own, from
+//!   `RunInstances --dry-run` in `ca-central-1` on 2026-12-18):
+//!   `InvalidParameterCombination` (400) for `EnclaveOptions.Enabled=true`
+//!   with `HibernationOptions.Configured=true`, checked before the type, so
+//!   it is the answer even on a type without enclaves; then
+//!   `InvalidParameterValue` (400) for enclaves on a type whose
+//!   [`InstanceTypeInfo::nitro_enclaves_supported`] is false (t3.small and
+//!   m7i.large, the preset's two types, both answered this). Hibernation
+//!   alone, and `EnclaveOptions.Enabled=false` on any type, are accepted.
+//!   A launched instance records the option and describes show it
+//!   ([`Instance::enclave_enabled`]), across stop and start.
 //! - **Unknown names**: `InvalidParameterValue` (400) for a zone or an
 //!   instance type the fake does not know at launch, `InvalidInstanceType`
 //!   (400) for one asked of `DescribeInstanceTypes`, `MissingParameter`
@@ -95,6 +106,25 @@
 //!   [`crate::retry::SUSTAINED_THROTTLE_COUNT`] of them within the window;
 //!   [`FakeEc2::reset_throttling`] stands for the window passing.
 //!
+//! - **Dedicated Hosts** (ADR-0196): AWS's documented codes, none of them
+//!   seen live yet. `AllocateHosts` answers `HostLimitExceeded` at the quota
+//!   of [`crate::host::host_quota_code`], `InsufficientHostCapacity` (500)
+//!   in a zone out of capacity, `UnsupportedHostConfiguration` where the
+//!   type is not offered, and `UnauthorizedOperation` for anything but one
+//!   tagged `mac2-m2.metal` host with auto-placement and recovery off. A
+//!   launch or a start on a host answers `InsufficientCapacityOnHost` when it
+//!   is taken, `InvalidHostState` while it is scrubbed,
+//!   `IncompatibleHostRequirements` for another type or zone and
+//!   `InvalidHostID.NotFound` once released. A stop or a terminate leaves the
+//!   host `pending` ([`FakeEc2::set_host_scrub_describes`]). `ReleaseHosts`
+//!   refuses an occupied host, a scrubbed one and one under 24 hours old
+//!   ([`FakeEc2::age_host`]). **Assumed, for roadmap 28's phase 0 to
+//!   confirm**: the code for the 24 hours and for a Mac launched without a
+//!   host, that a host cannot be released while scrubbed, that a move to
+//!   another zone is refused by `ModifyInstancePlacement` and not by the
+//!   start, and that Macs use no vCPU quota. Simpler than EC2: a released
+//!   host stops counting against the quota at once.
+//!
 //! What EC2 allows, the fake allows: terminating an instance that is
 //! already terminating, terminated or gone (`Ok(None)` once it has
 //! vanished); stopping a `stopping` or `stopped` instance; disabling the
@@ -115,7 +145,11 @@
 //! `Placement.AvailabilityZone` (`MissingParameter`), where EC2 would pick
 //! a zone; banlieue always names one. Where it is simpler: the vCPU quota is
 //! one number, where EC2 counts per instance family bucket; NitroTPM
-//! depends on the type only, not also on the AMI's `TpmSupport`.
+//! depends on the type only, not also on the AMI's `TpmSupport`. Nitro
+//! Enclaves depend on the type's flag alone: the parent's floor (two
+//! physical cores, so one is left after the enclave's) is not checked
+//! separately, since EC2 already reports the types below it `unsupported`
+//! and refuses them on that flag.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -127,7 +161,8 @@ use base64::Engine as _;
 use crate::api::Ec2Api;
 use crate::console::READY_MARKER;
 use crate::error::{AwsFault, Error, Result, classify};
-use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest};
+use crate::host::{self, AllocateHostRequest, Host};
+use crate::instance::{self, EkKeyType, MAX_USER_DATA_BYTES, RunInstancesRequest, is_mac_type};
 use crate::publish::ImageSummary;
 use crate::quotas::{EC2_SERVICE_CODE, QUOTA_STANDARD, ServiceQuota, get_service_quota};
 use crate::retry::Throttling;
@@ -137,6 +172,9 @@ use crate::types::{
     TpmEkPub,
 };
 use crate::volume::{self, Volume, VolumeAttachment, VolumeState};
+
+#[path = "fake_hosts.rs"]
+mod hosts;
 
 /// Describes that answer `InvalidInstanceID.NotFound` for a fresh instance
 /// (seen once in the trial).
@@ -168,6 +206,9 @@ const CODE_VOLUME_NOT_FOUND: &str = "InvalidVolume.NotFound";
 const CODE_VOLUME_IN_USE: &str = "VolumeInUse";
 const CODE_INCORRECT_VOLUME_STATE: &str = "IncorrectState";
 const CODE_NO_SUCH_QUOTA: &str = "NoSuchResourceException";
+const CODE_INVALID_PARAMETER_COMBINATION: &str = "InvalidParameterCombination";
+/// EC2's answer to enclaves with hibernation (live dry-run, 2026-12-18).
+const MESSAGE_ENCLAVE_WITH_HIBERNATION: &str = "You cannot enable Nitro Enclaves and hibernation on the same instance. Disable either Nitro Enclaves or hibernation and try again.";
 
 const P_IMAGE_ID: &str = "ImageId";
 const P_INSTANCE_TYPE: &str = "InstanceType";
@@ -176,6 +217,7 @@ const P_MAX_COUNT: &str = "MaxCount";
 const P_CLIENT_TOKEN: &str = "ClientToken";
 const P_USER_DATA: &str = "UserData";
 const P_ZONE: &str = "Placement.AvailabilityZone";
+const P_HOST_ID: &str = "Placement.HostId";
 const P_HTTP_TOKENS: &str = "MetadataOptions.HttpTokens";
 const P_HOP_LIMIT: &str = "MetadataOptions.HttpPutResponseHopLimit";
 const P_HTTP_ENDPOINT: &str = "MetadataOptions.HttpEndpoint";
@@ -183,6 +225,8 @@ const P_ROOT_ENCRYPTED: &str = "BlockDeviceMapping.1.Ebs.Encrypted";
 const P_ROOT_DELETE_ON_TERMINATION: &str = "BlockDeviceMapping.1.Ebs.DeleteOnTermination";
 const P_PUBLIC_IP: &str = "NetworkInterface.1.AssociatePublicIpAddress";
 const P_INSTANCE_PROFILE_PREFIX: &str = "IamInstanceProfile";
+const P_ENCLAVE_ENABLED: &str = instance::P_ENCLAVE_ENABLED;
+const P_HIBERNATION_CONFIGURED: &str = "HibernationOptions.Configured";
 const P_TAG_SPECIFICATION_PREFIX: &str = "TagSpecification.";
 const P_RESOURCE_TYPE_SUFFIX: &str = ".ResourceType";
 /// What EC2 or the fake requires of every `RunInstances`.
@@ -238,9 +282,13 @@ const CA_CENTRAL_1_ZONES: [(&str, &str); 3] = [
     ("ca-central-1b", "cac1-az2"),
     ("ca-central-1d", "cac1-az4"),
 ];
-const CA_CENTRAL_1_TYPES: [&str; 2] = ["t3.small", "m7i.large"];
-/// Both preset types have 2 default vCPUs.
+/// The preset's types and their memory in MiB, as `DescribeInstanceTypes`
+/// reports them in `ca-central-1`.
+const CA_CENTRAL_1_TYPES: [(&str, u64); 2] = [("t3.small", 2048), ("m7i.large", 8192)];
+/// Both preset types have 2 default vCPUs: one core, two threads.
 const PRESET_VCPUS: u32 = 2;
+const PRESET_CORES: u32 = 1;
+const PRESET_THREADS_PER_CORE: u32 = 2;
 /// The trial's raised vCPU quota (`L-1216C47A`, default 5).
 const PRESET_VCPU_QUOTA: u32 = 16;
 const ARCH_X86_64: &str = "x86_64";
@@ -295,9 +343,15 @@ struct FakeInstance {
     /// Describes that showed it `running` since its last start.
     running_describes: u32,
     console_ready: bool,
+    /// The instance status check passes, until the next start.
+    status_check_ok: bool,
     imds_enabled: bool,
     /// EK reads left that answer not found since the last launch or start.
     ek_not_found_left: u32,
+    /// The Dedicated Host it is on, or pinned to while stopped.
+    host_id: Option<String>,
+    /// Launched with `EnclaveOptions.Enabled=true`.
+    enclave_enabled: bool,
 }
 
 impl FakeInstance {
@@ -314,6 +368,8 @@ impl FakeInstance {
             tags: self.tags.clone(),
             instance_type: self.instance_type.clone(),
             lifecycle: None,
+            host_id: self.host_id.clone(),
+            enclave_enabled: self.enclave_enabled,
         }
     }
 
@@ -321,12 +377,14 @@ impl FakeInstance {
         self.state.is_gone()
     }
 
-    /// Whether the instance counts against the vCPU quota.
+    /// Whether the instance counts against the vCPU quota: not on a host,
+    /// which has its own.
     fn holds_vcpus(&self) -> bool {
-        matches!(
-            self.state,
-            InstanceState::Pending | InstanceState::Running | InstanceState::Stopping
-        )
+        self.host_id.is_none()
+            && matches!(
+                self.state,
+                InstanceState::Pending | InstanceState::Running | InstanceState::Stopping
+            )
     }
 }
 
@@ -366,6 +424,12 @@ struct State {
     next_instance: u64,
     next_host: u32,
     next_request: u64,
+    hosts: BTreeMap<String, hosts::FakeHost>,
+    host_tokens: BTreeMap<String, hosts::HostTokenUse>,
+    scrub_describes: u32,
+    /// Describes that show a new host `pending` before it is `available`.
+    new_host_describes: u32,
+    next_dedicated_host: u64,
 }
 
 impl State {
@@ -498,6 +562,10 @@ impl State {
         self.next_instance += 1;
         let host = FIRST_HOST_OCTET + self.next_host % (MAX_HOST_OCTET - FIRST_HOST_OCTET + 1);
         self.next_host += 1;
+        let host_id = params.get(P_HOST_ID).cloned();
+        if let Some(host_id) = &host_id {
+            self.occupy_host(host_id, &id);
+        }
         let imds_enabled = params.get(P_HTTP_ENDPOINT).is_none_or(|v| v != DISABLED);
         self.instances.insert(
             id.clone(),
@@ -513,8 +581,11 @@ impl State {
                 terminated_shown: 0,
                 running_describes: 0,
                 console_ready: false,
+                status_check_ok: false,
                 imds_enabled,
                 ek_not_found_left: self.ek_not_found_reads,
+                host_id,
+                enclave_enabled: is_true(params, P_ENCLAVE_ENABLED),
             },
         );
         let root = FakeVolume {
@@ -600,6 +671,11 @@ fn param<'a>(params: &'a BTreeMap<String, String>, key: &str) -> &'a str {
     params.get(key).map_or("", String::as_str)
 }
 
+/// Whether the Query boolean `key` is set to `true` (EC2 ignores case).
+fn is_true(params: &BTreeMap<String, String>, key: &str) -> bool {
+    param(params, key).eq_ignore_ascii_case(TRUE)
+}
+
 /// The tags of the request's `instance` tag specification.
 fn instance_tags(params: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     spec_tags(params, TagResourceType::Instance)
@@ -683,7 +759,8 @@ fn fake_ek(instance_id: &str, key_type: EkKeyType) -> Vec<u8> {
         .to_vec()
 }
 
-/// Required parameters, user data, and names the region knows.
+/// Required parameters, user data, names the region knows, and the Nitro
+/// Enclaves rules.
 fn check_parameters(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
     if let Some(missing) = REQUIRED_PARAMS
         .into_iter()
@@ -722,13 +799,50 @@ fn check_parameters(s: &mut State, params: &BTreeMap<String, String>) -> Result<
             &format!("Invalid value '{instance_type}' for InstanceType."),
         ));
     }
-    Ok(())
+    check_enclave(s, params)
 }
 
-/// Offering, capacity and quota for a new instance.
+/// Nitro Enclaves: never with hibernation, and only on a type that reports
+/// support, in the order EC2 checked them live.
+fn check_enclave(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
+    if !is_true(params, P_ENCLAVE_ENABLED) {
+        return Ok(());
+    }
+    if is_true(params, P_HIBERNATION_CONFIGURED) {
+        return Err(s.bad_request(
+            CODE_INVALID_PARAMETER_COMBINATION,
+            MESSAGE_ENCLAVE_WITH_HIBERNATION,
+        ));
+    }
+    let instance_type = param(params, P_INSTANCE_TYPE);
+    let supported = s
+        .types
+        .get(instance_type)
+        .is_some_and(|t| t.nitro_enclaves_supported);
+    if supported {
+        return Ok(());
+    }
+    Err(s.bad_request(
+        CODE_INVALID_PARAMETER_VALUE,
+        &format!(
+            "You cannot enable Nitro Enclaves for \"{instance_type}\" instance types. Specify a supported instance type and try again."
+        ),
+    ))
+}
+
+/// Offering, capacity and quota for a new instance, or the host it names.
 fn check_placement(s: &mut State, params: &BTreeMap<String, String>) -> Result<()> {
     let zone = param(params, P_ZONE).to_string();
     let instance_type = param(params, P_INSTANCE_TYPE).to_string();
+    if let Some(host_id) = params.get(P_HOST_ID) {
+        return s.check_host(host_id, &instance_type, &zone);
+    }
+    if is_mac_type(&instance_type) {
+        return Err(s.bad_request(
+            CODE_INVALID_PARAMETER_VALUE,
+            &format!("(fake) {instance_type} runs only on a Dedicated Host"),
+        ));
+    }
     let offered_in: Vec<String> = s
         .zones
         .iter()
@@ -792,6 +906,8 @@ impl FakeEc2 {
             state: Mutex::new(State {
                 visibility_delay: DEFAULT_VISIBILITY_DELAY,
                 terminated_describes: DEFAULT_TERMINATED_DESCRIBES,
+                scrub_describes: hosts::DEFAULT_SCRUB_DESCRIBES,
+                new_host_describes: 0,
                 throttling: Throttling::default(),
                 ..State::default()
             }),
@@ -800,18 +916,23 @@ impl FakeEc2 {
 
     /// The trial's region: zones `ca-central-1a`, `-1b` and `-1d` (IDs
     /// `cac1-az1`, `-az2` and `-az4`); `t3.small` and `m7i.large` (2 vCPUs,
-    /// `x86_64`, NitroTPM 2.0, legacy BIOS and UEFI) offered in all three;
-    /// a vCPU quota of 16, as raised in the trial.
+    /// `x86_64`, NitroTPM 2.0, legacy BIOS and UEFI, **no** Nitro Enclaves,
+    /// as EC2 reports both) offered in all three; a vCPU quota of 16, as
+    /// raised in the trial. Add an enclave-capable type (`m7i.xlarge`, 4
+    /// vCPUs, say) with [`Self::add_instance_type`] to launch enclaves.
     #[must_use]
     pub fn ca_central_1() -> Self {
         let fake = Self::new();
         for (name, id) in CA_CENTRAL_1_ZONES {
             fake.add_zone(name, id);
         }
-        for instance_type in CA_CENTRAL_1_TYPES {
+        for (instance_type, memory_mib) in CA_CENTRAL_1_TYPES {
             fake.add_instance_type(InstanceTypeInfo {
                 instance_type: instance_type.to_string(),
                 default_vcpus: PRESET_VCPUS,
+                default_cores: PRESET_CORES,
+                default_threads_per_core: PRESET_THREADS_PER_CORE,
+                memory_mib,
                 architectures: vec![ARCH_X86_64.to_string()],
                 nitro_tpm_supported: true,
                 nitro_tpm_versions: vec![NITRO_TPM_2_0.to_string()],
@@ -819,6 +940,7 @@ impl FakeEc2 {
                     BOOT_MODE_LEGACY_BIOS.to_string(),
                     BOOT_MODE_UEFI.to_string(),
                 ],
+                nitro_enclaves_supported: false,
             });
             for (zone, _) in CA_CENTRAL_1_ZONES {
                 fake.set_offered(zone, instance_type, true);
@@ -852,7 +974,8 @@ impl FakeEc2 {
     }
 
     /// Adds (or replaces) an instance type: its vCPUs count against the
-    /// quota, and its NitroTPM support decides [`Ec2Api::tpm_ek_pub`].
+    /// quota, its NitroTPM support decides [`Ec2Api::tpm_ek_pub`], and its
+    /// Nitro Enclaves support whether an enclave launch is accepted.
     pub fn add_instance_type(&self, info: InstanceTypeInfo) {
         self.lock().types.insert(info.instance_type.clone(), info);
     }
@@ -999,6 +1122,13 @@ impl FakeEc2 {
         }
     }
 
+    /// EC2's instance status check now passes, until the next start.
+    pub fn passes_status_check(&self, instance_id: &str) {
+        if let Some(instance) = self.lock().instances.get_mut(instance_id) {
+            instance.status_check_ok = true;
+        }
+    }
+
     // ----- inspection ----------------------------------------------------
 
     /// Instances the fake holds, vanished ones excepted.
@@ -1030,6 +1160,16 @@ impl FakeEc2 {
     #[must_use]
     pub fn volume_ids(&self) -> Vec<String> {
         self.lock().volumes.keys().cloned().collect()
+    }
+
+    /// Whether the instance was launched with Nitro Enclaves, without a
+    /// describe; `None` when unknown or vanished.
+    #[must_use]
+    pub fn peek_enclave_enabled(&self, instance_id: &str) -> Option<bool> {
+        self.lock()
+            .instances
+            .get(instance_id)
+            .map(|i| i.enclave_enabled)
     }
 
     /// Whether the instance's metadata endpoint is on; `None` when unknown
@@ -1151,13 +1291,21 @@ impl Ec2Api for FakeEc2 {
         let instance = s.instance(instance_id)?;
         let state = instance.state.clone();
         let instance_type = instance.instance_type.clone();
+        let zone_name = instance.zone_name.clone();
+        let host_id = instance.host_id.clone();
         match state {
             InstanceState::Pending => return Ok(InstanceState::Pending),
             InstanceState::Running => return Ok(InstanceState::Running),
             InstanceState::Stopped => {}
             _ => return Err(s.incorrect_state(instance_id, "started")),
         }
-        s.check_quota(&instance_type)?;
+        match &host_id {
+            Some(host_id) => {
+                s.check_host(host_id, &instance_type, &zone_name)?;
+                s.occupy_host(host_id, instance_id);
+            }
+            None => s.check_quota(&instance_type)?,
+        }
         let transition = s.transition_describes;
         let ek_not_found = s.ek_not_found_reads;
         let instance = s.instance(instance_id)?;
@@ -1167,18 +1315,29 @@ impl Ec2Api for FakeEc2 {
         instance.launch_time = jiff::Timestamp::now();
         instance.running_describes = 0;
         instance.console_ready = false;
+        instance.status_check_ok = false;
         Ok(InstanceState::Pending)
     }
 
     async fn console_output(&self, instance_id: &str) -> Result<String> {
         instance::get_console_output(instance_id)?;
         let mut s = self.call()?;
-        if !s.instance(instance_id)?.console_ready {
+        let instance = s.instance(instance_id)?;
+        // A Mac has no console output, whatever its guest writes (measured,
+        // roadmap 28 phase 0).
+        if !instance.console_ready || is_mac_type(&instance.instance_type) {
             return Ok(String::new());
         }
         Ok(format!(
             "{CONSOLE_BOOT_LINE}{CONSOLE_READY_TIMESTAMP}{READY_MARKER}{instance_id}{CONSOLE_LINE_END}"
         ))
+    }
+
+    async fn instance_reachable(&self, instance_id: &str) -> Result<bool> {
+        instance::describe_instance_status(instance_id)?;
+        let mut s = self.call()?;
+        let instance = s.instance(instance_id)?;
+        Ok(instance.state == InstanceState::Running && instance.status_check_ok)
     }
 
     async fn tpm_ek_pub(&self, instance_id: &str, key_type: EkKeyType) -> Result<TpmEkPub> {
@@ -1403,6 +1562,26 @@ impl Ec2Api for FakeEc2 {
             return Ok(None);
         }
         Err(err)
+    }
+
+    async fn allocate_host(&self, request: &AllocateHostRequest) -> Result<String> {
+        self.allocate_host_params(&request.to_request()?.params)
+    }
+
+    async fn find_hosts_by_tag(&self, key: &str, value: &str) -> Result<Vec<Host>> {
+        host::describe_hosts_by_tag_key(key)?;
+        instance::require("tag value", value)?;
+        Ok(self.call()?.find_hosts(key, value))
+    }
+
+    async fn release_host(&self, host_id: &str) -> Result<()> {
+        host::release_host(host_id)?;
+        self.call()?.release(host_id)
+    }
+
+    async fn set_instance_host(&self, instance_id: &str, host_id: &str) -> Result<()> {
+        host::modify_instance_host(instance_id, host_id)?;
+        self.call()?.place(instance_id, host_id)
     }
 
     fn throttling_sustained(&self) -> bool {

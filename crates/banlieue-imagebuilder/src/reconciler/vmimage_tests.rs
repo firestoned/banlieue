@@ -1753,6 +1753,8 @@ mod tests {
                 "operator-initramfs",
                 crate::ec2_guest::STEP_NO_WAIT_ONLINE,
                 crate::ec2_guest::STEP_USER_DATA,
+                crate::ec2_guest::STEP_ENCLAVE_UNIT,
+                crate::ec2_guest::STEP_ENCLAVE_RUN_UNIT,
                 crate::ec2_guest::STEP_READY_UNIT,
             ]
         );
@@ -1788,6 +1790,52 @@ mod tests {
             [EC2_HELPER.to_string()]
         );
         assert!(build_bundles(CloudGuests::EC2, Some(HELPER), None).is_empty());
+    }
+
+    const ENCLAVE: &str = "registry.internal:5000/enclave/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    #[test]
+    fn the_enclave_image_follows_the_ec2_helper_only_when_measured() {
+        // ADR-0197 Decision 2: after the guest helper, only for an ec2
+        // build, and only once it passed (the caller passes `None` until
+        // then).
+        let mut bundles = build_bundles(CloudGuests::EC2, Some(HELPER), Some(EC2_HELPER));
+        bundles.extend(enclave_bundle(
+            CloudGuests::EC2,
+            Some(EC2_HELPER),
+            Some(ENCLAVE),
+        ));
+        assert_eq!(bundles, [EC2_HELPER.to_string(), ENCLAVE.to_string()]);
+        assert_eq!(
+            enclave_bundle(CloudGuests::EC2, Some(EC2_HELPER), None),
+            None
+        );
+        assert_eq!(
+            enclave_bundle(CloudGuests::AZURE, Some(EC2_HELPER), Some(ENCLAVE)),
+            None
+        );
+        assert_eq!(enclave_bundle(CloudGuests::EC2, None, Some(ENCLAVE)), None);
+    }
+
+    #[test]
+    fn an_image_without_an_enclave_image_keeps_its_bundles() {
+        let before = build_bundles(CloudGuests::EC2, None, Some(EC2_HELPER));
+        let mut after = before.clone();
+        after.extend(enclave_bundle(CloudGuests::EC2, Some(EC2_HELPER), None));
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_changed_enclave_image_rebuilds() {
+        let mut desired = json!({"spec": {"artifacts": {}}});
+        with_bundles(&mut desired, &[EC2_HELPER.to_string(), ENCLAVE.to_string()]);
+        assert!(bundles_match(
+            &desired,
+            &[EC2_HELPER.to_string(), ENCLAVE.to_string()]
+        ));
+        assert!(!bundles_match(&desired, &[EC2_HELPER.to_string()]));
+        let other = ENCLAVE.replace("@sha256:a", "@sha256:b");
+        assert!(!bundles_match(&desired, &[EC2_HELPER.to_string(), other]));
     }
 
     #[test]

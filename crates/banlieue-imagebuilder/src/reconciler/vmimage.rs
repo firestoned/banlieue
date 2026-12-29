@@ -23,10 +23,10 @@
 use std::sync::Arc;
 
 use banlieue_api::banlieue::{
-    Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, ImageSource,
-    ImageSourceKind, InstallMode, IsoOverlaySource, OciArtifactPhase, OciArtifactStatus,
-    PrelaySpec, ServedArtifactPhase, ServedArtifactStatus, TrustedBootSource, VMImage,
-    VMImageStatus,
+    Architecture, BuildArtifactKind, BuildArtifactPhase, BuildArtifactStatus, EnclaveMeasurements,
+    ImageSource, ImageSourceKind, InstallMode, IsoOverlaySource, OciArtifactPhase,
+    OciArtifactStatus, PrelaySpec, ServedArtifactPhase, ServedArtifactStatus, TrustedBootSource,
+    VMImage, VMImageStatus,
 };
 use banlieue_api::common::{
     CloudConfigSource, DEFAULT_CLOUD_CONFIG_KEY, FirstBootSealing, KeySelector,
@@ -49,6 +49,10 @@ use tracing::{info, warn};
 use crate::azure_guest::{PROVIDER_CLASS_AZURE, azure_guest_layer, has_azure_source};
 use crate::cloud_config_merge::merge_cloud_configs;
 use crate::ec2_guest::{PROVIDER_CLASS_EC2, ec2_guest_layer, has_ec2_source};
+use crate::enclave_image::{
+    enclave_image_refused_status, enclave_image_to_build, measure_enclave_image,
+    recorded_measurements,
+};
 
 use crate::context::Context;
 use crate::error::{Error, Result};
@@ -1091,6 +1095,24 @@ pub fn build_bundles(
     azure.into_iter().chain(ec2).map(str::to_string).collect()
 }
 
+/// The enclave image bundle an `ec2` build adds after the guest helper
+/// (ADR-0197 Decision 2): `enclave_image` only when it was measured and
+/// accepted, the image has an `ec2` source and its helper is set (without
+/// one the build is refused anyway). Appended to [`build_bundles`]'s list,
+/// so an image without an enclave image keeps exactly the bundles it had,
+/// and [`bundles_match`] rebuilds when the enclave image changes.
+#[must_use]
+pub fn enclave_bundle(
+    guests: CloudGuests,
+    ec2_image: Option<&str>,
+    enclave_image: Option<&str>,
+) -> Option<String> {
+    if !guests.ec2 || ec2_image.is_none() {
+        return None;
+    }
+    enclave_image.map(str::to_string)
+}
+
 /// Add `bundles` to a desired `OSArtifact` as `spec.artifacts.bundles`.
 /// An empty list adds nothing, so the manifest of a build without bundles
 /// is unchanged.
@@ -1412,6 +1434,11 @@ enum CloudConfigOutcome {
 ///    no digest to bind a `Ready` to the spec, so object identity is the only
 ///    anchor — a stale or foreign artifact is rebuilt from scratch rather
 ///    than trusted. The next pass recreates it fresh.
+///    Before that, an `ec2` image's `spec.enclaveImage` is pulled and
+///    measured (ADR-0197 Decision 2, [`crate::enclave_image`]): a failure
+///    stops here with `EnclaveImageRefused` or `EnclaveImageUnavailable`;
+///    the measurements go to `status.enclaveMeasurements` with the build
+///    whose bundles carry that image.
 /// 3. Server-side-apply the `OSArtifact` (idempotent; field manager
 ///    `banlieue.io/imagebuilder`), owned by this `VMImage` so garbage
 ///    collection reaps the build when the image is deleted.
@@ -1448,7 +1475,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
     if let Some(message) = mixed_build_kinds(&image.spec.sources, &install_mode) {
         warn!(%message, "VMImage mixes cloud and ISO-built sources; refusing the build");
         let build_status = mixed_build_kinds_refused_status(&os_name, &message);
-        patch_vmimage_status(&ctx, &name, build_status).await?;
+        patch_vmimage_status(&ctx, &name, build_status, None).await?;
         // Nothing changes until the VMImage does, and that is a new event.
         return Ok(requeue_long());
     }
@@ -1491,7 +1518,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
                 first_boot_sealing_layer: false,
                 prelaid_disk_size_gi_b: None,
             };
-            patch_vmimage_status(&ctx, &name, build_status).await?;
+            patch_vmimage_status(&ctx, &name, build_status, None).await?;
             return Ok(requeue_default());
         }
     }
@@ -1512,7 +1539,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         );
         let build_status =
             azure_guest_refused_status(&os_name, kind.clone(), &image.spec.architecture);
-        patch_vmimage_status(&ctx, &name, build_status).await?;
+        patch_vmimage_status(&ctx, &name, build_status, None).await?;
         // Nothing changes until the imagebuilder restarts with the flag.
         return Ok(requeue_long());
     }
@@ -1526,18 +1553,50 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
         warn!(%flag, "VMImage has an ec2 source but its architecture's guest image is unset; refusing the build");
         let build_status =
             ec2_guest_refused_status(&os_name, kind.clone(), &image.spec.architecture);
-        patch_vmimage_status(&ctx, &name, build_status).await?;
+        patch_vmimage_status(&ctx, &name, build_status, None).await?;
         return Ok(requeue_long());
     }
     // ADR-0175 Decision 2: an image for EC2 is published pre-laid.
     if ec2_build_needs_prelay(guests, image.spec.prelay.as_ref()) {
         warn!("VMImage has an ec2 source but no spec.prelay; refusing the build");
         let build_status = ec2_prelay_refused_status(&os_name, kind.clone());
-        patch_vmimage_status(&ctx, &name, build_status).await?;
+        patch_vmimage_status(&ctx, &name, build_status, None).await?;
         // Nothing changes until the VMImage does, and that is a new event.
         return Ok(requeue_long());
     }
-    let bundles = build_bundles(guests, azure_guest_image, ec2_guest_image);
+    // ADR-0197 Decision 2: an ec2 build's enclave image is pulled and
+    // measured before the build, and added to its bundles only if it
+    // passed. Measurements already recorded for the same digest are reused.
+    let enclave = match enclave_image_to_build(guests, &image.spec) {
+        None => None,
+        Some(reference) => match recorded_measurements(image.status.as_ref(), reference) {
+            Some(recorded) => Some(recorded),
+            None => match measure_enclave_image(reference, &image.spec.architecture).await {
+                Ok(measured) => {
+                    info!(enclave_image = %reference, pcr0 = %measured.pcr0, "enclave image measured");
+                    Some(measured)
+                }
+                Err(err) => {
+                    warn!(enclave_image = %reference, reason = err.reason(), ?err, "enclave image not measured; refusing the build");
+                    let build_status =
+                        enclave_image_refused_status(&os_name, kind.clone(), reference, &err);
+                    patch_vmimage_status(&ctx, &name, build_status, None).await?;
+                    return Ok(if err.is_transient() {
+                        requeue_default()
+                    } else {
+                        // Nothing changes until the VMImage does.
+                        requeue_long()
+                    });
+                }
+            },
+        },
+    };
+    let mut bundles = build_bundles(guests, azure_guest_image, ec2_guest_image);
+    bundles.extend(enclave_bundle(
+        guests,
+        ec2_guest_image,
+        enclave.as_ref().map(|m| m.image.as_str()),
+    ));
 
     let os_api: Api<DynamicObject> = Api::namespaced_with(
         ctx.client.clone(),
@@ -1610,7 +1669,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             None,
             image.spec.trusted_boot.is_some(),
         );
-        patch_vmimage_status(&ctx, &name, build_status).await?;
+        patch_vmimage_status(&ctx, &name, build_status, enclave.as_ref()).await?;
         return Ok(requeue_default());
     }
 
@@ -1649,7 +1708,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             CloudConfigOutcome::SealingRefused(err) => {
                 warn!(reason = err.reason(), error = %err, "firstBootSealing refused the build");
                 let build_status = sealing_refused_status(&os_name, kind.clone(), &err);
-                patch_vmimage_status(&ctx, &name, build_status).await?;
+                patch_vmimage_status(&ctx, &name, build_status, enclave.as_ref()).await?;
                 // Nothing changes until the VMImage or a cloud-config does.
                 return Ok(requeue_long());
             }
@@ -1747,7 +1806,7 @@ pub async fn reconcile(image: Arc<VMImage>, ctx: Arc<Context>) -> Result<Action>
             .served
             .as_ref()
             .is_some_and(|s| s.phase == ServedArtifactPhase::Publishing);
-    patch_vmimage_status(&ctx, &name, build_status).await?;
+    patch_vmimage_status(&ctx, &name, build_status, enclave.as_ref()).await?;
 
     if pushing {
         return Ok(requeue_default());
@@ -2073,13 +2132,19 @@ pub fn error_policy(_image: Arc<VMImage>, err: &Error, _ctx: Arc<Context>) -> Ac
     requeue_on_error()
 }
 
+/// Server-side apply the image builder's part of `status`: the build and,
+/// for a build that carries an enclave image, its measurements. Applying
+/// without `enclave` removes measurements this field manager set before, so
+/// they never outlive the build they belong to (ADR-0197 Decision 2).
 async fn patch_vmimage_status(
     ctx: &Context,
     name: &str,
     build_artifact: BuildArtifactStatus,
+    enclave: Option<&EnclaveMeasurements>,
 ) -> Result<()> {
     let status = VMImageStatus {
         build_artifact: Some(build_artifact),
+        enclave_measurements: enclave.cloned(),
         ..VMImageStatus::default()
     };
     let api: Api<VMImage> = Api::all(ctx.client.clone());

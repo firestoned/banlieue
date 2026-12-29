@@ -11,13 +11,14 @@ mod tests {
     use std::collections::BTreeMap;
 
     use banlieue_api::banlieue::{
-        AffinityMode, AntiAffinityRule, Architecture, DiskOverride, DiskSpec, FailureDomain,
-        FailureDomainAttributes, FailureDomainCapacity, GuestAgent, HardwareOverride, HardwareSpec,
-        ImagePerProviderStatus, ImageSource, ImageSourceKind, MigrationPolicy, NetworkClassMapping,
-        NetworkInterfaceSpec, NetworkSpec, OsFamily, PlacementSpec, Provider, ProviderCapabilities,
-        ProviderConnection, ProviderScheduling, ProviderSpec, ProviderStatus, ScheduledPlacement,
-        StorageCapacity, StorageClassMapping, VMClass, VMClassSpec, VMImage, VMImageSpec,
-        VMImageStatus, VirtualMachine, VirtualMachineSpec, VirtualMachineStatus,
+        AffinityMode, AntiAffinityRule, Architecture, DiskOverride, DiskSpec, Ec2ImageArchitecture,
+        FailureDomain, FailureDomainAttributes, FailureDomainCapacity, GuestAgent,
+        HardwareOverride, HardwareSpec, ImagePerProviderStatus, ImageSource, ImageSourceKind,
+        MigrationPolicy, NetworkClassMapping, NetworkInterfaceSpec, NetworkSpec, OsFamily,
+        PlacementSpec, Provider, ProviderCapabilities, ProviderConnection, ProviderScheduling,
+        ProviderSpec, ProviderStatus, ScheduledPlacement, StorageCapacity, StorageClassMapping,
+        VMClass, VMClassSpec, VMImage, VMImageSpec, VMImageStatus, VirtualMachine,
+        VirtualMachineSpec, VirtualMachineStatus,
     };
     use banlieue_api::common::{
         DiskProvisioning, Firmware, InitializationStatus, IpamShape, LabelSelector,
@@ -127,6 +128,7 @@ mod tests {
                 firmware,
                 features: features.into_iter().map(String::from).collect(),
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }
@@ -166,6 +168,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: Some(VMImageStatus {
                 per_provider: providers
@@ -189,6 +192,7 @@ mod tests {
                 conditions: vec![],
                 observed_generation: None,
                 first_boot_sealing: None,
+                enclave_measurements: None,
             }),
         }
     }
@@ -3526,12 +3530,501 @@ mod tests {
         assert!(msg.contains("not offered"), "{msg}");
     }
 
+    // --- Filter: Nitro Enclaves (ADR-0187 Decisions 1 and 2) -----------------
+
+    /// A digest-pinned enclave image reference, as `spec.enclaveImage` takes.
+    const ENCLAVE_IMAGE: &str = "registry.internal:5000/enclave@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    /// What the EC2 provider publishes for class `c` on an amd64 type with
+    /// NitroTPM and Nitro Enclaves: 4 vCPUs, two threads per core, 8 GiB
+    /// (a `c6a.xlarge`).
+    const EC2_RAW_ENCLAVE: [(&str, Option<&str>); 6] = [
+        ("vmClasses", Some("c")),
+        ("tpmVmClasses", Some("c")),
+        ("amd64VmClasses", Some("c")),
+        ("arm64VmClasses", Some("")),
+        ("enclaveVmClasses", Some("c")),
+        ("enclaveVmClassSizes", Some("c=4/2/8192")),
+    ];
+
+    /// An ec2 Provider publishing [`EC2_RAW_ENCLAVE`], with `overrides`
+    /// replacing (`Some`) or removing (`None`) keys in every zone.
+    fn ec2_enclave_provider(zones: &[&str], overrides: &[(&str, Option<&str>)]) -> Provider {
+        let mut raw: Vec<(&str, Option<&str>)> = EC2_RAW_ENCLAVE.to_vec();
+        for (key, value) in overrides {
+            raw.retain(|(k, _)| k != key);
+            raw.push((*key, *value));
+        }
+        ec2_provider("aws1", zones, vec![size_of("c", "c6a.xlarge")], &raw)
+    }
+
+    /// The standard class with an enclave of `cpus` vCPUs and `memory` MiB.
+    fn enclave_class(cpus: u32, memory: u32) -> VMClass {
+        let mut cls = gold_prod_class();
+        cls.spec.nitro_enclave = Some(banlieue_api::banlieue::NitroEnclaveSpec {
+            cpus,
+            memory_mi_b: memory,
+        });
+        cls
+    }
+
+    /// The image `image_ready_on(providers)` declaring an EIF.
+    fn enclave_image(providers: &[&str]) -> VMImage {
+        let mut img = image_ready_on(providers);
+        img.spec.enclave_image = Some(ENCLAVE_IMAGE.into());
+        img
+    }
+
+    fn schedule_enclave(cls: &VMClass, p: Provider) -> Result<Decision, ScheduleError> {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(&v, cls, &image_ready_on(&["aws1"]), &[p], &[], &[])
+    }
+
+    /// Step 3d's verdict on the first failure domain of `p`.
+    fn enclave_reject(cls: &VMClass, p: &Provider) -> Option<Ec2Reject> {
+        let fd = &p.status.as_ref().unwrap().failure_domains[0];
+        ec2_reject(cls, &image_ready_on(&["aws1"]), p, fd)
+    }
+
+    #[test]
+    fn ec2_enclave_class_on_an_enclave_type_is_placed() {
+        let d = schedule_enclave(
+            &enclave_class(2, 2048),
+            ec2_enclave_provider(&["ca-central-1a"], &[]),
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_class, "ec2");
+    }
+
+    /// A class missing from `enclaveVmClasses`, or a list the provider did
+    /// not publish, refuses: an enclave is never assumed.
+    #[test]
+    fn ec2_enclave_class_missing_from_enclave_vm_classes_is_nitro_enclaves_unsupported() {
+        for list in [Some(""), Some("other"), Some("cc"), None] {
+            let err = schedule_enclave(
+                &enclave_class(2, 2048),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", list)]),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::NitroEnclavesUnsupported("c".into()),
+                "enclaveVmClasses {list:?}"
+            );
+            assert_eq!(err.reason(), reasons::NITRO_ENCLAVES_UNSUPPORTED);
+        }
+    }
+
+    /// The sizing facts are what the fit is judged on: none published, a
+    /// malformed value (never read in part) or no entry for the class all
+    /// refuse, like an unpublished list.
+    #[test]
+    fn ec2_enclave_class_without_its_sizing_facts_is_refused() {
+        for sizes in [
+            None,
+            Some(""),
+            Some("other=4/2/8192"),
+            Some("c=4/2"),
+            Some("c=4/2/8192,c=8/2/16384"),
+            Some("c=4/0/8192"),
+        ] {
+            let err = schedule_enclave(
+                &enclave_class(2, 2048),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClassSizes", sizes)]),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::NitroEnclavesUnsupported("c".into()),
+                "enclaveVmClassSizes {sizes:?}"
+            );
+        }
+    }
+
+    /// On a type with two threads per core an enclave takes whole cores.
+    #[test]
+    fn an_odd_enclave_cpu_count_on_a_two_thread_type_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        assert_eq!(
+            enclave_reject(&enclave_class(1, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusNotWholeCores {
+                cpus: 1,
+                threads_per_core: 2,
+            }))
+        );
+        let err = schedule_enclave(&enclave_class(1, 2048), p).unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// The parent keeps at least one full core: on 4 vCPUs at two threads
+    /// per core the enclave takes at most 2; on a one-thread type (`r8a`)
+    /// at most all but one vCPU, in any count.
+    #[test]
+    fn an_enclave_that_leaves_the_parent_no_full_core_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        assert_eq!(
+            enclave_reject(&enclave_class(4, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 4,
+                max: 2,
+            }))
+        );
+        assert_eq!(enclave_reject(&enclave_class(2, 2048), &p), None);
+
+        let one_thread = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[("enclaveVmClassSizes", Some("c=2/1/16384"))],
+        );
+        assert_eq!(enclave_reject(&enclave_class(1, 2048), &one_thread), None);
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 2048), &one_thread),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 2,
+                max: 1,
+            }))
+        );
+
+        // A type with a single core has nothing to give.
+        let single_core = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[("enclaveVmClassSizes", Some("c=2/2/4096"))],
+        );
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 1024), &single_core),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::CpusOverParent {
+                cpus: 2,
+                max: 0,
+            }))
+        );
+    }
+
+    /// The parent keeps 1 GiB of the type's nominal memory: an upper bound,
+    /// since the guest's kernel sees less (ADR-0187 Decision 3).
+    #[test]
+    fn an_enclave_over_the_parent_memory_floor_is_refused() {
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        let room = 8192 - ENCLAVE_PARENT_FLOOR_MIB;
+        let fits = u32::try_from(room).unwrap();
+        assert_eq!(enclave_reject(&enclave_class(2, fits), &p), None);
+        assert_eq!(
+            enclave_reject(&enclave_class(2, fits + 2), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::MemoryOverParent {
+                memory_mi_b: u64::from(fits + 2),
+                max: room,
+            }))
+        );
+        assert_eq!(ENCLAVE_PARENT_FLOOR_MIB, 1024);
+    }
+
+    /// A type with no more nominal memory than the parent floor holds no
+    /// enclave at all: the subtraction saturates at 0 rather than wrapping,
+    /// and even the 64 MiB minimum is refused.
+    #[test]
+    fn a_type_at_or_below_the_parent_floor_holds_no_enclave() {
+        for size in ["c=4/2/1024", "c=4/2/512"] {
+            let p =
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClassSizes", Some(size))]);
+            assert_eq!(
+                enclave_reject(&enclave_class(2, 64), &p),
+                Some(Ec2Reject::NitroEnclaves(EnclaveMiss::MemoryOverParent {
+                    memory_mi_b: 64,
+                    max: 0,
+                })),
+                "{size}"
+            );
+        }
+    }
+
+    /// A provider that publishes neither enclave key (any provider before
+    /// roadmap 27 phase C) places no enclave class anywhere: the scheduler
+    /// never assumes one, so a `nitroEnclave` class is never placed as a
+    /// plain VM.
+    #[test]
+    fn an_enclave_class_is_never_placed_where_nothing_is_published() {
+        let p = ec2_enclave_provider(
+            &["ca-central-1a", "ca-central-1b"],
+            &[("enclaveVmClasses", None), ("enclaveVmClassSizes", None)],
+        );
+        assert_eq!(
+            enclave_reject(&enclave_class(2, 2048), &p),
+            Some(Ec2Reject::NitroEnclaves(EnclaveMiss::Unpublished))
+        );
+        let err = schedule_enclave(&enclave_class(2, 2048), p).unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// Every miss says what it was on the per-candidate line.
+    #[test]
+    fn an_enclave_miss_names_its_cause() {
+        let img = image_ready_on(&["aws1"]);
+        let p = ec2_enclave_provider(&["ca-central-1a"], &[]);
+        for (miss, needle) in [
+            (EnclaveMiss::NotListed, "enclaveVmClasses"),
+            (EnclaveMiss::Unpublished, "not published"),
+            (EnclaveMiss::NoSizing, "enclaveVmClassSizes"),
+            (
+                EnclaveMiss::CpusNotWholeCores {
+                    cpus: 1,
+                    threads_per_core: 2,
+                },
+                "whole cores",
+            ),
+            (EnclaveMiss::CpusOverParent { cpus: 4, max: 2 }, "full core"),
+            (
+                EnclaveMiss::MemoryOverParent {
+                    memory_mi_b: 8000,
+                    max: 7168,
+                },
+                "1024 MiB",
+            ),
+        ] {
+            let line = Ec2Reject::NitroEnclaves(miss).describe("c", &img, &p);
+            assert!(line.contains(needle), "{miss:?}: {line}");
+            assert!(line.contains("nitroEnclave"), "{miss:?}: {line}");
+        }
+    }
+
+    /// The zone whose type fits is chosen over one whose does not.
+    #[test]
+    fn ec2_enclave_class_lands_in_the_zone_whose_type_fits() {
+        let mut p = ec2_enclave_provider(&["ca-central-1a", "ca-central-1b"], &[]);
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .raw
+            .insert("enclaveVmClassSizes".into(), "c=2/2/4096".into());
+        let d = schedule_enclave(&enclave_class(2, 2048), p).expect("scheduled");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1b");
+    }
+
+    /// A class without an enclave is not judged by the enclave lists.
+    #[test]
+    fn a_class_without_an_enclave_ignores_enclave_vm_classes() {
+        let p = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[
+                ("enclaveVmClasses", Some("")),
+                ("enclaveVmClassSizes", None),
+            ],
+        );
+        schedule_enclave(&gold_prod_class(), p).expect("scheduled");
+    }
+
+    /// `tpmEnabled` and `nitroEnclave` together need the class in both
+    /// lists (ADR-0187 Decision 2: `i4g` has enclaves and no NitroTPM).
+    #[test]
+    fn a_tpm_enclave_class_needs_both_lists() {
+        let mut cls = enclave_class(2, 2048);
+        cls.spec.tpm_enabled = true;
+        schedule_enclave(&cls, ec2_enclave_provider(&["ca-central-1a"], &[])).expect("both");
+
+        let err = schedule_enclave(
+            &cls,
+            ec2_enclave_provider(&["ca-central-1a"], &[("tpmVmClasses", Some(""))]),
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroTpmUnsupported("c".into()));
+
+        let err = schedule_enclave(
+            &cls,
+            ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", Some(""))]),
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    /// A zone that lacks NitroTPM and a zone that lacks enclaves: each
+    /// reason is one of two, so the compound message names both.
+    #[test]
+    fn a_tpm_and_an_enclave_miss_keep_the_compound_message() {
+        let mut cls = enclave_class(2, 2048);
+        cls.spec.tpm_enabled = true;
+        let mut p = ec2_enclave_provider(&["ca-central-1a", "ca-central-1b"], &[]);
+        let fds = &mut p.status.as_mut().unwrap().failure_domains;
+        fds[0]
+            .attributes
+            .raw
+            .insert("tpmVmClasses".into(), String::new());
+        fds[1]
+            .attributes
+            .raw
+            .insert("enclaveVmClasses".into(), String::new());
+        let err = schedule_enclave(&cls, p).unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("NitroTPM"), "{msg}");
+        assert!(msg.contains("enclaveVmClasses"), "{msg}");
+    }
+
+    /// An image that declares an EIF on a class without an enclave is
+    /// refused on ec2: the EIF would never start.
+    #[test]
+    fn an_enclave_image_on_a_class_without_an_enclave_is_refused() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let err = schedule(
+            &v,
+            &gold_prod_class(),
+            &enclave_image(&["aws1"]),
+            &[ec2_enclave_provider(&["ca-central-1a"], &[])],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::EnclaveImageWithoutEnclave("i".into()));
+        assert_eq!(err.reason(), reasons::ENCLAVE_IMAGE_WITHOUT_ENCLAVE);
+        assert!(err.to_string().contains("nitroEnclave"), "{err}");
+    }
+
+    #[test]
+    fn an_enclave_image_on_an_enclave_class_is_placed() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &enclave_image(&["aws1"]),
+            &[ec2_enclave_provider(&["ca-central-1a"], &[])],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+    }
+
+    /// The EIF is inert on another backend's build of the same image
+    /// (ADR-0197 Decision 2): only ec2 refuses it.
+    #[test]
+    fn an_enclave_image_is_not_refused_on_another_backend() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        schedule(
+            &v,
+            &gold_prod_class(),
+            &enclave_image(&["vc1"]),
+            &[gold_prod_provider("vc1")],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+    }
+
+    /// Every provider class but ec2 refuses a class with an enclave: a VM
+    /// that asked for one must never get a plain VM.
+    #[test]
+    fn an_enclave_class_on_every_other_backend_is_enclave_unsupported() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        for backend in [
+            "vsphere",
+            "libvirt",
+            "cloud-hypervisor",
+            "proxmox",
+            "azure",
+            "lambda-microvms",
+        ] {
+            let mut p = gold_prod_provider("p1");
+            p.spec.provider_class_ref.name = backend.into();
+            let err = schedule(
+                &v,
+                &enclave_class(2, 2048),
+                &image_ready_on(&["p1"]),
+                &[p],
+                &[],
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::EnclaveUnsupported("c".into()),
+                "{backend}"
+            );
+            assert_eq!(err.reason(), reasons::ENCLAVE_UNSUPPORTED);
+        }
+    }
+
+    /// With an ec2 Provider beside another backend, the enclave VM goes to
+    /// ec2.
+    #[test]
+    fn an_enclave_class_goes_to_ec2_over_another_backend() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let d = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[
+                gold_prod_provider("vc1"),
+                ec2_enclave_provider(&["ca-central-1a"], &[]),
+            ],
+            &[],
+            &[],
+        )
+        .expect("scheduled");
+        assert_eq!(d.provider_name, "aws1");
+    }
+
+    /// Both an ec2 miss and another backend's refusal: the compound message
+    /// names each.
+    #[test]
+    fn an_enclave_miss_beside_another_backend_keeps_the_compound_message() {
+        let v = vm("enc-01", "ns", BTreeMap::new());
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[
+                gold_prod_provider("vc1"),
+                ec2_enclave_provider(&["ca-central-1a"], &[("enclaveVmClasses", Some(""))]),
+            ],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("vc1/fd-a"), "{msg}");
+        assert!(msg.contains("aws1/aws1-ca-central-1a"), "{msg}");
+        assert!(msg.contains("vsphere"), "{msg}");
+    }
+
+    /// A placed enclave VM keeps its placement when its class stops being
+    /// published as an enclave class (ADR-0125): the instance already runs
+    /// with its enclave.
+    #[test]
+    fn a_placed_enclave_vm_keeps_its_placement() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.status = Some(VirtualMachineStatus {
+            scheduled: Some(ScheduledPlacement {
+                provider_name: "aws1".into(),
+                provider_class: "ec2".into(),
+                failure_domain: "aws1-ca-central-1a".into(),
+                resolved_storage: vec![],
+                resolved_networks: vec![],
+                scheduled_at: None,
+            }),
+            ..Default::default()
+        });
+        let p = ec2_enclave_provider(
+            &["ca-central-1a"],
+            &[
+                ("enclaveVmClasses", Some("")),
+                ("enclaveVmClassSizes", None),
+            ],
+        );
+        let d = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["aws1"]),
+            &[p],
+            &[],
+            &[],
+        )
+        .expect("kept");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1a");
+    }
+
     // --- Filter: what DescribeImages recorded of the AMI --------------------
 
     /// `image_ready_on(&["aws1"])` with the AMI's attributes recorded on the
     /// `aws1` row, as the EC2 provider writes them.
     fn image_with_ami(
-        architecture: Architecture,
+        architecture: Ec2ImageArchitecture,
         tpm_support: Option<&str>,
         boot_mode: Option<&str>,
     ) -> VMImage {
@@ -3563,7 +4056,7 @@ mod tests {
             ],
         );
         // Declared amd64, but the AMI is arm64: it runs on the arm64 type.
-        let img = image_with_ami(Architecture::Arm64, None, None);
+        let img = image_with_ami(Ec2ImageArchitecture::Arm64, None, None);
         assert_eq!(img.spec.architecture, Architecture::Amd64);
         schedule(
             &v,
@@ -3576,7 +4069,7 @@ mod tests {
         .expect("the AMI's arm64 runs on the arm64 type");
 
         // Declared arm64, but the AMI is amd64: refused, naming amd64.
-        let mut img = image_with_ami(Architecture::Amd64, None, None);
+        let mut img = image_with_ami(Ec2ImageArchitecture::Amd64, None, None);
         img.spec.architecture = Architecture::Arm64;
         let err = schedule(&v, &gold_prod_class(), &img, &[arm_zone], &[], &[]).unwrap_err();
         assert_eq!(
@@ -3596,7 +4089,7 @@ mod tests {
             (Some("v2.0"), Some("legacy-bios")),
             (Some("v2.0"), None),
         ] {
-            let img = image_with_ami(Architecture::Amd64, tpm, boot);
+            let img = image_with_ami(Ec2ImageArchitecture::Amd64, tpm, boot);
             let err = schedule(
                 &v,
                 &tpm_class(),
@@ -3618,7 +4111,7 @@ mod tests {
     #[test]
     fn ec2_takes_a_tpm_class_on_an_ami_with_nitro_tpm() {
         let v = vm("db-01", "ns", BTreeMap::new());
-        let img = image_with_ami(Architecture::Amd64, Some("v2.0"), Some("uefi"));
+        let img = image_with_ami(Ec2ImageArchitecture::Amd64, Some("v2.0"), Some("uefi"));
         schedule(
             &v,
             &tpm_class(),
@@ -3634,7 +4127,7 @@ mod tests {
     #[test]
     fn an_ami_without_nitro_tpm_takes_a_class_without_tpm() {
         let v = vm("db-01", "ns", BTreeMap::new());
-        let img = image_with_ami(Architecture::Amd64, None, None);
+        let img = image_with_ami(Ec2ImageArchitecture::Amd64, None, None);
         schedule(
             &v,
             &gold_prod_class(),
@@ -3650,7 +4143,7 @@ mod tests {
     #[test]
     fn another_providers_ami_record_is_not_read() {
         let v = vm("db-01", "ns", BTreeMap::new());
-        let mut img = image_with_ami(Architecture::Amd64, None, None);
+        let mut img = image_with_ami(Ec2ImageArchitecture::Amd64, None, None);
         img.status.as_mut().unwrap().per_provider[0].provider_name = "aws2".into();
         img.status.as_mut().unwrap().per_provider.push(
             image_ready_on(&["aws1"])
@@ -3992,5 +4485,738 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.to_string().contains("baseline memory"), "{err}");
+    }
+
+    // --- domain_verdicts: what a pool reports per domain (ADR-0182) --------
+
+    /// Three single-domain hosts `a`, `b`, `c`, each labelled `host=<name>`,
+    /// with the fixture class's `gold`/`prod` and the image ready on all.
+    fn three_single_domain_hosts() -> (VMClass, VMImage, Vec<Provider>) {
+        let cls = gold_prod_class();
+        let img = image_ready_on(&["a", "b", "c"]);
+        let providers = ["a", "b", "c"]
+            .iter()
+            .map(|h| {
+                provider(
+                    h,
+                    lbls([("host", h)]),
+                    vec![fd(h, lbls([("host", h)]), &["gold"], &["prod"], &[])],
+                    caps_with(
+                        &[("gold", "datastore", "ds")],
+                        &[("prod", "portGroup", "pg")],
+                    ),
+                )
+            })
+            .collect();
+        (cls, img, providers)
+    }
+
+    /// A probe member of pool `p`: what the pool would create next.
+    fn probe(placement: PlacementSpec) -> VirtualMachine {
+        let mut v = vm_with_placement("p-", "team", lbls([(LABEL_POOL, "p")]), placement);
+        v.metadata.name = None;
+        v.metadata.generate_name = Some("p-".into());
+        v
+    }
+
+    fn member_on(name: &str, pool: &str, host: &str) -> VirtualMachine {
+        scheduled_vm(name, "team", lbls([(LABEL_POOL, pool)]), host, host)
+    }
+
+    /// The live case: three hosts selected, one with 45 GiB free of 432
+    /// behind a 10 % reserve, a 10 GiB disk. The pool's members went to the
+    /// other two and nothing said why.
+    #[test]
+    fn a_domain_out_of_measured_disk_is_reported_excluded_with_the_reason() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers[1].status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .capacity = Some(measured(Some(1 << 20), Some(432), Some(45), false));
+        let members = vec![
+            member_on("p-1", "p", "a"),
+            member_on("p-2", "p", "a"),
+            member_on("p-3", "p", "c"),
+        ];
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &members,
+            std::slice::from_ref(&cls),
+        );
+        let summary: Vec<(&str, u32, bool)> = got
+            .iter()
+            .map(|d| (d.name.as_str(), d.members, d.schedulable))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![("a", 2, true), ("b", 0, false), ("c", 1, true)]
+        );
+        let msg = got[1].message.as_deref().expect("a reason");
+        assert!(
+            msg.starts_with("insufficient capacity: storage class 'gold'"),
+            "the provider/domain prefix is dropped: {msg}"
+        );
+        assert!(got[0].message.is_none() && got[2].message.is_none());
+    }
+
+    #[test]
+    fn only_domains_the_placement_selects_are_listed() {
+        let (cls, img, providers) = three_single_domain_hosts();
+        let placement = PlacementSpec {
+            failure_domain_selector: Some(LabelSelector {
+                match_labels: BTreeMap::new(),
+                match_expressions: vec![banlieue_api::common::LabelSelectorRequirement {
+                    key: "host".into(),
+                    operator: banlieue_api::common::LabelSelectorOperator::In,
+                    values: vec!["a".into(), "b".into()],
+                }],
+            }),
+            ..PlacementSpec::default()
+        };
+        let got = domain_verdicts(
+            &probe(placement),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        let names: Vec<&str> = got.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["a", "b"]);
+    }
+
+    #[test]
+    fn only_this_pools_live_members_are_counted() {
+        let (cls, img, providers) = three_single_domain_hosts();
+        let mut leaving = member_on("p-gone", "p", "a");
+        leaving.metadata.deletion_timestamp =
+            Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                k8s_openapi::jiff::Timestamp::now(),
+            ));
+        let others = vec![
+            member_on("p-1", "p", "a"),
+            member_on("q-1", "q", "a"),
+            scheduled_vm("loose", "team", BTreeMap::new(), "a", "a"),
+            leaving,
+        ];
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &others,
+            std::slice::from_ref(&cls),
+        );
+        assert_eq!(got[0].name, "a");
+        assert_eq!(got[0].members, 1);
+    }
+
+    #[test]
+    fn a_cordoned_host_is_reported_excluded() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers[2]
+            .metadata
+            .labels
+            .get_or_insert_with(BTreeMap::new)
+            .insert(LABEL_UNSCHEDULABLE.into(), "true".into());
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        assert!(!got[2].schedulable);
+        assert!(
+            got[2]
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("cordoned")),
+            "{:?}",
+            got[2].message
+        );
+        assert!(got[0].schedulable && got[1].schedulable);
+    }
+
+    #[test]
+    fn a_domain_whose_image_is_not_ready_is_reported_excluded() {
+        let (cls, _, providers) = three_single_domain_hosts();
+        let img = image_ready_on(&["a", "c"]);
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        assert!(!got[1].schedulable);
+        assert!(got[1].message.is_some());
+    }
+
+    #[test]
+    fn verdicts_are_sorted_by_provider_then_domain() {
+        let (cls, img, mut providers) = three_single_domain_hosts();
+        providers.reverse();
+        let got = domain_verdicts(
+            &probe(PlacementSpec::default()),
+            &cls,
+            &img,
+            &providers,
+            &[],
+            std::slice::from_ref(&cls),
+        );
+        let names: Vec<&str> = got.iter().map(|d| d.provider.as_str()).collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+    }
+
+    // --- Filter: Mac Dedicated Hosts (ADR-0196 Decisions 1 and 5) -----------
+
+    /// The zone a Mac fixture's first failure domain stands for.
+    const MAC_ZONE_A: &str = "ca-central-1a";
+    /// The zone a Mac fixture's second failure domain stands for.
+    const MAC_ZONE_B: &str = "ca-central-1b";
+
+    /// A macOS image ready on `aws1`.
+    fn macos_image() -> VMImage {
+        let mut img = image_ready_on(&["aws1"]);
+        img.spec.os_family = OsFamily::Macos;
+        img.spec.architecture = Architecture::Arm64;
+        img
+    }
+
+    /// What the EC2 provider publishes for class `c` mapped to a Mac type:
+    /// offered, no NitroTPM, in neither Linux architecture list (`arm64_mac`
+    /// is neither), and listed in `macVmClasses`.
+    const EC2_RAW_MAC: [(&str, Option<&str>); 5] = [
+        ("vmClasses", Some("c")),
+        ("tpmVmClasses", Some("")),
+        ("amd64VmClasses", Some("")),
+        ("arm64VmClasses", Some("")),
+        ("macVmClasses", Some("c")),
+    ];
+
+    /// An `ec2` Provider `aws1` whose class `c` is a Mac in every zone. Each
+    /// zone publishes `macHosts` with its own `free` and the shared
+    /// `allocatable`, and zero vCPUs of quota headroom, so any charge of a
+    /// Mac to `capacity.cpus` would refuse it.
+    fn ec2_mac(zones: &[(&str, u32)], allocatable: u32) -> Provider {
+        let names: Vec<&str> = zones.iter().map(|(z, _)| *z).collect();
+        let mut p = ec2_provider(
+            "aws1",
+            &names,
+            vec![size_of("c", "mac2.metal")],
+            &EC2_RAW_MAC,
+        );
+        let fds = &mut p.status.as_mut().expect("status").failure_domains;
+        for (f, (_, free)) in fds.iter_mut().zip(zones) {
+            f.attributes.capacity = Some(FailureDomainCapacity {
+                cpus: Some(0),
+                mac_hosts: Some(banlieue_api::banlieue::MacHostCapacity {
+                    free: *free,
+                    allocatable,
+                }),
+                ..FailureDomainCapacity::default()
+            });
+        }
+        p
+    }
+
+    /// A VM of class `c` scheduled on `aws1` in `zone`, provisioned or not.
+    fn on_aws(name: &str, zone: &str, provisioned: bool) -> VirtualMachine {
+        let mut v = scheduled_vm(name, "ns", BTreeMap::new(), "aws1", &format!("aws1-{zone}"));
+        if let Some(status) = v.status.as_mut() {
+            status.initialization.provisioned = Some(provisioned);
+        }
+        v
+    }
+
+    #[test]
+    fn a_macos_image_lands_on_a_mac_class_with_a_free_host() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let d = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 1)], 0)],
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .expect("scheduled");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1a");
+    }
+
+    /// A macOS image goes only to a class the zone lists in `macVmClasses`:
+    /// the Mac list stands in for the Linux architecture lists, which never
+    /// name a Mac type.
+    #[test]
+    fn a_macos_image_is_refused_on_a_class_that_is_not_a_mac() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        for mac_classes in ["", "other", "cc, c2"] {
+            let p = ec2_provider(
+                "aws1",
+                &[MAC_ZONE_A],
+                vec![size_of("c", "m7i.large")],
+                &[
+                    ("vmClasses", Some("c")),
+                    ("amd64VmClasses", Some("c")),
+                    ("arm64VmClasses", Some("")),
+                    ("macVmClasses", Some(mac_classes)),
+                ],
+            );
+            let err = schedule(&v, &gold_prod_class(), &macos_image(), &[p], &[], &[]).unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::MacTypeRequired("c".into()),
+                "macVmClasses {mac_classes:?}"
+            );
+            assert_eq!(err.reason(), reasons::MAC_TYPE_REQUIRED);
+            assert_eq!(err.reason(), "MacTypeRequired");
+        }
+    }
+
+    /// A Mac is never assumed: an unpublished or malformed `macVmClasses`
+    /// refuses a macOS image, as an unpublished `tpmVmClasses` refuses a TPM.
+    #[test]
+    fn a_macos_image_is_refused_where_mac_vm_classes_is_unpublished_or_malformed() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        for mac_classes in [None, Some("c,,d"), Some("c, Mac!"), Some(",c")] {
+            let p = ec2_provider(
+                "aws1",
+                &[MAC_ZONE_A],
+                vec![size_of("c", "mac2.metal")],
+                &[("vmClasses", Some("c")), ("macVmClasses", mac_classes)],
+            );
+            let err = schedule(
+                &v,
+                &gold_prod_class(),
+                &macos_image(),
+                std::slice::from_ref(&p),
+                &[],
+                &[],
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::MacTypeRequired("c".into()),
+                "macVmClasses {mac_classes:?}"
+            );
+            assert!(err.to_string().contains("macVmClasses"), "{err}");
+        }
+    }
+
+    /// Any image but macOS never lands on a Mac class, and is refused with
+    /// its own reason before the architecture lists are read.
+    #[test]
+    fn a_non_macos_image_is_never_placed_on_a_mac_class() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        for family in [OsFamily::Linux, OsFamily::Windows, OsFamily::Other] {
+            let mut img = image_ready_on(&["aws1"]);
+            img.spec.os_family = family.clone();
+            let err = schedule(
+                &v,
+                &cls,
+                &img,
+                &[ec2_mac(&[(MAC_ZONE_A, 1)], 1)],
+                &[],
+                std::slice::from_ref(&cls),
+            )
+            .unwrap_err();
+            assert_eq!(
+                err,
+                ScheduleError::MacImageRequired("c".into()),
+                "{family:?}"
+            );
+            assert_eq!(err.reason(), reasons::MAC_IMAGE_REQUIRED);
+            assert_eq!(err.reason(), "MacImageRequired");
+        }
+    }
+
+    /// A Linux image is not filtered by a `macVmClasses` that omits its
+    /// class, nor by one the provider did not publish.
+    #[test]
+    fn a_linux_image_is_untouched_where_its_class_is_not_a_mac() {
+        let v = vm("db-01", "ns", BTreeMap::new());
+        let img = image_ready_on(&["aws1"]);
+        let mut p = ec2_default(&[MAC_ZONE_A]);
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .raw
+            .insert("macVmClasses".into(), "other".into());
+        schedule(&v, &gold_prod_class(), &img, &[p], &[], &[]).expect("not a Mac class");
+        schedule(
+            &v,
+            &gold_prod_class(),
+            &img,
+            &[ec2_default(&[MAC_ZONE_A])],
+            &[],
+            &[],
+        )
+        .expect("unpublished list filters a Linux image on nothing");
+    }
+
+    /// A `tpmEnabled` class on a Mac type is refused: the type is absent
+    /// from `tpmVmClasses` (ADR-0196 Decision 1).
+    #[test]
+    fn a_tpm_class_on_a_mac_type_is_nitro_tpm_unsupported() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = tpm_class();
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 1)], 1)],
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroTpmUnsupported("c".into()));
+        assert_eq!(err.reason(), reasons::NITRO_TPM_UNSUPPORTED);
+    }
+
+    /// A Mac's vCPUs are never charged to `capacity.cpus`: the fixture
+    /// publishes zero vCPUs of headroom and the Mac still fits on a host.
+    #[test]
+    fn a_mac_vm_is_not_charged_against_vcpu_quota() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 0)], 1)],
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .expect("a host to allocate, whatever the vCPU headroom");
+    }
+
+    /// Nor do in-flight Macs take vCPU quota from a Linux VM of another
+    /// class on the same Provider.
+    #[test]
+    fn in_flight_macs_do_not_take_vcpu_quota_from_linux_vms() {
+        let mac_cls = gold_prod_class();
+        let mut linux_cls = gold_prod_class();
+        linux_cls.metadata.name = Some("l".into());
+        let mut p = ec2_provider(
+            "aws1",
+            &[MAC_ZONE_A],
+            vec![size_of("c", "mac2.metal"), size_of("l", "m7i.large")],
+            &[
+                ("vmClasses", Some("c,l")),
+                ("tpmVmClasses", Some("")),
+                ("amd64VmClasses", Some("l")),
+                ("arm64VmClasses", Some("")),
+                ("macVmClasses", Some("c")),
+            ],
+        );
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .capacity = Some(FailureDomainCapacity {
+            cpus: Some(2),
+            mac_hosts: Some(banlieue_api::banlieue::MacHostCapacity {
+                free: 1,
+                allocatable: 1,
+            }),
+            ..FailureDomainCapacity::default()
+        });
+        let mut v = vm("db-01", "ns", BTreeMap::new());
+        v.spec.class_ref.name = "l".into();
+        let in_flight_macs = vec![on_aws("mac-a", MAC_ZONE_A, false)];
+        schedule(
+            &v,
+            &linux_cls,
+            &image_ready_on(&["aws1"]),
+            std::slice::from_ref(&p),
+            &in_flight_macs,
+            &[mac_cls.clone(), linux_cls.clone()],
+        )
+        .expect("the in-flight Mac's 2 vCPUs are not charged to the quota");
+
+        let mut in_flight_linux = on_aws("db-00", MAC_ZONE_A, false);
+        in_flight_linux.spec.class_ref.name = "l".into();
+        let err = schedule(
+            &v,
+            &linux_cls,
+            &image_ready_on(&["aws1"]),
+            std::slice::from_ref(&p),
+            std::slice::from_ref(&in_flight_linux),
+            &[mac_cls, linux_cls.clone()],
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("quota headroom 2"), "{err}");
+    }
+
+    /// With no free host anywhere, a host that may still be allocated is
+    /// enough.
+    #[test]
+    fn an_allocatable_host_is_enough_without_a_free_one() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 0)], 1)],
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .expect("one host may be allocated");
+    }
+
+    /// Neither free nor allocatable anywhere: the VM stays unscheduled with
+    /// `MacHostLimitReached`, and the message counts the hosts from the
+    /// Provider's `DedicatedHosts` condition.
+    #[test]
+    fn no_free_or_allocatable_host_is_mac_host_limit_reached() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let mut p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 0)], 0);
+        p.status.as_mut().unwrap().conditions.push(
+            k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition {
+                type_: "DedicatedHosts".into(),
+                status: "True".into(),
+                reason: "HostsHeld".into(),
+                message: "2 of maxHosts 2 held: 1 in use, 0 empty, 1 scrubbing".into(),
+                last_transition_time: time("2026-12-01T00:00:00Z"),
+                observed_generation: Some(1),
+            },
+        );
+        let existing = vec![on_aws("mac-a", MAC_ZONE_A, true)];
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &existing,
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::MAC_HOST_LIMIT_REACHED);
+        assert_eq!(err.reason(), "MacHostLimitReached");
+        let msg = err.to_string();
+        assert!(msg.contains("aws1"), "{msg}");
+        assert!(msg.contains("1 in use"), "{msg}");
+        assert!(msg.contains("1 scrubbing"), "{msg}");
+        assert!(msg.contains("1 Mac VM placed"), "{msg}");
+        assert!(msg.contains("allocatable 0"), "{msg}");
+    }
+
+    /// Without the condition, the message still says what the scheduler
+    /// counts itself.
+    #[test]
+    fn mac_host_limit_reached_without_the_hosts_condition_counts_placed_macs() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let existing = vec![
+            on_aws("mac-a", MAC_ZONE_A, true),
+            on_aws("mac-b", MAC_ZONE_A, false),
+        ];
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 0)], 0)],
+            &existing,
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        let ScheduleError::MacHostLimitReached(msg) = &err else {
+            panic!("expected MacHostLimitReached, got {err:?}");
+        };
+        assert!(msg.contains("2 Mac VMs placed"), "{msg}");
+        assert!(msg.contains("1 not yet provisioned"), "{msg}");
+    }
+
+    /// `allocatable` is the Provider's, repeated in every zone: an in-flight
+    /// Mac that found no free host in its zone has taken it, in whichever
+    /// zone it went, so two zones cannot together allocate twice.
+    #[test]
+    fn allocatable_is_shared_across_zones_and_counted_once() {
+        let v = vm("mac-02", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 0)], 1);
+        let in_flight = vec![on_aws("mac-01", MAC_ZONE_A, false)];
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &in_flight,
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::MAC_HOST_LIMIT_REACHED, "{err}");
+
+        // A provisioned Mac already holds its host: the published figures
+        // count it, so it is not subtracted again.
+        let done = vec![on_aws("mac-01", MAC_ZONE_A, true)];
+        schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &done,
+            std::slice::from_ref(&cls),
+        )
+        .expect("the allocatable host is still there");
+    }
+
+    /// An in-flight Mac takes a free host in its own zone first, and only
+    /// when there is none does it take from the shared `allocatable`.
+    #[test]
+    fn an_in_flight_mac_takes_its_zones_free_host_before_allocatable() {
+        let v = vm("mac-02", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let p = ec2_mac(&[(MAC_ZONE_A, 1), (MAC_ZONE_B, 0)], 1);
+        let in_flight = vec![on_aws("mac-01", MAC_ZONE_A, false)];
+        let d = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &in_flight,
+            std::slice::from_ref(&cls),
+        )
+        .expect("zone a's free host is promised, the allocatable one is not");
+        assert!(d.failure_domain_name.starts_with("aws1-"), "{d:?}");
+
+        let p = ec2_mac(&[(MAC_ZONE_A, 1)], 0);
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &in_flight,
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::MAC_HOST_LIMIT_REACHED, "{err}");
+    }
+
+    /// A zone with a free host wins over spreading: spreading would allocate
+    /// a second host while a paid one sits empty.
+    #[test]
+    fn a_zone_with_a_free_host_is_preferred_over_spreading() {
+        let v = vm("mac-09", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 1)], 1);
+        // Zone b is the busier one, so spreading alone would pick zone a.
+        let existing: Vec<_> = (0..3)
+            .map(|i| on_aws(&format!("mac-0{i}"), MAC_ZONE_B, true))
+            .collect();
+        let d = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &existing,
+            std::slice::from_ref(&cls),
+        )
+        .expect("scheduled");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1b");
+
+        // The free host in zone b is promised to an in-flight Mac: no zone
+        // has a free host left, so the spread decides again.
+        let mut busy = existing.clone();
+        busy.push(on_aws("mac-08", MAC_ZONE_B, false));
+        let p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 1)], 2);
+        let d = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &busy,
+            std::slice::from_ref(&cls),
+        )
+        .expect("scheduled");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1a");
+    }
+
+    /// A placed Mac keeps its placement when the hosts run out: the host
+    /// limit is about new placements (ADR-0125).
+    #[test]
+    fn a_placed_mac_keeps_its_zone_at_the_host_limit() {
+        let v = on_aws("mac-01", MAC_ZONE_A, true);
+        let cls = gold_prod_class();
+        let d = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            &[ec2_mac(&[(MAC_ZONE_A, 0)], 0)],
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .expect("kept");
+        assert_eq!(d.failure_domain_name, "aws1-ca-central-1a");
+    }
+
+    /// A Mac zone that publishes no `macHosts` can host no Mac: an absent
+    /// figure is never read as unbounded.
+    #[test]
+    fn a_mac_zone_without_mac_hosts_takes_no_mac() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let mut p = ec2_mac(&[(MAC_ZONE_A, 1)], 1);
+        p.status.as_mut().unwrap().failure_domains[0]
+            .attributes
+            .capacity = None;
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::MAC_HOST_LIMIT_REACHED, "{err}");
+        assert!(err.to_string().contains("macHosts"), "{err}");
+    }
+
+    /// The host limit in one zone and another reason in the other keep the
+    /// compound message, which names both.
+    #[test]
+    fn a_host_limit_mixed_with_another_reason_keeps_the_compound_message() {
+        let v = vm("mac-01", "ns", BTreeMap::new());
+        let cls = gold_prod_class();
+        let mut p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 1)], 0);
+        p.status.as_mut().unwrap().failure_domains[1]
+            .attributes
+            .available_storage_classes
+            .clear();
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        let ScheduleError::NoFailureDomainMatched(msg) = &err else {
+            panic!("expected NoFailureDomainMatched, got {err:?}");
+        };
+        assert!(msg.contains("no Dedicated Host"), "{msg}");
+        assert!(msg.contains("storage class 'gold'"), "{msg}");
+    }
+
+    #[test]
+    fn mac_vm_class_lists_parse_strictly() {
+        assert_eq!(parse_class_list(""), Some(vec![]));
+        assert_eq!(parse_class_list("c"), Some(vec!["c"]));
+        assert_eq!(
+            parse_class_list("a, b.c,d-e"),
+            Some(vec!["a", "b.c", "d-e"])
+        );
+        assert_eq!(parse_class_list("a,,b"), None);
+        assert_eq!(parse_class_list(",a"), None);
+        assert_eq!(parse_class_list("A"), None);
+        assert_eq!(parse_class_list("a b"), None);
     }
 }

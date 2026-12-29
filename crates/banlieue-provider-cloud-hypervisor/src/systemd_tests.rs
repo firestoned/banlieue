@@ -99,10 +99,8 @@ mod tests {
     /// uid and polkit allows only uids in the guest range.
     #[test]
     fn guest_templates_run_as_the_instance_uid() {
-        for t in [TEMPLATE_VMM, TEMPLATE_SWTPM] {
-            assert_eq!(one(t, "User"), "%i");
-            assert_eq!(one(t, "Group"), "%i");
-        }
+        assert_eq!(one(TEMPLATE_VMM, "User"), "%i");
+        assert_eq!(one(TEMPLATE_VMM, "Group"), "%i");
         assert_eq!(one(TEMPLATE_VMM, "SupplementaryGroups"), "kvm");
         // VFIO's container and group nodes (ADR-0136 Decision 5): a group
         // node opens only for its owner, which root's grant makes one uid.
@@ -116,6 +114,24 @@ mod tests {
             ]
         );
         assert!(values(TEMPLATE_SWTPM, "DeviceAllow").is_empty());
+    }
+
+    /// The vTPM runs as the guest's parallel vTPM account, never the guest's
+    /// uid (ADR-0195 Decision 1): an escaped VMM must not own the TPM state
+    /// or share a uid with swtpm's memory. The template derives the account
+    /// from the instance (the guest uid), so polkit is unchanged. `UMask`
+    /// makes its socket `0770`, reachable by the guest's group through the
+    /// setgid socket directory (Decision 3).
+    #[test]
+    fn the_vtpm_runs_as_its_own_account_not_the_guests() {
+        assert_eq!(one(TEMPLATE_SWTPM, "User"), "banlieue-t%i");
+        assert_eq!(one(TEMPLATE_SWTPM, "Group"), "banlieue-t%i");
+        assert_eq!(one(TEMPLATE_SWTPM, "UMask"), "0007");
+        assert!(values(TEMPLATE_SWTPM, "SupplementaryGroups").is_empty());
+        assert_eq!(
+            one(TEMPLATE_SWTPM, "ReadWritePaths"),
+            "@STATE_ROOT@/tpm/%i @RUN_ROOT@/tpm/%i"
+        );
     }
 
     /// Manufacture and import run as the provider's own user: signing reads
@@ -145,7 +161,10 @@ mod tests {
             swtpm.contains("--tpmstate dir=@STATE_ROOT@/tpm/%i"),
             "{swtpm}"
         );
-        assert!(swtpm.contains("path=@RUN_ROOT@/%i/swtpm.sock"), "{swtpm}");
+        assert!(
+            swtpm.contains("path=@RUN_ROOT@/tpm/%i/swtpm.sock"),
+            "{swtpm}"
+        );
         let setup = one(TEMPLATE_SWTPM_SETUP, "ExecStart");
         assert!(setup.contains("--tpmstate @STATE_ROOT@/tpm/%i"), "{setup}");
         assert!(setup.contains("--vmid ${VMID}"), "{setup}");

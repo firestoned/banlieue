@@ -947,6 +947,15 @@ fn add_role(
         manifests
             .role_bindings
             .push(build_cloud_config_role_binding(role, opts));
+        // The operator's own Role in the build namespace (ADR-0190 Decision 5)
+        // ships with the install that creates that namespace, never with the
+        // operator's: `install.yaml` is also the clusterctl components file,
+        // applied where no build namespace exists, and the operator tolerates
+        // its absence until the imagebuilder is installed.
+        manifests.roles.push(build_operator_artifact_role());
+        manifests
+            .role_bindings
+            .push(build_operator_artifact_role_binding(opts));
     }
     // Last, so each role's own namespaced Role stays first. ADR-0102: each role's leader election reaches its own Lease only.
     if elects_through_own_lease(role) {
@@ -1207,6 +1216,10 @@ pub fn build_namespaced_role_binding(role: &InstallRole, opts: &InstallOptions) 
 
 /// Name shared by the imagebuilder's cloud-config `Role` and `RoleBinding`.
 const CLOUD_CONFIG_ROLE_NAME: &str = "banlieue-imagebuilder-cloudconfig";
+/// The operator's Role in the build namespace for the grants it makes to
+/// External Cloud Hypervisor hosts (ADR-0190 Decision 5); mirrors
+/// `deploy/operator/rbac/build-role.yaml`.
+pub const OPERATOR_ARTIFACT_ROLE_NAME: &str = "banlieue-operator-artifact-fetch";
 
 /// Build the imagebuilder's namespaced `Role` in the build namespace:
 /// cloud-config Secrets (ADR-0041) and the registry push Job (ADR-0064).
@@ -1259,6 +1272,43 @@ pub fn build_cloud_config_role_binding(role: &InstallRole, opts: &InstallOptions
         },
         role_ref: role_ref("Role", CLOUD_CONFIG_ROLE_NAME),
         subjects: Some(vec![sa_subject(role.name(), &opts.namespace)]),
+    }
+}
+
+/// The operator's Role in the build namespace: exactly the rules it writes
+/// into each External Cloud Hypervisor Provider's artifact Role
+/// ([`crate::workload::artifact_fetch_rules`]), because RBAC refuses a grantor
+/// a permission it does not hold (ADR-0190 Decision 5). Named to the one pod,
+/// and never in the operator's ClusterRole: the operator never uses it itself.
+#[must_use]
+pub fn build_operator_artifact_role() -> Role {
+    Role {
+        metadata: ObjectMeta {
+            name: Some(OPERATOR_ARTIFACT_ROLE_NAME.to_string()),
+            namespace: Some(DEFAULT_IMAGEBUILD_NAMESPACE.to_string()),
+            labels: Some(labels(&InstallRole::Operator)),
+            ..Default::default()
+        },
+        rules: Some(crate::workload::artifact_fetch_rules()),
+    }
+}
+
+/// Bind [`build_operator_artifact_role`] to the operator's ServiceAccount: the
+/// binding sits in the build namespace, its subject in the install namespace.
+#[must_use]
+pub fn build_operator_artifact_role_binding(opts: &InstallOptions) -> RoleBinding {
+    RoleBinding {
+        metadata: ObjectMeta {
+            name: Some(OPERATOR_ARTIFACT_ROLE_NAME.to_string()),
+            namespace: Some(DEFAULT_IMAGEBUILD_NAMESPACE.to_string()),
+            labels: Some(labels(&InstallRole::Operator)),
+            ..Default::default()
+        },
+        role_ref: role_ref("Role", OPERATOR_ARTIFACT_ROLE_NAME),
+        subjects: Some(vec![sa_subject(
+            InstallRole::Operator.name(),
+            &opts.namespace,
+        )]),
     }
 }
 

@@ -18,7 +18,8 @@ use banlieue_api::banlieue::{
     Provider, SelectionStrategy, VirtualMachine, VirtualMachineClaimSpec,
     VirtualMachineClaimStatus, pool_condition_reasons,
 };
-use banlieue_api::common::{LabelSelector, MachineAddress};
+use banlieue_api::common::{LabelSelector, MachineAddress, condition_types};
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Condition;
 use k8s_openapi::jiff::Timestamp;
 use kube::ResourceExt;
 
@@ -691,7 +692,7 @@ pub fn is_expired(expires_at: Timestamp, now: Timestamp) -> bool {
 
 /// What a bound claim mirrors from its member, so a consumer needs one GET
 /// rather than two (ADR-0047, ADR-0045).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MirroredMemberState {
     /// The member's addresses.
     pub addresses: Vec<MachineAddress>,
@@ -705,6 +706,13 @@ pub struct MirroredMemberState {
     /// The certificate subject CN of the member's node-attestation identity
     /// (ADR-0143 Decision 3), for a member with no vTPM. `None` otherwise.
     pub attestation_subject: Option<String>,
+    /// Whether the member's instance has Nitro Enclaves enabled, as its
+    /// `VirtualMachine.status` mirrors from EC2 (ADR-0187 Decision 1).
+    pub enclave_enabled: bool,
+    /// The member's `EnclaveRunning` condition, as its `VirtualMachine`
+    /// mirrors it from the provider (ADR-0197 Decision 3). `None` for a
+    /// member that reports none.
+    pub enclave_running: Option<Condition>,
     /// The pool the member came from, from its `banlieue.io/pool` label:
     /// `status.poolRef`, backfilled for a claim bound before that field
     /// existed (ADR-0132 Decision 6).
@@ -729,6 +737,12 @@ pub fn mirrored_member_state(vm: &VirtualMachine) -> MirroredMemberState {
         tpm_endorsement_certificates: status.tpm_endorsement_certificates.clone(),
         tpm_endorsement_public_keys: status.tpm_endorsement_public_keys.clone(),
         attestation_subject: status.attestation_subject.clone(),
+        enclave_enabled: status.enclave_enabled,
+        enclave_running: status
+            .conditions
+            .iter()
+            .find(|c| c.type_ == condition_types::ENCLAVE_RUNNING)
+            .cloned(),
         pool,
     }
 }

@@ -15,8 +15,8 @@
 use std::sync::Arc;
 
 use banlieue_api::banlieue::{
-    Provider, ProviderClass, ProviderClassSpec, ProviderConnection, ProviderDeployment,
-    ProviderSpec, ProviderWorkloadStatus, WorkloadMode,
+    EC2_HOSTS_FINALIZER, Provider, ProviderClass, ProviderClassSpec, ProviderConnection,
+    ProviderDeployment, ProviderSpec, ProviderWorkloadStatus, WorkloadMode,
 };
 use banlieue_provider_sdk::finalizer::{ensure_finalizer, remove_finalizer};
 use banlieue_provider_sdk::reconciler::{requeue_default, requeue_on_error};
@@ -650,11 +650,35 @@ async fn publish_status(
 }
 
 /// Delete what owner references cannot, then release the finalizer.
+/// Whether a deleting `Provider`'s workload must keep running: the EC2
+/// provider still holds Mac Dedicated Hosts and its finalizer
+/// [`EC2_HOSTS_FINALIZER`] (ADR-0196 Decision 4). Removing the workload then
+/// would leave each host billing with nothing left to release it. Pure.
+#[must_use]
+pub fn waits_for_hosts(provider: &Provider) -> bool {
+    provider
+        .finalizers()
+        .iter()
+        .any(|f| f == EC2_HOSTS_FINALIZER)
+}
+
+/// How often a deleting `Provider` that still holds hosts is looked at
+/// again. A host lives at least 24 hours, so this needs no urgency; the
+/// finalizer's removal is a change, which wakes the reconcile anyway.
+pub const HOSTS_WAIT_REQUEUE: std::time::Duration = std::time::Duration::from_secs(300);
+
 async fn cleanup(provider: &Provider, providers: &Api<Provider>, ctx: &Context) -> Result<Action> {
     let name = provider.name_any();
     let namespace = provider
         .namespace()
         .ok_or(Error::Missing("Provider.metadata.namespace"))?;
+    if waits_for_hosts(provider) {
+        info!(
+            provider = %name,
+            "workload kept: the provider still holds Dedicated Hosts (finalizer {EC2_HOSTS_FINALIZER})"
+        );
+        return Ok(Action::requeue(HOSTS_WAIT_REQUEUE));
+    }
     // Delete by LABEL, not by a recomputed name. A name derived from the
     // Provider's current `providerClassRef` cannot find objects created under a
     // previous class, so a name-based cleanup would leak exactly the objects

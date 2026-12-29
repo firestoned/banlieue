@@ -151,6 +151,7 @@ mod tests {
                 firmware: Firmware::Efi,
                 features: vec![],
                 tpm_enabled: false,
+                nitro_enclave: None,
             },
         }
     }
@@ -221,6 +222,7 @@ mod tests {
                 trusted_boot: None,
                 first_boot_sealing: None,
                 prelay: None,
+                enclave_image: None,
             },
             status: Some(VMImageStatus {
                 per_provider: vec![row(Some(entries()), true)],
@@ -228,6 +230,7 @@ mod tests {
                 conditions: vec![],
                 observed_generation: None,
                 first_boot_sealing: None,
+                enclave_measurements: None,
             }),
         }
     }
@@ -507,6 +510,21 @@ mod tests {
         let mut c = class();
         c.spec.tpm_enabled = true;
         assert_refused(build(&vm(), &c, &image(), &provider(), None), "tpmEnabled");
+    }
+
+    /// Only ec2 realises a Nitro Enclave (ADR-0187 Decision 1): the builder
+    /// refuses again behind the scheduler.
+    #[test]
+    fn refuses_a_class_with_a_nitro_enclave() {
+        let mut c = class();
+        c.spec.nitro_enclave = Some(banlieue_api::banlieue::NitroEnclaveSpec {
+            cpus: 2,
+            memory_mi_b: 2048,
+        });
+        assert_refused(
+            build(&vm(), &c, &image(), &provider(), None),
+            "nitroEnclave",
+        );
     }
 
     #[test]

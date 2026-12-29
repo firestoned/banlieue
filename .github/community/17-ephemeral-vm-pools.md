@@ -828,6 +828,20 @@ To finish G:
       the pool's own load, then total load, then a rendezvous hash, so
       members spread and refills go where the pool is short. Unit-tested in
       `scheduler_tests.rs`.
+- [x] A pool says when the spread uses fewer failure domains than its
+      placement selects. Found live 2026-12-04: one of three hosts was under
+      its measured-disk reserve, every member went to the other two, and the
+      pool reported `Warm=True`. *Done 2026-12-04* (ADR-0182, unit tested,
+      not yet run live): `status.failureDomains` and the `Spread` condition
+      name each excluded domain with the scheduler's reason
+      (`scheduler.rs::domain_verdicts`, `pool.rs::spread_condition`).
+- [x] Scaling a pool down. Found live 2026-12-04: `kubectl scale vmpool`
+      failed with NotFound, and with `warmReplicas` and `maxReplicas` at 0 a
+      member that could not be scheduled stayed until
+      `provisioningTimeoutSeconds` (1800 s). *Done 2026-12-04* (ADR-0046
+      Decisions 12 and 13, unit tested, not yet run live): a scale subresource
+      on `warmReplicas`, and surplus provisioning members deleted at once,
+      unplaced first (`pool_plan.rs` pass 3b).
 
 ### F: Attestation anchors and threat model (ADR-0049)
 

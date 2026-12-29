@@ -444,3 +444,24 @@ flowchart TD
 
 <sub>Source: flow `flow-replace-ec2-machine-after-allocation-failure` in `architecture.json`.</sub>
 
+
+## Build an enclave image into a VMImage and start its enclave on an EC2 parent (ADR-0187)
+
+DESIGNED, NOT IMPLEMENTED (ADR-0187 and ADR-0197, roadmap 27). From a digest-pinned EIF to a ready parent with its enclave running, and the consumer's use of it. Steps 1 to 8 are banlieue's; step 9 is the consumer's.
+
+```mermaid
+flowchart TD
+    t1["1. The image builder pulls VMImage.spec.enclaveImage, a one-file FROM scratch image, by digest; kairos-operator bakes the EIF into the pre-laid build as a bundle."]
+    t2["2. It measures PCR0 to PCR2 (and PCR8) and the file's SHA-256 from the EIF and records them on VMImage.status.enclaveMeasurements."]
+    t3["3. The controller places a VM whose class sets nitroEnclave on a zone listing it in enclaveVmClasses and whose type fits it, and applies an EC2Machine with spec.enclaveEnabled and spec.nitroEnclave."]
+    t4["4. The provider calls RunInstances with EnclaveOptions.Enabled and the enclave request in a multipart/mixed user data envelope, and reads enclaveOptions.enabled back into status."]
+    t5["5. In the parent, banlieue-ec2-guest enclave reserves hugepages and writes ne_cpus once /dev/nitro_enclaves exists."]
+    t6["6. enclave-run starts the EIF through the driver's ioctls in production mode."]
+    t7["7. The enclave sends its heartbeat over vsock and enclave-run echoes it."]
+    t8["8. ready writes GuestReady and enclave-run writes EnclaveRunning to the serial console; the provider reads both with GetConsoleOutput, and keeps reading for EnclaveStopped after GuestReady."]
+    t9["9. Consumer-owned: the enclave's application calls KMS with its attestation document, and a key policy naming the published PCR0 decrypts for it."]
+    t1 --> t2 --> t3 --> t4 --> t5 --> t6 --> t7 --> t8 --> t9
+```
+
+<sub>Source: flow `flow-start-nitro-enclave-ec2` in `architecture.json`.</sub>
+

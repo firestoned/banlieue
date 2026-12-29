@@ -164,6 +164,30 @@ existing members onto it: new members and refills fill it, and a member
 stays where it is while its placement still fits.
 To rebalance now, delete members on the busy domains and let the pool refill.
 
+A domain the placement selects but the scheduler refuses (a host short of
+measured disk under its reserve, a cordoned host, an image not ready there)
+gets no members, and the pool says so: `status.failureDomains` lists every
+selected domain with the members placed there and, for one that cannot take
+a new member, the scheduler's reason, and the `Spread` condition is `False`
+with reason `DomainsExcluded`, naming it:
+
+```sh
+kubectl get vmpool team-pool -o jsonpath='{.status.failureDomains}' | jq
+```
+
+```json
+[
+  {"provider": "host-a", "name": "host-a", "members": 3, "schedulable": true},
+  {"provider": "host-b", "name": "host-b", "members": 0, "schedulable": false,
+   "message": "insufficient capacity: storage class 'standard': 10 GiB > 2 GiB (45 free less 43 reserve and 0 in flight)"},
+  {"provider": "host-c", "name": "host-c", "members": 3, "schedulable": true}
+]
+```
+
+This is a report, not a decision: nothing is moved, and once the domain can
+take a member again (space freed, cordon lifted) new members and refills go
+there by the spread.
+
 ## Sizing
 
 Two numbers, and one of them is usually got wrong:
@@ -185,6 +209,23 @@ provisioning member is a full install's worth of disk and CPU on hosts that
 are also running members already handed out. If refill is too slow, raise
 `warmReplicas` or shorten the install — raising `maxSurge` mostly moves the
 pain onto the hosts.
+
+## Scaling
+
+`warmReplicas` is the pool's replica count, so `kubectl scale` works on it:
+
+```sh
+kubectl scale vmpool sandbox-pool -n banlieue-system --replicas=0
+```
+
+Lowering `warmReplicas` deletes the unclaimed members the pool no longer
+needs at once: Ready members beyond it, and members still provisioning that
+it no longer needs, the ones the scheduler never placed first, then the
+youngest. Lowering `maxReplicas` below the members alive deletes
+provisioning members until the rest fit. Claimed members are never deleted
+by a scale-down; they go when their claim ends. Scaling above `maxReplicas`
+is allowed and reported as `Capacity=False`, `MaxReplicasReached`.
+A pool has no label selector, so it is not a HorizontalPodAutoscaler target.
 
 ## What the pool does on its own
 
@@ -326,6 +367,7 @@ kubectl get virtualmachinepool sandbox-pool -n banlieue-system -o yaml
 | `provisioning` | members still coming up |
 | `claimed` | members held by a [claim](virtualmachine-claims.md) |
 | `imageRevision` | the image build new members are being created from |
+| `failureDomains` | every failure domain the template's placement selects: `provider`, `name`, `members` placed there, `schedulable` (could a new member go there now), and `message`, the scheduler's reason when not. At most 64 entries |
 
 Conditions:
 
@@ -336,6 +378,10 @@ Conditions:
 | `Warm` | `ReadinessSignalAbsent` | **stuck** — nothing publishes the condition `spec.readiness` names |
 | `Capacity` | `MaxReplicasReached` | wanted to create members, `maxReplicas` forbade it |
 | `Capacity` | `AddressRangeExhausted` | wanted to create members, no free address |
+| `Spread` | `AllDomainsSchedulable` | every selected failure domain could take a new member |
+| `Spread` | `DomainsExcluded` | some selected domain could not; the message names up to five, with the reason |
+| `Spread` | `NoDomainSelected` | the template's placement selects no failure domain at all |
+| `Spread` | `NotEvaluated` | the pool could not read what it needs to judge (its `VMClass`, the `Provider`s); `Unknown` |
 
 `Filling` and `ReadinessSignalAbsent` are the pair worth telling apart:
 the first means wait, the second means the pool will never warm.
@@ -366,9 +412,13 @@ with it. See [VirtualMachine Claims](virtualmachine-claims.md).
 | `available` stays 0, members exist and are Ready | The members' `Ready` is not the condition `spec.readiness` selects. Check `kubectl get virtualmachine <member> -o jsonpath='{.status.conditions}'`. |
 | No members created at all | The pool's template does not schedule. Check a member's `Scheduled` condition; if there are no members, check the pool's own events and that the `VMClass` and `VMImage` it names exist. |
 | Members exist but stay `Scheduled=False`, `NoFailureDomainMatched`, with `insufficient capacity` | The hosts the pool may use are full for its class, or short of measured free memory or disk: the pool's `Capacity` condition is about its own `maxReplicas` and address range, not about hosts. Raise the hosts' budget, add a host, or lower `warmReplicas`. On Cloud Hypervisor, see [VM resource limits](../providers/cloud-hypervisor.md#vm-resource-limits-banlieueslice). |
+| `Spread=False`, `DomainsExcluded`, while `Warm=True` | The pool is warm on fewer hosts than its placement selects. `status.failureDomains` gives each excluded domain's reason; for `insufficient capacity` on disk, free space on that host or lower its `Provider.spec.scheduling.storageReservePercent`. |
+| Pool status stops changing after an upgrade; the controller logs `.status.failureDomains: field not declared in schema` | The controller was upgraded before the CRDs. Apply the release's `deploy/crds/` (or its `install.yaml`): the pool's members are still created and deleted, but its status is not written until the CRD matches. |
+| `kubectl scale vmpool` fails with `NotFound` | The installed CRD predates the scale subresource. Apply the current `deploy/crds/banlieue.io_virtualmachinepools.yaml`. |
 | `Capacity=False`, `MaxReplicasReached` | `maxReplicas` is below what `warmReplicas` plus churn needs. |
 | `Capacity=False`, `AddressRangeExhausted` | The address range has no spares above `maxReplicas`. |
 | Members churn: created, then deleted, repeatedly | `provisioningTimeoutSeconds` is shorter than the image takes to install. |
+| A scaled-down pool still has a member | It is claimed (`status.claimed`): it goes when its claim ends. A member still provisioning is deleted on the scale-down itself. |
 | libvirt, Deferred: a member stays `GuestNotAnnounced` and its guest is back in the live installer after installing | A provider at v0.4.1 or earlier boots the installer before the disk. Upgrade; see *What `GuestReady` needs, per backend*. |
 | vSphere, Deferred: members stay `GuestReady=False`, reason `InstallMediaAttached` | The provider cannot eject the install ISO: a guest holding the tray locked, or a vCenter role without `VirtualMachine.Interact.SetCDMedia` / `.DeviceConnection`. See the [vSphere guide](../providers/vsphere.md#troubleshooting). |
 | Cloud Hypervisor, `tpmEnabled`: about 1 install in 7 fails with `tpm_recv: error -5` | Stock Cloud Hypervisor's 100 ms TPM receive timeout. See [the timings page](../reference/cloud-hypervisor-pool-timings.md). |

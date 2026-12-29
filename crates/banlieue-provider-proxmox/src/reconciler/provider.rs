@@ -185,6 +185,7 @@ fn node_capacity(
         memory_available_mi_b: available_memory_mib(measured, memory_mi_b),
         storage,
         devices: Vec::new(),
+        mac_hosts: None,
     })
 }
 

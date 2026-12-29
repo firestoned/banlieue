@@ -290,6 +290,7 @@ lan = "br0"
         GuestsSection {
             uid_base: 2_000_000,
             uid_count: 1024,
+            tpm_uid_base: None,
         }
     }
 

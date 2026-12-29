@@ -5,6 +5,11 @@
 - **Proposed:** 2026-09-19
 - **Amended by:** [ADR-0056](0056-vmpool-address-pool-entries.md) (2026-09-24): Decision 9's inline
   `PoolAddressing` is a list of addresses and ranges, not one range.
+- **Amended:** 2026-12-04 (Decisions 12 and 13: a scale-down removes surplus
+  provisioning members; `warmReplicas` is the scale subresource's replica
+  count)
+- **Related:** [ADR-0182](0182-a-pool-reports-the-failure-domains-it-cannot-use.md)
+  (2026-12-04) adds the failure domains the template selects to the status.
 
 > **Note (2026-11-17):** the Context below predates
 > [ADR-0043](0043-guestready-installed-guest-signal.md)'s implementation.
@@ -134,6 +139,35 @@ worst available failure: silent, and indistinguishable from a slow install.
 11. **`VirtualMachineClaim` is out of scope** and is ADR-0047. This ADR
     produces and maintains a warm set; handing one out is a separate
     decision with its own binding, expiry and finalizer semantics.
+
+12. **A scale-down removes surplus provisioning members** (amended
+    2026-12-04). A provisioning member is kept only while the pool still
+    needs it: while fresh Ready members fall short of `warmReplicas`, and
+    while the pool's live members fit `maxReplicas`. Beyond either, the
+    surplus is deleted in the same pass, members that have not been placed
+    yet first (no backend work spent on them), then the youngest, then by
+    name. Claimed members are never touched (Decision 4's first invariant)
+    and Ready members are trimmed as before. Before this, a provisioning
+    member survived a scale-down until `provisioningTimeoutSeconds` (1800 s
+    by default), so a pool set to `warmReplicas: 0` and `maxReplicas: 0` kept
+    a member that could never be scheduled for half an hour. Found live
+    2026-12-04. A provisioning member that replaces a stale Ready one is
+    still needed, because stale members do not count toward `warmReplicas`
+    (Decision 6), so a rollout is not cut short by this rule.
+
+13. **`warmReplicas` is the replica count of a `scale` subresource**
+    (amended 2026-12-04). `kubectl scale vmpool <name> --replicas=N` sets
+    `spec.warmReplicas`, and the scale's `status.replicas` reads
+    `status.available`, the Ready, unclaimed members `warmReplicas` asks
+    for. `warmReplicas` and not `maxReplicas`, because it is the one a
+    consumer means by "how many": it is what the pool creates toward, and
+    with Decision 12 setting it to 0 empties the pool of everything but
+    claimed members. `maxReplicas` stays a hard ceiling set by hand: scaling
+    `warmReplicas` above it is allowed and reported as `Capacity=False`,
+    reason `MaxReplicasReached`, as for any other edit. There is no
+    `labelSelectorPath`, so a HorizontalPodAutoscaler cannot target a pool:
+    members are `VirtualMachine`s, not pods, the selector would also match
+    claimed members, and autoscaling a pool is a separate decision.
 
 ## Consequences
 

@@ -25,12 +25,16 @@ use jiff::Timestamp;
 use crate::api::Ec2Api;
 use crate::auth::CredentialSource;
 use crate::error::{Error, Result};
+use crate::host::{
+    AllocateHostRequest, Host, describe_hosts_by_tag_key, modify_instance_host,
+    parse_allocate_hosts, parse_describe_hosts, parse_release_hosts, release_host,
+};
 use crate::instance::{
     Ec2Request, EkKeyType, RunInstancesRequest, describe_active_instances,
-    describe_availability_zones, describe_image, describe_instance,
+    describe_availability_zones, describe_image, describe_instance, describe_instance_status,
     describe_instance_type_offerings, describe_instance_types, describe_instances_by_tag,
-    disable_instance_metadata, get_console_output, get_instance_tpm_ek_pub, start_instances,
-    stop_instances, terminate_instances,
+    disable_instance_metadata, get_console_output, get_instance_tpm_ek_pub, require,
+    start_instances, stop_instances, terminate_instances,
 };
 use crate::publish::ImageSummary;
 use crate::query::{FORM_CONTENT_TYPE, QueryParams};
@@ -44,9 +48,9 @@ use crate::sigv4::{Payload, SigningOptions, SigningRequest, canonical_query, sig
 use crate::types::{
     AvailabilityZone, ImageInfo, Instance, InstanceState, InstanceStateChange, InstanceTypeInfo,
     InstanceTypeOffering, TpmEkPub, parse_availability_zones, parse_console_output,
-    parse_describe_images, parse_describe_instances, parse_error, parse_instance_state_changes,
-    parse_instance_type_offerings, parse_instance_types, parse_next_token, parse_run_instances,
-    parse_tpm_ek_pub,
+    parse_describe_images, parse_describe_instances, parse_error, parse_instance_reachable,
+    parse_instance_state_changes, parse_instance_type_offerings, parse_instance_types,
+    parse_next_token, parse_run_instances, parse_tpm_ek_pub,
 };
 use crate::volume::{Volume, delete_volume, describe_volumes_by_tag, parse_describe_volumes};
 
@@ -625,6 +629,11 @@ impl Ec2Api for Ec2Client {
         parse_console_output(&body)
     }
 
+    async fn instance_reachable(&self, instance_id: &str) -> Result<bool> {
+        let body = self.send(&describe_instance_status(instance_id)?).await?;
+        parse_instance_reachable(&body, instance_id)
+    }
+
     async fn tpm_ek_pub(&self, instance_id: &str, key_type: EkKeyType) -> Result<TpmEkPub> {
         let body = self
             .send(&get_instance_tpm_ek_pub(instance_id, key_type)?)
@@ -705,6 +714,32 @@ impl Ec2Api for Ec2Client {
             Err(e) if e.is_not_found() => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    async fn allocate_host(&self, request: &AllocateHostRequest) -> Result<String> {
+        let body = self.send(&request.to_request()?).await?;
+        parse_allocate_hosts(&body)
+    }
+
+    async fn find_hosts_by_tag(&self, key: &str, value: &str) -> Result<Vec<Host>> {
+        require("tag value", value)?;
+        let mut hosts = self
+            .send_all_pages(&describe_hosts_by_tag_key(key)?, parse_describe_hosts)
+            .await?;
+        // EC2 filtered on the key alone.
+        hosts.retain(|h| h.tags.get(key).is_some_and(|v| v == value));
+        Ok(hosts)
+    }
+
+    async fn release_host(&self, host_id: &str) -> Result<()> {
+        let body = self.send(&release_host(host_id)?).await?;
+        parse_release_hosts(&body, host_id)
+    }
+
+    async fn set_instance_host(&self, instance_id: &str, host_id: &str) -> Result<()> {
+        self.send(&modify_instance_host(instance_id, host_id)?)
+            .await?;
+        Ok(())
     }
 
     fn throttling_sustained(&self) -> bool {

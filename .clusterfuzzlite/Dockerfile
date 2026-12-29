@@ -5,7 +5,7 @@
 # this image, then runs /src/build.sh inside it to produce fuzzer binaries in
 # $OUT. Base image pinned by digest (Scorecard Pinned-Dependencies); bump when
 # oss-fuzz-base rolls forward. Pinned 2026-08: base-builder-rust:latest
-FROM gcr.io/oss-fuzz-base/base-builder-rust@sha256:44ed96e71c8e1123618695f19e2ff18801db978a919ef97fbd5fd9d21b880fa9
+FROM gcr.io/oss-fuzz-base/base-builder-rust@sha256:8a0bf96cbd755ae274d9841aa27c7d2f6fa18e5362e50c9cf304e9d6bc0ca92c
 
 # The base image pins nightly-2025-09-05 (rustc 1.91), below the workspace
 # MSRV (1.95), and upstream has not moved it since. Pin a newer nightly here:

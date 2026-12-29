@@ -46,6 +46,7 @@ all; the ones a fleet usually sets:
 | `BANLIEUE_HOST_NETWORK_CLASSES` | `--network-class NAME=BRIDGE`, comma-separated | yes |
 | `BANLIEUE_HOST_ISOLATE_PORTS` | `--isolate-ports NAME`, comma-separated | yes |
 | `BANLIEUE_HOST_GUEST_UID_BASE`, `BANLIEUE_HOST_GUEST_UID_COUNT` | `--guest-uid-base`, `--guest-uid-count` | yes |
+| `BANLIEUE_HOST_TPM_UID_BASE` | `--tpm-uid-base` | yes |
 | `BANLIEUE_HOST_REGISTRY_REPOSITORY`, `BANLIEUE_HOST_REGISTRY_PLAIN_HTTP`, `BANLIEUE_HOST_REGISTRY_KEEP_UNREFERENCED` | `--registry-*` | yes |
 | (none) | the `[artifacts]` section is written by hand, not by a flag | **no: add it again after `--force`** |
 | `BANLIEUE_HOST_GUEST_ACCOUNTS` | `--guest-accounts userdb\|files` | yes |
@@ -286,7 +287,7 @@ There is **no uninstall verb**. To take a host out:
    rule, the tmpfiles entry, `/etc/banlieue/`, `/var/lib/banlieue/`,
    `/opt/banlieue/`, the links in `/usr/local/bin/`, the storage class
    directories, and the guest identities (`/etc/userdb/` records, or with
-   `--guest-accounts files`, the `banlieue-g<uid>` users and groups).
+   `--guest-accounts files`, the `banlieue-g<uid>` and `banlieue-t<uid>` users and groups).
 
 Removing `/var/lib/banlieue/` destroys the host's EK CA and every guest's
 vTPM state; do it only once nothing needs to verify an EK certificate this

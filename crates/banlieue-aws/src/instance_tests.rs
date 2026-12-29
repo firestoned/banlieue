@@ -34,6 +34,8 @@ mod tests {
             instance_tags: tags(&[("Name", "vm-a"), ("banlieue-owner-uid", "u-1")]),
             volume_tags: tags(&[("banlieue-owner-uid", "u-1")]),
             network_interface_tags: tags(&[("banlieue-owner-uid", "u-1")]),
+            host_id: None,
+            enclave_enabled: false,
         }
     }
 
@@ -107,6 +109,36 @@ mod tests {
             for (k, v) in HARDENING {
                 assert!(has(&p, k, v), "missing {k}={v}");
             }
+        }
+    }
+
+    #[test]
+    fn run_instances_enables_nitro_enclaves_when_asked() {
+        let mut enclave = request();
+        enclave.enclave_enabled = true;
+        let p = enclave.to_params().expect("valid");
+        assert!(has(&p, "EnclaveOptions.Enabled", "true"));
+        for (k, v) in HARDENING {
+            assert!(has(&p, k, v), "an enclave keeps the hardening: {k}={v}");
+        }
+    }
+
+    #[test]
+    fn run_instances_without_an_enclave_sends_no_enclave_options() {
+        // Absent, not `false`: the parameter set of every existing machine,
+        // and so what its client token stands for, is unchanged.
+        let p = request().to_params().expect("valid");
+        assert!(!p.iter().any(|(k, _)| k.starts_with("EnclaveOptions")));
+    }
+
+    #[test]
+    fn run_instances_never_configures_hibernation() {
+        // EC2 refuses enclaves with hibernation; banlieue never asks for it.
+        let mut enclave = request();
+        enclave.enclave_enabled = true;
+        for req in [request(), enclave] {
+            let p = req.to_params().expect("valid");
+            assert!(!p.iter().any(|(k, _)| k.starts_with("HibernationOptions")));
         }
     }
 
@@ -398,6 +430,7 @@ mod tests {
         assert!(start_instances("").is_err());
         assert!(describe_instance("").is_err());
         assert!(get_console_output("").is_err());
+        assert!(describe_instance_status("").is_err());
         assert!(get_instance_tpm_ek_pub("", EkKeyType::Rsa2048).is_err());
         assert!(disable_instance_metadata("").is_err());
     }
@@ -428,6 +461,13 @@ mod tests {
         let call = get_console_output("i-1").expect("ok");
         assert_eq!(call.action, "GetConsoleOutput");
         assert_eq!(pairs(&call), [("InstanceId", "i-1"), ("Latest", "true")]);
+    }
+
+    #[test]
+    fn instance_status_asks_for_the_one_instance() {
+        let call = describe_instance_status("i-1").expect("ok");
+        assert_eq!(call.action, "DescribeInstanceStatus");
+        assert_eq!(pairs(&call), [("InstanceId.1", "i-1")]);
     }
 
     #[test]
@@ -538,5 +578,90 @@ mod tests {
             );
         }
         describe_image("ami-0123abcd").expect("8 hex digits");
+    }
+
+    // ----- Dedicated Hosts (ADR-0196) ------------------------------------
+
+    const HOST: &str = "h-0123456789abcdef0";
+
+    fn mac() -> RunInstancesRequest {
+        RunInstancesRequest {
+            instance_type: "mac2-m2.metal".to_string(),
+            host_id: Some(HOST.to_string()),
+            ..request()
+        }
+    }
+
+    #[test]
+    fn a_launch_on_a_host_names_it_and_keeps_the_hardening() {
+        let params = mac().to_params().expect("valid");
+        assert!(has(&params, "Placement.Tenancy", "host"));
+        assert!(has(&params, "Placement.HostId", HOST));
+        assert!(has(&params, "Placement.Affinity", "host"));
+        for (key, value) in HARDENING {
+            assert!(has(&params, key, value), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_launch_without_a_host_sends_no_host_placement() {
+        let params = request().to_params().expect("valid");
+        for key in [
+            "Placement.Tenancy",
+            "Placement.HostId",
+            "Placement.Affinity",
+        ] {
+            assert_eq!(get(&params, key), None, "{key}");
+        }
+    }
+
+    #[test]
+    fn a_mac_needs_a_host_and_a_host_needs_a_host_id() {
+        let no_host = RunInstancesRequest {
+            host_id: None,
+            ..mac()
+        };
+        assert!(matches!(no_host.validate(), Err(Error::Invalid(_))));
+        for bad in ["", "i-0123456789abcdef0", "h-xyz"] {
+            let broken = RunInstancesRequest {
+                host_id: Some(bad.to_string()),
+                ..mac()
+            };
+            assert!(
+                matches!(broken.validate(), Err(Error::Invalid(_))),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn mac_types_are_known_by_name() {
+        for mac in [
+            "mac1.metal",
+            "mac2.metal",
+            "mac2-m2.metal",
+            "mac-m4pro.metal",
+        ] {
+            assert!(is_mac_type(mac), "{mac}");
+        }
+        for other in ["m7i.large", "machine.large", "mac", "", "m2.metal"] {
+            assert!(!is_mac_type(other), "{other}");
+        }
+    }
+
+    /// The same machine on another host is another request (ADR-0196
+    /// Decision 3).
+    #[test]
+    fn the_host_is_part_of_the_launch_token() {
+        let uid = "6f1c2a9e-0b8d-4c3e-9a51-2f7d8e4b1c0a";
+        let zone = "ca-central-1a";
+        let token = client_token_for_host(uid, zone, HOST);
+        assert_eq!(token, client_token_for_host(uid, zone, HOST));
+        assert_ne!(
+            token,
+            client_token_for_host(uid, zone, "h-0fedcba9876543210")
+        );
+        assert_ne!(token, client_token_for(uid, zone));
+        assert!(token.len() <= MAX_CLIENT_TOKEN_LEN && token.is_ascii());
     }
 }

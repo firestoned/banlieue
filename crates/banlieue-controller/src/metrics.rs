@@ -324,13 +324,14 @@ impl Collector for HeartbeatCollector {
 }
 
 /// The `cause` label of a pool member removal: `Failure` for a member
-/// poisoned in provisioning, `Lifetime` for one that expired or was
-/// recycled before it would (ADR-0169 Decision 8), `Hygiene` for a stale
-/// image or idle expiry, `Scale` for a scale-down. Pure.
+/// poisoned in provisioning or whose enclave stopped (ADR-0197 Decision 3),
+/// `Lifetime` for one that expired or was recycled before it would
+/// (ADR-0169 Decision 8), `Hygiene` for a stale image or idle expiry,
+/// `Scale` for a scale-down. Pure.
 #[must_use]
 pub fn removal_cause(reason: DeleteReason) -> &'static str {
     match reason {
-        DeleteReason::ProvisioningTimeout => "Failure",
+        DeleteReason::ProvisioningTimeout | DeleteReason::EnclaveStopped => "Failure",
         DeleteReason::Expired | DeleteReason::LifetimeExhausted => "Lifetime",
         DeleteReason::StaleImage | DeleteReason::IdleExpired => "Hygiene",
         DeleteReason::ScaleDown => "Scale",

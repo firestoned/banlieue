@@ -69,12 +69,18 @@
 > **First-class from the release after v0.7.4** (ADR-0186, decided
 > 2026-12-09): the `ec2` class meets the graduation criteria and the docs
 > no longer label it alpha; from that release its fields are deprecated
-> before removal within `v1alpha1`. Known limitations, off the default path
-> and listed in `docs/src/providers/ec2.md`: the static access key fallback
-> (ADR-0185) has run live from the client's test tier (2026-12-08, a key
-> assuming a role) but not through a `Provider`, which needs a release
-> after v0.7.4; Graviton ran live by hand with the cluster's steps, not
-> in-cluster.
+> before removal within `v1alpha1`. Known limitation, off the default path
+> and listed in `docs/src/providers/ec2.md`: Graviton ran live by hand with
+> the cluster's steps, not in-cluster.
+>
+> **The static access key fallback (ADR-0185) ran live through an
+> operator-rendered `Provider` on 2026-12-27, v0.7.8:** `ec2-e2e` with the
+> key assuming a role (158 s) and signing directly (153 s),
+> `ec2-orphan-e2e` (68 s), and an image published and deleted with sessions
+> minted from the key. It found an `AssumeRole` on every reconcile, a hot
+> loop while IAM refuses the caller, and a rendered `boundary.json` over
+> IAM's size limit; all fixed in the tree, the first two proven on the same
+> `Provider`.
 >
 > **Build it shared-capable from the first commit** (ADR-0133): the
 > InfraMachine's `providerRef` is a `ProviderReference`, and the provider
@@ -209,7 +215,8 @@ root. The ADR decides:
 
 Creating VPCs, subnets, security groups or load balancers; public and
 Elastic IPs; Spot instances and Auto Scaling groups; instance profiles;
-Dedicated Hosts; Nitro Enclaves (now roadmap 27); `.metal` instance types as hosts for
+Dedicated Hosts (for Mac instances, now roadmap 28); Nitro Enclaves (now
+roadmap 27); `.metal` instance types as hosts for
 banlieue's own host-resident providers (a different idea: a later roadmap
 could run Cloud Hypervisor or Firecracker on a bare-metal instance).
 

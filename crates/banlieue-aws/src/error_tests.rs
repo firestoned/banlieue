@@ -265,11 +265,118 @@ mod tests {
         );
     }
 
+    /// EC2's refusal as answered on 2026-12-27: IAM adds a console link and
+    /// an authorization ID, both new on every call.
+    fn denied_with_authorization_id(id: &str, request_id: &str, action: &str) -> Error {
+        classify(AwsFault::new(
+            403,
+            "UnauthorizedOperation",
+            &format!(
+                "You are not authorized to perform this operation. User: arn:aws:iam::111122223333:user/banlieue is not authorized to perform: {action} because no identity-based policy allows the {action} action. Go to https://ca-central-1.console.aws.amazon.com/iam/home?region=ca-central-1#/authorization-details/{id} for complete details, or call the GetRequestAuthorizationDetails API with the following authorization id: {id}"
+            ),
+            request_id,
+        ))
+    }
+
+    #[test]
+    fn status_message_leaves_out_iams_authorization_id() {
+        let first = denied_with_authorization_id("avolp7vyb8mo", "req-1", "ec2:DescribeImages");
+        let second = denied_with_authorization_id("d85ie7j9mcqd", "req-2", "ec2:DescribeImages");
+        assert_eq!(first.status_message(), second.status_message());
+        assert!(
+            first
+                .status_message()
+                .ends_with("no identity-based policy allows the ec2:DescribeImages action."),
+            "{}",
+            first.status_message()
+        );
+        assert!(first.to_string().contains("avolp7vyb8mo"), "logs keep it");
+    }
+
+    /// A long message is cut at [`MAX_MESSAGE_LEN`], which can fall inside
+    /// the ID.
+    #[test]
+    fn an_authorization_id_cut_short_is_left_out_too() {
+        let action = "a".repeat(80);
+        let first = denied_with_authorization_id("avolp7vyb8mo", "req-1", &action);
+        let second = denied_with_authorization_id("d85ie7j9mcqd", "req-2", &action);
+        assert!(
+            !first
+                .to_string()
+                .contains("with the following authorization id")
+        );
+        assert_eq!(first.status_message(), second.status_message());
+    }
+
+    /// The older form: a blob encoded anew for each refusal.
+    #[test]
+    fn status_message_leaves_out_an_encoded_authorization_failure() {
+        let refused = |blob: &str| {
+            classify(AwsFault::new(
+                403,
+                "UnauthorizedOperation",
+                &format!(
+                    "You are not authorized to perform this operation. Encoded authorization failure message: {blob}"
+                ),
+                "",
+            ))
+        };
+        assert_eq!(
+            refused("Zm9v").status_message(),
+            refused("YmFy").status_message()
+        );
+        assert!(!refused("Zm9v").status_message().contains("Zm9v"));
+    }
+
     #[test]
     fn status_message_without_a_request_id_is_the_display_text() {
         let e = denied("");
         assert_eq!(e.status_message(), e.to_string());
         let e = Error::Transport("connection refused".into());
         assert_eq!(e.status_message(), e.to_string());
+    }
+
+    /// Dedicated Hosts (ADR-0196 Decision 3): the zone, the account and the
+    /// one host are three different answers.
+    #[test]
+    fn dedicated_host_codes_are_told_apart() {
+        for code in ["InsufficientHostCapacity", "UnsupportedHostConfiguration"] {
+            assert!(classify(fault(400, code)).is_zone_unavailable(), "{code}");
+        }
+        assert!(matches!(
+            classify(fault(400, "HostLimitExceeded")),
+            Error::QuotaExceeded(_)
+        ));
+        for code in [
+            "InsufficientCapacityOnHost",
+            "IncompatibleHostRequirements",
+            "InvalidHostState",
+        ] {
+            let e = classify(fault(400, code));
+            assert!(e.is_host_unavailable(), "{code}");
+            assert!(!e.is_zone_unavailable(), "{code}");
+            assert!(e.fault().is_some(), "{code}");
+        }
+        assert!(classify(fault(400, "InvalidHostID.NotFound")).is_not_found());
+        assert!(classify(fault(400, "InvalidHost.Occupied")).is_conflict());
+    }
+
+    /// Another host may do, so it is not counted as a failed create and
+    /// never re-places the machine.
+    #[test]
+    fn an_unavailable_host_is_a_transient_create_failure() {
+        use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
+        assert!(matches!(
+            classify(fault(400, "InsufficientCapacityOnHost")).create_failure(),
+            CreateFailureClass::Transient
+        ));
+    }
+
+    /// EC2 prefixes some codes with the side at fault, as in a refused
+    /// release's `Client.InvalidHost.Occupied`.
+    #[test]
+    fn a_client_or_server_prefix_does_not_hide_the_code() {
+        assert!(classify(fault(400, "Client.InvalidHost.Occupied")).is_conflict());
+        assert!(classify(fault(500, "Server.InsufficientInstanceCapacity")).is_zone_unavailable());
     }
 }

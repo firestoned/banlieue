@@ -221,6 +221,7 @@ pub fn provider_rows_status(
         conditions: Vec::new(),
         observed_generation: Some(generation),
         first_boot_sealing: None,
+        enclave_measurements: None,
     }
 }
 

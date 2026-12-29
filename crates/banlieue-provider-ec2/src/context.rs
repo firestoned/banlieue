@@ -12,7 +12,8 @@ use kube::runtime::controller::Action;
 use k8s_openapi::api::core::v1::Toleration;
 
 use crate::client::Ec2ClientFactory;
-use crate::metrics::SweepMetrics;
+use crate::metrics::{HostMetrics, SweepMetrics};
+use crate::reconciler::hosts::HostLocks;
 
 /// When each `Provider`'s orphan sweep last ran (ADR-0158 Decision 5): the
 /// shared clock of every cloud provider.
@@ -53,6 +54,11 @@ pub struct Context {
     pub sweep_metrics: SweepMetrics,
     /// Publishing settings; `None` leaves `Url` sources unpublished.
     pub publish: Option<PublishConfig>,
+    /// One lock per `Provider` over its Mac hosts (ADR-0196 Decision 3),
+    /// shared by the `Provider` and machine reconcilers.
+    pub host_locks: HostLocks,
+    /// The Mac hosts gauge; unregistered in tests.
+    pub host_metrics: HostMetrics,
     /// What this provider serves (ADR-0133).
     serving: SharedServing,
     /// The same scope, kept to list every `EC2Machine` this provider can see
@@ -76,6 +82,8 @@ impl Context {
             sweep_clock: Arc::new(SweepClock::default()),
             sweep_metrics: SweepMetrics::default(),
             publish: None,
+            host_locks: HostLocks::default(),
+            host_metrics: HostMetrics::default(),
             serving: SharedServing::default(),
             scope: None,
         }
@@ -95,6 +103,13 @@ impl Context {
     #[must_use]
     pub fn with_sweep_metrics(mut self, sweep_metrics: SweepMetrics) -> Self {
         self.sweep_metrics = sweep_metrics;
+        self
+    }
+
+    /// Install the Mac hosts gauge, already registered.
+    #[must_use]
+    pub fn with_host_metrics(mut self, host_metrics: HostMetrics) -> Self {
+        self.host_metrics = host_metrics;
         self
     }
 

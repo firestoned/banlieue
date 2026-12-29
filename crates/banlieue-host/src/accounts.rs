@@ -3,7 +3,9 @@
 //! How guest uids become accounts NSS resolves (ADR-0139 Decision 1).
 //!
 //! A unit with `User=<uid>` fails with status 217 when NSS does not know the
-//! uid, so every uid in the guest range needs a user and a private group.
+//! uid, so every uid in the guest range needs a user and a private group,
+//! and so does every guest's vTPM account, `banlieue-t<guest uid>`, numbered
+//! from the vTPM range (ADR-0195 Decision 1).
 //! `userdb` (ADR-0063 Decision 3) registers them as systemd userdb records,
 //! which needs systemd 245 and the `systemd` NSS source. `files` creates
 //! them in the host's own databases with its own `groupadd` and `useradd`,
@@ -12,7 +14,7 @@
 
 use crate::error::Error;
 use crate::ops::{Cmd, Host, Probe};
-use crate::paths::GUEST_NAME_PREFIX;
+use crate::paths::{GUEST_NAME_PREFIX, TPM_NAME_PREFIX};
 use crate::settings::Settings;
 use clap::ValueEnum;
 use std::path::Path;
@@ -27,6 +29,40 @@ const NO_HOME: &str = "/";
 const NSSWITCH_CONF: &str = "/etc/nsswitch.conf";
 /// The databases a guest account lives in.
 const NSS_DATABASES: [&str; 2] = ["passwd", "group"];
+
+/// One account the installer registers: a user and its private group of the
+/// same number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    /// `banlieue-g<uid>` or `banlieue-t<guest uid>`.
+    pub name: String,
+    /// The uid and gid.
+    pub id: u32,
+    /// Its `realName`.
+    pub real_name: &'static str,
+}
+
+/// Every account the settings call for, guest by guest: the guest's own,
+/// then its vTPM's (ADR-0195).
+#[must_use]
+pub fn host_accounts(s: &Settings) -> Vec<Account> {
+    (s.uid_base..=s.uid_end())
+        .flat_map(|g| {
+            [
+                Account {
+                    name: format!("{GUEST_NAME_PREFIX}{g}"),
+                    id: g,
+                    real_name: crate::render::GUEST_REAL_NAME,
+                },
+                Account {
+                    name: format!("{TPM_NAME_PREFIX}{g}"),
+                    id: s.tpm_uid(g),
+                    real_name: crate::render::TPM_REAL_NAME,
+                },
+            ]
+        })
+        .collect()
+}
 
 /// How guest accounts are registered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
@@ -116,7 +152,7 @@ pub fn choose(
 
 /// What the chosen mode needs of this host that it does not have: the
 /// mode-specific `nsswitch.conf` sources, and, for `files`, a foreign group
-/// inside the guest gid range.
+/// inside the guest or vTPM gid range.
 #[must_use]
 pub fn problems(probe: &dyn Probe, s: &Settings) -> Vec<String> {
     let text = nsswitch(probe);
@@ -150,6 +186,15 @@ pub fn problems(probe: &dyn Probe, s: &Settings) -> Vec<String> {
                     s.uid_end()
                 ));
             }
+            if (s.tpm_uid_base..=s.tpm_uid_end()).contains(&gid)
+                && !name.starts_with(TPM_NAME_PREFIX)
+            {
+                bad.push(format!(
+                    "group {name} uses gid {gid}, inside the vTPM range {}-{}",
+                    s.tpm_uid_base,
+                    s.tpm_uid_end()
+                ));
+            }
         }
     }
     bad
@@ -160,20 +205,21 @@ fn field(line: &str, index: usize) -> Option<&str> {
     line.split(':').nth(index)
 }
 
-/// Create one user `banlieue-g<uid>` and one private group of the same
-/// number per guest uid, with the host's `groupadd` and `useradd`. A record
-/// already there with the right name and number is kept.
+/// Create every account of [`host_accounts`]: a user (`banlieue-g<uid>`, or
+/// `banlieue-t<guest uid>` for its vTPM) and a private group of the same
+/// number, with the host's `groupadd` and `useradd`. A record already there
+/// with the right name and number is kept.
 ///
 /// # Returns
 /// How many users were created.
 ///
 /// # Errors
-/// [`Error::Unsupported`] when a guest name or number belongs to another
-/// account; the I/O error when a command fails.
+/// [`Error::Unsupported`] when a name or number belongs to another account;
+/// the I/O error when a command fails.
 pub fn register_files(host: &dyn Host, s: &Settings) -> Result<usize, Error> {
     let mut created = 0usize;
-    for uid in s.uid_base..=s.uid_end() {
-        let name = format!("{GUEST_NAME_PREFIX}{uid}");
+    for account in host_accounts(s) {
+        let (name, uid) = (account.name, account.id);
         let id = uid.to_string();
         ensure_group(host, &name, &id)?;
         if let Some(line) = host.getent("passwd", &name) {

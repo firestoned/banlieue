@@ -350,6 +350,27 @@ mod tests {
         assert_eq!(fake.peek_state(&id), Some(MicrovmState::Terminating));
     }
 
+    /// Measured: with a `suspendedDurationSeconds` of 0 the service ends an
+    /// idle MicroVM instead of suspending it, and says it exceeded its
+    /// maximum lifetime.
+    #[tokio::test]
+    async fn a_suspended_duration_of_zero_ends_an_idle_microvm() {
+        let (fake, arn) = fake_with_image();
+        let mut r = run(&arn, "t-1");
+        r.idle_policy = Some(IdlePolicy {
+            max_idle_duration_seconds: 60,
+            suspended_duration_seconds: 0,
+            auto_resume_enabled: true,
+        });
+        let id = fake.run_microvm(&r).await.unwrap().microvm_id;
+        fake.settle(&id);
+        fake.idle_suspend(&id).unwrap();
+        let ending = fake.get_microvm(&id).await.unwrap().unwrap();
+        assert!(ending.state.is_ending(), "{:?}", ending.state);
+        assert_eq!(ending.state_reason.as_deref(), Some(FAKE_IDLE_ENDED_REASON));
+        assert!(!ending.reached_maximum_duration());
+    }
+
     #[tokio::test]
     async fn list_filters_by_image_and_shows_terminated_ones_until_forgotten() {
         let (fake, arn) = fake_with_image();

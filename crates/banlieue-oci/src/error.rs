@@ -30,6 +30,11 @@ pub enum Error {
     /// A manifest is not the shape this client pushes.
     #[error("manifest: {0}")]
     Manifest(String),
+    /// A layer holds something its caller does not accept: for a one-file
+    /// image (ADR-0197 Decision 2), anything but the one file and its parent
+    /// directories. Nothing it held is returned.
+    #[error("layer: {0}")]
+    Layer(String),
     /// An authentication challenge could not be answered.
     #[error("auth: {0}")]
     Auth(String),

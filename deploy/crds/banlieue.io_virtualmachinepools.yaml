@@ -126,7 +126,9 @@ spec:
                 description: |-
                   Hard ceiling on members of any phase, claimed ones included. Leave
                   headroom above `warmReplicas` plus expected concurrent claims, or
-                  image rollouts have to trade warm capacity for replacements.
+                  image rollouts have to trade warm capacity for replacements. Lowering
+                  it below the members alive deletes provisioning members until they
+                  fit; Ready and claimed members are not deleted for it.
                 minimum: 0.0
                 type: integer
               maxSurge:
@@ -577,7 +579,12 @@ spec:
                 - spec
                 type: object
               warmReplicas:
-                description: How many Ready, unclaimed members to keep available.
+                description: |-
+                  How many Ready, unclaimed members to keep available. The replica
+                  count of the `scale` subresource, so `kubectl scale vmpool` sets it.
+                  Lowering it deletes surplus unclaimed members, Ready or still
+                  provisioning (unplaced ones first); claimed members are never
+                  touched.
                 minimum: 0.0
                 type: integer
             required:
@@ -630,6 +637,46 @@ spec:
                   - type
                   type: object
                 type: array
+              failureDomains:
+                description: |-
+                  Every failure domain the template's placement selects, with the
+                  members placed there and whether a new member could be placed there
+                  now (ADR-0182). Sorted by provider, then name; at most 64 entries.
+                  Informational: a domain listed unschedulable is one the scheduler's
+                  filters would refuse a new member, for the reason in its `message`.
+                items:
+                  description: One failure domain a pool's placement selects (ADR-0182 Decision 2).
+                  properties:
+                    members:
+                      default: 0
+                      description: The pool's members placed there, members being deleted not counted.
+                      minimum: 0.0
+                      type: integer
+                    message:
+                      description: |-
+                        Why a new member could not be placed there: the scheduler's reason
+                        for this domain (for example an insufficient measured capacity, a
+                        cordoned Provider, an image not ready there). Absent when
+                        `schedulable`.
+                      nullable: true
+                      type: string
+                    name:
+                      description: The failure domain's name, as in `Provider.status.failureDomains`.
+                      type: string
+                    provider:
+                      description: The `Provider` the failure domain belongs to.
+                      type: string
+                    schedulable:
+                      description: |-
+                        Whether a new member built from the template would be placed there
+                        now, by the same scheduler filters a `VirtualMachine` meets.
+                      type: boolean
+                  required:
+                  - name
+                  - provider
+                  - schedulable
+                  type: object
+                type: array
               imageRevision:
                 description: Image revision new members are currently being built from.
                 nullable: true
@@ -655,4 +702,7 @@ spec:
     served: true
     storage: true
     subresources:
+      scale:
+        specReplicasPath: .spec.warmReplicas
+        statusReplicasPath: .status.available
       status: {}

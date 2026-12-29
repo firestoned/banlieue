@@ -162,7 +162,9 @@ only what banlieue calls:
   provider sets the instance's metadata endpoint to `disabled` (finding 7).
   User data, which may carry a join secret, is then unreadable from inside
   the guest by any process; the guest layer keeps its own copy for later
-  boots (ADR-0175). Re-enabling IMDS is never automatic.
+  boots (ADR-0175). Re-enabling IMDS is never automatic. *Exception,
+  2026-12-28:* never on a Mac, whose startup agent needs IMDS on every boot
+  ([ADR-0196](0196-mac-instances-on-ec2-dedicated-hosts.md) Decision 7).
 - **Observe.** `DescribeInstances` by instance ID for state and address,
   filtered by the ownership tag; `GuestReady` from the console line
   ADR-0175 defines, read with `GetConsoleOutput` `Latest` (finding 6). A

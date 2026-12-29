@@ -59,6 +59,10 @@ pub const SYSTEMD_UNIT_DIR: &str = "/etc/systemd/system";
 pub const BANLIEUE_USER: &str = "banlieue";
 /// Guest records are named `<prefix><uid>`.
 pub const GUEST_NAME_PREFIX: &str = "banlieue-g";
+/// A guest's vTPM account: `banlieue-t<guest uid>`, numbered from the vTPM
+/// range (ADR-0195 Decision 1). Named after the guest uid so the swtpm
+/// template derives it from its instance.
+pub const TPM_NAME_PREFIX: &str = "banlieue-t";
 /// The slice guests and vTPMs run in (ADR-0105).
 pub const GUEST_SLICE_UNIT: &str = "banlieue-guests.slice";
 /// The parent of every VM slice: `banlieue-guests.slice` and the k0s

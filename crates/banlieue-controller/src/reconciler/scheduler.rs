@@ -42,7 +42,28 @@
 //!    `TpmSupport=v2.0` and `BootMode=uefi` or the type lacks NitroTPM
 //!    (`tpmVmClasses`). A list the provider did not publish is unknown and
 //!    filters nothing, except `tpmVmClasses`: a TPM is never assumed. On ec2
-//!    this replaces step 8's `vtpm` feature.
+//!    this replaces step 8's `vtpm` feature. Nitro Enclaves (ADR-0187
+//!    Decision 2): an image that declares an EIF (`enclaveImage`) on a class
+//!    without `nitroEnclave` is refused (`EnclaveImageWithoutEnclave`), and a
+//!    class with `nitroEnclave` is placed only where `enclaveVmClasses` lists
+//!    it and the type's published sizing facts (`enclaveVmClassSizes`) fit
+//!    it: `cpus` a multiple of `DefaultThreadsPerCore` and at most
+//!    `DefaultVCpus - DefaultThreadsPerCore` (the parent keeps a full core),
+//!    `memoryMiB` at most `SizeInMiB` less [`ENCLAVE_PARENT_FLOOR_MIB`]. An
+//!    unpublished or malformed list refuses, like `tpmVmClasses`: an
+//!    enclave is never assumed. A class with both `tpmEnabled` and
+//!    `nitroEnclave` needs both lists. Macs (ADR-0196 Decision 1): a macOS
+//!    image is placed only where `macVmClasses` lists the class
+//!    (`MacTypeRequired`; an unpublished or malformed list refuses, a Mac is
+//!    never assumed), and any other image never where it does
+//!    (`MacImageRequired`). For a macOS image the Mac list stands in for the
+//!    architecture lists, which never name a Mac type.
+//!    3g. Enclaves elsewhere (ADR-0187 Decision 1): on every Provider that
+//!    is not `ec2`, a new placement of a class with `nitroEnclave` is refused
+//!    (`EnclaveUnsupported`): a VM that asked for an isolated enclave never
+//!    gets a plain VM. Judged right after image readiness, before any
+//!    backend-specific step, so the refusal names the enclave rather than a
+//!    size or a Lambda MicroVM rule.
 //!    3f. lambda-microvms (ADR-0169 Decision 4): on a `lambda-microvms`
 //!    Provider, a new placement is refused for anything the class refuses
 //!    ([`super::lambda_microvm::lambda_microvm_fit`]): a `tpmEnabled` class,
@@ -115,6 +136,22 @@
 //! what in-flight VMs (scheduled, infrastructure not yet provisioned) will
 //! take. A store marked `shared` counts in-flight disks across all the
 //! Provider's failure domains. A figure that is not published is not checked.
+//!
+//! ## Mac hosts (ADR-0196 Decision 5)
+//!
+//! A Mac (an `ec2` placement whose class the zone lists in `macVmClasses`)
+//! runs one to a Dedicated Host, so it is judged on hosts, never on
+//! `capacity.cpus`, and in-flight Macs are left out of a Linux VM's vCPU
+//! quota too. A new Mac fits a zone with a free host (`macHosts.free`) or
+//! where one may still be allocated (`macHosts.allocatable`, the Provider's
+//! figure, shared by its zones and counted once). Macs placed on the
+//! Provider but not yet provisioned are subtracted first: each from its own
+//! zone's free hosts, the rest from `allocatable`. A zone publishing no
+//! `macHosts` takes no Mac. Among the survivors, zones with a free host win
+//! over the spread, which would otherwise allocate a host while a paid one
+//! sits empty. With no host anywhere the VM is refused with
+//! `MacHostLimitReached`, whose message quotes the Provider's
+//! `DedicatedHosts` condition (hosts in use and scrubbing).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -122,8 +159,10 @@ use banlieue_api::banlieue::{
     AffinityMode, AntiAffinityRule, Architecture, DEFAULT_CPU_OVERCOMMIT_RATIO,
     DEFAULT_STORAGE_RESERVE_PERCENT, DeviceClassMapping, Ec2ImageAttributes, FailureDomain,
     FailureDomainCapacity, Heartbeat, ImageSourceKind, LABEL_POOL, LABEL_UNSCHEDULABLE,
-    NetworkClassMapping, Provider, ProviderCapabilities, ProviderScheduling, ResolvedResource,
-    StorageClassMapping, VMClass, VMImage, VirtualMachine,
+    NetworkClassMapping, NitroEnclaveSpec, OsFamily, PoolFailureDomain, Provider,
+    ProviderCapabilities, ProviderScheduling, RAW_EC2_ENCLAVE_VM_CLASS_SIZES,
+    RAW_EC2_ENCLAVE_VM_CLASSES, RAW_KEY_MAC_VM_CLASSES, ResolvedResource, StorageClassMapping,
+    VMClass, VMImage, VirtualMachine, parse_enclave_class_sizes,
 };
 use banlieue_api::common::{Firmware, LabelSelector};
 
@@ -156,6 +195,29 @@ pub const FD_RAW_EC2_TPM_VM_CLASSES: &str = "tpmVmClasses";
 pub const FD_RAW_EC2_AMD64_VM_CLASSES: &str = "amd64VmClasses";
 /// Raw key: those whose type runs `arm64` (an `arm64` image).
 pub const FD_RAW_EC2_ARM64_VM_CLASSES: &str = "arm64VmClasses";
+/// Raw key: those whose type supports Nitro Enclaves (ADR-0187
+/// Decision 2). The same key as [`RAW_EC2_ENCLAVE_VM_CLASSES`], which the
+/// provider writes.
+pub const FD_RAW_EC2_ENCLAVE_VM_CLASSES: &str = RAW_EC2_ENCLAVE_VM_CLASSES;
+/// Raw key: the sizing facts of each enclave class's type, read with
+/// [`parse_enclave_class_sizes`] (ADR-0187 Decision 2).
+pub const FD_RAW_EC2_ENCLAVE_VM_CLASS_SIZES: &str = RAW_EC2_ENCLAVE_VM_CLASS_SIZES;
+/// Raw key: the classes whose ec2 type in the zone is a Mac (ADR-0196
+/// Decision 1), read with [`parse_class_list`]. The same key as
+/// [`RAW_KEY_MAC_VM_CLASSES`], which the EC2 provider writes.
+pub const FD_RAW_EC2_MAC_VM_CLASSES: &str = RAW_KEY_MAC_VM_CLASSES;
+/// The `Provider` condition in which the EC2 provider counts its Mac hosts:
+/// held, in use, empty and scrubbing (ADR-0196 Decision 4). Quoted in a
+/// [`ScheduleError::MacHostLimitReached`] message, since the failure domains
+/// publish only what is free and what may be allocated.
+pub const PROVIDER_CONDITION_DEDICATED_HOSTS: &str =
+    banlieue_api::common::condition_types::DEDICATED_HOSTS;
+/// Memory, in MiB, a Nitro Enclave parent keeps of its type's nominal
+/// `SizeInMiB` (ADR-0187 Decision 3). The scheduler sees only the nominal
+/// figure, which overstates what the guest's kernel sees, so this is an
+/// upper bound; the guest refuses a request that would leave it less than
+/// 1 GiB of `MemTotal`.
+pub const ENCLAVE_PARENT_FLOOR_MIB: u64 = 1024;
 /// Separator of a list-valued raw attribute.
 const RAW_LIST_SEPARATOR: char = ',';
 
@@ -313,6 +375,58 @@ pub enum ScheduleError {
     /// names the object, the field and the class.
     #[error("{0}")]
     LambdaMicrovmsRefused(String),
+
+    /// Every candidate failure domain was rejected because the class sets
+    /// `nitroEnclave` and the zone does not list it in `enclaveVmClasses`,
+    /// did not publish the list or its sizing facts, or its type cannot hold
+    /// the enclave beside a parent (ADR-0187 Decision 2). Carries the
+    /// `VMClass` name.
+    #[error(
+        "VMClass {0} sets nitroEnclave, but its instance type supports no Nitro Enclave of that size on any candidate ec2 failure domain (ADR-0187 Decision 2)"
+    )]
+    NitroEnclavesUnsupported(String),
+
+    /// Every candidate was a Provider of a class other than `ec2` and the
+    /// class sets `nitroEnclave`, which only `ec2` realises (ADR-0187
+    /// Decision 1). Carries the `VMClass` name.
+    #[error(
+        "VMClass {0} sets nitroEnclave, which only the ec2 provider class realises; no candidate is an ec2 failure domain (ADR-0187 Decision 1)"
+    )]
+    EnclaveUnsupported(String),
+
+    /// Every candidate was an `ec2` failure domain and the image declares an
+    /// enclave image file (`enclaveImage`) while the class sets no
+    /// `nitroEnclave`, so the EIF would never start (ADR-0187 Decision 2).
+    /// Carries the `VMImage` name.
+    #[error(
+        "VMImage {0} declares enclaveImage, but the VMClass sets no nitroEnclave to start it in (ADR-0187 Decision 2)"
+    )]
+    EnclaveImageWithoutEnclave(String),
+
+    /// Every candidate failure domain was rejected because the image is
+    /// macOS and the zone does not list the class in a published,
+    /// well-formed `macVmClasses` (ADR-0196 Decision 1): a Mac is never
+    /// assumed. Carries the `VMClass` name.
+    #[error(
+        "the VMImage is macOS, but VMClass {0} maps to no Mac instance type on any candidate ec2 failure domain (none lists it in a published macVmClasses) (ADR-0196 Decision 1)"
+    )]
+    MacTypeRequired(String),
+
+    /// Every candidate failure domain was rejected because the class's
+    /// instance type there is a Mac (`macVmClasses`) and the image is not
+    /// macOS (ADR-0196 Decision 1). Carries the `VMClass` name.
+    #[error(
+        "VMClass {0} maps to a Mac instance type on every candidate ec2 failure domain, and a Mac runs only a macOS VMImage (ADR-0196 Decision 1)"
+    )]
+    MacImageRequired(String),
+
+    /// Every candidate failure domain was rejected because a Mac needs a
+    /// Dedicated Host and none is free in the zone or may be allocated
+    /// (ADR-0196 Decision 5). Carries, per Provider, the Macs placed on it
+    /// and the hosts it holds as far as it published them, then the
+    /// per-candidate reasons.
+    #[error("no Dedicated Host is free or may be allocated for a Mac (ADR-0196 Decision 5): {0}")]
+    MacHostLimitReached(String),
 }
 
 /// Stable condition reasons. Mapped onto the `Scheduled` condition.
@@ -354,6 +468,24 @@ pub mod reasons {
     pub const ARCHITECTURE_MISMATCH: &str = "ArchitectureMismatch";
     /// The `lambda-microvms` class refuses the VM (ADR-0169 Decision 4).
     pub const LAMBDA_MICROVMS_REFUSED: &str = "LambdaMicrovmsRefused";
+    /// `nitroEnclave` on an ec2 type that cannot hold it (ADR-0187
+    /// Decision 2).
+    pub const NITRO_ENCLAVES_UNSUPPORTED: &str = "NitroEnclavesUnsupported";
+    /// `nitroEnclave` on a provider class other than ec2 (ADR-0187
+    /// Decision 1).
+    pub const ENCLAVE_UNSUPPORTED: &str = "EnclaveUnsupported";
+    /// An image with `enclaveImage` on an ec2 class without `nitroEnclave`
+    /// (ADR-0187 Decision 2).
+    pub const ENCLAVE_IMAGE_WITHOUT_ENCLAVE: &str = "EnclaveImageWithoutEnclave";
+    /// A macOS image on a class that is not a Mac in any candidate zone
+    /// (ADR-0196 Decision 1).
+    pub const MAC_TYPE_REQUIRED: &str = "MacTypeRequired";
+    /// An image other than macOS on a class whose type is a Mac
+    /// (ADR-0196 Decision 1).
+    pub const MAC_IMAGE_REQUIRED: &str = "MacImageRequired";
+    /// A Mac with no Dedicated Host free or allocatable (ADR-0196
+    /// Decision 5).
+    pub const MAC_HOST_LIMIT_REACHED: &str = "MacHostLimitReached";
 }
 
 impl ScheduleError {
@@ -377,6 +509,12 @@ impl ScheduleError {
             ScheduleError::TrustedBootUnsupported => reasons::TRUSTED_BOOT_UNSUPPORTED,
             ScheduleError::ArchitectureMismatch { .. } => reasons::ARCHITECTURE_MISMATCH,
             ScheduleError::LambdaMicrovmsRefused(_) => reasons::LAMBDA_MICROVMS_REFUSED,
+            ScheduleError::NitroEnclavesUnsupported(_) => reasons::NITRO_ENCLAVES_UNSUPPORTED,
+            ScheduleError::EnclaveUnsupported(_) => reasons::ENCLAVE_UNSUPPORTED,
+            ScheduleError::EnclaveImageWithoutEnclave(_) => reasons::ENCLAVE_IMAGE_WITHOUT_ENCLAVE,
+            ScheduleError::MacTypeRequired(_) => reasons::MAC_TYPE_REQUIRED,
+            ScheduleError::MacImageRequired(_) => reasons::MAC_IMAGE_REQUIRED,
+            ScheduleError::MacHostLimitReached(_) => reasons::MAC_HOST_LIMIT_REACHED,
         }
     }
 }
@@ -578,6 +716,10 @@ fn place(
     let mut ec2_rejects = Ec2RejectCounts::default();
     let mut lambda_rejects: usize = 0;
     let mut first_lambda_refusal: Option<String> = None;
+    let mut enclave_unsupported_rejects: usize = 0;
+    let mut mac_limit_rejects: usize = 0;
+    let mut mac_limit_summaries: Vec<String> = Vec::new();
+    let mut with_free_mac_host: Vec<(String, String)> = Vec::new();
     let class_name = class.name_any();
     let mut survivors: Vec<(&Provider, &FailureDomain)> = Vec::new();
 
@@ -586,6 +728,10 @@ fn place(
         if image_ready_for_provider {
             image_ready_seen = true;
         }
+        // ADR-0196 Decision 5: the Mac hosts left on this Provider once its
+        // in-flight Macs are counted, and whether any zone ran out.
+        let mac_left = is_ec2(provider).then(|| mac_hosts_left(vm, existing_vms, provider));
+        let mut mac_limited = false;
 
         let fds: &[FailureDomain] = provider
             .status
@@ -625,6 +771,21 @@ fn place(
                     provider.name_any(),
                     fd.name,
                     image.name_any(),
+                ));
+                continue;
+            }
+
+            // Step 3g: an enclave on any class but ec2 (ADR-0187 Decision 1).
+            // New placements only, as 3c: a class edit never refuses a VM
+            // that already runs.
+            if !here && !is_ec2(provider) && class.spec.nitro_enclave.is_some() {
+                enclave_unsupported_rejects += 1;
+                reject_reasons.push(format!(
+                    "{}/{}: VMClass '{}' sets nitroEnclave, which provider class {} does not realise (only ec2 does)",
+                    provider.name_any(),
+                    fd.name,
+                    class_name,
+                    provider.spec.provider_class_ref.name,
                 ));
                 continue;
             }
@@ -783,24 +944,49 @@ fn place(
                 continue;
             }
 
+            // Step 8a'': Mac hosts (ADR-0196 Decision 5), new placements
+            // only. A Mac runs one to a Dedicated Host, so it fits where a
+            // host is free in the zone or one may still be allocated, and is
+            // never charged to `capacity.cpus`.
+            let mac_here = is_ec2(provider) && mac_class_listed(fd, &class_name) == Some(true);
+            if mac_here
+                && !here
+                && let Some(left) = &mac_left
+            {
+                if let Some(miss) = left.miss(fd) {
+                    mac_limit_rejects += 1;
+                    mac_limited = true;
+                    reject_reasons.push(format!("{}/{}: {miss}", provider.name_any(), fd.name));
+                    continue;
+                }
+                if left.has_free(fd) {
+                    with_free_mac_host.push((provider.name_any(), fd.name.clone()));
+                }
+            }
+
             // Step 8a': quota (ADR-0161). A cloud Provider's `capacity.cpus`
             // is the vCPU quota headroom the cloud reported: VMs already
             // running are inside it, it is regional (every zone repeats the
             // same figure) and it is never overcommitted. So only VMs placed
             // on this Provider and not yet provisioned, in any of its zones,
             // are subtracted, and a VM already placed here is not re-judged.
+            // Macs are left out on both sides (ADR-0196 Decision 5).
             let quota = is_quota_capacity(provider);
             if quota
                 && !here
+                && !mac_here
                 && let Some(capacity) = &fd.attributes.capacity
             {
-                let in_provider = in_flight_on(
+                let provider_name = provider.name_any();
+                let domains = failure_domains_of(provider);
+                let in_provider = in_flight_where(
                     vm,
                     existing_vms,
                     &classes_by_name,
-                    &provider.name_any(),
+                    &provider_name,
                     None,
                     0,
+                    |other| mac_placement_domain(other, &provider_name, domains).is_none(),
                 );
                 let short = quota_shortfall(
                     effective_cpus(class, vm.spec.hardware_override.as_ref()),
@@ -906,6 +1092,9 @@ fn place(
 
             survivors.push((provider, fd));
         }
+        if mac_limited && let Some(left) = &mac_left {
+            mac_limit_summaries.push(left.summary(provider));
+        }
     }
 
     if survivors.is_empty() {
@@ -928,6 +1117,16 @@ fn place(
         }
         if let Some(err) = ec2_rejects.sole_cause(reject_reasons.len(), &class_name, image) {
             return Err(err);
+        }
+        if enclave_unsupported_rejects > 0 && enclave_unsupported_rejects == reject_reasons.len() {
+            return Err(ScheduleError::EnclaveUnsupported(class_name));
+        }
+        if mac_limit_rejects > 0 && mac_limit_rejects == reject_reasons.len() {
+            return Err(ScheduleError::MacHostLimitReached(format!(
+                "{}; {}",
+                mac_limit_summaries.join("; "),
+                reject_reasons.render()
+            )));
         }
         if lambda_rejects > 0
             && lambda_rejects == reject_reasons.len()
@@ -974,6 +1173,21 @@ fn place(
         return Ok(build_decision(vm, class, provider, fd));
     }
 
+    // ADR-0196 Decision 5: a zone with a free Mac host wins over spreading,
+    // which would allocate a second host while a paid one sits empty.
+    let with_free: Vec<(&Provider, &FailureDomain)> = survivors
+        .iter()
+        .copied()
+        .filter(|(p, fd)| {
+            with_free_mac_host
+                .iter()
+                .any(|(name, domain)| *name == p.name_any() && *domain == fd.name)
+        })
+        .collect();
+    if !with_free.is_empty() {
+        survivors = with_free;
+    }
+
     // Spread (ADR-0098): least loaded for the VM's group, then overall, then
     // rendezvous hash; the pool's earlier unplaced members count where they
     // will go.
@@ -981,6 +1195,119 @@ fn place(
     let (provider, fd) = spread_choice(vm, existing_vms, &survivors, &pending);
 
     Ok(build_decision(vm, class, provider, fd))
+}
+
+/// For each failure domain `probe`'s placement selects, whether [`schedule`]
+/// would place `probe` there now, and how many members of `probe`'s pool are
+/// already placed there (ADR-0182).
+///
+/// A selected domain is a `(provider, failure domain)` pair whose `Provider`
+/// matches `placement.providerSelector` and whose failure domain matches
+/// `placement.failureDomainSelector`. Each is judged by running
+/// [`schedule`] with the candidates narrowed to that one domain, so the
+/// verdict is the one placement itself would reach: every filter, the
+/// cordon and the liveness checks included. Preferences (preferred
+/// anti-affinity, ADR-0173 and ADR-0178 exclusions) are not filters and are
+/// not applied. Sorted by provider, then failure domain. Pure: no I/O.
+///
+/// # Arguments
+/// * `probe` - the member the pool would create next, from its template.
+/// * `class`, `image` - the template's `VMClass` and `VMImage`.
+/// * `providers` - the candidate `Provider`s for the pool's namespace.
+/// * `existing_vms` - the `VirtualMachine`s the scheduler counts.
+/// * `classes` - every `VMClass`, for the capacity fit.
+///
+/// # Returns
+/// One [`PoolFailureDomain`] per selected domain; empty when the placement
+/// selects none.
+#[must_use]
+pub fn domain_verdicts(
+    probe: &VirtualMachine,
+    class: &VMClass,
+    image: &VMImage,
+    providers: &[Provider],
+    existing_vms: &[VirtualMachine],
+    classes: &[VMClass],
+) -> Vec<PoolFailureDomain> {
+    let placement = &probe.spec.placement;
+    let pool = probe.labels().get(LABEL_POOL);
+    let mut verdicts = Vec::new();
+    for provider in providers
+        .iter()
+        .filter(|p| selector_matches(&placement.provider_selector, p.labels()))
+    {
+        let provider_name = provider.name_any();
+        let fds: &[FailureDomain] = provider
+            .status
+            .as_ref()
+            .map(|s| s.failure_domains.as_slice())
+            .unwrap_or(&[]);
+        for fd in fds
+            .iter()
+            .filter(|fd| selector_matches(&placement.failure_domain_selector, &fd.labels))
+        {
+            let mut alone = provider.clone();
+            if let Some(status) = alone.status.as_mut() {
+                status.failure_domains = vec![fd.clone()];
+            }
+            let message = schedule(probe, class, image, &[alone], existing_vms, classes)
+                .err()
+                .map(|err| domain_reason(&err, &provider_name, &fd.name, image));
+            verdicts.push(PoolFailureDomain {
+                provider: provider_name.clone(),
+                name: fd.name.clone(),
+                members: pool_members_on(pool, existing_vms, &provider_name, &fd.name),
+                schedulable: message.is_none(),
+                message,
+            });
+        }
+    }
+    verdicts.sort_by(|a, b| {
+        a.provider
+            .cmp(&b.provider)
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    verdicts
+}
+
+/// The scheduler's reason for one domain, without the `provider/domain: `
+/// prefix a [`PoolFailureDomain`] already carries in its own fields.
+fn domain_reason(err: &ScheduleError, provider: &str, domain: &str, image: &VMImage) -> String {
+    match err {
+        ScheduleError::NoFailureDomainMatched(msg) => {
+            let prefix = format!("{provider}/{domain}: ");
+            msg.strip_prefix(&prefix).unwrap_or(msg).to_string()
+        }
+        ScheduleError::ImageNotReady => {
+            format!("image {} not ready on this provider", image.name_any())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Members of `pool` placed on `(provider, failure_domain)`, members being
+/// deleted not counted. Zero for a VM in no pool.
+fn pool_members_on(
+    pool: Option<&String>,
+    existing_vms: &[VirtualMachine],
+    provider: &str,
+    failure_domain: &str,
+) -> u32 {
+    let Some(pool) = pool else {
+        return 0;
+    };
+    let n = existing_vms
+        .iter()
+        .filter(|vm| vm.labels().get(LABEL_POOL) == Some(pool))
+        .filter(|vm| vm.metadata.deletion_timestamp.is_none())
+        .filter(|vm| {
+            vm.status
+                .as_ref()
+                .and_then(|s| s.scheduled.as_ref())
+                .is_some_and(|s| s.provider_name == provider && s.failure_domain == failure_domain)
+        })
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 /// Simulated placements: how many not-yet-placed VMs each
@@ -1433,10 +1760,33 @@ fn in_flight_on(
     failure_domain: Option<&str>,
     overhead_mi_b: u64,
 ) -> InFlight {
+    in_flight_where(
+        vm,
+        existing_vms,
+        classes,
+        provider,
+        failure_domain,
+        overhead_mi_b,
+        |_| true,
+    )
+}
+
+/// [`in_flight_on`], counting only the in-flight VMs `keep` accepts (the
+/// quota step leaves out Macs, ADR-0196 Decision 5).
+fn in_flight_where(
+    vm: &VirtualMachine,
+    existing_vms: &[VirtualMachine],
+    classes: &HashMap<String, &VMClass>,
+    provider: &str,
+    failure_domain: Option<&str>,
+    overhead_mi_b: u64,
+    keep: impl Fn(&VirtualMachine) -> bool,
+) -> InFlight {
     let me = vm.name_any();
     existing_vms
         .iter()
         .filter(|other| other.name_any() != me && !is_provisioned(other))
+        .filter(|other| keep(other))
         .filter(|other| {
             other
                 .status
@@ -1658,6 +2008,56 @@ fn is_ec2(provider: &Provider) -> bool {
     provider.spec.provider_class_ref.name == PROVIDER_CLASS_EC2
 }
 
+/// Why a class with `nitroEnclave` does not fit an `ec2` failure domain
+/// (ADR-0187 Decision 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EnclaveMiss {
+    /// `enclaveVmClasses` is published and omits the class.
+    NotListed,
+    /// `enclaveVmClasses` is not published: an enclave is never assumed.
+    Unpublished,
+    /// `enclaveVmClassSizes` is not published, malformed, or has no entry
+    /// for the class: the fit cannot be judged.
+    NoSizing,
+    /// `cpus` is not a multiple of the type's threads per core.
+    CpusNotWholeCores { cpus: u32, threads_per_core: u32 },
+    /// `cpus` would leave the parent less than one full core.
+    CpusOverParent { cpus: u32, max: u32 },
+    /// `memoryMiB` would leave the parent less than
+    /// [`ENCLAVE_PARENT_FLOOR_MIB`] of the type's nominal memory.
+    MemoryOverParent { memory_mi_b: u64, max: u64 },
+}
+
+impl EnclaveMiss {
+    /// The per-candidate detail, after "nitroEnclave requested but".
+    fn describe(self, class_name: &str) -> String {
+        match self {
+            Self::NotListed => format!(
+                "VMClass '{class_name}' is not in this zone's enclaveVmClasses (its type has no Nitro Enclaves here)"
+            ),
+            Self::Unpublished => {
+                "this zone's enclaveVmClasses is not published, and an enclave is never assumed"
+                    .to_string()
+            }
+            Self::NoSizing => format!(
+                "this zone publishes no enclaveVmClassSizes entry for VMClass '{class_name}', so the fit cannot be judged"
+            ),
+            Self::CpusNotWholeCores {
+                cpus,
+                threads_per_core,
+            } => format!(
+                "cpus {cpus} is not whole cores on VMClass '{class_name}''s type ({threads_per_core} threads per core)"
+            ),
+            Self::CpusOverParent { cpus, max } => format!(
+                "cpus {cpus} would leave the parent no full core on VMClass '{class_name}''s type (at most {max})"
+            ),
+            Self::MemoryOverParent { memory_mi_b, max } => format!(
+                "memoryMiB {memory_mi_b} would leave the parent less than {ENCLAVE_PARENT_FLOOR_MIB} MiB on VMClass '{class_name}''s type (at most {max})"
+            ),
+        }
+    }
+}
+
 /// Why step 3d refused an `ec2` failure domain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Ec2Reject {
@@ -1671,6 +2071,18 @@ pub(crate) enum Ec2Reject {
     AmiTpm,
     /// The class sets `tpmEnabled` and its type lacks NitroTPM.
     NitroTpm,
+    /// The image declares `enclaveImage` and the class sets no
+    /// `nitroEnclave` (ADR-0187 Decision 2).
+    EnclaveImage,
+    /// The class sets `nitroEnclave` and the zone's type cannot hold it.
+    NitroEnclaves(EnclaveMiss),
+    /// The image is macOS and the zone does not list the class in
+    /// `macVmClasses`; `published` is false when the list is unpublished or
+    /// malformed (ADR-0196 Decision 1).
+    MacType { published: bool },
+    /// The image is not macOS and the zone lists the class in
+    /// `macVmClasses` (ADR-0196 Decision 1).
+    MacImage,
 }
 
 impl Ec2Reject {
@@ -1692,6 +2104,25 @@ impl Ec2Reject {
             Self::NitroTpm => format!(
                 "tpmEnabled requested but VMClass '{class_name}' instance type has no NitroTPM here"
             ),
+            Self::EnclaveImage => format!(
+                "image '{}' declares enclaveImage but VMClass '{class_name}' sets no nitroEnclave",
+                image.name_any()
+            ),
+            Self::NitroEnclaves(miss) => {
+                format!("nitroEnclave requested but {}", miss.describe(class_name))
+            }
+            Self::MacType { published: true } => format!(
+                "image '{}' is macOS but VMClass '{class_name}' is not in this zone's macVmClasses (its type is not a Mac here)",
+                image.name_any()
+            ),
+            Self::MacType { published: false } => format!(
+                "image '{}' is macOS but this zone's macVmClasses is not published or is malformed, and a Mac is never assumed",
+                image.name_any()
+            ),
+            Self::MacImage => format!(
+                "VMClass '{class_name}' instance type is a Mac here (macVmClasses), which runs only a macOS image, and image '{}' is not one",
+                image.name_any()
+            ),
         }
     }
 }
@@ -1704,6 +2135,10 @@ struct Ec2RejectCounts {
     architecture: usize,
     ami_tpm: usize,
     nitro_tpm: usize,
+    enclave_image: usize,
+    nitro_enclaves: usize,
+    mac_type: usize,
+    mac_image: usize,
     /// The architecture last refused, for the error.
     refused_architecture: Option<Architecture>,
 }
@@ -1716,6 +2151,10 @@ impl Ec2RejectCounts {
             Ec2Reject::Architecture => &mut self.architecture,
             Ec2Reject::AmiTpm => &mut self.ami_tpm,
             Ec2Reject::NitroTpm => &mut self.nitro_tpm,
+            Ec2Reject::EnclaveImage => &mut self.enclave_image,
+            Ec2Reject::NitroEnclaves(_) => &mut self.nitro_enclaves,
+            Ec2Reject::MacType { .. } => &mut self.mac_type,
+            Ec2Reject::MacImage => &mut self.mac_image,
         };
         *slot += 1;
     }
@@ -1751,6 +2190,20 @@ impl Ec2RejectCounts {
         if self.nitro_tpm == total {
             return Some(ScheduleError::NitroTpmUnsupported(class_name.to_string()));
         }
+        if self.enclave_image == total {
+            return Some(ScheduleError::EnclaveImageWithoutEnclave(image.name_any()));
+        }
+        if self.nitro_enclaves == total {
+            return Some(ScheduleError::NitroEnclavesUnsupported(
+                class_name.to_string(),
+            ));
+        }
+        if self.mac_type == total {
+            return Some(ScheduleError::MacTypeRequired(class_name.to_string()));
+        }
+        if self.mac_image == total {
+            return Some(ScheduleError::MacImageRequired(class_name.to_string()));
+        }
         None
     }
 
@@ -1781,10 +2234,8 @@ pub(crate) fn ec2_image_attributes<'a>(
 /// The architecture an ec2 placement must run: the AMI's, as recorded for
 /// `provider`, else the `VMImage`'s declared one.
 fn ec2_image_architecture(image: &VMImage, provider: &Provider) -> Architecture {
-    ec2_image_attributes(image, provider).map_or_else(
-        || image.spec.architecture.clone(),
-        |a| a.architecture.clone(),
-    )
+    ec2_image_attributes(image, provider)
+        .map_or_else(|| image.spec.architecture.clone(), |a| a.architecture.cpu())
 }
 
 /// The CRD spelling of an image architecture.
@@ -1813,6 +2264,196 @@ fn raw_list_contains(fd: &FailureDomain, key: &str, class_name: &str) -> Option<
     })
 }
 
+/// The class names of a comma-separated raw list, or `None` when it is
+/// malformed: an empty entry in a non-empty list, or an entry that is not a
+/// lowercase Kubernetes object name. A malformed list is never read in part.
+pub(crate) fn parse_class_list(value: &str) -> Option<Vec<&str>> {
+    if value.trim().is_empty() {
+        return Some(Vec::new());
+    }
+    value
+        .split(RAW_LIST_SEPARATOR)
+        .map(str::trim)
+        .map(|name| is_object_name(name).then_some(name))
+        .collect()
+}
+
+/// Whether `name` could be a Kubernetes object name: non-empty, lowercase
+/// letters, digits, `-` and `.` only.
+fn is_object_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '.')
+}
+
+/// Whether `fd` lists `class_name` in `macVmClasses` (ADR-0196 Decision 1):
+/// `None` when the list is unpublished or malformed (unknown).
+fn mac_class_listed(fd: &FailureDomain, class_name: &str) -> Option<bool> {
+    let list = parse_class_list(fd.attributes.raw.get(FD_RAW_EC2_MAC_VM_CLASSES)?)?;
+    Some(list.contains(&class_name))
+}
+
+/// The failure domains `provider` published.
+fn failure_domains_of(provider: &Provider) -> &[FailureDomain] {
+    provider
+        .status
+        .as_ref()
+        .map(|s| s.failure_domains.as_slice())
+        .unwrap_or(&[])
+}
+
+/// The failure domain among `domains` (of Provider `provider_name`) on
+/// which `other` is placed as a Mac: scheduled there, with its class in the
+/// domain's `macVmClasses`. `None` for any other VM.
+fn mac_placement_domain<'a>(
+    other: &VirtualMachine,
+    provider_name: &str,
+    domains: &'a [FailureDomain],
+) -> Option<&'a FailureDomain> {
+    let scheduled = other.status.as_ref()?.scheduled.as_ref()?;
+    if scheduled.provider_name != provider_name {
+        return None;
+    }
+    let fd = domains
+        .iter()
+        .find(|f| f.name == scheduled.failure_domain)?;
+    (mac_class_listed(fd, &other.spec.class_ref.name) == Some(true)).then_some(fd)
+}
+
+/// The Mac hosts an `ec2` Provider has left for a new placement, once the
+/// Macs placed on it but not yet provisioned are counted (ADR-0196
+/// Decision 5). Those Macs may not hold a host yet, so the published figures
+/// may not have counted them: each takes a free host in its own zone first,
+/// and only when its zone has none does it take one of the shared
+/// `allocatable`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct MacHostsLeft {
+    /// Free hosts left, by failure domain name.
+    free: BTreeMap<String, u32>,
+    /// Hosts that may still be allocated, shared by every zone.
+    allocatable: u32,
+    /// Mac VMs placed on the Provider, the VM being placed excluded.
+    placed: usize,
+    /// Of them, those not yet provisioned.
+    in_flight: usize,
+}
+
+impl MacHostsLeft {
+    /// Why `fd` cannot take a new Mac, or `None` when a host is free there
+    /// or one may be allocated. A domain that publishes no `macHosts` can
+    /// host no Mac: an absent figure is never read as unbounded.
+    fn miss(&self, fd: &FailureDomain) -> Option<String> {
+        let Some(published) = fd.attributes.capacity.as_ref().and_then(|c| c.mac_hosts) else {
+            return Some(
+                "no Dedicated Host for a Mac: this zone publishes no macHosts, so it can host no Mac"
+                    .to_string(),
+            );
+        };
+        if self.has_free(fd) || self.allocatable > 0 {
+            return None;
+        }
+        Some(format!(
+            "no Dedicated Host for a Mac: free {} here ({} published), allocatable 0 (shared by the Provider's zones, {} published)",
+            self.free_in(fd),
+            published.free,
+            published.allocatable,
+        ))
+    }
+
+    /// Whether a host is free in `fd` once in-flight Macs there are counted.
+    fn has_free(&self, fd: &FailureDomain) -> bool {
+        self.free_in(fd) > 0
+    }
+
+    fn free_in(&self, fd: &FailureDomain) -> u32 {
+        self.free.get(&fd.name).copied().unwrap_or(0)
+    }
+
+    /// The `MacHostLimitReached` line for `provider`: the Macs placed on it,
+    /// what is left, and the hosts it counts in its `DedicatedHosts`
+    /// condition when it wrote one (in use and scrubbing are not on the
+    /// failure domains).
+    fn summary(&self, provider: &Provider) -> String {
+        let noun = if self.placed == 1 {
+            "Mac VM"
+        } else {
+            "Mac VMs"
+        };
+        let mut line = format!(
+            "{}: {} {noun} placed ({} not yet provisioned), allocatable {}",
+            provider.name_any(),
+            self.placed,
+            self.in_flight,
+            self.allocatable,
+        );
+        let hosts = provider.status.as_ref().and_then(|s| {
+            s.conditions
+                .iter()
+                .find(|c| c.type_ == PROVIDER_CONDITION_DEDICATED_HOSTS)
+        });
+        match hosts {
+            Some(c) => line.push_str(&format!(", {PROVIDER_CONDITION_DEDICATED_HOSTS}: {}", c.message)),
+            None => line.push_str(&format!(
+                ", hosts in use and scrubbing not reported (no {PROVIDER_CONDITION_DEDICATED_HOSTS} condition)"
+            )),
+        }
+        line
+    }
+}
+
+/// What [`MacHostsLeft`] `provider` has for `vm`, counting the Macs other
+/// than `vm` placed on it. `allocatable` is the Provider's figure, repeated
+/// in every zone that publishes `macHosts`, so it is taken once (the
+/// smallest, should zones disagree) and every in-flight Mac its zone's free
+/// hosts do not cover is subtracted from it, whichever zone it went to.
+pub(crate) fn mac_hosts_left(
+    vm: &VirtualMachine,
+    existing_vms: &[VirtualMachine],
+    provider: &Provider,
+) -> MacHostsLeft {
+    let me = vm.name_any();
+    let provider_name = provider.name_any();
+    let domains = failure_domains_of(provider);
+    let mut in_flight_by_domain: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut placed: usize = 0;
+    let mut in_flight: usize = 0;
+    for other in existing_vms.iter().filter(|o| o.name_any() != me) {
+        let Some(fd) = mac_placement_domain(other, &provider_name, domains) else {
+            continue;
+        };
+        placed += 1;
+        if is_provisioned(other) {
+            continue;
+        }
+        in_flight += 1;
+        *in_flight_by_domain.entry(fd.name.as_str()).or_default() += 1;
+    }
+
+    let mut free = BTreeMap::new();
+    let mut uncovered: u32 = 0;
+    let mut allocatable: Option<u32> = None;
+    for fd in domains {
+        let published = fd.attributes.capacity.as_ref().and_then(|c| c.mac_hosts);
+        let published_free = published.map_or(0, |h| h.free);
+        let taken = in_flight_by_domain
+            .get(fd.name.as_str())
+            .copied()
+            .unwrap_or(0);
+        free.insert(fd.name.clone(), published_free.saturating_sub(taken));
+        uncovered = uncovered.saturating_add(taken.saturating_sub(published_free));
+        if let Some(h) = published {
+            allocatable = Some(allocatable.map_or(h.allocatable, |a| a.min(h.allocatable)));
+        }
+    }
+    MacHostsLeft {
+        free,
+        allocatable: allocatable.unwrap_or(0).saturating_sub(uncovered),
+        placed,
+        in_flight,
+    }
+}
+
 /// Whether `provider` is of class `azure`.
 fn is_azure(provider: &Provider) -> bool {
     provider.spec.provider_class_ref.name == PROVIDER_CLASS_AZURE
@@ -1829,9 +2470,11 @@ pub(crate) fn azure_size_not_usable(class_name: &str, fd: &FailureDomain) -> boo
 /// Step 3d for one `ec2` failure domain (roadmap 24 phase E): the first
 /// reason it cannot take a new VM of `class` and `image`, or `None`.
 ///
-/// Every list but `tpmVmClasses` filters only when published: a provider
-/// that did not say is not taken to have said no. A TPM is never assumed,
-/// so an unpublished `tpmVmClasses` refuses a `tpmEnabled` class.
+/// Every list but `tpmVmClasses` and `enclaveVmClasses` filters only when
+/// published: a provider that did not say is not taken to have said no. A
+/// TPM and an enclave are never assumed, so an unpublished `tpmVmClasses`
+/// refuses a `tpmEnabled` class and an unpublished `enclaveVmClasses` (or
+/// its sizing facts) a class with `nitroEnclave` (ADR-0187 Decision 2).
 ///
 /// The AMI's architecture and TPM support come from the `ec2` attributes the
 /// provider recorded with `DescribeImages` on the image's row for this
@@ -1848,11 +2491,28 @@ pub(crate) fn ec2_reject(
     if image.spec.trusted_boot.is_some() {
         return Some(Ec2Reject::TrustedBoot);
     }
+    if image.spec.enclave_image.is_some() && class.spec.nitro_enclave.is_none() {
+        return Some(Ec2Reject::EnclaveImage);
+    }
     if raw_list_contains(fd, FD_RAW_EC2_VM_CLASSES, &class_name) == Some(false) {
         return Some(Ec2Reject::NotOffered);
     }
+    // ADR-0196 Decision 1: a macOS image only on a Mac class, never assumed;
+    // any other image never on one. For macOS the Mac list stands in for the
+    // architecture lists, which never name a Mac type (`arm64_mac` is not
+    // Linux `arm64`).
+    let mac_listed = mac_class_listed(fd, &class_name);
+    let macos = image.spec.os_family == OsFamily::Macos;
+    if macos && mac_listed != Some(true) {
+        return Some(Ec2Reject::MacType {
+            published: mac_listed.is_some(),
+        });
+    }
+    if !macos && mac_listed == Some(true) {
+        return Some(Ec2Reject::MacImage);
+    }
     let arch_key = architecture_key(&ec2_image_architecture(image, provider));
-    if raw_list_contains(fd, arch_key, &class_name) == Some(false) {
+    if !macos && raw_list_contains(fd, arch_key, &class_name) == Some(false) {
         return Some(Ec2Reject::Architecture);
     }
     if class.spec.tpm_enabled
@@ -1864,6 +2524,60 @@ pub(crate) fn ec2_reject(
         && raw_list_contains(fd, FD_RAW_EC2_TPM_VM_CLASSES, &class_name) != Some(true)
     {
         return Some(Ec2Reject::NitroTpm);
+    }
+    if let Some(enclave) = &class.spec.nitro_enclave
+        && let Some(miss) = enclave_miss(enclave, &class_name, fd)
+    {
+        return Some(Ec2Reject::NitroEnclaves(miss));
+    }
+    None
+}
+
+/// Whether `fd` can hold `class_name`'s enclave (ADR-0187 Decision 2): the
+/// class is in `enclaveVmClasses`, its type's sizing facts are published,
+/// and `enclave` fits them beside a parent that keeps one full core and
+/// [`ENCLAVE_PARENT_FLOOR_MIB`]. `None` when it fits.
+pub(crate) fn enclave_miss(
+    enclave: &NitroEnclaveSpec,
+    class_name: &str,
+    fd: &FailureDomain,
+) -> Option<EnclaveMiss> {
+    match raw_list_contains(fd, FD_RAW_EC2_ENCLAVE_VM_CLASSES, class_name) {
+        None => return Some(EnclaveMiss::Unpublished),
+        Some(false) => return Some(EnclaveMiss::NotListed),
+        Some(true) => {}
+    }
+    // A malformed value is never read in part: it is as good as unpublished.
+    let Some(sizing) = fd
+        .attributes
+        .raw
+        .get(FD_RAW_EC2_ENCLAVE_VM_CLASS_SIZES)
+        .and_then(|value| parse_enclave_class_sizes(value).ok())
+        .and_then(|sizes| sizes.get(class_name).copied())
+    else {
+        return Some(EnclaveMiss::NoSizing);
+    };
+    let threads_per_core = sizing.default_threads_per_core;
+    if !enclave.cpus.is_multiple_of(threads_per_core) {
+        return Some(EnclaveMiss::CpusNotWholeCores {
+            cpus: enclave.cpus,
+            threads_per_core,
+        });
+    }
+    let max_cpus = sizing.default_vcpus.saturating_sub(threads_per_core);
+    if enclave.cpus > max_cpus {
+        return Some(EnclaveMiss::CpusOverParent {
+            cpus: enclave.cpus,
+            max: max_cpus,
+        });
+    }
+    let max_memory = sizing.memory_mi_b.saturating_sub(ENCLAVE_PARENT_FLOOR_MIB);
+    let memory = u64::from(enclave.memory_mi_b);
+    if memory > max_memory {
+        return Some(EnclaveMiss::MemoryOverParent {
+            memory_mi_b: memory,
+            max: max_memory,
+        });
     }
     None
 }

@@ -32,6 +32,7 @@ mod tests {
     const PAYLOAD: &str = "{\"task\":\"hello\"}";
     const SHORT_LIFE_SECONDS: u32 = 120;
     const IDLE_SECONDS: u32 = 300;
+    const LONG_LIFE_SECONDS: u32 = 28_800;
 
     struct Rig {
         fake: FakeLambdaMicrovms,
@@ -219,7 +220,8 @@ mod tests {
         let idle = vm.idle_policy.expect("idle policy");
         assert_eq!(idle.max_idle_duration_seconds, IDLE_SECONDS);
         assert!(idle.auto_resume_enabled);
-        assert_eq!(idle.suspended_duration_seconds, 0);
+        // Unset is the machine's own maximum duration, never 0.
+        assert_eq!(idle.suspended_duration_seconds, SHORT_LIFE_SECONDS);
     }
 
     #[test]
@@ -716,14 +718,18 @@ mod tests {
     // ---- pure helpers ----------------------------------------------------------------
 
     #[test]
-    fn the_idle_policy_maps_an_unset_suspension_limit_to_zero() {
-        let policy = idle_policy(&LambdaMicrovmsIdlePolicy {
+    fn an_unset_suspension_limit_is_the_machines_maximum_duration() {
+        let mut policy = LambdaMicrovmsIdlePolicy {
             max_idle_seconds: IDLE_SECONDS,
             auto_resume: false,
             suspended_seconds: Some(SHORT_LIFE_SECONDS),
-        });
-        assert_eq!(policy.suspended_duration_seconds, SHORT_LIFE_SECONDS);
-        assert!(!policy.auto_resume_enabled);
+        };
+        let sent = idle_policy(&policy, LONG_LIFE_SECONDS);
+        assert_eq!(sent.suspended_duration_seconds, SHORT_LIFE_SECONDS);
+        assert!(!sent.auto_resume_enabled);
+        policy.suspended_seconds = None;
+        let sent = idle_policy(&policy, LONG_LIFE_SECONDS);
+        assert_eq!(sent.suspended_duration_seconds, LONG_LIFE_SECONDS);
     }
 
     #[test]

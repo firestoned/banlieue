@@ -568,8 +568,12 @@ impl PublishPlan {
     }
 
     /// The build configuration of `size`, with a client token derived from
-    /// every input and `salt` (a failed version's number, so a retry after
-    /// a failure is a new build).
+    /// every input, what the tags are made from included, and `salt` (a
+    /// failed version's number, so a retry after a failure is a new build).
+    ///
+    /// The owner's UID matters: the service remembers a token long after its
+    /// image is deleted and refuses it with other parameters, so a `VMImage`
+    /// made again under the same name must not send the old one's token.
     #[must_use]
     pub fn config(&self, size: u32, salt: &str) -> MicrovmImageConfig {
         let mut config = MicrovmImageConfig {
@@ -588,6 +592,10 @@ impl PublishPlan {
             self.image_name(size),
             self.checksum_hex.clone(),
             format!("{config:?}"),
+            self.vmimage_uid.clone(),
+            self.provider_namespace.clone(),
+            self.provider.clone(),
+            format!("{:?}", self.extra_tags),
             salt.to_string(),
         ];
         let sep = TOKEN_FIELD_SEPARATOR.to_string();

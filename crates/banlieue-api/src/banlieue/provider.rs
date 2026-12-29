@@ -56,6 +56,120 @@ pub const RAW_STORAGE_WITHOUT_REFLINK: &str = "storageWithoutReflink";
 /// move's source connects there and nowhere else.
 pub const RAW_MOVE_ENDPOINT: &str = "moveEndpoint";
 
+/// `attributes.raw` key on an `ec2` failure domain: the `VMClass`es offered
+/// there, comma-separated, whose mapped instance type reports
+/// `NitroEnclavesSupport=supported` (ADR-0187 Decision 2). Published beside
+/// `tpmVmClasses`, and read the same way: a class missing from it, or a
+/// list that is not published, refuses a class with `nitroEnclave`, since
+/// an enclave is never assumed.
+pub const RAW_EC2_ENCLAVE_VM_CLASSES: &str = "enclaveVmClasses";
+
+/// `attributes.raw` key on an `ec2` failure domain: the sizing facts of the
+/// instance type each class in [`RAW_EC2_ENCLAVE_VM_CLASSES`] maps to there,
+/// so the scheduler can check a class's enclave fits its type without the
+/// provider reading `VMClass` (ADR-0187 Decision 2). One entry per class,
+/// keyed by class name, comma-separated:
+/// `<class>=<DefaultVCpus>/<DefaultThreadsPerCore>/<SizeInMiB>`, as
+/// `DescribeInstanceTypes` reports them. Written by
+/// [`format_enclave_class_sizes`] and read by
+/// [`parse_enclave_class_sizes`]; a class without an entry has no known
+/// size and refuses, like an unpublished list.
+pub const RAW_EC2_ENCLAVE_VM_CLASS_SIZES: &str = "enclaveVmClassSizes";
+
+/// Between entries of [`RAW_EC2_ENCLAVE_VM_CLASS_SIZES`].
+const ENCLAVE_SIZES_ENTRY_SEPARATOR: char = ',';
+/// Between a class name and its sizing facts.
+const ENCLAVE_SIZES_CLASS_SEPARATOR: char = '=';
+/// Between the three sizing facts.
+const ENCLAVE_SIZES_FACT_SEPARATOR: char = '/';
+
+/// The sizing facts of an `ec2` instance type that decide whether a class's
+/// Nitro Enclave fits it (ADR-0187 Decision 2), as `DescribeInstanceTypes`
+/// reports them. Every figure is at least 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EnclaveTypeSizing {
+    /// `VCpuInfo.DefaultVCpus`.
+    pub default_vcpus: u32,
+    /// `VCpuInfo.DefaultThreadsPerCore`: an enclave's vCPUs are a multiple
+    /// of it (whole cores).
+    pub default_threads_per_core: u32,
+    /// `MemoryInfo.SizeInMiB`.
+    pub memory_mi_b: u64,
+}
+
+/// The value of [`RAW_EC2_ENCLAVE_VM_CLASS_SIZES`] for `sizes`, one entry
+/// per class, sorted by class name so the published status is stable.
+#[must_use]
+pub fn format_enclave_class_sizes<'a>(
+    sizes: impl IntoIterator<Item = (&'a str, EnclaveTypeSizing)>,
+) -> String {
+    let sorted: BTreeMap<&str, EnclaveTypeSizing> = sizes.into_iter().collect();
+    sorted
+        .iter()
+        .map(|(class, s)| {
+            format!(
+                "{class}{ENCLAVE_SIZES_CLASS_SEPARATOR}{}{ENCLAVE_SIZES_FACT_SEPARATOR}{}{ENCLAVE_SIZES_FACT_SEPARATOR}{}",
+                s.default_vcpus, s.default_threads_per_core, s.memory_mi_b
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(&ENCLAVE_SIZES_ENTRY_SEPARATOR.to_string())
+}
+
+/// The sizing facts per class in a [`RAW_EC2_ENCLAVE_VM_CLASS_SIZES`] value.
+/// An empty value is an empty map.
+///
+/// # Errors
+/// A human-readable reason when any entry is malformed: not
+/// `<class>=<u32>/<u32>/<u64>`, an empty class, a zero figure, or a class
+/// listed twice. Never a partial map, so a caller treats a malformed value
+/// as unpublished.
+pub fn parse_enclave_class_sizes(
+    value: &str,
+) -> Result<BTreeMap<String, EnclaveTypeSizing>, String> {
+    let mut sizes = BTreeMap::new();
+    if value.is_empty() {
+        return Ok(sizes);
+    }
+    for entry in value.split(ENCLAVE_SIZES_ENTRY_SEPARATOR) {
+        let bad = || {
+            format!(
+                "{RAW_EC2_ENCLAVE_VM_CLASS_SIZES} entry {entry:?} is not <class>=<vCPUs>/<threads per core>/<MiB>"
+            )
+        };
+        let (class, facts) = entry
+            .split_once(ENCLAVE_SIZES_CLASS_SEPARATOR)
+            .ok_or_else(bad)?;
+        let mut figures = facts.split(ENCLAVE_SIZES_FACT_SEPARATOR);
+        let (Some(vcpus), Some(threads), Some(memory), None) = (
+            figures.next(),
+            figures.next(),
+            figures.next(),
+            figures.next(),
+        ) else {
+            return Err(bad());
+        };
+        let sizing = EnclaveTypeSizing {
+            default_vcpus: vcpus.parse().map_err(|_| bad())?,
+            default_threads_per_core: threads.parse().map_err(|_| bad())?,
+            memory_mi_b: memory.parse().map_err(|_| bad())?,
+        };
+        if class.is_empty()
+            || sizing.default_vcpus == 0
+            || sizing.default_threads_per_core == 0
+            || sizing.memory_mi_b == 0
+        {
+            return Err(bad());
+        }
+        if sizes.insert(class.to_string(), sizing).is_some() {
+            return Err(format!(
+                "{RAW_EC2_ENCLAVE_VM_CLASS_SIZES} lists class {class:?} twice"
+            ));
+        }
+    }
+    Ok(sizes)
+}
+
 #[derive(CustomResource, Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[kube(
     group = "banlieue.io",
@@ -868,6 +982,16 @@ pub struct Ec2Connection {
     /// (`PublisherNotConfigured`); `Template` AMIs need none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub publisher: Option<Ec2Publisher>,
+
+    /// The most Dedicated Hosts for Mac instances this `Provider` may hold at
+    /// once, in any state, one being scrubbed after use included (ADR-0196
+    /// Decision 2). A Mac runs only on such a host, one at a time, and AWS
+    /// bills each host for at least 24 hours from its allocation, used or
+    /// not, so this is a spending limit. Unset or 0: no Macs. Lowering it
+    /// stops new allocations and evicts nothing. Not acted on yet: no host
+    /// is allocated whatever this says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_hosts: Option<u32>,
 }
 
 /// The identity and staging the EC2 image publish Job uses (ADR-0162
@@ -924,6 +1048,13 @@ pub struct Ec2Publisher {
 const SERVICE_QUOTAS: &str = "servicequotas";
 
 impl Ec2Connection {
+    /// The most Mac hosts this `Provider` may hold: `maxHosts`, and 0 (no
+    /// Macs) when it is unset.
+    #[must_use]
+    pub fn max_hosts(&self) -> u32 {
+        self.max_hosts.unwrap_or_default()
+    }
+
     /// `stsEndpoint`, or the region's own STS endpoint when unset.
     #[must_use]
     pub fn sts_endpoint_or_default(&self) -> String {
@@ -2102,7 +2233,41 @@ pub struct FailureDomainCapacity {
     /// publishes none can host no device request.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<DeviceCapacity>,
+
+    /// Dedicated Hosts for Mac instances, on an `ec2` `Provider` whose zone
+    /// offers a Mac type (ADR-0196 Decision 5). A domain that publishes none
+    /// can host no Mac.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac_hosts: Option<MacHostCapacity>,
 }
+
+/// Hosts a failure domain has for Mac instances, which run one to a host and
+/// are not limited by `cpus` (ADR-0196 Decision 5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MacHostCapacity {
+    /// Hosts in this zone a Mac can be placed on now: allocated, `available`,
+    /// empty and promised to no machine.
+    pub free: u32,
+
+    /// Hosts that may still be allocated: the smaller of the room under
+    /// `connection.ec2.maxHosts` and under the account's host quota. Shared
+    /// by every zone of the `Provider`, so it is counted once, not per zone.
+    pub allocatable: u32,
+}
+
+/// `attributes.raw` key of an `ec2` failure domain: the comma-separated
+/// `VMClass`es whose mapped type there is a Mac (ADR-0196 Decision 1). A
+/// macOS image goes only to a class in this list and any other image never
+/// does; an unpublished list refuses a macOS image.
+pub const RAW_KEY_MAC_VM_CLASSES: &str = "macVmClasses";
+
+/// The finalizer the EC2 provider puts on its own `Provider` before it
+/// allocates the first Dedicated Host, and removes once it holds none
+/// (ADR-0196 Decision 4). The operator keeps the provider's workload running
+/// while it is present, so a host is never left billing with nothing to
+/// release it.
+pub const EC2_HOSTS_FINALIZER: &str = "banlieue.io/ec2-hosts";
 
 impl FailureDomainCapacity {
     /// The devices of host class `device_class`, if the provider published
