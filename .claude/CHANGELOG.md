@@ -7,6 +7,26 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-29 14:30] - docs(security): threat model pass after ADR-0106's OOM amendment
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/security/threat-model.md`: full pass over the three changes since the 2026-12-28 pass (#397 release prep, #398 refusal reasons, #399 node `OOMScoreAdjust`). Last full pass advanced to 2026-12-29, still against ADR-0001 to ADR-0197 (no new ADR).
+  - §2: the management-node row says its VMM and vTPM carry `OOMScoreAdjust=-900` by default.
+  - §6 TB-9 (management nodes): new row. An escaped node VMM that grows is now protected from the host OOM killer, so guests, builds and host services go first. Bounded only by an operator `MemoryMax` on `banlieue-nodes.slice` or `banlieue.slice`; the VMM can raise but not lower its own adjustment; the live write in `ensure_ch_oom` takes only a digit `MainPID` from systemd and a bounded value.
+  - §7.26: cap `banlieue-nodes.slice` (or the parent) where guests of another trust share the host.
+  - §8: accepted risk for the same, revisit when the script writes a node or slice `MemoryMax`, or nodes share a host with guests of another trust.
+
+### Why
+Trigger questions: no new binary, CRD, credential, identity, namespace, external call, shared-storage write or boot-path dependency; no boundary moved, so the §5 diagram stands. #398 changes only which reason a refusal names: the message still names the excluded domains, so the TB-1 disclosure row and the EC2 enclave and Mac refusal rows hold. #399 weakens one thing: the OOM killer no longer stops a runaway node VMM first, recorded in TB-9 and §8. §7 and §9 assumptions unchanged.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-29 09:40] - fix(controller): zones the selector left out no longer hide why a VM was refused
 
 **Author:** Erick Bourgeois
