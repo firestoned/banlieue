@@ -329,19 +329,25 @@ mod tests {
 
     struct Sides {
         _dir: tempfile::TempDir,
+        _sockets: tempfile::TempDir,
         src: GuestFiles,
         dst: GuestFiles,
     }
 
+    /// The disks stay in the tree, whose filesystem is the one reflink is
+    /// tried on; the sockets go in the system temp directory, because a Unix
+    /// socket path is capped at `SUN_LEN` (108 bytes on Linux) and a checkout
+    /// with a long path went over it.
     fn sides() -> Sides {
         let dir = tempfile::tempdir_in(".").unwrap();
+        let sockets = tempfile::tempdir().unwrap();
         let side = |name: &str| {
             let d = dir.path().join(name);
             std::fs::create_dir(&d).unwrap();
             GuestFiles {
                 disk: d.join("os.raw"),
                 clone: d.join("os.raw.move"),
-                socket: d.join("move.sock"),
+                socket: sockets.path().join(format!("{name}.sock")),
             }
         };
         let (src, dst) = (side("src"), side("dst"));
@@ -353,6 +359,7 @@ mod tests {
         File::create(&dst.disk).unwrap();
         Sides {
             _dir: dir,
+            _sockets: sockets,
             src,
             dst,
         }

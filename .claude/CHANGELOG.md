@@ -7,6 +7,25 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-29 22:00] - test(cloud-hypervisor): the move tests pass from a checkout with a long path
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-cloud-hypervisor/src/moving_tests.rs`: `sides()` puts the two migration sockets in a system temp directory instead of beside the disks. The disks stay in the tree, the filesystem reflink is tried on. A Unix socket path is capped at `SUN_LEN` (108 bytes on Linux), and from a checkout whose crate directory is longer than about 80 characters three tests failed with "the migration socket: path must be shorter than SUN_LEN".
+
+### Tests
+From a checkout with a 122-character crate path: 3 of 21 `moving_tests` failed before the change, 21 of 21 pass after. fmt and clippy `-D warnings` on the crate are clean.
+
+### Why
+The failures came from the test fixture, not from the code under test, and showed up on any build tree with a long path.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 19:30] - docs: the 0.7.9 upgrade section covers #398 and #399
 
 **Author:** Erick Bourgeois
