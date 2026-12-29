@@ -7,6 +7,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-10-23
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-12-29 (Decision 5: management nodes' VMM and vTPM carry
+  `OOMScoreAdjust`)
 - **Related:** Extends [ADR-0105](0105-cloud-hypervisor-guests-slice.md)
   (the guests' budgeted slice); amends
   [ADR-0099](0099-cloud-hypervisor-nodes-and-node-join-in-k0s-bootstrap.md)
@@ -72,6 +74,23 @@ child of `banlieue.slice`, which systemd creates implicitly from any child
    `k0s-vm-<name>` units, and libvirt's `machine-qemu…<name>.scope`, so a host
    part-way through a move from libvirt can compare both VMMs. It also
    reports `banlieue.slice`'s own `cpu.stat` over the window.
+5. **Management nodes are the last the OOM killer picks** (amended
+   2026-12-29). A slice bounds the VMs but does not decide who dies when the
+   whole host runs out of memory: on a lab host with no swap, concurrent
+   builds and guests exhausted memory, and the kernel killed a management
+   node's VMM (score adjustment 0, like any build) before the compilers. The
+   other nodes stalled under the same pressure, and their networking
+   flapped. `scripts/bootstrap-k0s-cluster.sh` now writes
+   `OOMScoreAdjust=$CH_OOM_SCORE_ADJUST` (default `-900`, refused outside
+   `-1000` to `1000`) on each `k0s-vm-<name>.service` and
+   `k0s-vm-<name>-swtpm.service`: the vTPM too, since a node whose vTPM dies
+   cannot boot again. A node built before this gets a `60-oom.conf` drop-in
+   the next time `vms` runs (removed again once its unit carries the value).
+   Unlike `Slice=`, the value is also written to the running processes'
+   `oom_score_adj`, so a live node is protected without a restart. `-900`,
+   not `-1000`: a node that is itself the runaway can still be killed as a
+   last resort. Guests are unchanged: their VMMs keep the default, so under
+   host-wide pressure a guest goes before a node.
 
 ## Consequences
 
@@ -90,3 +109,10 @@ child of `banlieue.slice`, which systemd creates implicitly from any child
   diagnostic, never an input to scheduling.
 - The numbers measure CPU only. Memory overhead is visible in the slice's
   `memory.current` but is not split per VM.
+- (Decision 5) Protecting the nodes only moves the kill elsewhere: a host
+  that runs out of memory still loses a build or a guest. Room still comes
+  from budgets (the slices above), swap, or capping the other work; the host
+  bootstrap guide says so. A cgroup memory limit on `banlieue.slice` is not
+  affected by `OOMScoreAdjust` in the same way: inside a capped cgroup the
+  kernel picks among that cgroup's processes, so a cap below the VMs' sum
+  can still kill a node (the sizing rule above stands).

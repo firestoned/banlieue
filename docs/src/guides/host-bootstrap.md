@@ -392,6 +392,56 @@ Per node the defaults are 2 vCPU, 8192 MB and 25 GB. Check the arithmetic
 against the host before starting: three nodes is 24 GB of RAM and 75 GB of
 disk, plus about 2 GB for the Kairos installer ISO.
 
+### Keep the nodes alive when the host runs out of memory
+
+A host that runs the cluster's nodes often does other work too: builds,
+banlieue guests, other VMs. When that work uses up the host's memory and the
+host has no swap, the kernel's OOM killer picks a process to kill. At the
+default score it can pick a node's VMM, which takes that node down hard, and
+the other nodes can stall for minutes while the host is short of memory.
+
+The script gives each node's VMM and vTPM unit
+`OOMScoreAdjust=$CH_OOM_SCORE_ADJUST`, default `-900`, so the kernel kills
+nearly anything else first. `-900` still lets a node be killed as a last
+resort; `-1000` exempts it entirely. Values from `-1000` to `1000` are
+accepted:
+
+```sh
+CH_OOM_SCORE_ADJUST=-900 ./scripts/bootstrap-k0s-cluster.sh vms
+```
+
+Nodes built before this setting existed are covered too. Running `vms` again
+gives each existing node a `60-oom.conf` drop-in, and sets the value on its
+running VMM and vTPM straight away, without restarting the node. To do the
+same by hand on a host, for node `k0s-01` (the default `VM_PREFIX`):
+
+```sh
+for u in k0s-vm-k0s-01 k0s-vm-k0s-01-swtpm; do
+  sudo mkdir -p /etc/systemd/system/$u.service.d
+  printf '[Service]\nOOMScoreAdjust=-900\n' | sudo tee /etc/systemd/system/$u.service.d/60-oom.conf
+  echo -900 | sudo tee /proc/$(systemctl show -p MainPID --value $u.service)/oom_score_adj
+done
+sudo systemctl daemon-reload
+```
+
+Check it:
+
+```sh
+for u in k0s-vm-k0s-01 k0s-vm-k0s-01-swtpm; do
+  echo "$u $(systemctl show -p OOMScoreAdjust --value $u.service)" \
+    "$(cat /proc/$(systemctl show -p MainPID --value $u.service)/oom_score_adj)"
+done
+```
+
+Both columns read `-900`. If the cluster's datastore runs on the same host (a
+PostgreSQL behind kine, for example), give it the same protection; Debian's
+PostgreSQL unit already ships `OOMScoreAdjust=-900`.
+
+This protects the nodes, but it does not make room. On a host that also
+builds, bound the other work as well: cap the builds' memory, add swap, or
+set a `MemoryMax` on `banlieue.slice` sized above the sum of the VMs under
+it.
+
 ---
 
 ## Verifying

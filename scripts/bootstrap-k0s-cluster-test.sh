@@ -32,6 +32,7 @@ source "$SCRIPT"
 set +e
 SOURCED_DEFAULT_VMM="$DEFAULT_VMM"
 SOURCED_NESTED_VIRT="$NESTED_VIRT"
+SOURCED_CH_OOM_SCORE_ADJUST="${CH_OOM_SCORE_ADJUST:-unset}"
 
 failures=0
 ok()   { echo "ok   $1"; }
@@ -214,6 +215,30 @@ expect_eq "the slice is a child of banlieue.slice" "${CH_SLICE%%-*}" "banlieue"
 for limit in CPUQuota= CPUWeight= MemoryMax= MemoryHigh=; do
   expect_lacks "the slice ships no $limit" "$(grep -v '^#' <<<"$slice_unit")" "$limit"
 done
+
+# --- node VMs are the last the OOM killer picks (ADR-0106, amended) ------------
+expect_eq "the default OOM score adjustment" "$SOURCED_CH_OOM_SCORE_ADJUST" "-900"
+CH_OOM_SCORE_ADJUST=-900
+vm_unit="$(render_ch_vm_unit core-04 3)"
+swtpm_unit="$(render_ch_swtpm_unit core-04)"
+net_unit="$(render_ch_net_unit core-04)"
+expect_has "the VMM is shielded from the OOM killer" "$vm_unit" "OOMScoreAdjust=-900"
+expect_has "the vTPM is shielded from the OOM killer" "$swtpm_unit" "OOMScoreAdjust=-900"
+expect_lacks "the tap oneshot has no OOM setting" "$net_unit" "OOMScoreAdjust="
+CH_OOM_SCORE_ADJUST=-500
+expect_has "the setting is the operator's" "$(render_ch_vm_unit core-04 3)" "OOMScoreAdjust=-500"
+expect_has "an older node gets it by drop-in" "$(render_ch_oom_dropin)" "OOMScoreAdjust=-500"
+expect_has "the OOM drop-in is a [Service] setting" "$(render_ch_oom_dropin)" "[Service]"
+CH_FIRMWARE=/opt/fw/CLOUDHV.fd CH_BRIDGE=br0 LIBVIRT_URI=qemu:///system
+for v in -1000 -900 0 1000; do
+  CH_OOM_SCORE_ADJUST="$v"
+  expect_accepted "OOM score adjustment $v accepted" validate_ch_node core-04
+done
+for v in -1001 1001 abc "" "-9 00" "--900" "+5"; do
+  CH_OOM_SCORE_ADJUST="$v"
+  expect_refused "OOM score adjustment '$v' refused" validate_ch_node core-04
+done
+CH_OOM_SCORE_ADJUST=-900
 
 # --- the CH binary can pin the NIC's PCI slot ---------------------------------
 printf '#!/bin/sh\necho "--net tap=<if_name>,pci_segment=<segment_id>,pci_device_id=<pci_slot>"\n' >"$TMP/ch-new"
