@@ -7,6 +7,22 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-29 19:30] - docs: the 0.7.9 upgrade section covers #398 and #399
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/guides/upgrading-to-0.7.md`: the 0.7.8 to 0.7.9 section gains two bullets for changes that merged after the release-prep commit and shipped in the v0.7.9 tag: a scheduling refusal now names its real reason (`NitroEnclavesUnsupported`, `MacHostLimitReached`) instead of `NoFailureDomainMatched` when a VM's selectors leave zones out; and `scripts/bootstrap-k0s-cluster.sh` gives management node VMM and vTPM units `OOMScoreAdjust` (default `-900`), with a link to the host bootstrap guide. The intro now says "mostly" EC2 and Lambda fixes.
+
+### Why
+v0.7.9 was tagged at main's tip, which includes both PRs, so the upgrade notes left out two shipped changes.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-29 14:30] - docs(security): threat model pass after ADR-0106's OOM amendment
 
 **Author:** Erick Bourgeois
