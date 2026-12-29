@@ -547,6 +547,8 @@ pub(crate) fn is_stale(provider: &Provider) -> bool {
 struct RejectReasons {
     kept: Vec<String>,
     omitted: usize,
+    /// How many of them are domains the VM's own selector left out.
+    unselected: usize,
 }
 
 impl RejectReasons {
@@ -558,9 +560,17 @@ impl RejectReasons {
         }
     }
 
-    /// How many reasons were pushed, kept or not.
-    fn len(&self) -> usize {
-        self.kept.len() + self.omitted
+    /// Records a failure domain the VM's own `failureDomainSelector` left
+    /// out: named in the message, but never a candidate.
+    fn push_unselected(&mut self, reason: String) {
+        self.unselected += 1;
+        self.push(reason);
+    }
+
+    /// How many selected failure domains were refused, kept in the message or
+    /// not. A named reason must account for all of these, and only these.
+    fn judged(&self) -> usize {
+        self.kept.len() + self.omitted - self.unselected
     }
 
     /// Render the kept reasons joined by `"; "`, with a trailing
@@ -741,7 +751,7 @@ fn place(
         for fd in fds {
             // Step 2: failureDomainSelector
             if !selector_matches(&placement.failure_domain_selector, &fd.labels) {
-                reject_reasons.push(format!(
+                reject_reasons.push_unselected(format!(
                     "{}/{}: failureDomainSelector did not match",
                     provider.name_any(),
                     fd.name
@@ -1108,20 +1118,22 @@ fn place(
             return Err(ScheduleError::TpmUnsupported);
         }
         // Only when the size is the one thing in the way: a mix of reasons
-        // keeps the compound message, which names this one among them.
-        if size_rejects > 0 && size_rejects == reject_reasons.len() {
+        // keeps the compound message, which names this one among them. A
+        // domain the VM's own selector left out is not part of the mix.
+        let judged = reject_reasons.judged();
+        if size_rejects > 0 && size_rejects == judged {
             return Err(ScheduleError::InstanceSizeUnmapped(class_name));
         }
-        if unusable_rejects > 0 && unusable_rejects == reject_reasons.len() {
+        if unusable_rejects > 0 && unusable_rejects == judged {
             return Err(ScheduleError::InstanceSizeNotUsable(class_name));
         }
-        if let Some(err) = ec2_rejects.sole_cause(reject_reasons.len(), &class_name, image) {
+        if let Some(err) = ec2_rejects.sole_cause(judged, &class_name, image) {
             return Err(err);
         }
-        if enclave_unsupported_rejects > 0 && enclave_unsupported_rejects == reject_reasons.len() {
+        if enclave_unsupported_rejects > 0 && enclave_unsupported_rejects == judged {
             return Err(ScheduleError::EnclaveUnsupported(class_name));
         }
-        if mac_limit_rejects > 0 && mac_limit_rejects == reject_reasons.len() {
+        if mac_limit_rejects > 0 && mac_limit_rejects == judged {
             return Err(ScheduleError::MacHostLimitReached(format!(
                 "{}; {}",
                 mac_limit_summaries.join("; "),
@@ -1129,7 +1141,7 @@ fn place(
             )));
         }
         if lambda_rejects > 0
-            && lambda_rejects == reject_reasons.len()
+            && lambda_rejects == judged
             && let Some(refusal) = first_lambda_refusal
         {
             return Err(ScheduleError::LambdaMicrovmsRefused(refusal));

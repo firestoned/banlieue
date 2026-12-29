@@ -21,7 +21,7 @@
 //! (`banlieue-controller`, `reconciler/scheduler.rs`, `reasons::`).
 //!
 //! Placement is narrowed to `BANLIEUE_E2E_ZONES`, each of which must offer
-//! the class (`vmClasses`): a zone that refuses for another reason would
+//! the class (`vmClasses`): one of them that refuses for another reason would
 //! make the compound refusal `NoFailureDomainMatched` instead. The class's
 //! instance type must also run the image's architecture, for the same
 //! reason.

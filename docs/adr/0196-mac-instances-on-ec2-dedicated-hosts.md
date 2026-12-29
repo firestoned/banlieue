@@ -11,7 +11,7 @@ SPDX-License-Identifier: Apache-2.0
   architecture, the `osFamily` check, waiting for a new host, and the
   scheduling reasons, as built); 2026-12-28 (Decisions 7 and 8, from the
   first live run: `GuestReady` is the instance status check, and IMDS stays
-  on)
+  on); 2026-12-29 (Decision 5: when the reason is `MacHostLimitReached`)
 - **Related:** Roadmap 28 (macOS on EC2 Mac instances), which first reserved
   ADR-0194 for this decision. Extends
   [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md) (the
@@ -228,6 +228,8 @@ missing from the list would read as free.
 - With neither free nor allocatable hosts, a new VM stays unscheduled with
   reason `MacHostLimitReached`. The message counts the hosts in use and
   scrubbing. The `Provider` stays Ready, as with any used-up quota.
+  *Amended 2026-12-29:* zones the VM's own selector leaves out do not hide
+  this reason (ADR-0187 Decision 2).
 - *Amended 2026-12-26.* The scheduler subtracts Macs it has placed that are
   not provisioned yet, first from their zone's free hosts, then from the
   shared `allocatable`. A Mac that already has its host can be counted twice

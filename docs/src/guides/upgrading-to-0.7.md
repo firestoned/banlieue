@@ -445,8 +445,8 @@ No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
   `kubectl scale` works on a `VirtualMachinePool` through its scale
   subresource (it reads and writes `warmReplicas`), and the status names
   the failure domains a pool cannot use.
-- **EC2: Nitro Enclaves** (a capability of the `ec2` class, not yet run on
-  EC2): no IAM change for banlieue's roles. A consumer that releases a KMS
+- **EC2: Nitro Enclaves** (a capability of the `ec2` class, run live on
+  v0.7.8): no IAM change for banlieue's roles. A consumer that releases a KMS
   key to an enclave writes its key policy from
   `deploy/provider-ec2/iam/setup/kms-enclave-key-policy.json`
   ([guide](../providers/ec2.md)).

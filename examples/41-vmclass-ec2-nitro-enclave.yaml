@@ -5,7 +5,7 @@
 # is an enclave parent, and a VMImage whose build carries the enclave image
 # file (EIF) the VM starts.
 #
-# Honoured end to end since v0.7.8, but not yet run live through a Provider:
+# Honoured end to end since v0.7.8, and run live through a Provider on amd64:
 # status.enclaveEnabled and the EnclaveRunning condition on the VirtualMachine
 # say what you got, and the attestation document is the only proof. Guide:
 # docs/src/providers/ec2.md, section 10.

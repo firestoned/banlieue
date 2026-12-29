@@ -15,8 +15,8 @@ use common::nitro::{
     AWS_NITRO_ROOT_SHA256_HEX, AttestationError, Cbor, ENCLAVE_KEY_POLICY_TEMPLATE,
     account_of_role, attestation_documents, attestation_lines, cbor_array_head, cbor_bytes,
     cbor_decode, cbor_map_head, cbor_nint, cbor_null, cbor_text, cbor_uint, enclave_errors,
-    other_pcr, render_enclave_key_policy, sha256_hex, sig_structure, verify_attestation,
-    with_actor_statement,
+    kms_answer, other_pcr, render_enclave_key_policy, sha256_hex, sig_structure,
+    verify_attestation, with_actor_statement,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair,
@@ -110,6 +110,11 @@ fn payload(pki: &Pki, cabundle: &[&[u8]], pcr0: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Opens a CBOR map of indefinite length (RFC 8949 section 3.2.2).
+const CBOR_INDEFINITE_MAP: u8 = 0xbf;
+/// Ends an array or map of indefinite length.
+const CBOR_BREAK: u8 = 0xff;
+
 fn protected(alg_nint: u64) -> Vec<u8> {
     let mut out = cbor_map_head(1);
     out.extend(cbor_uint(1));
@@ -160,6 +165,23 @@ fn a_tagged_cose_sign1_verifies_too() {
     let mut tagged = vec![0xd2]; // tag 18
     tagged.extend(document(&pki));
     assert!(verify_attestation(&tagged, &sha256_hex(&pki.root)).is_ok());
+}
+
+/// The Nitro hypervisor writes the payload as a map of indefinite length
+/// (`bf` ... `ff`), measured 2026-12-28 in `ca-central-1`; older documents
+/// carry a map of nine.
+#[test]
+fn a_document_whose_payload_is_an_indefinite_map_verifies() {
+    let pki = pki("synthetic root");
+    let p = protected(COSE_ALG_ES384_NINT);
+    let definite = payload(&pki, &[&pki.root, &pki.intermediate], &PCR0);
+    let mut body = vec![CBOR_INDEFINITE_MAP];
+    body.extend(&definite[cbor_map_head(9).len()..]);
+    body.push(CBOR_BREAK);
+    let sig = sign(&pki, &p, &body);
+    let doc = verify_attestation(&cose(&p, &body, &sig), &sha256_hex(&pki.root)).expect("verifies");
+    assert_eq!(doc.pcr_hex(0), Some("11".repeat(48)));
+    assert_eq!(doc.cabundle.len(), 2);
 }
 
 #[test]
@@ -226,7 +248,26 @@ fn bytes_that_are_not_a_document_are_malformed() {
 }
 
 #[test]
-fn the_cbor_reader_refuses_trailing_truncated_and_indefinite_input() {
+fn the_cbor_reader_reads_arrays_and_maps_of_indefinite_length() {
+    let one = Cbor::Uint(1);
+    let two = Cbor::Uint(2);
+    assert_eq!(cbor_decode(&[0x9f, 0xff]), Ok(Cbor::Array(vec![])));
+    assert_eq!(
+        cbor_decode(&[0x9f, 0x01, 0x9f, 0x02, 0xff, 0xff]),
+        Ok(Cbor::Array(vec![
+            one.clone(),
+            Cbor::Array(vec![two.clone()])
+        ]))
+    );
+    assert_eq!(cbor_decode(&[0xbf, 0xff]), Ok(Cbor::Map(vec![])));
+    assert_eq!(
+        cbor_decode(&[0xbf, 0x01, 0x02, 0xff]),
+        Ok(Cbor::Map(vec![(one, two)]))
+    );
+}
+
+#[test]
+fn the_cbor_reader_refuses_trailing_truncated_and_unclosed_input() {
     assert_eq!(cbor_decode(&[0x01]), Ok(Cbor::Uint(1)));
     assert_eq!(cbor_decode(&[0x38, 0x22]), Ok(Cbor::Nint(34)));
     assert_eq!(cbor_decode(&[0xf6]), Ok(Cbor::Null));
@@ -237,6 +278,19 @@ fn the_cbor_reader_refuses_trailing_truncated_and_indefinite_input() {
         "indefinite bytes"
     );
     assert!(cbor_decode(&[0xfa, 0, 0, 0, 0]).is_err(), "float");
+    for (bad, why) in [
+        (&[0x9f, 0x01][..], "an array without its end"),
+        (&[0xbf, 0x01, 0x02][..], "a map without its end"),
+        (&[0xbf, 0x01, 0xff][..], "a key without a value"),
+        (&[0xff][..], "an end with nothing open"),
+        (&[0x81, 0xff][..], "an end inside a definite array"),
+        (&[0x9f, 0xff, 0x00][..], "trailing bytes after the end"),
+        (&[0x7f, 0x61, 0x61, 0xff][..], "indefinite text"),
+        (&[0x1f][..], "an indefinite integer"),
+    ] {
+        assert!(cbor_decode(bad).is_err(), "{why}");
+    }
+    assert!(cbor_decode(&[0x9f; 64]).is_err(), "nested too deep");
     assert!(
         cbor_decode(&[0x9b, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]).is_err(),
         "a count past the input is refused before allocating"
@@ -356,4 +410,12 @@ fn the_pinned_aws_root_fingerprint_is_a_sha256() {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     );
+}
+
+/// Measured 2026-12-28: `CreateAlias` answers 200 with nothing in the body.
+#[test]
+fn an_empty_kms_answer_is_a_success_and_a_broken_one_is_not() {
+    assert!(kms_answer("").expect("empty").is_null());
+    assert_eq!(kms_answer(r#"{"KeyId":"k"}"#).expect("JSON")["KeyId"], "k");
+    assert!(kms_answer("<html>").is_err());
 }

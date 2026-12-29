@@ -5179,6 +5179,140 @@ mod tests {
         assert!(err.to_string().contains("macHosts"), "{err}");
     }
 
+    /// A failure domain the VM's own selector left out was never a
+    /// candidate, so it does not hide why the selected one refused.
+    #[test]
+    fn a_domain_outside_the_selector_does_not_hide_a_nitro_enclaves_refusal() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("picked");
+        let mut p = ec2_enclave_provider(
+            &["ca-central-1a", "ca-central-1b"],
+            &[("enclaveVmClasses", Some(""))],
+        );
+        mark_domain(&mut p, 0, "picked");
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[gold_prod_provider("vc1"), p],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::NitroEnclavesUnsupported("c".into()));
+    }
+
+    #[test]
+    fn a_domain_outside_the_selector_does_not_hide_an_enclave_image_refusal() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("picked");
+        let mut p = ec2_enclave_provider(&["ca-central-1a", "ca-central-1b"], &[]);
+        mark_domain(&mut p, 0, "picked");
+        let err = schedule(
+            &v,
+            &gold_prod_class(),
+            &enclave_image(&["aws1"]),
+            &[p],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::EnclaveImageWithoutEnclave("i".into()));
+    }
+
+    /// The same for a reason another backend gives.
+    #[test]
+    fn a_domain_outside_the_selector_does_not_hide_enclave_unsupported() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("picked");
+        let mut picked = gold_prod_provider("vc1");
+        mark_domain(&mut picked, 0, "picked");
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "vc2"]),
+            &[picked, gold_prod_provider("vc2")],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err, ScheduleError::EnclaveUnsupported("c".into()));
+    }
+
+    #[test]
+    fn a_domain_outside_the_selector_does_not_hide_the_mac_host_limit() {
+        let mut v = vm("mac-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("picked");
+        let cls = gold_prod_class();
+        let mut p = ec2_mac(&[(MAC_ZONE_A, 0), (MAC_ZONE_B, 1)], 0);
+        mark_domain(&mut p, 0, "picked");
+        let err = schedule(
+            &v,
+            &cls,
+            &macos_image(),
+            std::slice::from_ref(&p),
+            &[],
+            std::slice::from_ref(&cls),
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::MAC_HOST_LIMIT_REACHED, "{err}");
+    }
+
+    /// Two selected domains with different reasons stay a mix, whatever the
+    /// selector left out.
+    #[test]
+    fn selected_domains_with_different_reasons_keep_the_compound_message() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("picked");
+        let mut aws = ec2_enclave_provider(
+            &["ca-central-1a", "ca-central-1b"],
+            &[("enclaveVmClasses", Some(""))],
+        );
+        mark_domain(&mut aws, 0, "picked");
+        let mut vc = gold_prod_provider("vc1");
+        mark_domain(&mut vc, 0, "picked");
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["vc1", "aws1"]),
+            &[vc, aws],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::NO_FAILURE_DOMAIN, "{err}");
+    }
+
+    /// A selector that matches no failure domain has no named cause.
+    #[test]
+    fn a_selector_matching_no_domain_is_no_failure_domain_matched() {
+        let mut v = vm("enc-01", "ns", BTreeMap::new());
+        v.spec.placement.failure_domain_selector = select_domain("nowhere");
+        let err = schedule(
+            &v,
+            &enclave_class(2, 2048),
+            &image_ready_on(&["aws1"]),
+            &[ec2_enclave_provider(&["ca-central-1a"], &[])],
+            &[],
+            &[],
+        )
+        .unwrap_err();
+        assert_eq!(err.reason(), reasons::NO_FAILURE_DOMAIN, "{err}");
+        assert!(err.to_string().contains("failureDomainSelector"), "{err}");
+    }
+
+    /// A selector for the label [`mark_domain`] sets.
+    fn select_domain(value: &str) -> Option<LabelSelector> {
+        Some(label_selector(&[("test/domain", value)]))
+    }
+
+    /// Labels failure domain `index` of `p`, for [`select_domain`].
+    fn mark_domain(p: &mut Provider, index: usize, value: &str) {
+        p.status.as_mut().unwrap().failure_domains[index]
+            .labels
+            .insert("test/domain".into(), value.into());
+    }
+
     /// The host limit in one zone and another reason in the other keep the
     /// compound message, which names both.
     #[test]
