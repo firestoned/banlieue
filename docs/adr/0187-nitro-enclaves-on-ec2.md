@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-12-19
 - **Proposed:** 2026-12-09
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2026-12-29 (Decision 2: what counts as the only cause of a
+  scheduling refusal)
 - **Related:** Roadmap 27 (Nitro Enclaves). Extends
   [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md) (the
   `EC2Machine` and `banlieue-aws`), [ADR-0175](0175-ec2-guest-layer.md) (the
@@ -275,6 +277,14 @@ a failure domain whose list omits it, or whose type it does not fit, as
 `NitroEnclavesUnsupported` when that is the only cause. As with
 `tpmVmClasses`, **an unpublished list refuses**: an enclave is never
 assumed.
+
+*Amended 2026-12-29, from the first live run.* "The only cause" is judged
+over the failure domains the VM's selectors allow. A domain the VM's own
+`failureDomainSelector` leaves out was never a candidate: the message still
+names it, but it no longer turns the reason into `NoFailureDomainMatched`.
+The same holds for every reason that needs a single cause
+(`EnclaveImageWithoutEnclave`, `EnclaveUnsupported`, `MacHostLimitReached`
+and the instance size, EC2 and Lambda MicroVM reasons).
 
 banlieue never sends `HibernationOptions`. EC2 refuses enclaves with
 hibernation (`InvalidParameterCombination`) before it checks type support,

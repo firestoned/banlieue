@@ -54,11 +54,10 @@ SPDX-License-Identifier: Apache-2.0
     - The zone retry on `InsufficientInstanceCapacity` is verified against
       banlieue's EC2 fake only: EC2 cannot be made to refuse capacity on
       demand.
-    - [Nitro Enclaves](#10-nitro-enclaves) have not run live through a
-      `Provider`: the mechanism was measured by hand in `ca-central-1`
-      (2026-12-19 and 2026-12-20) and the code is covered by offline tests.
-      They are off the default path: only a `VMClass` that sets
-      `nitroEnclave` uses them.
+    - [Nitro Enclaves](#10-nitro-enclaves) ran live through a `Provider` on
+      `amd64` only (2026-12-28, v0.7.8, single machines and pools, Hadron
+      and Debian 13). Graviton parents were measured by hand, and an
+      enclave that stops is covered by offline tests only.
 
     Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
     profiles, data disks, a second network interface, `installMode: Deferred`
@@ -872,11 +871,10 @@ More details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/01
 
 ## 10. Nitro Enclaves
 
-!!! warning "Not yet run live through a `Provider`"
-    Do not build a production service on this yet. Check
-    `status.enclaveEnabled` and the `EnclaveRunning` condition on your own
-    machines, and verify the attestation document: it is the only proof that
-    an enclave runs.
+!!! note "Verify the attestation document"
+    `status.enclaveEnabled` and the `EnclaveRunning` condition say what
+    banlieue saw. The attestation document is the only proof that your
+    enclave runs.
 
 A [Nitro Enclave](https://docs.aws.amazon.com/enclaves/latest/user/nitro-enclave.html)
 is a second, isolated VM carved out of an instance's own CPUs and memory. It
@@ -1049,6 +1047,8 @@ A verifier other than KMS must check all of these:
 
 1. The document is a COSE_Sign1 message signed with `ES384`, and the signature
    verifies with the key of the `certificate` inside it.
+   The payload may be a CBOR map of definite or of indefinite length: AWS
+   sends both, so your CBOR reader must accept both.
 2. That certificate chains through `cabundle` to the AWS Nitro Enclaves root,
    whose DER SHA-256 is
    `641a0321a3e244efe456463195d606317ed7cdcc3c1756e09893f3c68f79bb5b`. Pin
@@ -1397,12 +1397,12 @@ placement is not yet readable.
 | `ArchitectureMismatch` | The class's instance type does not run the image's architecture (`amd64VmClasses`, `arm64VmClasses` against the AMI's recorded architecture, else `VMImage.spec.architecture`) |
 | `NitroTpmUnsupported` | A `tpmEnabled` class on an instance type without NitroTPM (`tpmVmClasses`) |
 | `AmiTpmUnsupported` | A `tpmEnabled` class on an AMI recorded without `TpmSupport=v2.0` and `BootMode=uefi` |
-| `NitroEnclavesUnsupported` | A `nitroEnclave` class on a type without Nitro Enclaves (`enclaveVmClasses`), or on one the enclave does not fit beside its parent |
-| `EnclaveImageWithoutEnclave` | The image has an `enclaveImage` and the class has no `nitroEnclave`, so the EIF would never start |
+| `NitroEnclavesUnsupported` | A `nitroEnclave` class on a type without Nitro Enclaves (`enclaveVmClasses`), or on one the enclave does not fit beside its parent. When a zone the machine's selectors allow refuses it for another reason, the reason is `NoFailureDomainMatched` and the message names each cause |
+| `EnclaveImageWithoutEnclave` | The image has an `enclaveImage` and the class has no `nitroEnclave`, so the EIF would never start. `NoFailureDomainMatched` in the same case as above |
 | `TrustedBootUnsupported` | The image sets `trustedBoot` |
 | `MacTypeRequired` | The image is macOS and the class's type is not a Mac in any candidate zone (`macVmClasses`) |
 | `MacImageRequired` | The class's type is a Mac and the image is not macOS |
-| `MacHostLimitReached` | No Mac host is free and no more may be allocated (`maxHosts` or the AWS host quota). The message counts the hosts held. When the cluster also has Providers or zones that refuse the machine for another reason, the reason is `NoFailureDomainMatched` and the message says "no Dedicated Host for a Mac" |
+| `MacHostLimitReached` | No Mac host is free and no more may be allocated (`maxHosts` or the AWS host quota). The message counts the hosts held. When a zone the machine's selectors allow refuses it for another reason, the reason is `NoFailureDomainMatched` and the message says "no Dedicated Host for a Mac" |
 | `ImageNotReady` | The image's row is not ready on any candidate `Provider` (see the row's reason) |
 
 ## Troubleshooting

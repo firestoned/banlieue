@@ -93,7 +93,8 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 // CBOR, as much as an attestation document uses
 // ---------------------------------------------------------------------------
 
-/// One CBOR data item (RFC 8949), definite lengths only.
+/// One CBOR data item (RFC 8949). Arrays and maps may have come with a
+/// definite or an indefinite length; the two read the same here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cbor {
     /// Major type 0.
@@ -137,11 +138,18 @@ const INFO_EIGHT_BYTES: u8 = 27;
 const SIMPLE_FALSE: u64 = 20;
 const SIMPLE_TRUE: u64 = 21;
 const SIMPLE_NULL: u64 = 22;
+/// Opens an array of indefinite length.
+const INDEFINITE_ARRAY: u8 = 0x9f;
+/// Opens a map of indefinite length, as the Nitro hypervisor writes the
+/// attestation payload.
+const INDEFINITE_MAP: u8 = 0xbf;
+/// Ends either.
+const BREAK: u8 = 0xff;
 /// Nesting deeper than this is refused (a document nests three levels).
 const MAX_CBOR_DEPTH: usize = 16;
 
 /// Decodes exactly one CBOR item from `bytes`, refusing trailing bytes,
-/// indefinite lengths, floats and nesting past [`MAX_CBOR_DEPTH`].
+/// strings of indefinite length, floats and nesting past [`MAX_CBOR_DEPTH`].
 ///
 /// # Errors
 /// A description of the first malformed byte.
@@ -198,6 +206,17 @@ impl CborReader<'_> {
         Ok((major, info, arg))
     }
 
+    /// Whether the next byte is `byte`; takes it when it is.
+    fn take_if(&mut self, byte: u8) -> bool {
+        let is_next = self.bytes.get(self.pos) == Some(&byte);
+        self.pos += usize::from(is_next);
+        is_next
+    }
+
+    fn pair(&mut self, depth: usize) -> Result<(Cbor, Cbor), String> {
+        Ok((self.item(depth)?, self.item(depth)?))
+    }
+
     fn length(&self, arg: u64) -> Result<usize, String> {
         let n = usize::try_from(arg).map_err(|_| format!("CBOR length {arg} too large"))?;
         if n > self.bytes.len() - self.pos {
@@ -209,6 +228,21 @@ impl CborReader<'_> {
     fn item(&mut self, depth: usize) -> Result<Cbor, String> {
         if depth > MAX_CBOR_DEPTH {
             return Err(format!("CBOR nested deeper than {MAX_CBOR_DEPTH}"));
+        }
+        // Each turn takes at least one byte or fails, so both loops end.
+        if self.take_if(INDEFINITE_ARRAY) {
+            let mut items = Vec::new();
+            while !self.take_if(BREAK) {
+                items.push(self.item(depth + 1)?);
+            }
+            return Ok(Cbor::Array(items));
+        }
+        if self.take_if(INDEFINITE_MAP) {
+            let mut pairs = Vec::new();
+            while !self.take_if(BREAK) {
+                pairs.push(self.pair(depth + 1)?);
+            }
+            return Ok(Cbor::Map(pairs));
         }
         let (major, info, arg) = self.head()?;
         match major {
@@ -236,13 +270,10 @@ impl CborReader<'_> {
             }
             MAJOR_MAP => {
                 let n = self.length(arg)?;
-                let mut pairs = Vec::with_capacity(n);
-                for _ in 0..n {
-                    let key = self.item(depth + 1)?;
-                    let value = self.item(depth + 1)?;
-                    pairs.push((key, value));
-                }
-                Ok(Cbor::Map(pairs))
+                (0..n)
+                    .map(|_| self.pair(depth + 1))
+                    .collect::<Result<_, _>>()
+                    .map(Cbor::Map)
             }
             MAJOR_TAG => Ok(Cbor::Tag(arg, Box::new(self.item(depth + 1)?))),
             MAJOR_SIMPLE if info <= INFO_DIRECT_MAX => match arg {
@@ -963,6 +994,18 @@ fn kms_error(status: u16, body: &str) -> KmsError {
     }
 }
 
+/// The JSON of a successful KMS answer. `CreateAlias` and `PutKeyPolicy`
+/// succeed with an empty body, which reads as `null`.
+///
+/// # Errors
+/// A body that is neither empty nor JSON.
+pub fn kms_answer(body: &str) -> Result<Value, serde_json::Error> {
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_str(body)
+}
+
 fn decode_blob(value: Option<&Value>, what: &str) -> Result<Option<Vec<u8>>, KmsError> {
     let Some(text) = value.and_then(Value::as_str) else {
         return Ok(None);
@@ -1055,7 +1098,7 @@ impl Kms {
         if !success {
             return Err(kms_error(status, &text));
         }
-        serde_json::from_str(&text).map_err(|e| transport(format!("{operation} answer: {e}")))
+        kms_answer(&text).map_err(|e| transport(format!("{operation} answer: {e}")))
     }
 
     /// `CreateKey`: a symmetric key with `policy`, tagged `tags`.

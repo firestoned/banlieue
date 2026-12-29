@@ -7,6 +7,53 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-29 09:40] - fix(controller): zones the selector left out no longer hide why a VM was refused
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-controller/src/reconciler/scheduler.rs`: a named refusal reason (`NitroEnclavesUnsupported`, `EnclaveImageWithoutEnclave`, `EnclaveUnsupported`, `MacHostLimitReached`, and the instance size, EC2 and Lambda MicroVM reasons) is given when it refused every failure domain the VM's selectors allow. Domains its own `failureDomainSelector` left out were counted too, so any cluster with other zones reported `NoFailureDomainMatched`. The message still names them.
+
+### Added
+- Six tests, written first: four reasons beside an unselected domain, a real mix, and a selector that matches nothing.
+
+### Changed
+- ADR-0187 Decision 2 and ADR-0196 Decision 5 amended; EC2 guide reasons table; roadmap 27 and `ROADMAPS.md`.
+
+### Why
+The live refusal suite (roadmap 27 phase F) refused the machine but with the generic reason. Placement does not change: only the reason of a refusal does. No new input, identity or boundary, so no threat-model pass.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- An alert or script that matches `NoFailureDomainMatched` may now see the named reason.
+
+## [2026-12-28 21:45] - test(ec2): the enclave suites pass live; two bugs in the suite
+
+**Author:** Erick Bourgeois
+
+### Fixed
+- `crates/banlieue-provider-ec2/tests/common/nitro.rs`: the CBOR reader accepts arrays and maps of indefinite length. AWS now sends the attestation payload as one, so the suite refused every document. Unclosed, half-paired and stray ends, and strings of indefinite length, are still refused.
+- The same file: a successful KMS answer with an empty body (`CreateAlias`) is a success.
+
+### Added
+- Tests, written first, in `enclave_attestation.rs`.
+
+### Changed
+- The EC2 guide, comparison, upgrading guide, example 41, threat model §8, roadmap 27 and `ROADMAPS.md`: Nitro Enclaves have run live through a `Provider` (v0.7.8, `amd64`, Hadron and Debian 13; machine and pool suites). The guide says that a document's payload may have an indefinite length.
+- Roadmap 28 phase 0: banlieue released both live Mac hosts itself, 61 seconds after their 24 hours; nothing of that run is left billing.
+
+### Why
+First live run of roadmap 27 phase F. The refusal suite failed on the scheduler's reason, fixed in the entry above. No code outside the tests changes, so no threat-model pass; one accepted risk is narrowed to what has not run.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-28 12:00] - Release prep: v0.7.9
 
 **Author:** Erick Bourgeois

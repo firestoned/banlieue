@@ -216,7 +216,10 @@ except the restart on a different host, which needs a second.
       once `available`? What error does a zone without free Macs give?
 - [ ] Which `VirtualMachine` conditions does Flux's health check read as in
       progress, ready and failed during a 20-minute launch?
-- [ ] Release the host at the end and confirm that nothing is left billing.
+- [x] Release the host at the end and confirm that nothing is left billing.
+      *2026-12-29: banlieue released both empty hosts itself, each 61 seconds
+      after its 24 hours were over, with its own role. No host, instance,
+      image or snapshot of the Mac run is left.*
 - [x] What state does a new Mac host report right after `AllocateHosts`, and
       for how long before it takes a launch? banlieue waits up to 30 minutes
       for `available`. **`available` at once; the launch followed one
