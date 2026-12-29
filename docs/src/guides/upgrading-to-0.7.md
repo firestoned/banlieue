@@ -488,7 +488,7 @@ No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
 
 ## 0.7.8 to 0.7.9
 
-A patch release of fixes for the EC2 and Lambda MicroVMs providers. No RBAC
+A patch release, mostly fixes for the EC2 and Lambda MicroVMs providers. No RBAC
 or admission policy changes, the CRDs change only in field descriptions
 (re-applying `crds.yaml` is optional), and nothing to do on Cloud Hypervisor
 hosts: bump the images to `v0.7.9` (controller, operator, image builder and
@@ -528,6 +528,22 @@ restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
   its permissions boundary again, for the new `ec2:DescribeInstanceStatus`.
   A Mac's `GuestReady` has not been run live yet
   ([guide](../providers/ec2.md)).
+- **Scheduling: a refusal names its real reason when a selector leaves
+  zones out.** When every failure domain a VM's selectors allow refuses it
+  for the same reason (`NitroEnclavesUnsupported` or `MacHostLimitReached`,
+  for example), that reason is now given. Before, the zones the VM's own
+  selectors excluded were counted as refusals too, so the reason was the
+  generic `NoFailureDomainMatched`. Placement does not change. Anything
+  that matches on `NoFailureDomainMatched` for such a VM sees the named
+  reason instead.
+- **Cluster bootstrap: management nodes are the last the OOM killer
+  picks.** `scripts/bootstrap-k0s-cluster.sh` gives each node's VMM and
+  vTPM unit `OOMScoreAdjust`, `-900` by default (`CH_OOM_SCORE_ADJUST`).
+  Nodes built by an earlier script are covered by running its `vms` step
+  again, which adds a drop-in and sets the value on the running processes
+  without restarting a node. This changes nothing in banlieue's own
+  workloads or in Cloud Hypervisor hosts
+  ([guide](host-bootstrap.md#keep-the-nodes-alive-when-the-host-runs-out-of-memory)).
 - **Rust API crate:** `banlieue-api` 0.7.9 on crates.io matches the tagged
   source. The 0.7.8 crate was published from the first build of that
   release, which differs from the v0.7.8 tag in a few files.
