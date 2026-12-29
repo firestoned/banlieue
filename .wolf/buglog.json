@@ -3670,6 +3670,82 @@
       "related_bugs": [],
       "occurrences": 1,
       "last_seen": "2026-12-04T12:00:00.000Z"
+    },
+    {
+      "id": "bug-201",
+      "timestamp": "2026-12-27T18:20:00.000Z",
+      "error_message": "CreateMicrovmImage: ValidationException: The provided clientToken was used with different request parameters",
+      "file": "crates/banlieue-provider-lambda-microvms/src/publish.rs",
+      "root_cause": "The client token hashed the build configuration but not the owner UID, Provider or extra tags, which the same request sends as tags. AWS remembers a token long after the image is deleted (17 days measured), so a VMImage re-created with the same name and context could never publish.",
+      "fix": "Hash the owner UID, Provider namespace and name, and extra tags into the token too. An idempotency token must cover every parameter of the request it guards.",
+      "tags": [
+        "lambda-microvms",
+        "idempotency",
+        "client-token",
+        "publish"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-12-27T18:20:00.000Z"
+    },
+    {
+      "id": "bug-202",
+      "timestamp": "2026-12-27T22:20:00.000Z",
+      "error_message": "CreatePolicy: LimitExceeded, rendered EC2 boundary.json over 6144 characters",
+      "file": "scripts/render-ec2-iam.sh",
+      "root_cause": "The size check measured the policy with its placeholders unfilled, so it passed while the rendered policy was too long.",
+      "fix": "Leave Sids out of the merged boundary and measure with the longest value AWS allows for each placeholder.",
+      "tags": [
+        "ec2",
+        "iam",
+        "boundary"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-12-27T22:20:00.000Z"
+    },
+    {
+      "id": "bug-203",
+      "timestamp": "2026-12-27T22:20:00.000Z",
+      "error_message": "sts:AssumeRole on every reconcile of a static key Provider",
+      "file": "crates/banlieue-provider-ec2/src/client.rs",
+      "root_cause": "The client factory built a new client, and so a new session, each time.",
+      "fix": "Keep the client while the key fingerprint and connection are unchanged; still read the Secret every time.",
+      "tags": [
+        "ec2",
+        "sts",
+        "static-key"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-12-27T22:20:00.000Z"
+    },
+    {
+      "id": "bug-204",
+      "timestamp": "2026-12-27T22:20:00.000Z",
+      "error_message": "Provider hot loop while IAM refuses (973 probes in 4 minutes)",
+      "file": "crates/banlieue-aws/src/error.rs",
+      "root_cause": "IAM's authorization ID is new on every call and was in the status message, so each status write woke the reconciler.",
+      "fix": "Cut per-request text from status messages; keep it in logs.",
+      "tags": [
+        "aws",
+        "status",
+        "hot-loop"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-12-27T22:20:00.000Z"
+    },
+    {
+      "id": "bug-205",
+      "timestamp": "2026-12-27T22:20:00.000Z",
+      "error_message": "MicroVM exceeded maximum lifetime. (minutes after launch)",
+      "file": "crates/banlieue-provider-lambda-microvms/src/reconciler/machine.rs",
+      "root_cause": "An unset suspendedSeconds was sent as 0, assumed to mean no limit; the service ends an idle MicroVM at once with it. The fake had the same assumption.",
+      "fix": "Send the machine's maximum duration when unset; the fake now ends an idle MicroVM with 0.",
+      "tags": [
+        "lambda-microvms",
+        "idle-policy",
+        "fake"
+      ],
+      "occurrences": 1,
+      "last_seen": "2026-12-27T22:20:00.000Z"
     }
   ]
 }

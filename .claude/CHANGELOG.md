@@ -7,6 +7,31 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-28 12:00] - Release prep: v0.7.9
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.lock`, `crates/banlieue-libvirt/fuzz/Cargo.lock`: tokio 1.55.0 to 1.55.1, proc-macro2 1.0.112 to 1.0.113, syn 3.0.10 to 3.0.12. flate2 stays at 1.1.11: 1.2.0 was published the day of this review and adds two crates first published two months earlier (`sirocco`, published the same day, and `adler32furious`) to the lockfile; it gets its own PR once it has been out for a while. jiff 1.x and quick-xml 0.43 are semver-breaking and get their own PRs; not in v0.7.9.
+- `docs/src/guides/upgrading-to-0.7.md`: a 0.7.8 to 0.7.9 section. Image bump only: no RBAC or admission change, CRDs changed in field descriptions only, nothing on Cloud Hypervisor hosts. It covers the Lambda MicroVMs idle fix (with the `suspendedSeconds` workaround for v0.7.8 and earlier) and the re-created `VMImage` fix, the EC2 static key session reuse, the loop while IAM refuses, the permissions boundary size, Mac `GuestReady` (re-attach `provider-mac.json` and render the boundary again), and the `banlieue-api` crate matching its tag again.
+- Workspace version stays 0.7.4: patch releases are a tag, and release CI stamps the tag.
+- Nothing else needed updating: the three base image digests, `firestoned/github-actions` (v1.4.1), and the VMM pin (v55.0) are current, and no Dependabot PR is open. The docs toolchain is behind but ships nothing, and is left for its own PR.
+
+### Review
+- **VEX review:** all 7 statements still apply. Scanned `ghcr.io/firestoned/banlieue:v0.7.8`, `:v0.7.8-distroless` and `banlieue-prelay:v0.7.8` (linux/amd64) without `--vex` (Grype 0.115.0, database built 2026-12-27). The default image has no finding. Each of the 7 glibc ids (CVE-2010-4756, CVE-2018-20796, CVE-2019-1010022 to 1010025, CVE-2019-9192) is still reported against `libc6` in the distroless variant, and none states an exit condition. The statements that argue from what the binary does not call were checked against the released `banlieue-linux-amd64`: it imports none of `regcomp`, `regexec`, `glob` or `pthread_mutex_timedlock`. It imports `setuid()`; CVE-2019-1010024 concerns setuid-bit programs, of which the image has none. The pre-lay image has no fixed finding, so its gate passes; `.vex/prelay/` has no statements and `.vex/.affected-functions.json` maps no CVE.
+- **deny.toml review:** no change. No `ignore` entries; `cargo deny check advisories bans` reports no `advisory-not-detected` or `unmatched-skip`. The one `skip`, `hashbrown@0.16`, is still needed (without it the duplicate warning returns: 0.16.1 via kube-runtime 5.3.0, 0.17.2 via indexmap 2.15.0) and its comment is still true. `skip-tree` is empty.
+- Quality gate on the release tree (main at #396 plus this commit): `cargo fmt --check`, `make lint`, `cargo test --workspace --all-features` (7,397 passed, 0 failed, 154 ignored), `cargo deny check`, `cargo tree -i ring` empty, `make check-infra-identifiers` (with the local denylist), and the libvirt fuzz build (`cargo fuzz build -O`) all pass.
+
+### Why
+Cut v0.7.9 with the five AWS fixes and the Mac `GuestReady` fix the v0.7.8 live runs found, on the same base images. The v0.7.9 candidate was also tested live before the AWS fixes: every Cloud Hypervisor host e2e, the live API-server suites, the libvirt protocol and pool tiers, and the EC2 and Lambda MicroVMs e2e suites passed on v0.7.8. The fixes themselves were proven live by hand, apart from the Lambda idle fix, which is unit-tested with the service's behaviour measured, and Mac `GuestReady`, which has not run live.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+- Lockfile patch updates, release metadata and docs; no code change.
+
 ## [2026-12-28 01:00] - fix(ec2): a Mac reports GuestReady, and keeps its metadata endpoint
 
 **Author:** Erick Bourgeois
