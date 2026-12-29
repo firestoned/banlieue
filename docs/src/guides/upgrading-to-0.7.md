@@ -486,6 +486,52 @@ No guest is restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
     - The `banlieue-vfio@` grant unit now sees `/dev`, `/sys` and `/proc`
       read-only; `install` rewrites it with the others.
 
+## 0.7.8 to 0.7.9
+
+A patch release of fixes for the EC2 and Lambda MicroVMs providers. No RBAC
+or admission policy changes, the CRDs change only in field descriptions
+(re-applying `crds.yaml` is optional), and nothing to do on Cloud Hypervisor
+hosts: bump the images to `v0.7.9` (controller, operator, image builder and
+each `ProviderClass`) and the operator rolls the providers. No guest is
+restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
+
+- **Lambda MicroVMs: an idle MicroVM now suspends.** On v0.7.8 and earlier,
+  an `idlePolicy` without `suspendedSeconds` ended a MicroVM at its first
+  idle instead of suspending it, so a warm pool lost every idle member,
+  reported as `Failed`, "MicroVM exceeded maximum lifetime.". v0.7.9 lets
+  it stay suspended until its maximum duration. A `suspendedSeconds` set
+  as a workaround (`28800` for the full lifetime) keeps working and can
+  stay. The `lambda-microvms` class stays alpha
+  ([guide](../providers/lambda-microvms.md)).
+- **Lambda MicroVMs: a re-created `VMImage` publishes again.** A `VMImage`
+  deleted and made again with the same name and context no longer fails with
+  "The provided clientToken was used with different request parameters".
+  AWS keeps a deleted image for about a minute while it finishes deleting
+  it; a `VMImage` re-created in that window can be refused with `NotOwned`
+  until the old image is gone.
+- **EC2: a static access key `Provider`** assumes its role once per key
+  instead of on every reconcile, and starts a new session when the key in
+  its Secret changes. No action.
+- **EC2 and Lambda MicroVMs: a `Provider` that IAM refuses** is retried
+  every few seconds instead of in a tight loop. No action.
+- **EC2: the permissions boundary fits IAM's size limit again.** Since the
+  Mac host actions in 0.7.8, the boundary rendered by
+  `scripts/render-ec2-iam.sh` was over IAM's 6,144 characters and
+  `CreatePolicy` refused it. A boundary attached before 0.7.8 keeps working;
+  render it again with the 0.7.9 script only when you add Mac hosts
+  ([details](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md)).
+- **EC2: Mac instances report `GuestReady`.** EC2 returns no console
+  output for a Mac, so a Mac's `GuestReady` now comes from the instance
+  status check (reason `InstanceReachable`), and the metadata endpoint stays
+  on for a Mac so `ec2-macos-init` applies its settings at every boot. A
+  site that runs Macs re-attaches `runtime/provider-mac.json` and renders
+  its permissions boundary again, for the new `ec2:DescribeInstanceStatus`.
+  A Mac's `GuestReady` has not been run live yet
+  ([guide](../providers/ec2.md)).
+- **Rust API crate:** `banlieue-api` 0.7.9 on crates.io matches the tagged
+  source. The 0.7.8 crate was published from the first build of that
+  release, which differs from the v0.7.8 tag in a few files.
+
 ## After 0.7.4: EC2 is first-class
 
 From the release after 0.7.4, the `ec2` provider class is no longer alpha.
