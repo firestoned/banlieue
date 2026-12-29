@@ -141,6 +141,14 @@ CH_VM_USER="${CH_VM_USER:-k0s-vm}"
 # Give each CH node a vTPM, as virt-install does for a UEFI libvirt domain.
 CH_TPM="${CH_TPM:-true}"
 SWTPM="${SWTPM:-/usr/bin/swtpm}"
+# OOMScoreAdjust for every CH node's VMM and vTPM (ADR-0106, amended). A host
+# that also builds or runs guests can run out of memory, and with the default
+# of 0 the kernel may kill a management node before a compiler. -900 leaves
+# the node killable as a last resort; -1000 exempts it entirely.
+CH_OOM_SCORE_ADJUST="${CH_OOM_SCORE_ADJUST:--900}"
+# The kernel's bounds for oom_score_adj.
+readonly OOM_SCORE_ADJ_MIN=-1000
+readonly OOM_SCORE_ADJ_MAX=1000
 # The PCI slot every CH node's NIC is pinned to, so the guest always names it
 # ens2. Left to CH, the slot follows the disks and moves when the installer
 # disk is attached. Not a setting: every CH node gets the same name.
@@ -1587,6 +1595,11 @@ validate_ch_node() {
     log "CH_VM_USER '$CH_VM_USER' is not a valid user name"
     exit 1
   fi
+  if [[ ! "$CH_OOM_SCORE_ADJUST" =~ ^-?[0-9]+$ ]] \
+    || (( CH_OOM_SCORE_ADJUST < OOM_SCORE_ADJ_MIN || CH_OOM_SCORE_ADJUST > OOM_SCORE_ADJ_MAX )); then
+    log "CH_OOM_SCORE_ADJUST '$CH_OOM_SCORE_ADJUST' is not an integer from $OOM_SCORE_ADJ_MIN to $OOM_SCORE_ADJ_MAX"
+    exit 1
+  fi
 }
 
 # check_deps_ch: what the host must provide for any CH node.
@@ -1712,6 +1725,42 @@ ensure_ch_slice() {
   sudo systemctl daemon-reload
 }
 
+# render_ch_oom_dropin: CH_OOM_SCORE_ADJUST for a node whose units predate it,
+# or were written with another value (ADR-0106, amended).
+render_ch_oom_dropin() {
+  cat <<EOF
+# Written by scripts/bootstrap-k0s-cluster.sh (ADR-0106). Do not edit.
+[Service]
+OOMScoreAdjust=$CH_OOM_SCORE_ADJUST
+EOF
+}
+
+# ensure_ch_oom <name>: a drop-in on each of the node's VM units whose unit
+# file does not already carry CH_OOM_SCORE_ADJUST, then the same value on the
+# running processes. Unlike Slice=, oom_score_adj can change under a live
+# process, so a running node is protected now, not at its next restart.
+ensure_ch_oom() {
+  local unit u dropin pid
+  unit="$(ch_unit "$1")"
+  for u in "$unit" "$unit-swtpm"; do
+    sudo test -f "$CH_UNIT_DIR/$u.service" || continue
+    dropin="$CH_UNIT_DIR/$u.service.d"
+    if sudo grep -qx "OOMScoreAdjust=$CH_OOM_SCORE_ADJUST" "$CH_UNIT_DIR/$u.service"; then
+      sudo rm -f "$dropin/60-oom.conf"
+    else
+      sudo install -d "$dropin"
+      render_ch_oom_dropin | sudo tee "$dropin/60-oom.conf" >/dev/null
+    fi
+  done
+  sudo systemctl daemon-reload
+  for u in "$unit" "$unit-swtpm"; do
+    pid="$(systemctl show -p MainPID --value "$u.service" 2>/dev/null || echo 0)"
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || continue
+    echo "$CH_OOM_SCORE_ADJUST" | sudo tee "/proc/$pid/oom_score_adj" >/dev/null \
+      && log "$u: OOMScoreAdjust=$CH_OOM_SCORE_ADJUST, applied to the running process"
+  done
+}
+
 render_ch_swtpm_unit() {
   local name="$1" unit run dir
   unit="$(ch_unit "$name")"; run="$(ch_run_dir "$name")"; dir="$(ch_node_dir "$name")"
@@ -1729,6 +1778,8 @@ RuntimeDirectory=$unit
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 UMask=0077
+# Without its vTPM the node cannot boot again: shielded like the VMM.
+OOMScoreAdjust=$CH_OOM_SCORE_ADJUST
 ExecStart=$SWTPM socket --tpm2 --tpmstate dir=$dir/tpm --ctrl type=unixio,path=$run/swtpm.sock
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -1814,6 +1865,8 @@ RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 # The API, serial and vTPM sockets: the VM user's and root's only.
 UMask=0077
+# When the host runs out of memory, a build or a guest goes before this node.
+OOMScoreAdjust=$CH_OOM_SCORE_ADJUST
 # Set only during install, by a drop-in under $CH_RUNTIME_DROPIN_ROOT.
 Environment=K0S_VM_INSTALL_DISK=
 ExecStartPre=/bin/rm -f $run/api.sock
@@ -1912,6 +1965,7 @@ create_vm_ch() {
     if sudo test -f "$dir/$CH_INSTALLED_MARKER"; then
       log "Cloud Hypervisor node $name already defined, ensuring it is running"
       ensure_ch_slice "$name"
+      ensure_ch_oom "$name"
       ensure_ch_nested "$name"
       sudo systemctl start "$unit.service"
       return
