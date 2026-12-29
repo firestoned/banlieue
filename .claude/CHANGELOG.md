@@ -7,6 +7,25 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-29 22:30] - build(deps): flate2 1.2.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.lock`: flate2 1.1.11 to 1.2.0 (published by the rust-lang owner through trusted publishing). The lockfile also gains `sirocco` 0.4.3 and `adler32furious` 0.1.2, a new pure-Rust DEFLATE backend that flate2 1.2.0 offers behind its optional `sirocco` feature. Nothing in the workspace turns that feature on: the lockfile lists them only because flate2's `runtime_detection` feature names `sirocco?/std`, and Cargo records a weak dependency's target in the lockfile without building it. `cargo tree --workspace --target all -e normal,build -i sirocco` prints nothing, and flate2 still builds with `miniz_oxide`. The fuzz lockfile has no flate2. Held back from the v0.7.9 release prep for this review.
+
+### Tests
+`cargo test` for the four crates that use flate2 (banlieue-diskformat, banlieue-oci, banlieue-provider-cloud-hypervisor, banlieue-imagebuilder): 1,164 passed, 0 failed. `cargo deny check`: advisories, bans, licenses and sources ok.
+
+### Why
+Stay on the current flate2. The two new crates are first published in October 2026 by one author; they are recorded in the lockfile but not compiled, so they add no code to any binary. If a later change turns on flate2's `sirocco` feature, review them then.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 22:00] - test(cloud-hypervisor): the move tests pass from a checkout with a long path
 
 **Author:** Erick Bourgeois
