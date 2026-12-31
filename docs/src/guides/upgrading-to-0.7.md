@@ -498,11 +498,14 @@ restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
 - **Lambda MicroVMs: an idle MicroVM now suspends.** On v0.7.8 and earlier,
   an `idlePolicy` without `suspendedSeconds` ended a MicroVM at its first
   idle instead of suspending it, so a warm pool lost every idle member,
-  reported as `Failed`, "MicroVM exceeded maximum lifetime.". v0.7.9 lets
-  it stay suspended until its maximum duration. A `suspendedSeconds` set
+  reported as `Failed`, "MicroVM exceeded maximum lifetime.". On v0.7.9
+  the service suspends it instead. **Set `autoResume: true` as well** if an
+  idle MicroVM is to stay suspended until its next request or its maximum
+  duration: without it, `desiredPowerState: PoweredOn` makes banlieue
+  resume the MicroVM within about a minute of each idle suspend. A
+  `suspendedSeconds` set
   as a workaround (`28800` for the full lifetime) keeps working and can
-  stay. The `lambda-microvms` class stays alpha
-  ([guide](../providers/lambda-microvms.md)).
+  stay.
 - **Lambda MicroVMs: a re-created `VMImage` publishes again.** A `VMImage`
   deleted and made again with the same name and context no longer fails with
   "The provided clientToken was used with different request parameters".
@@ -548,6 +551,17 @@ restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
   source. The 0.7.8 crate was published from the first build of that
   release, which differs from the v0.7.8 tag in a few files.
 
+## After 0.7.9: Lambda MicroVMs is first-class
+
+From the release after 0.7.9, the `lambda-microvms` provider class is no
+longer alpha. Nothing changes in a running cluster, and no step is required.
+What changes is the promise: its fields stay within `v1alpha1`, and a field
+of the class, `kmsKeyArn` included, is deprecated, and said so in the release
+notes and in this guide, before a later release removes or retypes it. The
+[guide](../providers/lambda-microvms.md) lists its known limitations: OCI
+build contexts are refused, and the quota, capacity and throttling refusals
+are verified against a test double only.
+
 ## After 0.7.4: EC2 is first-class
 
 From the release after 0.7.4, the `ec2` provider class is no longer alpha.
@@ -560,9 +574,9 @@ access key fallback has not yet run live through a `Provider` (federation
 stays the default), and Graviton has run live only by hand with the
 cluster's steps.
 
-The `lambda-microvms` and `azure` classes stay alpha. For Lambda MicroVMs,
-the [guide](../providers/lambda-microvms.md) says what it needs to leave
-alpha. Its IAM documents now include a source binding
+The `azure` class stays alpha, and so did `lambda-microvms` until
+[the release after 0.7.9](#after-079-lambda-microvms-is-first-class). The
+Lambda MicroVMs IAM documents now include a source binding
 (`iam/runtime/source-binding.json`) and a session-revocation document
 (`iam/incident/revoke-sessions.json`) under
 `deploy/provider-lambda-microvms/`, as the EC2 provider's do. Attaching the

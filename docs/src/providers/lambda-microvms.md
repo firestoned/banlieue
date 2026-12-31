@@ -4,50 +4,45 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # AWS Lambda MicroVMs Provider
 
-!!! warning "New and alpha"
-    The `lambda-microvms` provider class is new (roadmap 25) and **alpha**:
-    its API and behaviour may still change between releases, without a
-    deprecation period. It has run live in `ca-central-1` (December 2026,
-    the v0.7.4 release) in the production topology: a `Provider` rendered
-    by the operator on its own ServiceAccount, each role assumed by web
-    identity under the IAM documents below, the source binding attached to
-    both. What ran:
+!!! info "Status: first-class from the release after 0.7.9, verified live"
+    The `lambda-microvms` provider class (roadmap 25) is first-class from
+    the release after 0.7.9: from then on its API is stable within
+    `v1alpha1`, so a field is deprecated before it is removed (more details
+    [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)).
+    What has run live in `ca-central-1`, in the production topology (a
+    `Provider` rendered by the operator on its own ServiceAccount, publish
+    and delete as the provider's own Jobs, each role assumed by web identity
+    under the IAM documents below, the source binding attached to both):
 
     - a machine's launch, suspend, resume and delete, once with the
-      `idlePolicy`'s `autoResume` and once without (`e2e_machine`);
-    - a sandbox pool's warm, claim, refill and recycle (`e2e_pool_claim`);
-    - the provider's own publish Job publishing a `BuildContext` source
-      fetched by `https://` URL, then a new version of it;
-    - deleting the `VMImage`, which deleted the images it created and left a
-      hand-built `Template` image untouched;
+      `idlePolicy`'s `autoResume` and once without
+      (`make lambda-microvms-e2e`);
+    - a sandbox pool's warm, claim, refill and recycle
+      (`make lambda-microvms-pool-e2e`);
+    - a provider restarted in the middle of a create, which found its
+      MicroVM again and launched no second one, and the orphan sweep, which
+      ended a MicroVM no machine records and left the others alone
+      (`make lambda-microvms-orphan-e2e`, 2026-12-31);
+    - publishing a `BuildContext` image, publishing a new version, pruning
+      the superseded one, and deleting the images it created with their
+      `VMImage` while a hand-built `Template` image stayed;
+    - a MicroVM reaching its 8-hour maximum lifetime, reported as `Expired`
+      (2026-12-30);
+    - all of the machine, pool and image paths again with a customer managed
+      KMS key (`kmsKeyArn`), under only the shipped key documents
+      (2026-12-31);
     - revoking the provider role's sessions with the incident document
       (section 2): the provider was refused for a few minutes, then assumed
-      the role again by itself;
-    - the AWS client's run, suspend, resume and terminate through a site
-      egress connector, and the [comparison](comparison.md)'s measurements.
+      the role again by itself.
 
-    The run found bugs, fixed in v0.7.8: the Lambda IAM
-    documents as shipped in v0.7.4 are refused by IAM (section 2); a
-    just-launched MicroVM's status could not be read for about ten minutes;
-    pruning superseded image versions never ran when the base is pinned to a
-    major version; and a `Provider` whose role is refused reconciled in a
-    tight loop.
+    **Known limitations:**
 
-    **Leaves alpha when** (more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)):
-    `e2e_pool_claim` passes on a release that carries those fixes, and in
-    the same run the provider's publish Job publishes, prunes a superseded
-    version and, when the `VMImage` is deleted, deletes the images it
-    created. That passed on v0.7.8 (2026-12-27); the label stays until the
-    maintainer moves it.
-
-    **Known limitations** (off the default path, and allowed to remain
-    after the class leaves alpha):
-
-    - A `Provider` with `kmsKeyArn` (a customer managed KMS key) has not
-      run live. Leave it unset to use the service's own key.
     - A `BuildContext` pinned as an OCI artifact is refused with
-      `OciContextUnsupported`: the publish Job fetches `https://` contexts
-      only.
+      `OciContextUnsupported` and no Job is started: the publish Job fetches
+      `https://` contexts only.
+    - `QuotaExceeded`, `InsufficientCapacity` and sustained throttling are
+      verified against banlieue's strict test double only: AWS cannot be
+      made to refuse for them on demand.
 
     Current state:
     [`ROADMAPS.md`](https://github.com/firestoned/banlieue/blob/main/ROADMAPS.md),
@@ -280,7 +275,7 @@ spec:
 | `serviceQuotasEndpoint` | no | Where the baseline-memory quota is read. Unset: `https://servicequotas.<region>.amazonaws.com`. Pinned like `stsEndpoint` |
 | `executionRoleArn` | no | A role passed to each MicroVM. Unset (the default): the guest has **no AWS credentials at all**. Needs `bootstrap/provider-iam.json` |
 | `kmsKeyArn` | no | A customer managed key for this `Provider`'s images and run payloads. Unset: the service's own key. Needs `bootstrap/provider-kms.json`, `bootstrap/publisher-kms.json` and the key policy statements in `setup/kms-key-policy-lambda.json` |
-| `idlePolicy` | no | `maxIdleSeconds` (at least 60): suspend a MicroVM after that long without traffic; `autoResume`: resume it on its next request; `suspendedSeconds`: terminate one suspended that long (unset: it may stay suspended until its maximum duration; on v0.7.8 and earlier set it yourself, see Troubleshooting). Without an `idlePolicy` a MicroVM never suspends on its own |
+| `idlePolicy` | no | `maxIdleSeconds` (at least 60): suspend a MicroVM after that long without traffic; `autoResume`: resume it on its next request, and let it sleep until then (without it, banlieue resumes a `PoweredOn` machine within about a minute); `suspendedSeconds`: terminate one suspended that long (unset: it may stay suspended until its maximum duration; on v0.7.8 and earlier set it yourself, see Troubleshooting). Without an `idlePolicy` a MicroVM never suspends on its own |
 | `extraTags` | no | Tags added to every image the publisher creates, for accounts whose tag or service control policies require them. MicroVMs cannot be tagged |
 | `publisher` | no | `roleArn`, `stagingBucket` (a name in the `Provider`'s region; no dots) and `buildRoleArn`. Unset: a `BuildContext` source is not published to this `Provider` |
 
@@ -619,7 +614,9 @@ With an `idlePolicy`, the service suspends an idle MicroVM itself. With
 `autoResume: true` it also resumes it on the next request (the service holds
 the request through the resume), and banlieue leaves such a MicroVM alone:
 a MicroVM the idle policy suspended counts as `PoweredOn`. Without
-`autoResume`, banlieue resumes it.
+`autoResume`, banlieue resumes it, within about a minute, and the service
+suspends it again after the next `maxIdleSeconds`: an `idlePolicy` without
+`autoResume` saves almost nothing for a machine that is `PoweredOn`.
 
 So with `autoResume: true`, **`PoweredOn` does not wake a suspended
 MicroVM**: it stays suspended, and `GuestReady`, until its first request
@@ -700,7 +697,8 @@ being built):
 **Warm members can sleep.** There is no pool field for it: set the
 `Provider`'s `idlePolicy` with `autoResume: true`, and a warm member
 suspends itself after `maxIdleSeconds` (storage billed, compute not) and
-the broker's first request resumes it. It stays `GuestReady`, so the pool
+the broker's first request resumes it. Without `autoResume`, banlieue wakes
+each member again soon after it suspends. It stays `GuestReady`, so the pool
 counts it as available.
 
 The claim publishes the member's endpoint (the `ExternalDNS` address);
@@ -794,6 +792,7 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 | `terminationReason: RunHookFailed` | The `/run` hook did not answer 200: read your guest's logs. A payload the hook cannot parse is the usual cause |
 | `terminationReason: Failed`, "MicroVM exceeded maximum lifetime.", long before `expiresAt` | The service uses this message for an idle MicroVM it ended, too. On v0.7.8 and earlier, an `idlePolicy` without `suspendedSeconds` ends a MicroVM at its first idle instead of suspending it: set `suspendedSeconds: 28800`, or upgrade. Otherwise the MicroVM stayed suspended for `suspendedSeconds` |
 | `terminationReason: Expired` on a pool member | Normal: the member reached 8 hours. The pool refills |
+| A `VirtualMachine` outside a pool is `Ready=False`, reason `Expired` | Normal: its MicroVM reached 8 hours. banlieue never relaunches it; delete the `VirtualMachine` and create a new one |
 | `VMImage` `BaseImageDeprecated` or `BaseImageUnavailable` | The pinned base is being retired. Bump `baseImageVersion` and let the image rebuild |
 | `VMImage` `BaseImageUnavailable` on a new image | `baseImageVersion` is not a version the region lists for the base; pin a listed major, such as `4` |
 
@@ -808,8 +807,11 @@ the machine waits. Throttling waits the service's own `retryAfterSeconds`.
 - A MicroVM cannot be tagged. Ownership is the image's tag plus the MicroVM
   ID the machine recorded; the orphan sweep terminates a MicroVM of this
   `Provider`'s own images that no machine records, at least 15 minutes after
-  it started. A MicroVM whose launch response was lost is left to that
-  sweep, and every MicroVM ends at its maximum duration anyway.
+  it started. If the provider stops before it records a MicroVM it launched,
+  the restarted provider gets the same MicroVM back, because it repeats the
+  launch with the same token. Only when the machine is deleted too is the
+  MicroVM left to the sweep, and every MicroVM ends at its maximum duration
+  anyway.
 - Every MicroVM's egress is a connector you map; the service's default
   internet egress is refused (section 4). Image builds do have internet
   egress.

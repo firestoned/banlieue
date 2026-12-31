@@ -10,9 +10,9 @@ SPDX-License-Identifier: Apache-2.0
 > libvirt ✅ · Proxmox ⏳ (implemented; its column is roadmap 06's last
 > item) · Azure ⏳ (alpha, roadmap 23) · Amazon EC2 ✅ (roadmap 24;
 > control plane and `GuestReady` only, no guest rows) · AWS Lambda
-> MicroVMs ✅ (alpha, roadmap 25; control plane and `GuestReady` only, on
+> MicroVMs ✅ (roadmap 25; control plane and `GuestReady` only, on
 > a smaller shape than the others). Last updated
-> **2026-12-10**.
+> **2026-12-31**.
 > The open columns are tracked as tasks in roadmaps 05 (vSphere), 06
 > (Proxmox), 23 (Azure), 24 (Amazon EC2) and 25 (AWS Lambda MicroVMs).
 > To add or refresh a column, see [Adding a column](#adding-a-column).
@@ -27,9 +27,9 @@ user waits for: scheduling, the provider, the hypervisor and the guest.
 
 ## Capabilities
 
-| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 | AWS Lambda MicroVMs (alpha) |
+| | Cloud Hypervisor | vSphere | libvirt | Proxmox | Azure (alpha) | Amazon EC2 | AWS Lambda MicroVMs |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | Implemented (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02, Graviton by hand 2026-12-03; the static access key fallback 2026-12-27 | **Alpha** (roadmap 25): machines, pools, image publishing and deletion verified live 2026-12-10 with an operator-rendered `Provider` on v0.7.4, the client run test through a connector, session revocation; the pool suite and pruning on v0.7.8 2026-12-27; not yet: a customer managed KMS key; OCI build contexts refused |
+| Status | Implemented (roadmap 09) | Implemented (roadmap 05) | Implemented (roadmap 07) | Implemented; cluster end-to-end test and this column pending (roadmap 06) | **Alpha**, in progress (roadmap 23): ARM client, API, provider and controller builder in the tree; ARM client verified live, VM lifecycle not yet | Implemented (roadmap 24): instance lifecycle, publishing, pools and sealed pools verified live 2026-11-30, sealing isolation 2026-12-02, Graviton by hand 2026-12-03; the static access key fallback 2026-12-27 | Implemented (roadmap 25): machines, pools, image publishing, pruning and deletion verified live in-cluster (v0.7.8 and v0.7.9, 2026-12-27 and 2026-12-29), the 8-hour lifetime 2026-12-30, provider restart, orphan sweep and a customer managed KMS key 2026-12-31; OCI build contexts refused |
 | Where the provider runs | **On the KVM host**, as a systemd service; `External` ProviderClass | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider | In the cluster, one Deployment per Provider |
 | Talks to | The local VMM's REST API on a Unix socket | vCenter VI JSON API via `vim_rs` | Remote `libvirtd`, native RPC over mutual TLS | Proxmox VE REST API with an API token | Azure Resource Manager REST, first-party client `banlieue-azure` | EC2 Query API, STS and S3, first-party client `banlieue-aws` with its own SigV4 | Lambda MicroVMs REST-JSON API, STS and Service Quotas, first-party client `banlieue-aws` with its own SigV4 |
 | Credential it holds | A bound ServiceAccount token on the host, self-renewing; **no hypervisor credential and no Secret reads** | vCenter username/password (Secret) | mTLS client key (Secret) | API token (Secret) | A projected ServiceAccount token, exchanged at Entra ID by **workload identity federation**; **no Secret** | A projected ServiceAccount token, exchanged at STS by `AssumeRoleWithWebIdentity` for a 900 s session, bound to the site's egress by default; **no Secret** | As Amazon EC2: a projected ServiceAccount token exchanged at STS for a 900 s session; **no Secret**, and no grant to mint a MicroVM access token |

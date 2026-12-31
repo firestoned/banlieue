@@ -372,9 +372,11 @@ call as the provider or publisher role under these files):
    yes.
 5. **`ListManagedMicrovmImageVersions` on the `aws` account ARN**: yes, as
    the provider role.
-6. **KMS** with a customer managed key is taken from the guide and not yet
-   measured: a `RunMicrovm` with `kmsKeyIdentifier` as the provider role,
-   and a publish with `--kms-key-arn`, each under only these files.
+6. **KMS** with a customer managed key: yes, measured 2026-12-31 through a
+   `Provider` with `kmsKeyArn`, under only these files and with the source
+   binding attached. A publish, a new version, launches with and without a
+   run payload, suspend, resume, prune and delete all passed, and the
+   service reported the key on the image version and on each MicroVM read.
 
 Also measured, and handled by the Job rather than IAM: a version delete
 leaves the image `UPDATING` for some seconds and the service refuses
