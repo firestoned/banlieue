@@ -5,7 +5,9 @@
 # ec2-e2e-provider.sh: stop or start one ec2 Provider's workload, for the
 # orphan e2e (crates/banlieue-provider-ec2/tests/e2e_orphan.rs, roadmap 24's
 # definition of done). `make ec2-orphan-e2e` passes it to the test as
-# BANLIEUE_E2E_PROVIDER_STOP and BANLIEUE_E2E_PROVIDER_START.
+# BANLIEUE_E2E_PROVIDER_STOP and BANLIEUE_E2E_PROVIDER_START, and
+# `make lambda-microvms-orphan-e2e` does the same with
+# BANLIEUE_E2E_PROVIDER_WORKLOAD naming that class's Deployment.
 #
 #   stop    pause the Provider (so the operator leaves its Deployment alone),
 #           scale the Deployment to zero and kill its pod with a one-second
