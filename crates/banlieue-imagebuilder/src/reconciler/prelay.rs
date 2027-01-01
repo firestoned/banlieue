@@ -38,6 +38,11 @@ const PRELAY_COMMAND: &str = "/usr/local/bin/prelay-kairos-raw.sh";
 const TERMINATION_LOG: &str = "/dev/termination-log";
 const DIGEST_PREFIX: &str = "sha256:";
 const SHA256_HEX_LEN: usize = 64;
+/// The build VM's memory: `BUILD_MEMORY_MIB` in `scripts/prelay-kairos-raw.sh`
+/// (a unit test keeps them equal).
+const PRELAY_VM_MEMORY_MIB: u32 = 4096;
+/// Room for QEMU itself, its firmware flash and the script's own tools.
+const PRELAY_OVERHEAD_MIB: u32 = 512;
 
 /// `buildArtifact.reason` while the pre-lay Job runs.
 pub const REASON_PRELAYING: &str = "Prelaying";
@@ -148,6 +153,10 @@ pub struct PrelayJobInputs<'a> {
 /// `OSArtifact`, so a rebuild garbage-collects it (ADR-0027). No retry and no
 /// `ttlSecondsAfterFinished`: a failed boot is reported, not repeated, and
 /// the termination message must outlive the reconcile that reads it.
+///
+/// It requests the build VM's memory, so a node without that much to spare
+/// is not given the build: it waits `Pending` instead of running the node out
+/// of memory. No limit: a build that needs more is not killed for it.
 #[must_use]
 pub fn build_prelay_job(inputs: &PrelayJobInputs<'_>) -> Value {
     let PrelayJobInputs {
@@ -207,6 +216,9 @@ pub fn build_prelay_job(inputs: &PrelayJobInputs<'_>) -> Value {
                         "image": image,
                         "command": [PRELAY_COMMAND],
                         "env": env,
+                        "resources": { "requests": {
+                            "memory": format!("{}Mi", PRELAY_VM_MEMORY_MIB + PRELAY_OVERHEAD_MIB)
+                        } },
                         "terminationMessagePolicy": "File",
                         "volumeMounts": [
                             { "name": VOLUME_ARTIFACTS, "mountPath": ARTIFACTS_MOUNT_PATH }

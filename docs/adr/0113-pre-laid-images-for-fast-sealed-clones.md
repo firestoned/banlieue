@@ -8,6 +8,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-11-02
 - **Proposed:** 2026-10-31
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2027-01-01 (the Job requests its build VM's memory)
 - **Amended:** 2026-10-31 (Open question 1 answered: `COS_PERSISTENT`
   does not grow; Decision 4 is the rule; see *Amendment: one disk size*);
   2026-11-01 (Decision 3's imagebuilder step and its API; see *Amendment:
@@ -463,3 +464,26 @@ partition table `add_reset_partitions` writes), and 8 of 8 build boots of
 the new script on the same image, the result's table showing exactly the
 five partitions (efi, oem, recovery, state, persistent).
 
+
+## Amendment: the Job requests its memory (2027-01-01)
+
+The pre-lay Job boots a 4 GiB VM and requested nothing, so the scheduler saw
+it as free. On `local-path` storage every build of a small cluster lands on
+the same node. Three images applied together put three build VMs on one 10 GiB
+node (2027-01-01): one build was killed for memory, and four controllers on
+that node restarted.
+
+**Decision.** The Job requests 4608 MiB: the VM's 4096 (`BUILD_MEMORY_MIB`, a
+unit test keeps the two equal) and 512 for QEMU and the script's tools. It sets
+no limit. The EC2 and Azure publish Jobs request what a live 10 GiB publish
+used, rounded up (512 MiB against a 394 MiB peak, 640 against 546).
+
+A build that does not fit waits `Pending` and starts when another ends. A
+cluster whose largest node cannot spare 4608 MiB can no longer pre-lay, where
+before it might have, by luck: a Hadron pre-lay peaked at 1667 MiB when
+measured, but the VM may use all it was given. A request is not a guarantee
+either: pods that use more than they request can still fill a node.
+
+Not changed: kairos-operator's own build pod (its spec is not banlieue's), and
+the digest, push, artifact-store and Lambda MicroVMs Jobs, which stream and
+have not been measured.

@@ -84,6 +84,9 @@ pub const TTL_SECONDS_AFTER_FINISHED: i64 = 86_400;
 /// recreated: long enough to read its logs and to bound the cost of a
 /// failure that keeps recurring (mirrors the vSphere import, ADR-0020).
 pub const PUBLISH_RETRY_AFTER_SECS: i64 = 600;
+/// The Job's memory request: a 10 GiB publish peaked at 546 MiB live
+/// (2027-01-01). No limit, so a larger one is not killed mid-upload.
+const PUBLISH_MEMORY_REQUEST: &str = "640Mi";
 /// The distroless image's non-root user.
 const NONROOT_UID: i64 = 65532;
 /// Kubernetes `Job` condition type of a Job that has given up.
@@ -313,6 +316,7 @@ pub fn build_job(inputs: &JobInputs<'_>) -> Value {
             "name": "publish",
             "image": inputs.image,
             "args": job_args(inputs),
+            "resources": { "requests": { "memory": PUBLISH_MEMORY_REQUEST } },
             "volumeMounts": mounts,
             "terminationMessagePolicy": "FallbackToLogsOnError",
             "securityContext": {

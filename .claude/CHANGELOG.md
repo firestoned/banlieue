@@ -7,6 +7,63 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2027-01-01 19:30] - fix(imagebuilder): image build Jobs request the memory they use (ADR-0113 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-imagebuilder/src/reconciler/prelay.rs`: the pre-lay Job
+  requests 4608 MiB, its 4 GiB build VM and 512 MiB for QEMU and tools. A unit
+  test reads `scripts/prelay-kairos-raw.sh` and keeps the two in step.
+- `crates/banlieue-provider-{ec2,azure}/src/reconciler/publish_job.rs`: the
+  publish Jobs request 512 and 640 MiB. No Job has a limit.
+- ADR-0113 amended; `docs/src/guides/using-banlieue-imagebuilder.md` says how
+  to tell a build that is waiting for memory.
+
+### Why
+Three images applied together put three build VMs on one 10 GiB node. One
+build was killed for memory and four other controllers on the node restarted.
+
+Threat model pass: no boundary changes. The requests narrow the
+noisy-neighbour risk a build poses to its node; they do not remove it.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (a cluster with no node that can spare
+  4608 MiB can no longer pre-lay an image)
+- [ ] Config change only
+- [ ] Documentation only
+
+## [2027-01-01 19:20] - fix(aws): a slow or dropped S3 part upload no longer fails the publish (ADR-0174 amended)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-aws/src/s3.rs`: `upload_part` has its own 300 s limit per
+  attempt (was the client's 60 s) and sends the part again after a transport
+  error, a throttle, a 5xx or S3's `RequestTimeout`, within the client's
+  attempt budget. Each attempt is signed afresh.
+- `crates/banlieue-aws/Cargo.toml`: `bytes` (already in the lockfile, reqwest's
+  body type), so a part is sent again without copying its 64 MiB.
+- ADR-0174 Decision 2 amended; `docs/src/providers/ec2.md` troubleshooting.
+
+### Why
+Found by the two-cloud run of 2027-01-01 (roadmap 22): while Azure was
+receiving the same image over the same uplink, the EC2 publish Job failed
+twice in two minutes, waited its 10 minutes and then passed alone. A 64 MiB
+part in 60 s needs over 1 MiB/s, and nothing retried it. The failed pods were
+gone before their logs were read, so the cause is inferred from the timing
+and the code; the same error had been logged on an earlier run with two
+uploads at once.
+
+Threat model pass: no boundary, credential or call changes.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-01 19:00] - fix(ec2): the enclave's running line is repeated; EC2 recovery paths run live (roadmaps 24 and 27)
 
 **Author:** Erick Bourgeois

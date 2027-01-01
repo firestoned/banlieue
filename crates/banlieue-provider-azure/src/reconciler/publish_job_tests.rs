@@ -186,6 +186,11 @@ mod tests {
         );
         let container = &pod["containers"][0];
         assert_eq!(
+            container["resources"],
+            serde_json::json!({ "requests": { "memory": PUBLISH_MEMORY_REQUEST } }),
+            "a request and no limit"
+        );
+        assert_eq!(
             container["securityContext"]["allowPrivilegeEscalation"],
             false
         );
