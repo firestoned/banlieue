@@ -25,6 +25,8 @@ banlieue-cloud.workspace = true
 # (ADR-0170, ADR-0174 Decision 2), as banlieue-provider-azure uses it.
 aws-lc-rs = "1"
 base64.workspace = true
+# A part sent again without copying its 64 MiB; reqwest's own body type.
+bytes = "1"
 # Timestamps: SigV4's `x-amz-date`, launch times, the sweep's grace period.
 jiff.workspace = true
 # EC2, STS and S3 answer in XML (ADR-0174 Decision 2).

@@ -1737,7 +1737,7 @@ A `Url` source's row:
 | `ExistingName` | An AMI of this name exists that banlieue did not publish; it is used as it is |
 | `ImagePending` | The AMI exists and is not `available` yet |
 | `Publishing` | A publish Job is making the AMI (during a rebuild, the old AMI's row stays ready) |
-| `PublishFailed` | The publish Job failed; it is retried 10 minutes after the failure. The message carries its last error |
+| `PublishFailed` | The publish Job failed; it is retried 10 minutes after the failure. The message carries its last error. In v0.7.9 and earlier a slow uplink is a common cause: a 64 MiB part that took over 60 s was not retried. Publish one image at a time there |
 
 ### `EC2Machine`
 

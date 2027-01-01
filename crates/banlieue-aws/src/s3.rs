@@ -12,13 +12,19 @@
 //! (`<bucket>.s3.<region>.amazonaws.com`), or by path when its name has a
 //! dot, which would not match S3's wildcard certificate.
 //!
+//! A part is large and crosses the operator's uplink, so it has a longer
+//! time limit than the other calls and is sent again when it is lost
+//! ([`PART_TIMEOUT`], [`is_part_retryable`]).
+//!
 //! S3 may answer `200` with an `<Error>` in the body for
 //! `CompleteMultipartUpload`; that is read as the failure it is.
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -26,6 +32,7 @@ use crate::auth::CredentialSource;
 use crate::client::{build_http, check_endpoint, host_header, read_capped, validate_region};
 use crate::error::{Error, Result};
 use crate::publish::check_bucket;
+use crate::retry::{RetryPolicy, system_draw};
 use crate::sigv4::{Payload, SigningOptions, SigningRequest, canonical_query, sign, wire_path};
 use crate::types::{decode, parse_error};
 
@@ -43,6 +50,23 @@ const MAX_S3_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_PAGES: usize = 1000;
 const XML_NS: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
 const ETAG_HEADER: &str = "etag";
+/// The time limit of one attempt at one part, as banlieue-azure gives a page
+/// range. The 60 s of the other calls needs over 1 MiB/s for a 64 MiB part,
+/// which an uplink shared by two uploads does not always give.
+const PART_TIMEOUT: Duration = Duration::from_secs(300);
+/// S3's code for a body that arrived too slowly: a 400, yet worth another
+/// attempt.
+const REQUEST_TIMEOUT_CODE: &str = "RequestTimeout";
+
+/// Whether a part that failed with `error` is worth sending again. Sending a
+/// part twice is safe: the same number replaces what was there.
+fn is_part_retryable(error: &Error) -> bool {
+    match error {
+        Error::Transport(_) | Error::Throttled(_) | Error::Server(_) => true,
+        Error::InvalidRequest(fault) => fault.code == REQUEST_TIMEOUT_CODE,
+        _ => false,
+    }
+}
 
 /// One uploaded part, as `ListParts` reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +152,8 @@ pub struct S3Client {
     host: String,
     path_style: bool,
     credentials: Arc<dyn CredentialSource>,
+    part_timeout: Duration,
+    part_retry: RetryPolicy,
 }
 
 impl fmt::Debug for S3Client {
@@ -170,7 +196,18 @@ impl S3Client {
             host,
             path_style,
             credentials,
+            part_timeout: PART_TIMEOUT,
+            part_retry: RetryPolicy::default(),
         })
+    }
+
+    /// The same client with another time limit and retry budget per part,
+    /// for tests.
+    #[cfg(test)]
+    fn with_part_upload(mut self, timeout: Duration, retry: RetryPolicy) -> Self {
+        self.part_timeout = timeout;
+        self.part_retry = retry;
+        self
     }
 
     /// The same client sending to `url` by path, for tests (a local server on
@@ -221,6 +258,19 @@ impl S3Client {
         query: &[(String, String)],
         body: Vec<u8>,
     ) -> Result<Answer> {
+        self.call_within(method, path, query, body.into(), None)
+            .await
+    }
+
+    /// [`S3Client::call`] with its own time limit instead of the client's.
+    async fn call_within(
+        &self,
+        method: &str,
+        path: &str,
+        query: &[(String, String)],
+        body: Bytes,
+        limit: Option<Duration>,
+    ) -> Result<Answer> {
         let credentials = self.credentials.credentials().await?;
         let options = SigningOptions::s3();
         let signed = sign(
@@ -253,6 +303,9 @@ impl S3Client {
         let mut builder = self.http.request(http_method, url);
         for (name, value) in &signed.headers {
             builder = builder.header(name.as_str(), value.as_str());
+        }
+        if let Some(limit) = limit {
+            builder = builder.timeout(limit);
         }
         let response = builder
             .body(body)
@@ -420,9 +473,28 @@ impl S3Api for S3Client {
             q("partNumber", part_number.to_string()),
             q("uploadId", upload_id),
         ];
-        let answer = self
-            .call("PUT", &self.object_path(key), &query, body)
-            .await?;
+        let path = self.object_path(key);
+        let body = Bytes::from(body);
+        let mut attempt: u32 = 0;
+        let answer = loop {
+            // Each attempt is signed afresh, so a credential that expired
+            // while the last one hung is renewed.
+            let error = match self
+                .call_within("PUT", &path, &query, body.clone(), Some(self.part_timeout))
+                .await
+            {
+                Ok(answer) => break answer,
+                Err(e) => e,
+            };
+            if !is_part_retryable(&error) {
+                return Err(error);
+            }
+            let Some(wait) = self.part_retry.delay_with(attempt, system_draw) else {
+                return Err(error);
+            };
+            tokio::time::sleep(wait).await;
+            attempt = attempt.saturating_add(1);
+        };
         answer
             .etag
             .ok_or_else(|| Error::Decode("UploadPart: no ETag in the response".to_string()))

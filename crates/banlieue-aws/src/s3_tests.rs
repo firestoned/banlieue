@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::time::Duration;
 
     use super::super::*;
     use crate::auth::StaticSource;
@@ -105,6 +106,102 @@ mod tests {
         );
         assert_eq!(seen[0].body.len(), 1000);
         assert_eq!(seen[0].header("content-length").as_deref(), Some("1000"));
+    }
+
+    /// No waiting between attempts.
+    fn eager() -> RetryPolicy {
+        RetryPolicy {
+            base: Duration::ZERO,
+            cap: Duration::ZERO,
+            max_attempts: 3,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_whose_connection_drops_is_sent_again() {
+        // An empty answer is a connection closed without one.
+        let (endpoint, server) =
+            serve(vec![String::new(), respond(200, &[("ETag", "\"e\"")], "")]).await;
+        let etag = client(&endpoint)
+            .with_part_upload(PART_TIMEOUT, eager())
+            .upload_part(KEY, UPLOAD, 2, vec![7u8; 1000])
+            .await
+            .expect("the second attempt");
+        assert_eq!(etag, "\"e\"");
+        let seen = server.await.unwrap();
+        assert_eq!(seen.len(), 2);
+        assert_eq!(seen[0].target(), seen[1].target());
+        assert_eq!(seen[1].body, vec![7u8; 1000]);
+    }
+
+    #[tokio::test]
+    async fn a_part_is_sent_again_after_a_throttle_a_server_error_or_a_slow_body() {
+        for (status, code) in [
+            (503, "SlowDown"),
+            (500, "InternalError"),
+            (400, "RequestTimeout"),
+        ] {
+            let (endpoint, server) = serve(vec![
+                respond(status, &[], &s3_error(code)),
+                respond(200, &[("ETag", "\"e\"")], ""),
+            ])
+            .await;
+            client(&endpoint)
+                .with_part_upload(PART_TIMEOUT, eager())
+                .upload_part(KEY, UPLOAD, 1, vec![1])
+                .await
+                .unwrap_or_else(|e| panic!("{code}: {e}"));
+            assert_eq!(server.await.unwrap().len(), 2, "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_part_s3_refuses_is_not_sent_again_and_a_lost_one_only_so_often() {
+        let (endpoint, server) = serve(vec![respond(403, &[], &s3_error("AccessDenied"))]).await;
+        let refused = client(&endpoint)
+            .with_part_upload(PART_TIMEOUT, eager())
+            .upload_part(KEY, UPLOAD, 1, vec![1])
+            .await
+            .expect_err("denied");
+        // A second attempt would find the listener gone: a transport error.
+        assert!(!matches!(refused, Error::Transport(_)), "{refused}");
+        assert_eq!(server.await.unwrap().len(), 1);
+
+        let (endpoint, server) = serve(vec![String::new(); 3]).await;
+        let lost = client(&endpoint)
+            .with_part_upload(PART_TIMEOUT, eager())
+            .upload_part(KEY, UPLOAD, 1, vec![1])
+            .await
+            .expect_err("never arrives");
+        assert!(matches!(lost, Error::Transport(_)), "{lost}");
+        assert_eq!(server.await.unwrap().len(), 3, "the attempt budget");
+    }
+
+    #[tokio::test]
+    async fn a_part_has_its_own_time_limit_and_one_that_hits_it_is_sent_again() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+        // Accepts both attempts and never answers.
+        let server = tokio::spawn(async move {
+            let first = listener.accept().await.unwrap();
+            let second = listener.accept().await.unwrap();
+            (first, second)
+        });
+        let policy = RetryPolicy {
+            max_attempts: 2,
+            ..eager()
+        };
+        let error = client(&endpoint)
+            .with_part_upload(Duration::from_millis(100), policy)
+            .upload_part(KEY, UPLOAD, 1, vec![1])
+            .await
+            .expect_err("no answer");
+        assert!(matches!(error, Error::Transport(_)), "{error}");
+        // Bounded: with no second attempt the server would wait for ever.
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("a second attempt")
+            .expect("server");
     }
 
     #[tokio::test]
