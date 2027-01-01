@@ -901,8 +901,12 @@ ec2-e2e: ## EC2: VM with userData -> one hardened instance, GuestReady, address,
 	cargo test -p banlieue-provider-ec2 --test e2e_machine -- \
 	  --ignored --nocapture --test-threads=1
 
-ec2-mac-e2e: ## EC2: macOS VM on a Mac Dedicated Host -> GuestReady, power off/on, delete (roadmap 28 phase G; each new host BILLS 24 HOURS, needs BANLIEUE_E2E_MAC_ACCEPT_COST=yes; LOCAL ONLY, never CI)
+ec2-mac-e2e: ## EC2: macOS VM on a Mac Dedicated Host -> GuestReady, power off/on, delete (roadmap 28 phase G; each new host BILLS 24 HOURS, needs BANLIEUE_E2E_MAC_ACCEPT_COST=yes; two hosts: about US$47, 50 min; BANLIEUE_E2E_MAC_ONE_HOST=yes: about US$23.50, 2 h 20 m to 5 h 20 m; LOCAL ONLY, never CI)
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  echo "Each Mac host bills at least 24 hours: BANLIEUE_E2E_MAC_ACCEPT_COST=yes accepts that."; \
+	  echo "  default, maxHosts 2 or more:                   about US\$$47.00, about 50 minutes"; \
+	  echo "  BANLIEUE_E2E_MAC_ONE_HOST=yes, maxHosts 1:     about US\$$23.50, about 2 h 20 m, at worst"; \
+	  echo "                                                 about 5 h 20 m (it waits for the scrub)"; \
 	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-mac-e2e,e2e_mac); }
 	cargo test -p banlieue-provider-ec2 --test e2e_mac -- \
 	  --ignored --nocapture --test-threads=1

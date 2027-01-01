@@ -38,6 +38,11 @@
 //!    ([`NEW_HOST_WINDOW`]), never replaced. Then the caller launches (or
 //!    starts) onto it.
 //!
+//! A host that refuses the launch or the start is given up only when
+//! `DescribeHosts` shows why ([`after_refusal`]). An error code alone never
+//! clears `status.hostID`: with room under `maxHosts`, the next pass would
+//! allocate, and bill, another host where waiting would do.
+//!
 //! No Macs in the zone (`InsufficientHostCapacity`, the type not offered) is
 //! [`ZONE_UNAVAILABLE`](super::ec2machine::reasons::ZONE_UNAVAILABLE) on a
 //! machine not yet created, so the controller re-places it (ADR-0173); an
@@ -192,9 +197,10 @@ fn next_attempt(status: &mut EC2MachineStatus) {
     status.host_allocation_attempt = status.host_allocation_attempt.saturating_add(1);
 }
 
-/// Records that the machine's host could not take its instance (taken,
-/// scrubbing, released): `status.hostID` is cleared, and the next pass
-/// arms a new attempt and finds another host in the zone.
+/// Records that the machine's host cannot take its instance (taken,
+/// scrubbing, released, of another type or zone): `status.hostID` is
+/// cleared, and the next pass arms a new attempt and finds another host in
+/// the zone.
 pub fn drop_host(status: &mut EC2MachineStatus, why: &str, generation: i64) {
     let Some(host_id) = status.host_id.take() else {
         return;
@@ -254,14 +260,30 @@ enum Stored {
     Gone(String),
 }
 
-/// What `view` says of the stored `host_id` at `now`. Pure.
-fn stored_in(view: &HostView, host_id: &str, now: jiff::Timestamp) -> Stored {
+/// What `view` says of the stored `host_id` for a machine with `spec` at
+/// `now`. Pure.
+fn stored_in(
+    view: &HostView,
+    host_id: &str,
+    spec: &EC2MachineSpec,
+    now: jiff::Timestamp,
+) -> Stored {
     if view.unseen.contains_key(host_id) {
         return Stored::Preparing;
     }
     let Some(host) = view.hosts.iter().find(|h| h.host_id == host_id) else {
         return Stored::Gone("not this Provider's, or released".to_string());
     };
+    // Waiting changes neither of these, and no launch on it would be taken.
+    if !host.zone_name.is_empty() && host.zone_name != spec.zone {
+        return Stored::Gone(format!("it is in {}, not {}", host.zone_name, spec.zone));
+    }
+    if !hosts::takes_type(host, &spec.instance_type) {
+        return Stored::Gone(format!(
+            "it takes {}, not {}",
+            host.instance_type, spec.instance_type
+        ));
+    }
     match host.state {
         HostState::Available => Stored::Ours,
         HostState::Pending | HostState::Configuring if is_new(host, now) => Stored::Preparing,
@@ -276,29 +298,110 @@ fn is_new(host: &Host, now: jiff::Timestamp) -> bool {
         .is_some_and(|age| age < NEW_HOST_WINDOW)
 }
 
-/// Whether the stored `host_id` is still this `Provider`'s.
-async fn check_stored(
+/// The `Provider`'s hosts now, read under its lock.
+async fn current_view(
     api: &dyn Ec2Api,
     access: &HostAccess<'_>,
-    host_id: &str,
     now: jiff::Timestamp,
-) -> Result<Stored, Error> {
-    if !is_host_id(host_id) {
-        return Ok(Stored::Gone("not a host ID".to_string()));
-    }
+) -> Result<HostView, Error> {
     let lock = access
         .locks
         .for_provider(&hosts::provider_key(access.provider));
     let mut ledger = lock.lock().await;
-    let view = hosts::read_view(
+    hosts::read_view(
         api,
         access.provider,
         access.assigned.clone(),
         &mut ledger,
         now,
     )
-    .await?;
-    Ok(stored_in(&view, host_id, now))
+    .await
+}
+
+/// Whether the stored `host_id` is still this `Provider`'s.
+async fn check_stored(
+    api: &dyn Ec2Api,
+    access: &HostAccess<'_>,
+    host_id: &str,
+    spec: &EC2MachineSpec,
+    now: jiff::Timestamp,
+) -> Result<Stored, Error> {
+    if !is_host_id(host_id) {
+        return Ok(Stored::Gone("not a host ID".to_string()));
+    }
+    let view = current_view(api, access, now).await?;
+    Ok(stored_in(&view, host_id, spec, now))
+}
+
+/// Why `view` shows that `host_id` will not take the machine's instance:
+/// [`stored_in`]'s reasons, or an instance on it other than `instance_id`
+/// (the machine's own, when it has one). `None` when nothing there explains
+/// a refusal, so waiting may do. Pure.
+fn refusal_shown(
+    view: &HostView,
+    host_id: &str,
+    spec: &EC2MachineSpec,
+    instance_id: Option<&str>,
+    now: jiff::Timestamp,
+) -> Option<String> {
+    if let Stored::Gone(why) = stored_in(view, host_id, spec, now) {
+        return Some(why);
+    }
+    view.hosts
+        .iter()
+        .find(|h| h.host_id == host_id)?
+        .instance_ids
+        .iter()
+        .find(|id| Some(id.as_str()) != instance_id)
+        .map(|id| format!("instance {id} is on it"))
+}
+
+/// What to do after EC2 refused the host in `status.hostID` for a launch
+/// (`instance_id` `None`) or a start: when to come back, and the message for
+/// `Ready=False` (`AwaitingHost`).
+///
+/// The hosts are read again, and the host is given up ([`drop_host`]) only
+/// when they show that it cannot take the instance. Otherwise it is kept and
+/// tried again every [`MAC_BOOT_POLL`]: a host given up on the error code
+/// alone could turn `pending` a moment later, and the next pass would
+/// allocate, and bill, a second one. Hosts that cannot be read give nothing
+/// up either; the next pass reads them again.
+#[allow(clippy::too_many_arguments)]
+pub async fn after_refusal(
+    api: &dyn Ec2Api,
+    access: Option<&HostAccess<'_>>,
+    spec: &EC2MachineSpec,
+    status: &mut EC2MachineStatus,
+    instance_id: Option<&str>,
+    error: &AwsError,
+    generation: i64,
+    now: jiff::Timestamp,
+) -> (Duration, String) {
+    let said = error.status_message();
+    let (Some(host_id), Some(access)) = (status.host_id.clone(), access) else {
+        return (MAC_BOOT_POLL, said);
+    };
+    let shown = match current_view(api, access, now).await {
+        Ok(view) => refusal_shown(&view, &host_id, spec, instance_id, now),
+        Err(e) => {
+            warn!(host = %host_id, error = %e, "hosts not read after a refusal; keeping the host");
+            None
+        }
+    };
+    let Some(why) = shown else {
+        warn!(host = %host_id, error = %error, "the Dedicated Host refused the instance; keeping it and trying again");
+        return (
+            MAC_BOOT_POLL,
+            format!(
+                "host {host_id} did not take the instance ({said}); keeping it and trying again"
+            ),
+        );
+    };
+    drop_host(status, &format!("{why}; {said}"), generation);
+    (
+        FAST_POLL,
+        format!("host {host_id} cannot take the instance ({why}; {said}); choosing another"),
+    )
 }
 
 fn counts_note(counts: &HostCounts) -> String {
@@ -356,7 +459,7 @@ pub async fn host_for(
         };
     };
     if let Some(host_id) = status.host_id.clone() {
-        match check_stored(api, access, &host_id, now).await {
+        match check_stored(api, access, &host_id, spec, now).await {
             Ok(Stored::Ours) => return HostGate::Use(host_id),
             Ok(Stored::Preparing) => {
                 return HostGate::Wait {
@@ -440,7 +543,8 @@ pub async fn host_for(
         HostOutcome::AwaitingHost(counts) => (
             host_conditions::REASON_AWAITING,
             format!(
-                "at the Provider's host limit, every host in use ({})",
+                "at the Provider's host limit, and no {} host in {zone} is free ({})",
+                spec.instance_type,
                 counts_note(&counts)
             ),
             HOST_WAIT_REQUEUE,
