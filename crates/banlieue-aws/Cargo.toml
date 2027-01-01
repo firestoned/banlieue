@@ -28,7 +28,7 @@ base64.workspace = true
 # Timestamps: SigV4's `x-amz-date`, launch times, the sweep's grace period.
 jiff.workspace = true
 # EC2, STS and S3 answer in XML (ADR-0174 Decision 2).
-quick-xml = { version = "0.42", features = ["serialize"] }
+quick-xml = { version = "0.43", features = ["serialize"] }
 # The workspace's reqwest (rustls, no bundled provider): TLS uses the
 # process provider banlieue-tls installs (ADR-0170), as banlieue-azure does.
 reqwest.workspace = true
