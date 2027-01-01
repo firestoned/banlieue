@@ -202,6 +202,34 @@ mod tests {
         assert_eq!(fake.peek_state(&orphan), Some(InstanceState::Running));
     }
 
+    /// The same two instances over three passes, as `tests/e2e_orphan.rs`
+    /// runs them: both spared inside the grace, then only the orphan ended,
+    /// though the recorded one is as old, then nothing left to judge.
+    #[tokio::test]
+    async fn an_orphan_is_spared_inside_its_grace_and_ended_after_it() {
+        let fake = FakeEc2::ca_central_1();
+        let alive = launch_owned(&fake, UID_LIVE, HOME).await;
+        let orphan = launch_owned(&fake, UID_GONE, HOME).await;
+        let margin = Duration::from_secs(60);
+        let pass = async |at| {
+            sweep(&fake, KEY, &live(), Some(HOME), at)
+                .await
+                .expect("sweeps")
+        };
+
+        let inside = pass(later(SWEEP_GRACE - margin)).await;
+        assert_eq!(inside, SweepReport::default());
+        assert_eq!(fake.peek_state(&orphan), Some(InstanceState::Running));
+
+        let after = pass(later(SWEEP_GRACE + margin)).await;
+        assert_eq!(after.deleted, [orphan.as_str()]);
+        assert_eq!(fake.peek_state(&alive), Some(InstanceState::Running));
+
+        let again = pass(later(SWEEP_GRACE + SWEEP_INTERVAL)).await;
+        assert_eq!(again, SweepReport::default());
+        assert_eq!(fake.peek_state(&alive), Some(InstanceState::Running));
+    }
+
     #[tokio::test]
     async fn a_sweep_defers_past_its_per_pass_limit() {
         let fake = FakeEc2::ca_central_1();

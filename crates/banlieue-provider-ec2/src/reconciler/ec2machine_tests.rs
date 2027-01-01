@@ -214,6 +214,32 @@ mod tests {
         assert_eq!(p.status.instance_state.as_deref(), Some("running"));
     }
 
+    /// What `tests/e2e_orphan.rs` leaves for a restarted provider: a machine
+    /// already observed whose status lost only the record of its instance.
+    /// Adoption, not the client token, brings it back: with a launch refused
+    /// for capacity, the token could not.
+    #[tokio::test]
+    async fn a_status_that_lost_only_the_record_adopts_the_same_instance() {
+        for (fake, spec) in [
+            (FakeEc2::ca_central_1(), spec()),
+            (enclave_fake(), enclave_spec()),
+        ] {
+            let first = until_observed(&fake, &spec).await;
+            let lost = EC2MachineStatus {
+                instance_id: None,
+                instance_state: None,
+                ..first.status.clone()
+            };
+            fake.set_insufficient_capacity(ZONE_A, &spec.instance_type, true);
+            let p = pass(&fake, &spec, Some(&lost)).await;
+            assert_eq!(id(&p), id(&first));
+            assert_eq!(p.provider_id, first.provider_id);
+            assert_eq!(p.status.enclave_enabled, spec.enclave_enabled);
+            assert_eq!(p.status.create_failures, 0);
+            assert_eq!(fake.instance_count(), 1, "nothing new launched");
+        }
+    }
+
     #[tokio::test]
     async fn a_malformed_stored_id_is_dropped_and_never_sent() {
         let fake = FakeEc2::ca_central_1();

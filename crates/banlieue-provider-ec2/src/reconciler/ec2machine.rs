@@ -186,6 +186,10 @@ use crate::reconciler::mac_machine::{self, HostAccess, HostGate};
 use crate::reconciler::provider::assigned_host_ids;
 use crate::reconciler::zone_skip::{FIELD_MANAGER_ZONE_SKIPS, zone_refusal};
 
+/// The log line of an adoption by ownership tag, the one record that an
+/// instance was found by its tag rather than returned by the client token.
+/// `tests/e2e_orphan.rs` reads it.
+pub const LOG_ADOPTING: &str = "adopting the instance tagged with this machine";
 /// Finalizer holding an `EC2Machine` until its instances are terminated and
 /// its volumes deleted.
 pub const MACHINE_FINALIZER: &str = "banlieue.io/ec2machine";
@@ -755,7 +759,7 @@ pub async fn converge_with_hosts(
                 return enclave_mismatch(status, spec, &instance, generation, now);
             }
             Ok(Some(instance)) => {
-                info!(instance_id = %instance.instance_id, "adopting the instance tagged with this machine");
+                info!(instance_id = %instance.instance_id, "{LOG_ADOPTING}");
                 status.instance_id = Some(instance.instance_id.clone());
                 instance
             }

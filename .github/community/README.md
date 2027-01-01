@@ -91,7 +91,7 @@ Phase 1A (controller + SDK)  ✅
 
    22 (public-cloud base)    🔶   provider shape, federation, cloud image publishing; AWS and Azure halves live
          ├─→ 24 (EC2)        ✅   run live; first-class from the release after v0.7.4 (ADR-0186)
-         │     ├─→ 27 (Nitro Enclaves) ⛔   a capability of the ec2 class (ADR-0187)
+         │     ├─→ 27 (Nitro Enclaves) 🔶   a capability of the ec2 class (ADR-0187)
          │     └─→ 28 (EC2 Mac) ⛔   a capability of the ec2 class; AWS only
          ├─→ 23 (Azure)      🔶   alpha; sealed pool, zone move and governed live run left
          └─→ 25 (Lambda MicroVMs) 🔶   go (ADR-0168); run live, alpha until ADR-0186's L1 to L4

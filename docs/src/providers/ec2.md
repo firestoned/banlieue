@@ -22,9 +22,12 @@ SPDX-License-Identifier: Apache-2.0
     - the instance lifecycle through `banlieue provider ec2` and
       `banlieue-controller` (`make ec2-e2e`: create, user data, `GuestReady`,
       private address, IMDS off, stop, start, delete with nothing left), and
-      the orphan check (`make ec2-orphan-e2e`: a provider restarted right
-      after its first launch adopts the instance, with no duplicate)
-      (2026-11-30);
+      a provider restarted right after its first launch, which finished the
+      create with the same instance and no duplicate (2026-11-30);
+    - recovery (`make ec2-orphan-e2e`, v0.7.9): an instance whose ID the
+      provider never recorded was adopted by its tag after a restart, and the
+      [orphan sweep](#delete) terminated an instance whose machine was gone,
+      after its grace period, and left a live machine alone (2027-01-01);
     - warm pools (`make ec2-pool-e2e`: two members across two zones, claim,
       refill, release) and sealed pools on NitroTPM
       (`make ec2-sealed-pool-e2e`: a distinct EK per member) (2026-11-30);
@@ -56,8 +59,11 @@ SPDX-License-Identifier: Apache-2.0
       demand.
     - [Nitro Enclaves](#10-nitro-enclaves) ran live through a `Provider` on
       `amd64` only (2026-12-28, v0.7.8, single machines and pools, Hadron
-      and Debian 13). Graviton parents were measured by hand, and an
-      enclave that stops is covered by offline tests only.
+      and Debian 13; 2027-01-01, v0.7.9, Hadron: an enclave that stops, in a
+      machine and in a pool, and a provider restart). Graviton parents were
+      measured by hand only. After a power off and on, the enclave runs but
+      v0.7.9 does not report it
+      ([section 10](#what-the-machine-reports)).
     - [macOS on EC2 Mac instances](#11-macos-on-ec2-mac-instances) is an
       **alpha** capability, outside the promise above: it ran live by hand
       only (2026-12-28 and 29), and its end-to-end suite has not run.
@@ -585,11 +591,8 @@ not tagged as the machine's is never terminated. An instance terminated
 outside banlieue is reported (`Ready=False`, reason `InstanceTerminated`)
 and not replaced; delete the `VirtualMachine` to recover.
 
-!!! note "Not yet: the leftover-volume check"
-    The design also calls for confirming, by tag, that no volume of the
-    instance remains after termination. That check needs `DescribeVolumes`
-    and `DeleteVolume`, which the client does not call yet (roadmap 24
-    phase C); `DeleteOnTermination` covers the only volume banlieue creates.
+Before the finalizer is removed the provider also looks for volumes tagged
+with the machine's UID and deletes any that is left and detached.
 
 **The orphan sweep** runs from the `Provider` reconcile every 10 minutes. It
 terminates an instance only when all of these hold: it is tagged for this
@@ -1003,7 +1006,9 @@ because a debug enclave's measurements are all zero.
 
 Both are mirrored to the `VirtualMachine` and a bound
 `VirtualMachineClaim`. `GuestReady` waits for the enclave: with an
-`enclaveImage`, a guest that cannot start it never reports ready.
+`enclaveImage`, a guest that cannot start it on its first boot never reports
+ready. `GuestReady` then stays `True` for the life of the machine, so watch
+`EnclaveRunning` after a power cycle.
 
 banlieue never restarts a stopped enclave. A pool deletes and replaces an
 unclaimed member whose enclave stopped; a claimed member or a single machine
@@ -1011,6 +1016,12 @@ is left alone for its owner to decide, and a reboot starts the enclave again.
 The provider reads the console every five minutes once a machine is ready, so
 a stop takes about that long to show. The condition is the guest's own word:
 use it for housekeeping, never as proof.
+
+Powering a machine off removes `EnclaveRunning`; powering it on starts the
+enclave again, and the condition returns within about five minutes. Images
+built with v0.7.9 or earlier start the enclave but never report it after a
+power cycle, because EC2's console misses the first seconds of a restart.
+Rebuild the image with a later release to get the condition back.
 
 ### Releasing a secret only to the enclave
 

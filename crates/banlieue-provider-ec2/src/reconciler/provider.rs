@@ -114,7 +114,7 @@ use crate::client::ec2_connection;
 use crate::context::Context;
 use crate::error::{Error, Result};
 use crate::reconciler::hosts::{self, HostView, ReleaseReport};
-use crate::reconciler::instances::{SWEEP_INTERVAL, sweep};
+use crate::reconciler::instances::{LOG_SWEEP_FINISHED, SWEEP_INTERVAL, sweep};
 
 /// The `ProviderClass` name this provider serves.
 pub const PROVIDER_CLASS_NAME: &str = "ec2";
@@ -1147,7 +1147,7 @@ async fn run_sweep(ctx: &Context, api: &dyn Ec2Api, home: &str, key: &str) {
                 failed = report.failed.len(),
                 deferred = report.deferred,
                 throttled = report.throttled.is_some(),
-                "orphan sweep finished"
+                "{LOG_SWEEP_FINISHED}"
             );
             ctx.sweep_metrics.record(key, &report);
         }

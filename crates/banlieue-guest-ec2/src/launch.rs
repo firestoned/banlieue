@@ -23,7 +23,9 @@
 //!   [`ENCLAVE_CID`].
 //! - Once the enclave's init sends [`HEARTBEAT_BYTE`] and it is echoed, it
 //!   writes `enclave-running` (the boot ID) and, at the ready line's level,
-//!   `banlieue-ec2-guest: EnclaveRunning instance=<id> boot=<boot-id>`.
+//!   `banlieue-ec2-guest: EnclaveRunning instance=<id> boot=<boot-id>`. It
+//!   repeats that line every [`RUNNING_REPEAT_SECS`], [`RUNNING_REPEATS`]
+//!   times: EC2's console misses the first seconds of a restarted instance.
 //! - It holds the enclave's descriptor (closing it stops the enclave). When
 //!   the enclave exits or the descriptor fails, it removes `enclave-running`
 //!   and writes `banlieue-ec2-guest: EnclaveStopped instance=<id>
@@ -106,6 +108,14 @@ pub const MIN_BOOT_TIMEOUT_SECS: u64 = 180;
 
 /// How often the stopped line is repeated while the enclave stays stopped.
 pub const STOPPED_REPEAT_SECS: u64 = 60;
+
+/// How often the running line is repeated after the enclave starts. EC2's
+/// console misses the first seconds of a restarted instance (a line 14 s
+/// into the boot was lost, measured 2027-01-01), so one line is not enough.
+pub const RUNNING_REPEAT_SECS: u64 = 30;
+/// How many times it is repeated: five minutes of them, then none, so a
+/// running enclave does not push everything else out of the console.
+pub const RUNNING_REPEATS: u32 = 10;
 
 /// What follows the `banlieue-ec2-guest: ` prefix of the running line.
 pub const RUNNING_TEXT: &str = "EnclaveRunning instance=";
@@ -492,6 +502,22 @@ fn marker_err(markers: &Markers) -> impl Fn(io::Error) -> LaunchError + '_ {
     }
 }
 
+/// Wait until the enclave ends, repeating `line` while it runs: every
+/// [`RUNNING_REPEAT_SECS`], [`RUNNING_REPEATS`] times.
+fn watch(driver: &mut dyn Driver, line: &str, log: &mut Logger) -> io::Result<Exit> {
+    for _ in 0..RUNNING_REPEATS {
+        if let Some(exit) = driver.wait_exit(Some(Duration::from_secs(RUNNING_REPEAT_SECS)))? {
+            return Ok(exit);
+        }
+        log.log(READY_LEVEL, line);
+    }
+    loop {
+        if let Some(exit) = driver.wait_exit(None)? {
+            return Ok(exit);
+        }
+    }
+}
+
 fn start_and_watch(env: &mut RunEnv<'_>, log: &mut Logger) -> Result<Outcome, LaunchError> {
     let Some(req) = read_request(env.oem_dir)? else {
         log.info("enclave-run: no enclave request, nothing to start");
@@ -531,9 +557,10 @@ fn start_and_watch(env: &mut RunEnv<'_>, log: &mut Logger) -> Result<Outcome, La
         "enclave-run: started slot {:#x} cid {} with {} vCPUs and {} MiB",
         started.slot, started.cid, req.cpus, req.memory_mib
     ));
-    log.log(READY_LEVEL, &running_message(&instance_id, &boot_id));
+    let running = running_message(&instance_id, &boot_id);
+    log.log(READY_LEVEL, &running);
 
-    let reason = match driver.wait_exit() {
+    let reason = match watch(driver.as_mut(), &running, log) {
         Ok(Exit::Exited) => STOP_EXITED,
         Ok(Exit::Failed) => STOP_DESCRIPTOR_FAILED,
         Err(e) => {

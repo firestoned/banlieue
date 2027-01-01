@@ -54,6 +54,7 @@ mod tests {
         start: Option<(u64, u64)>,
         echoed: Option<u8>,
         running_marker_at_wait: Option<bool>,
+        waits: Vec<Option<std::time::Duration>>,
     }
 
     struct FakeDriver {
@@ -64,6 +65,8 @@ mod tests {
         threads_per_core: u32,
         heartbeat: io::Result<u8>,
         exit: io::Result<Exit>,
+        /// How many bounded waits the enclave outlives before `exit`.
+        outlives: u32,
         /// Checked when the enclave is watched.
         markers: Option<(Markers, String)>,
     }
@@ -77,6 +80,7 @@ mod tests {
                 threads_per_core: 2,
                 heartbeat: Ok(HEARTBEAT_BYTE),
                 exit: Ok(Exit::Exited),
+                outlives: 0,
                 markers: None,
             }
         }
@@ -173,12 +177,17 @@ mod tests {
             self.seen.borrow_mut().echoed = Some(byte);
             Ok(())
         }
-        fn wait_exit(&mut self) -> io::Result<Exit> {
+        fn wait_exit(&mut self, limit: Option<std::time::Duration>) -> io::Result<Option<Exit>> {
+            self.seen.borrow_mut().waits.push(limit);
             if let Some((m, boot)) = &self.markers {
                 self.seen.borrow_mut().running_marker_at_wait = Some(m.running_on(boot));
             }
+            if limit.is_some() && self.outlives > 0 {
+                self.outlives -= 1;
+                return Ok(None);
+            }
             match &self.exit {
-                Ok(e) => Ok(*e),
+                Ok(e) => Ok(Some(*e)),
                 Err(e) => Err(io::Error::from(e.kind())),
             }
         }
@@ -617,6 +626,61 @@ mod tests {
         rig.opener.device = false;
         let e = rig.run(&mut quiet()).expect_err("no device");
         assert_eq!(e.reason(), "DeviceMissing");
+    }
+
+    /// A rig whose carved enclave outlives `waits` bounded waits, run.
+    fn run_outliving(waits: u32) -> (Rig, String) {
+        let mut rig = Rig::new(None);
+        let body = with_eif(&rig);
+        std::fs::write(rig.g.oem_dir.join(REQUEST_FILE_NAME), body).expect("req");
+        rig.markers().write_carved(BOOT_ID).expect("carved");
+        rig.opener.configure = Box::new(move |d| d.outlives = waits);
+        let (mut log, sink) = captured();
+        rig.run(&mut log).expect("ran");
+        let text = sink.text();
+        (rig, text)
+    }
+
+    /// EC2's console misses the first seconds of a restarted instance
+    /// (measured 2027-01-01: a line 14 s into the boot was lost, one at 16 s
+    /// kept), so a running line written once is never seen after a stop and
+    /// start.
+    #[test]
+    fn the_running_line_repeats_for_the_first_minutes_then_stays_quiet() {
+        let (rig, text) = run_outliving(u32::MAX);
+        let line = running_message(INSTANCE_ID, BOOT_ID);
+        assert_eq!(
+            text.matches(&line).count(),
+            usize::try_from(RUNNING_REPEATS).expect("small") + 1,
+            "{text}"
+        );
+        let waits = rig.seen.borrow().waits.clone();
+        let (last, bounded) = waits.split_last().expect("waited");
+        assert_eq!(*last, None, "then watched without a limit");
+        assert!(
+            bounded
+                .iter()
+                .all(|w| *w == Some(std::time::Duration::from_secs(RUNNING_REPEAT_SECS))),
+            "{bounded:?}"
+        );
+        assert!(
+            RUNNING_REPEAT_SECS * u64::from(RUNNING_REPEATS) >= 300,
+            "longer than the provider's steady pass"
+        );
+    }
+
+    #[test]
+    fn an_enclave_that_stops_between_repeats_is_reported_stopped_last() {
+        let (rig, text) = run_outliving(2);
+        assert_eq!(
+            text.matches("EnclaveRunning instance=").count(),
+            3,
+            "{text}"
+        );
+        let running = text.rfind("EnclaveRunning instance=").expect("running");
+        let stopped = text.find("EnclaveStopped instance=").expect("stopped");
+        assert!(running < stopped, "{text}");
+        assert!(!rig.markers().running_on(BOOT_ID));
     }
 
     #[test]

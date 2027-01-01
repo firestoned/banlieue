@@ -7,6 +7,40 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2027-01-01 19:00] - fix(ec2): the enclave's running line is repeated; EC2 recovery paths run live (roadmaps 24 and 27)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-guest-ec2/src/{launch,nitro}.rs`: `enclave-run` repeats
+  `EnclaveRunning` every 30 s for the first five minutes of a boot;
+  `wait_exit` takes a limit.
+- `crates/banlieue-provider-ec2/tests/`: `e2e_enclave_stopped.rs`,
+  `e2e_enclave_lifecycle.rs`, `common/enclave.rs`, `e2e_support.rs` (new);
+  `e2e_orphan.rs` proves adoption by tag and the sweep, each by the
+  provider's own log line. `Makefile`: `ec2-enclave-stopped-e2e`,
+  `ec2-enclave-lifecycle-e2e`, `ec2-adoption-e2e`.
+- ADR-0197 amended (Decision 3, point 1). ADR-0186, ADR-0187, roadmaps 24 and
+  27, `ROADMAPS.md`, the EC2 guide, the threat model and CALM say what ran,
+  and no longer say enclaves are not implemented or never ran.
+
+### Why
+Live in `ca-central-1` on v0.7.9 (2027-01-01): stopped enclave 2 of 2,
+adoption and sweep 3 of 3, enclave parent adopted after a provider restart,
+carve-only class passed. The power cycle failed: the enclave ran, but EC2's
+console keeps nothing from about the first 15 s of a restart, and the line
+was written once at 14 s. With the line printed again later the test passed.
+
+Threat model pass: no boundary changes; the §8 enclave entry now waits on
+the power cycle rerun and a Graviton parent.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (new `ec2-guest` images; enclave images are
+  rebuilt to get the fix)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-01 16:45] - build(deps): dependency updates before v0.8.0 (roadmap 29)
 
 **Author:** Erick Bourgeois

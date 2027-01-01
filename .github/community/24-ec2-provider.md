@@ -248,7 +248,11 @@ Roadmap 22 and its ADRs, then ADR-0043, 0045, 0049, 0088, 0101 and 0133.
 - [x] Orphan sweep verified: kill the provider mid-create, restart it, and
       nothing is left behind or duplicated. *`make ec2-orphan-e2e`
       (`crates/banlieue-provider-ec2/tests/e2e_orphan.rs`) passed live
-      2026-11-30: one instance across the restart, adopted, nothing left.*
+      2026-11-30: one instance across the restart, nothing left. That run
+      proved neither adoption of an unrecorded instance nor the sweep; both
+      passed live 2027-01-01 on v0.7.9 (3 of 3, 1592 s): adopted by its tag,
+      and an orphan left alone at 92 s, terminated at 1315 s, with a live
+      machine untouched.*
 - [x] `cargo deny` clean. *`make cargo-deny` passes in CI on `main`.*
 - [x] Provider comparison and `ROADMAPS.md` updated. *Both updated
       (2026-11-30); the comparison carries phase F's pool numbers beside the
