@@ -23,14 +23,15 @@
 // Each test binary compiles this module in full but uses only part of it.
 #![allow(dead_code)]
 
+pub mod enclave;
 pub mod nitro;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banlieue_api::banlieue::provider::RAW_EC2_ENCLAVE_VM_CLASSES;
-use banlieue_api::banlieue::{Provider, VMClass, VMImage, VirtualMachine};
+use banlieue_api::banlieue::{Architecture, OsFamily, Provider, VMClass, VMImage, VirtualMachine};
 use banlieue_api::infrastructure::EC2Machine;
 use banlieue_aws::api::Ec2Api;
 use banlieue_aws::instance::{Ec2Request, EkKeyType};
@@ -41,8 +42,10 @@ use banlieue_aws::{
     CredentialSource, Ec2Client, StaticSource, WebIdentityConfig, WebIdentitySource,
 };
 use banlieue_cloud::leftovers::{Leftover, ensure_none_left, still_held};
+use banlieue_provider_ec2::enclave_console::{EnclaveReport, latest_enclave_report};
 use banlieue_provider_ec2::reconciler::provider::{
-    KEY_ZONE, RAW_KEY_TPM_VM_CLASSES, RAW_KEY_VM_CLASSES,
+    KEY_ZONE, RAW_KEY_AMD64_VM_CLASSES, RAW_KEY_ARM64_VM_CLASSES, RAW_KEY_TPM_VM_CLASSES,
+    RAW_KEY_VM_CLASSES,
 };
 use k8s_openapi::NamespaceResourceScope;
 use k8s_openapi::api::core::v1::ConfigMap;
@@ -74,6 +77,10 @@ pub const ENV_TPM_CLASS: &str = "BANLIEUE_E2E_TPM_CLASS";
 /// Required by the enclave suites: a `VMImage` with `spec.enclaveImage`,
 /// measured (`status.enclaveMeasurements`) and ready for the `Provider`.
 pub const ENV_ENCLAVE_IMAGE: &str = "BANLIEUE_E2E_ENCLAVE_IMAGE";
+/// Required by the stopped-enclave suite: a `VMImage` like
+/// [`ENV_ENCLAVE_IMAGE`]'s whose EIF exits on its own a while after it
+/// started (the contract is in `tests/e2e_enclave_stopped.rs`).
+pub const ENV_ENCLAVE_STOPPING_IMAGE: &str = "BANLIEUE_E2E_ENCLAVE_STOPPING_IMAGE";
 /// Required by the enclave machine and pool suites: a `nitroEnclave`
 /// `VMClass` the `Provider` lists in `enclaveVmClasses`.
 pub const ENV_ENCLAVE_CLASS: &str = "BANLIEUE_E2E_ENCLAVE_CLASS";
@@ -303,7 +310,10 @@ impl Fixture {
     }
 
     /// [`Self::load`] with the image read from `image_var` (so the enclave
-    /// suites can use [`ENV_ENCLAVE_IMAGE`]). A class read from
+    /// suites can use [`ENV_ENCLAVE_IMAGE`]). An image read from
+    /// [`ENV_ENCLAVE_IMAGE`] or [`ENV_ENCLAVE_STOPPING_IMAGE`] must declare
+    /// an `enclaveImage` and carry its measurements. The class must run the
+    /// image's architecture in every named zone. A class read from
     /// [`ENV_ENCLAVE_CLASS`] or [`ENV_ENCLAVE_UNSUPPORTED_CLASS`] must set
     /// `nitroEnclave`; one from [`ENV_ENCLAVE_CLASS`] must be listed in each
     /// zone's `enclaveVmClasses`.
@@ -367,6 +377,22 @@ impl Fixture {
                 .any(|r| r.provider_name == provider_name && r.ready)),
             "VMImage {image} is not ready for Provider {provider_name}"
         );
+        if image_var == ENV_ENCLAVE_IMAGE || image_var == ENV_ENCLAVE_STOPPING_IMAGE {
+            let declared = vmimage.spec.enclave_image.as_deref().unwrap_or_else(|| {
+                panic!("VMImage {image} ({image_var}) declares no spec.enclaveImage")
+            });
+            let measured = vmimage
+                .status
+                .as_ref()
+                .and_then(|st| st.enclave_measurements.as_ref())
+                .map(|m| m.image.as_str());
+            assert_eq!(
+                measured,
+                Some(declared),
+                "VMImage {image} ({image_var}): status.enclaveMeasurements is not for its \
+                 spec.enclaveImage"
+            );
+        }
         let vmclass = Api::<VMClass>::all(client.clone())
             .get(&class)
             .await
@@ -392,6 +418,23 @@ impl Fixture {
             RAW_KEY_VM_CLASSES
         };
         let failure_domains = failure_domains_for(&provider, &zones, &class, offered_key);
+        // The scheduler refuses the pair too, but a suite would only see that
+        // as a timeout.
+        for fd in provider
+            .status
+            .iter()
+            .flat_map(|st| &st.failure_domains)
+            .filter(|f| failure_domains.contains(&f.name))
+        {
+            if let Some(miss) = architecture_miss(
+                &fd.attributes.raw,
+                &class,
+                &vmimage.spec.architecture,
+                &vmimage.spec.os_family,
+            ) {
+                panic!("VMImage {image} on failure domain {}: {miss}", fd.name);
+            }
+        }
         let observer = Observer::new(&ec2.region);
         eprintln!(
             "  ok Provider {provider_namespace}/{provider_name} Ready ({}), VMImage {image} \
@@ -504,7 +547,12 @@ impl Fixture {
     /// from [`ENV_USER_DATA`] with [`MARKER_PLACEHOLDER`] replaced, or a
     /// Kairos cloud-config that writes the marker to the serial console.
     pub async fn make_user_data(&self, name: &str, marker: &str) {
-        let data = user_data(marker);
+        self.make_user_data_from(name, &user_data(marker)).await;
+    }
+
+    /// Create the user-data ConfigMap `name` holding `data` as it is, for a
+    /// case whose user data is its own.
+    pub async fn make_user_data_from(&self, name: &str, data: &str) {
         let cm: ConfigMap = serde_json::from_value(json!({
             "metadata": { "name": name },
             "data": { USER_DATA_KEY: data },
@@ -566,6 +614,33 @@ fn failure_domains_for(
             fd.name.clone()
         })
         .collect()
+}
+
+/// Why `class` cannot run a Linux image of `architecture` in a zone whose
+/// raw attributes are `raw`, or `None` when it can, when the provider
+/// published no list for that architecture (the scheduler does not judge it
+/// then), or when the image is macOS (its classes are in neither list).
+pub fn architecture_miss(
+    raw: &BTreeMap<String, String>,
+    class: &str,
+    architecture: &Architecture,
+    os_family: &OsFamily,
+) -> Option<String> {
+    if *os_family == OsFamily::Macos {
+        return None;
+    }
+    let key = match architecture {
+        Architecture::Amd64 => RAW_KEY_AMD64_VM_CLASSES,
+        Architecture::Arm64 => RAW_KEY_ARM64_VM_CLASSES,
+    };
+    let listed = raw.get(key)?;
+    if listed.split(LIST_SEPARATOR).any(|c| c.trim() == class) {
+        return None;
+    }
+    Some(format!(
+        "VMClass {class} is not in {key} ({listed:?}): its instance type does not run the \
+         image's architecture"
+    ))
 }
 
 /// The user data for `marker`.
@@ -997,6 +1072,24 @@ pub fn hardening_violations(instance_xml: &str, volumes_xml: &str) -> Vec<String
         bad.push(format!("a volume is not encrypted ({encrypted:?})"));
     }
     bad
+}
+
+/// Every enclave line on `console` naming `instance_id`, oldest first, each
+/// read by the provider's own parser (`latest_enclave_report`).
+pub fn enclave_reports(console: &str, instance_id: &str) -> Vec<EnclaveReport> {
+    console
+        .split_inclusive('\n')
+        .filter_map(|line| latest_enclave_report(line, instance_id))
+        .collect()
+}
+
+/// Whether an enclave was started again after it stopped: a running report
+/// later than a stopped one.
+pub fn enclave_restarted(reports: &[EnclaveReport]) -> bool {
+    reports
+        .iter()
+        .skip_while(|r| !matches!(r, EnclaveReport::Stopped { .. }))
+        .any(|r| matches!(r, EnclaveReport::Running { .. }))
 }
 
 /// The IMDS endpoint state from the instance's metadata options.

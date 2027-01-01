@@ -49,8 +49,10 @@ serde_json.workspace = true
 [dev-dependencies]
 # tests/enclave_contract.rs: the guest's envelope parser and console lines,
 # checked against the provider's renderer and reader (ADR-0197).
+# tests/e2e_enclave_stopped.rs: the guest's word for an enclave that exited.
 banlieue-guest-ec2.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
+# `signal`: tests/e2e_orphan.rs starts the provider it stopped on Ctrl-C.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util", "signal"] }
 # The live e2e suites (tests/e2e_*.rs): teardown runs after a failed case
 # (`catch_unwind` on the case's future). Already in the workspace graph.
 futures.workspace = true

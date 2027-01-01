@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-orphan-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-orphan-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e ec2-enclave-stopped-e2e ec2-enclave-lifecycle-e2e provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -923,17 +923,27 @@ ec2-sealed-pool-e2e: ## EC2: tpmEnabled GuestReady pool on NitroTPM -> members f
 	cargo test -p banlieue-provider-ec2 --test e2e_pool -- \
 	  --ignored --nocapture --test-threads=1 a_sealed_pool
 
-ec2-orphan-e2e: ## EC2: kill the provider mid-create, restart it -> one instance per owner, none after delete (roadmap 24 definition of done; CHANGES the cluster: pauses and scales the Provider's workload; LOCAL ONLY)
-	@# The test stops and starts the provider with two shell lines. Unless
-	@# BANLIEUE_E2E_PROVIDER_STOP / _START are set, they are
-	@# scripts/ec2-e2e-provider.sh stop|start, which pause the Provider,
-	@# scale its Deployment to zero and kill the pod, then the reverse.
-	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
-	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-orphan-e2e,e2e_orphan); }
+# $(call EC2_ORPHAN_E2E,<test name, or nothing for all>): the orphan suite with
+# the two shell lines that stop and start the provider. Unless
+# BANLIEUE_E2E_PROVIDER_STOP / _START are set, they are
+# scripts/ec2-e2e-provider.sh stop|start, which pause the Provider, scale its
+# Deployment to zero and kill the pod, then the reverse.
+EC2_ORPHAN_E2E = \
 	BANLIEUE_E2E_PROVIDER_STOP="$${BANLIEUE_E2E_PROVIDER_STOP:-$(CURDIR)/scripts/ec2-e2e-provider.sh stop}" \
 	BANLIEUE_E2E_PROVIDER_START="$${BANLIEUE_E2E_PROVIDER_START:-$(CURDIR)/scripts/ec2-e2e-provider.sh start}" \
 	  cargo test -p banlieue-provider-ec2 --test e2e_orphan -- \
-	  --ignored --nocapture --test-threads=1
+	  --ignored --nocapture --test-threads=1 $(1)
+
+ec2-orphan-e2e: ## EC2: restart the provider mid-create -> one instance; lose its record -> adopted by tag; orphan one -> the sweep ends it after its grace and nothing else, 25 to 45 min (roadmap 24 definition of done; CHANGES the cluster: pauses and scales the Provider's workload; LOCAL ONLY)
+	@# The observer's credentials must last the whole run: an hour.
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-orphan-e2e,e2e_orphan); }
+	$(call EC2_ORPHAN_E2E,)
+
+ec2-adoption-e2e: ## EC2: ec2-orphan-e2e's adoption by tag alone, 1 to 4 min; also for a nitroEnclave class and image in BANLIEUE_E2E_CLASS and BANLIEUE_E2E_IMAGE (CHANGES the cluster, as ec2-orphan-e2e; LOCAL ONLY)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" || { \
+	  $(call EC2_E2E_HELP,BANLIEUE_E2E_CLASS,ec2-adoption-e2e,e2e_orphan); }
+	$(call EC2_ORPHAN_E2E,a_restarted_provider_adopts_an_unrecorded_instance_by_its_tag)
 
 ec2-sealing-isolation-e2e: ## EC2: a sealed member's root volume copied to a new instance does not unlock under its NitroTPM; the original still does (ADR-0167 Decision 4; needs the actor role; LOCAL ONLY, never CI)
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_TPM_CLASS" -a -n "$$BANLIEUE_E2E_ACTOR_ROLE_ARN" || { \
@@ -947,7 +957,9 @@ ec2-e2e-all: ec2-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing
 # As above, in ca-central-1 or ca-west-1 only (the suites refuse any other
 # region). BANLIEUE_E2E_ENCLAVE_IMAGE is a VMImage with a measured
 # enclaveImage; for ec2-enclave-e2e it must be the test enclave image whose
-# contract tests/e2e_enclave.rs documents. Every setting is in the tests'
+# contract tests/e2e_enclave.rs documents. ec2-enclave-stopped-e2e takes
+# BANLIEUE_E2E_ENCLAVE_STOPPING_IMAGE instead: one whose EIF exits on its own
+# (tests/e2e_enclave_stopped.rs). Every setting is in the tests'
 # module docs (crates/banlieue-provider-ec2/tests/e2e_enclave*.rs).
 #
 # $(call EC2_ENCLAVE_E2E_HELP,<variables>,<target>,<test file>)
@@ -978,6 +990,18 @@ ec2-enclave-refusal-e2e: ## EC2: a nitroEnclave class on a type without enclaves
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
 	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_IMAGE BANLIEUE_E2E_CLASS BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_UNSUPPORTED_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-refusal-e2e,e2e_enclave_refusal); }
 	cargo test -p banlieue-provider-ec2 --test e2e_enclave_refusal -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-stopped-e2e: ## EC2: an EIF that exits -> EnclaveRunning=False (EnclaveStopped) within a steady pass, Ready unchanged, never restarted; a pool replaces the unclaimed member and keeps the claimed one (roadmap 27 phase F; needs a test EIF that exits; 30 to 60 min; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_ENCLAVE_STOPPING_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_ENCLAVE_STOPPING_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-stopped-e2e,e2e_enclave_stopped); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_stopped -- \
+	  --ignored --nocapture --test-threads=1
+
+ec2-enclave-lifecycle-e2e: ## EC2: an enclave machine powered off and on runs its enclave again on a new boot; an enclave class on an image without an EIF carves CPUs and memory and starts nothing (roadmap 27 phase F; about 20 min; LOCAL ONLY, never CI)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_IMAGE" -a -n "$$BANLIEUE_E2E_ENCLAVE_CLASS" -a -n "$$BANLIEUE_E2E_ZONES" || { \
+	  $(call EC2_ENCLAVE_E2E_HELP,BANLIEUE_E2E_IMAGE BANLIEUE_E2E_ENCLAVE_IMAGE BANLIEUE_E2E_ENCLAVE_CLASS BANLIEUE_E2E_ZONES,ec2-enclave-lifecycle-e2e,e2e_enclave_lifecycle); }
+	cargo test -p banlieue-provider-ec2 --test e2e_enclave_lifecycle -- \
 	  --ignored --nocapture --test-threads=1
 
 # ----- Lambda MicroVMs live tests (roadmap 25) -------------------------------

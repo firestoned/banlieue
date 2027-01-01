@@ -44,6 +44,12 @@ use tracing::{info, warn};
 
 /// The kind every instance this provider creates is tagged with.
 pub const OWNER_KIND: &str = "EC2Machine";
+/// The log line of an instance the sweep terminated, with its `instance_id`.
+/// `tests/e2e_orphan.rs` reads it.
+pub const LOG_SWEPT: &str = "orphan sweep: terminated an instance whose owner is gone";
+/// The log line of a sweep pass that ran to its end, whatever it found.
+/// `tests/e2e_orphan.rs` reads it.
+pub const LOG_SWEEP_FINISHED: &str = "orphan sweep finished";
 /// The retry hint a throttled sweep reports: EC2 sends none, and the client
 /// has already retried the call with jittered back-off, so the next pass
 /// ([`SWEEP_INTERVAL`] later) is soon enough.
@@ -131,7 +137,7 @@ pub async fn sweep(
                     owner_uid = %owner,
                     owner_kind = OWNER_KIND,
                     provider,
-                    "orphan sweep: terminated an instance whose owner is gone"
+                    "{LOG_SWEPT}"
                 );
                 DeleteOutcome::Deleted
             }

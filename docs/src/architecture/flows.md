@@ -447,7 +447,7 @@ flowchart TD
 
 ## Build an enclave image into a VMImage and start its enclave on an EC2 parent (ADR-0187)
 
-DESIGNED, NOT IMPLEMENTED (ADR-0187 and ADR-0197, roadmap 27). From a digest-pinned EIF to a ready parent with its enclave running, and the consumer's use of it. Steps 1 to 8 are banlieue's; step 9 is the consumer's.
+IMPLEMENTED (ADR-0187 and ADR-0197, roadmap 27; enclaves ran live 2026-12-28 on v0.7.8, amd64). From a digest-pinned EIF to a ready parent with its enclave running, and the consumer's use of it. Steps 1 to 8 are banlieue's; step 9 is the consumer's.
 
 ```mermaid
 flowchart TD

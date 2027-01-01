@@ -29,7 +29,8 @@ SPDX-License-Identifier: Apache-2.0
   [ADR-0197](0197-enclave-request-eif-shape-and-stopped-enclave-report.md)
   (Accepted 2026-12-20).
 
-Not implemented. Roadmap 27 implements it. Its phase 0 answered the open
+Implemented (roadmap 27), run live on `amd64` 2026-12-28 and 2027-01-01; an
+`arm64` parent has not run through a `Provider`. Its phase 0 answered the open
 questions of the Proposed text (see Resolved questions), offline and by two
 live trials in `ca-central-1` on 2026-12-19 and 2026-12-20 (Amazon Linux
 2023, Kairos Hadron v0.6.3 and Debian 13 parents, on `c6g.large` and
