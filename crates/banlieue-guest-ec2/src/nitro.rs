@@ -211,11 +211,12 @@ pub trait Driver {
     /// # Errors
     /// The socket's errno.
     fn echo(&mut self, byte: u8) -> io::Result<()>;
-    /// Block until the enclave's descriptor reports its end.
+    /// Wait until the enclave's descriptor reports its end, or for `limit`
+    /// (`None` is forever). `Ok(None)`: it still runs after `limit`.
     ///
     /// # Errors
     /// `poll` failed.
-    fn wait_exit(&mut self) -> io::Result<Exit>;
+    fn wait_exit(&mut self, limit: Option<Duration>) -> io::Result<Option<Exit>>;
 }
 
 /// Opens the device: the real one, or a fake in tests.
@@ -518,15 +519,21 @@ mod sys {
             Ok(())
         }
 
-        fn wait_exit(&mut self) -> io::Result<Exit> {
+        fn wait_exit(&mut self, limit: Option<Duration>) -> io::Result<Option<Exit>> {
             let fd = self.enclave_fd()?;
+            let started = std::time::Instant::now();
             loop {
-                match poll_one(fd, libc::POLLIN, POLL_FOREVER) {
-                    Ok(rev) if rev & libc::POLLHUP != 0 => return Ok(Exit::Exited),
+                let left = limit.map(|l| l.saturating_sub(started.elapsed()));
+                match poll_one(fd, libc::POLLIN, left.map_or(POLL_FOREVER, millis)) {
+                    Ok(rev) if rev & libc::POLLHUP != 0 => return Ok(Some(Exit::Exited)),
                     Ok(rev) if rev & (libc::POLLERR | libc::POLLNVAL) != 0 => {
-                        return Ok(Exit::Failed);
+                        return Ok(Some(Exit::Failed));
                     }
+                    // Nothing ended it: a wake-up for anything else must not
+                    // outlast the limit.
+                    Ok(_) if left.is_some_and(|l| l.is_zero()) => return Ok(None),
                     Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::TimedOut => return Ok(None),
                     Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                     Err(e) => return Err(e),
                 }
@@ -592,7 +599,7 @@ mod sys {
         fn echo(&mut self, _: u8) -> io::Result<()> {
             unsupported()
         }
-        fn wait_exit(&mut self) -> io::Result<Exit> {
+        fn wait_exit(&mut self, _: Option<Duration>) -> io::Result<Option<Exit>> {
             unsupported()
         }
     }

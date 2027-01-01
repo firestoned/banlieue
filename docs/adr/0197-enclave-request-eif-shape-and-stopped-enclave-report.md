@@ -8,6 +8,8 @@ SPDX-License-Identifier: Apache-2.0
 - **Date:** 2026-12-20
 - **Proposed:** 2026-12-20
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2027-01-01 (Decision 3, point 1: the running line is repeated
+  for the first five minutes of a boot)
 - **Related:** Decides the three follow-ups
   [ADR-0187](0187-nitro-enclaves-on-ec2.md) (Nitro Enclaves on EC2) left
   open, and nothing else of it. Builds on
@@ -33,7 +35,8 @@ SPDX-License-Identifier: Apache-2.0
   [ADR-0181](0181-all-cryptography-is-post-quantum.md) (no new key or
   signature is introduced here).
 
-Not implemented. Roadmap 27 phases B to F implement it. Accepted as written
+Implemented (roadmap 27), run live on `amd64` 2026-12-28 and 2027-01-01; the
+running line's repeat (Decision 3, amended) has not run live. Accepted as written
 on 2026-12-20: the three points the Proposed text left for the maintainer's
 confirmation (the EIF pull credentials, `Ready` left unchanged by a stopped
 enclave, the detection cadence) are decided below as recommended, and the
@@ -295,7 +298,11 @@ option, and phase E wires it.
    heartbeat is echoed, and
    `banlieue-ec2-guest: EnclaveStopped instance=<id> boot=<boot-id> reason=<word>`
    when the enclave's descriptor closes or the enclave exits, before or after
-   `GuestReady`. It repeats the stopped line on a fixed interval while it
+   `GuestReady`. It repeats the running line every 30 s for the first five
+   minutes (amended 2027-01-01: EC2's console misses the first seconds of an
+   instance that is stopped and started, so a line written once 14 s into the
+   second boot never appeared, and `EnclaveRunning` stayed absent for an
+   enclave that ran). It repeats the stopped line on a fixed interval while it
    stays stopped, so the line stays inside the console tail the provider
    reads. It never restarts the enclave.
 2. **The provider reads it.** For an `EC2Machine` with `enclaveEnabled`, the
