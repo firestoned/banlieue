@@ -7,6 +7,46 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2027-01-01 16:45] - build(deps): dependency updates before v0.8.0 (roadmap 29)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.lock`: `cargo update` within current requirements, 27 packages
+  (reqwest 0.13.6, thiserror 2.0.31, syn 3.0.15, serde_json 1.0.158,
+  anyhow 1.0.106, uuid 1.30.1, hyper-util 0.1.23, wasm-bindgen 0.2.132 and
+  their companions). reqwest 0.13.6 drops tower-http 0.6.11, one duplicate
+  fewer.
+- `crates/banlieue-libvirt/fuzz/Cargo.lock`: cc 1.17.0, find-msvc-tools
+  0.1.19, syn 3.0.15, thiserror 2.0.31.
+- `Dockerfile.chainguard`: `glibc-dynamic:latest` pinned to its current
+  digest. The distroless and `debian:13-slim` pins were already current.
+- `docs/poetry.lock`: 14 minor updates (babel, certifi, charset-normalizer,
+  click, idna, markdown, markupsafe, mkdocs-git-revision-date-localized-plugin,
+  packaging, platformdirs, pygments, pyyaml, urllib3, bracex), locked with
+  Poetry 2.5.1.
+- `.github/community/29-deferred-dependency-upgrades.md` (new),
+  `ROADMAPS.md`, `.github/community/README.md`: roadmap 29 tracks
+  semver-breaking bumps that wait on upstream; item A is jiff 1.x.
+
+### Why
+Release prep for v0.8.0 takes the within-requirement updates first, so the
+VEX and `deny.toml` reviews see the lockfile and images that will ship.
+
+Deferred, not in v0.8.0:
+- **jiff 0.2 to 1.x**: the workspace pin must be the jiff k8s-openapi uses
+  for `Time`, and k8s-openapi 0.29.0 is still on 0.2 (master has moved to
+  jiff 1, unreleased; kube 5.3.0 requires k8s-openapi 0.29). Roadmap 29 A.
+- **vim_rs 0.8, quick-xml 0.43**: semver-breaking, each to its own PR.
+- **Docs majors** (pymdown-extensions 14, python-dateutil 4, backrefs 8,
+  watchdog 7): need a `make docs` check of their own.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-01 16:30] - fix(ec2): a host refusal never buys a second Mac host, and the macOS guide (ADR-0196 amended, roadmap 28)
 
 **Author:** Erick Bourgeois
