@@ -1,0 +1,64 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# Macs from Git: a Flux Operator ResourceSet that renders one macOS
+# VirtualMachine per input (roadmap 28). Read
+# https://github.com/firestoned/banlieue/blob/main/docs/src/providers/ec2.md
+# (section "macOS on EC2 Mac instances") first.
+#
+# It needs the Flux Operator, whose CRDs banlieue does not ship, so it lives
+# in a directory of its own: `kubectl apply -f examples/` does not read it.
+# The Provider, VMClass and VMImage it names are in
+# examples/42-virtualmachine-ec2-mac.yaml. Checked against the ResourceSet
+# CRD of Flux Operator v0.66.0; not yet run against AWS.
+#
+# COST: each input can allocate a Dedicated Host, which AWS bills for at least
+# 24 hours. The Provider's maxHosts caps how many: with maxHosts 1, the second
+# Mac below waits for the first one's host.
+#
+#   add an input            creates a Mac.
+#   power: PoweredOff       stops it, keeps its disk and gives its host back.
+#   remove an input         DELETES the Mac and its disk, and its host is
+#                           scrubbed. So does deleting this ResourceSet.
+#
+# It acts as the ServiceAccount in ec2-mac-rbac.yaml. Apply that file first,
+# and delete it only after every Mac is gone: without the account or its Role,
+# deleting this ResourceSet leaves the Macs running, and billing.
+#
+# Do not set the annotation fluxcd.controlplane.io/force: a VirtualMachine's
+# classRef and imageRef are immutable, and "force" answers a change to either
+# by deleting the Mac and making a new one.
+---
+apiVersion: fluxcd.controlplane.io/v1
+kind: ResourceSet
+metadata:
+  name: mac-builders
+  namespace: banlieue-system
+spec:
+  serviceAccountName: mac-builders
+  # No "wait: true": its built-in check can pass before banlieue has reported
+  # anything, and otherwise passes when the instance runs, minutes before
+  # macOS answers. ec2-mac-kustomization.yaml waits for the guest instead.
+  inputs:
+    - name: ios-build-01
+      power: PoweredOn
+    - name: ios-build-02
+      power: PoweredOn
+  resources:
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      metadata:
+        name: << inputs.name >>
+        namespace: banlieue-system
+      spec:
+        classRef:
+          name: mac-m2
+        imageRef:
+          name: macos-xcode
+        placement:
+          providerSelector:
+            matchLabels:
+              env: aws-mac
+        desiredPowerState: << inputs.power >>
+        # Never re-create a Mac elsewhere: that would lose its disk.
+        migrationPolicy: never

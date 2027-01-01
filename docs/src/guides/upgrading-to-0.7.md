@@ -562,6 +562,15 @@ notes and in this guide, before a later release removes or retypes it. The
 build contexts are refused, and the quota, capacity and throttling refusals
 are verified against a test double only.
 
+## After 0.7.9: EC2 Mac hosts
+
+Only for sites that set `maxHosts` above 0. Up to 0.7.9, a new Mac host that
+refused a launch could be replaced by a second one, which AWS bills for at
+least 24 hours, when `maxHosts` allowed it. The release after 0.7.9 keeps the
+first host and tries again. Until you upgrade, `maxHosts: 1` rules it out. No
+step is required. The guide has a new
+[macOS section](../providers/ec2.md#11-macos-on-ec2-mac-instances).
+
 ## After 0.7.4: EC2 is first-class
 
 From the release after 0.7.4, the `ec2` provider class is no longer alpha.

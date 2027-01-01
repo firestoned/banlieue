@@ -1,0 +1,50 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# The account ec2-mac-resourceset.yaml acts as (roadmap 28). It can touch
+# VirtualMachines in one namespace only. If they name a userData Secret or
+# ConfigMap, it must also be allowed to "get" that one object.
+#
+# It must outlive the ResourceSet. When a ResourceSet is deleted, the Flux
+# Operator deletes its VirtualMachines as this account. If the account or its
+# permission is already gone, it only logs that and lets the ResourceSet go,
+# and the Macs run on, billing, with nothing managing them. A Flux
+# Kustomization deletes everything it applied without waiting in between, so
+# the annotation below makes it leave these three objects behind. Delete them
+# by hand once no Mac is left.
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mac-builders
+  namespace: banlieue-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mac-builders
+  namespace: banlieue-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+rules:
+  - apiGroups: [banlieue.io]
+    resources: [virtualmachines]
+    verbs: [get, list, watch, create, update, patch, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mac-builders
+  namespace: banlieue-system
+  annotations:
+    kustomize.toolkit.fluxcd.io/prune: disabled
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mac-builders
+subjects:
+  - kind: ServiceAccount
+    name: mac-builders
+    namespace: banlieue-system
