@@ -26,6 +26,49 @@ RUSTSEC-2026-0740: one message from a peer on the bus could cut a program off fr
 - [ ] Config change only
 - [ ] Documentation only
 
+## [2026-12-31 11:50] - feat(lambda-microvms): the class is first-class (ADR-0186 amended, roadmap 25)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-lambda-microvms/tests/e2e_orphan.rs` and `make lambda-microvms-orphan-e2e`: a provider restarted mid-create adopts its MicroVM, and the orphan sweep ends only a MicroVM no machine records.
+
+### Changed
+- `tests/e2e_machine.rs`: checks that the MicroVM's KMS key is the `Provider`'s `kmsKeyArn`, or none.
+- ADR-0186, the Lambda MicroVMs guide, provider index, comparison, upgrading guide, README, mkdocs navigation, CALM, roadmap 25 and `ROADMAPS.md`: `lambda-microvms` is first-class from the release after v0.7.9, `kmsKeyArn` included. OCI build contexts stay refused; the quota, capacity and throttling refusals are recorded as verified against the fake only.
+- Threat model full pass: the customer managed key entry is closed and the source binding's KMS exemption is recorded as measured; one new accepted risk (the fake-only refusals). No new component, actor or boundary.
+
+### Tests
+Live on v0.7.9 in the production topology, 2026-12-31: `lambda-microvms-orphan-e2e` 2 of 2 (1276 s); with a customer managed key, publish, `lambda-microvms-e2e` (25 s), `lambda-microvms-pool-e2e` 2 of 2 (165 s), a new version, prune and delete, and one launch with a run payload by hand. 175 unit tests, clippy and fmt clean.
+
+### Why
+An audit against ADR-0186 C1 found that adoption after a restart and the orphan sweep had never run live for this class, though the listed conditions were all met.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Tests and documentation only
+
+## [2026-12-30 01:20] - docs: live results on v0.7.9 (roadmaps 25, 27)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `docs/src/providers/lambda-microvms.md`, `docs/src/guides/upgrading-to-0.7.md`: an idle MicroVM stays suspended only with `autoResume: true`; without it banlieue resumes a `PoweredOn` machine within about a minute.
+- Roadmap 27 and `ROADMAPS.md`: `make ec2-enclave-refusal-e2e` passed on v0.7.9 (Hadron and Debian 13, 2 of 2 each); the stop condition is ticked. Open: a stopped enclave, `arm64`, the graduation checklist.
+- Roadmap 25, `ROADMAPS.md` and ADR-0186's evidence row: both Lambda MicroVMs suites, publish, a new version, prune and delete passed again on v0.7.9, and a MicroVM left to its 8-hour maximum lifetime ended with the `VirtualMachine` reporting `Expired`. That ticks roadmap 25's last definition-of-done box.
+- `docs/src/providers/lambda-microvms.md`: a troubleshooting row for an expired `VirtualMachine` outside a pool.
+
+### Why
+The v0.7.9 live runs. The idle check showed that the v0.7.9 fix alone does not keep an idle MicroVM asleep.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2026-12-29 22:30] - build(deps): flate2 1.2.0
 
 **Author:** Erick Bourgeois

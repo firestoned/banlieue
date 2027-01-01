@@ -166,7 +166,7 @@ help: ## Show this help
         release-manifests install-yaml crds-yaml admission-policies-yaml network-policies-yaml \
         kind-capi-create kind-capi-delete kind-capi-init kind-e2e-capi kind-e2e-capi-logs \
         kind-e2e-capi-bootstrap kind-e2e-capi-bootstrap-run \
-        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
+        claim-live-test claim-policy-live-test move-fields-policy-live-test provider-ref-policy-live-test credentialsref-policy-live-test address-live-test pool-claim-e2e vsphere-pool-claim-e2e azure-pool-claim-e2e azure-sealing-isolation-e2e ch-e2e ch-gpu-e2e ch-vtpm-e2e ch-deferred-e2e ch-restart-e2e ch-host-install-test ch-polkit-test hostca-policy-test ektrustbundle-policy-test azure-governance-policy-test azure-custom-data-policy-test ec2-governance-policy-test ec2-attestation-keys-policy-test enclave-measurements-policy-test ec2-hosts-finalizer-policy-test lambda-microvms-policy-test lambda-microvms-e2e lambda-microvms-pool-e2e lambda-microvms-orphan-e2e lambda-microvms-live-test lambda-microvms-context-zip ec2-e2e ec2-mac-e2e ec2-pool-e2e ec2-sealed-pool-e2e ec2-orphan-e2e ec2-sealing-isolation-e2e ec2-e2e-all ec2-enclave-e2e ec2-enclave-pool-e2e ec2-enclave-refusal-e2e provider-connection-policy-test provider-bench ch-pool-timings \
         dev-oidc-up dev-oidc-attach dev-oidc-github-creds dev-oidc-login \
         dev-oidc-try-claim dev-oidc-status dev-oidc-down \
         dev-oidc-k0s-up dev-oidc-k0s-login dev-oidc-k0s-grant \
@@ -1008,6 +1008,15 @@ lambda-microvms-pool-e2e: ## Lambda MicroVMs: GuestReady pool warms -> claim bin
 	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_IMAGE_ARN" || { \
 	  $(call LAMBDA_MICROVMS_E2E_HELP,lambda-microvms-pool-e2e,e2e_pool_claim); }
 	cargo test -p banlieue-provider-lambda-microvms --test e2e_pool_claim -- \
+	  --ignored --nocapture --test-threads=1
+
+lambda-microvms-orphan-e2e: ## Lambda MicroVMs: restart the provider mid-create -> the same MicroVM; orphan one -> the sweep ends it and nothing else, about 30 min (roadmap 25; CHANGES the cluster: pauses and scales the Provider's workload; LOCAL ONLY)
+	@test -n "$$BANLIEUE_E2E_PROVIDER" -a -n "$$BANLIEUE_E2E_IMAGE" -a -n "$$BANLIEUE_E2E_CLASS" -a -n "$$BANLIEUE_E2E_IMAGE_ARN" || { \
+	  $(call LAMBDA_MICROVMS_E2E_HELP,lambda-microvms-orphan-e2e,e2e_orphan); }
+	BANLIEUE_E2E_PROVIDER_WORKLOAD="$${BANLIEUE_E2E_PROVIDER_WORKLOAD:-banlieue-provider-lambda-microvms-$$BANLIEUE_E2E_PROVIDER}" \
+	BANLIEUE_E2E_PROVIDER_STOP="$${BANLIEUE_E2E_PROVIDER_STOP:-$(CURDIR)/scripts/ec2-e2e-provider.sh stop}" \
+	BANLIEUE_E2E_PROVIDER_START="$${BANLIEUE_E2E_PROVIDER_START:-$(CURDIR)/scripts/ec2-e2e-provider.sh start}" \
+	  cargo test -p banlieue-provider-lambda-microvms --test e2e_orphan -- \
 	  --ignored --nocapture --test-threads=1
 
 lambda-microvms-live-test: ## Lambda MicroVMs: banlieue-aws's client against the real service (images, quota, run/suspend/resume/terminate of one MicroVM); no cluster (roadmap 25 phase B; LOCAL ONLY, never CI)

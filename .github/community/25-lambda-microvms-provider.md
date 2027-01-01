@@ -29,21 +29,19 @@
 > shared (boot ID, build-time keys) with the kernel random source reseeded.
 > Roadmap 22 phase C (the shared crate) is in. Phases A to G next.
 >
-> **L1 to L4 met (2026-12-27); the class keeps the alpha label until the
-> maintainer moves it** (see [Exit from alpha](#exit-from-alpha-adr-0186)
-> below). L2 passed on v0.7.8 and found one more bug, fixed in the tree for
-> the next release: a `VMImage` deleted and made again with the same name
-> and context could not publish. The production-topology run of 2026-12-09/10 on v0.7.4 (an
-> operator-rendered `Provider`, the shipped IAM with the source binding,
-> web identity, publish and delete as the provider's own Jobs) passed both
-> e2e suites, publish, a new version, delete and the client's run test, and
-> exercised session revocation. It found four bugs, fixed on the branch
-> with tests first: the IAM `NotResource` refused at `CreatePolicy`, the
-> client's decode of a just-launched MicroVM's `null` fields, prune never
-> running with a major-pinned base, and the `Provider` reconciler looping
-> while its role was refused. Known
-> limitations it may keep after graduation: a `Provider` with `kmsKeyArn`
-> not run live, and OCI build contexts (refused as `OciContextUnsupported`).
+> **First-class from the release after v0.7.9 (2026-12-31)**, by the
+> amendment to [ADR-0186](../../docs/adr/0186-provider-class-graduation-criteria.md)
+> (see [Exit from alpha](#exit-from-alpha-adr-0186) below). An audit against
+> its C1 found two paths L1 to L4 had not asked for and that had never run
+> live, adoption after a provider restart and the orphan sweep; both passed
+> on 2026-12-31 (`make lambda-microvms-orphan-e2e`), as did every machine,
+> pool and image path with a customer managed KMS key. Known limitations: OCI
+> build contexts (refused as `OciContextUnsupported`), and the quota,
+> capacity and throttling refusals, verified against the fake only.
+>
+> *Was (2026-12-29): L1 to L4 met, alpha. L2 passed on v0.7.8 and v0.7.9; the
+> production-topology run of 2026-12-09/10 on v0.7.4 found four bugs and the
+> v0.7.8 run one more, all fixed with tests first.*
 >
 > *Was (2026-12-09): both e2e suites and a publish passed live 2026-12-07
 > against kind with local binaries and a hand-run publish; L1 partly done.*
@@ -220,7 +218,11 @@ The class leaves alpha by an amendment to ADR-0186 once all of these hold:
       `VMImage` as they were. The first publish failed: the `VMImage` had
       the name and context of one deleted on 2026-12-10, and the client
       token left out the owner's UID (fixed, with tests; the run went on
-      under another name).*
+      under another name). Again 2026-12-29 on v0.7.9: `e2e_machine` once per
+      power path (28 s, and 65 s with `autoResume`), `e2e_pool_claim` 2 of 2
+      in 164 s, and the same name and context that v0.7.8 refused published
+      in just over two minutes; a new version, prune of the superseded one
+      only, and delete passed.*
 - [x] **L3.** `live_lambda_microvms.rs` `run_suspend_resume_terminate`
       passes with a site egress connector. *Done 2026-12-10: 3 of 3, as the
       provider role by web identity from the site egress.*
@@ -228,6 +230,18 @@ The class leaves alpha by an amendment to ADR-0186 once all of these hold:
       and drops ⏳. *Done 2026-12-10: `make provider-bench`, no SSH, class
       `lmvm-small` (1 vCPU, 1 GiB, size 512, not the standard shape),
       4 of 5 runs: `GuestReady` 4.1 s, delete 5.8 s.*
+- [x] **C1 audit.** Every documented lifecycle path has run live. *Done
+      2026-12-31 on v0.7.9: `make lambda-microvms-orphan-e2e` 2 of 2 in
+      1276 s (a restart mid-create adopts the same MicroVM by its client
+      token; the sweep ends an orphan at 1247 s and leaves a recorded MicroVM
+      alone).*
+- [x] **`kmsKeyArn`.** *Done 2026-12-31 on v0.7.9, under only
+      `bootstrap/provider-kms.json`, `bootstrap/publisher-kms.json` and
+      `setup/kms-key-policy-lambda.json`: publish, `e2e_machine` (25 s),
+      `e2e_pool_claim` 2 of 2 (165 s), a new version, prune of the
+      superseded one, and delete; and one launch with a run payload by
+      hand, which no suite sends. An OCI context was refused live with
+      `OciContextUnsupported` and no Job (2026-12-30).*
 
 ## Out of scope
 
@@ -243,7 +257,7 @@ Roadmaps 20 and 22, ADR-0052, 0097, 0108, 0109, 0135 and 0137, and roadmap
 ## Definition of done
 
 - [x] ADR-0168 accepted, either way. *Go, 2026-12-05.*
-- [ ] If go: stop condition above verified live (no account ID, ARN or
+- [x] If go: stop condition above verified live (no account ID, ARN or
       endpoint committed); ADR-0169 accepted with its threat-model pass;
       `cargo deny` clean; provider comparison and `ROADMAPS.md` updated.
       *2026-12-26 audit: all of it holds except one part of the stop
@@ -255,5 +269,14 @@ Roadmaps 20 and 22, ADR-0052, 0097, 0108, 0109, 0135 and 0137, and roadmap
       check `expiresAt`, not the expiry itself).*
       *2026-12-27: a MicroVM left to reach 8 hours on v0.7.8 was ended after
       five idle minutes instead: an unset `suspendedSeconds` was sent as 0,
-      which the service reads as "end it when idle". Fixed in the tree for
-      the next release; the expiry itself is still to be seen.*
+      which the service reads as "end it when idle". Fixed in v0.7.9.*
+      *2026-12-29 on v0.7.9: an idle MicroVM (`maxIdleSeconds: 300`, no
+      `suspendedSeconds`) was suspended after five minutes. Without
+      `autoResume` banlieue resumed it within about a minute, as ADR-0169
+      Decision 3 says, and the cycle repeated; with `autoResume: true` it
+      stayed suspended and `GuestReady`.*
+      *2026-12-30: that MicroVM stayed suspended until its maximum lifetime
+      and the service ended it. Within about a minute of `expiresAt` the
+      `LambdaMicrovmMachine` had `terminationReason: Expired` and the
+      `VirtualMachine` had `Ready=False`, reason `Expired`, "MicroVM exceeded
+      maximum lifetime." It was not relaunched. The stop condition holds.*

@@ -262,6 +262,16 @@ impl Fixture {
             .unwrap_or_default()
     }
 
+    /// The `Provider`'s customer managed KMS key, when it names one.
+    fn kms_key_arn(&self) -> Option<String> {
+        self.provider
+            .spec
+            .connection
+            .lambda_microvms
+            .as_ref()
+            .and_then(|c| c.kms_key_arn.clone())
+    }
+
     /// Whether the `Provider`'s idle policy resumes a suspended MicroVM on
     /// its first request, which makes a suspended MicroVM count as
     /// `PoweredOn`.
@@ -480,6 +490,13 @@ async fn run(fx: &Fixture, name: &str, launched: &mut Option<String>) {
     assert!(
         st.addresses.iter().any(|a| a.address == live.endpoint),
         "the endpoint is the machine's address"
+    );
+    // With a customer managed key on the `Provider`, the account must say
+    // this MicroVM uses it: a run that dropped the key would pass otherwise.
+    assert_eq!(
+        live.kms_key_identifier,
+        fx.kms_key_arn(),
+        "the MicroVM's KMS key is the Provider's kmsKeyArn"
     );
 
     // --- suspend, then resume the same MicroVM ------------------------------
