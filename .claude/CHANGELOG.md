@@ -7,6 +7,25 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2026-12-31 17:45] - fix(deps): zbus 6.12.0 for RUSTSEC-2026-0740
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.lock`: zbus 6.9.0 to 6.12.0 (with `zbus_macros`, `zbus_utils`, `zocket` and `zruntime`). No `Cargo.toml` change; the fuzz lockfile has no zbus.
+
+### Tests
+`cargo deny check`: advisories failed before, all four checks pass after. Clippy `-D warnings` and the tests of the two crates that build it, `banlieue-provider-cloud-hypervisor` and `banlieue-host`, pass.
+
+### Why
+RUSTSEC-2026-0740: one message from a peer on the bus could cut a program off from D-Bus or use up its memory. The Cloud Hypervisor provider is a client of systemd on the host's bus. The new advisory also failed `cargo-deny` on every pull request.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (Cloud Hypervisor hosts, with the next release)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-29 22:30] - build(deps): flate2 1.2.0
 
 **Author:** Erick Bourgeois
