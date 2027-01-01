@@ -796,9 +796,9 @@ their content is unchanged.
 The pool and sealed-pool e2e suites passed under the same files on
 2026-11-30, so all four suites of `make ec2-e2e-all` have passed live.
 
-**Mac Dedicated Hosts: not yet run live.** `provider-mac.json` and the
-host statements in `runtime-base.json` pass `make ec2-iam-check` and match
-the calls the `banlieue-aws` client makes against its fake, but no host has
-been allocated under them. The quota has been raised in a real account and
-nothing else. Running them live, from a boundary that carries them, is the
-first step of the Mac phase 0 run (roadmap 28).
+**Mac Dedicated Hosts: run live by hand, 2026-12-28 and 29.** Under
+`provider-mac.json` and a boundary that carries its statements, the provider
+allocated two `mac2-m2.metal` hosts, launched, stopped and started Macs on
+them, and released both after 24 hours (roadmap 28). IAM's refusals of other
+host types, counts and tags were checked with the policy simulator only, and
+`make ec2-mac-e2e` has not been run.

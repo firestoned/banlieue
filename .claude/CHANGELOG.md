@@ -7,6 +7,31 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 634 entries to
 [`2026-12-16.md`](changelog/2026-12-16.md).
 
+## [2027-01-01 16:30] - fix(ec2): a host refusal never buys a second Mac host, and the macOS guide (ADR-0196 amended, roadmap 28)
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `crates/banlieue-provider-ec2/src/reconciler/{mac_machine,hosts,ec2machine}.rs`: a Mac's Dedicated Host that refuses a launch or a start is given up only when `DescribeHosts` shows why (taken, scrubbed, released, of another type or zone). Otherwise it is kept and tried again every 15 s (`after_refusal`). A free host of another Mac type is no longer assigned.
+- `crates/banlieue-aws/src/error.rs`: `UnavailableHostRequirements`, `UnsupportedInstanceTypeOnHost` and `ZonesMismatched` are host refusals, not permanent ones; the fake answers the last two as AWS documents them.
+- `crates/banlieue-provider-ec2/tests/e2e_mac.rs`, `Makefile`: `BANLIEUE_E2E_MAC_ONE_HOST=yes` runs `make ec2-mac-e2e` on one host, waiting for its scrub.
+- `docs/src/providers/ec2.md` section 11, `comparison.md`: the macOS guide (cost, setup, an Xcode AMI, user data, signing keys, power, deletion, troubleshooting, limitations).
+- `docs/src/guides/upgrading-to-0.7.md`: a section for sites that run Macs.
+- `examples/flux/`: a Flux `ResourceSet` that renders one Mac per input, with health checks that wait for the guest. Its RBAC outlives the `ResourceSet`, so deleting both cannot orphan a billing Mac through deletion order.
+- Statements that no Mac had run live are corrected (README of the provider, example 42, threat model).
+
+### Tests
+Unit tests first: a refused new host that turns `pending` allocated a second one on the old code. fmt, clippy `-D warnings` and the tests of `banlieue-aws` and `banlieue-provider-ec2` pass; `make docs`, `ec2-iam-check` and `check-infra-identifiers` pass. The Flux health checks were run offline with Flux's own libraries. Not run live.
+
+### Threat model
+Full pass: no new boundary or actor; the Mac billing row cites `after_refusal`, and whoever merges in Git is named as a user who can cause the cost.
+
+### Impact
+- [ ] Breaking change
+- [x] Requires cluster rollout (the EC2 provider, where Macs are used)
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2026-12-31 17:45] - fix(deps): zbus 6.12.0 for RUSTSEC-2026-0740
 
 **Author:** Erick Bourgeois

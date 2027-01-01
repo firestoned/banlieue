@@ -167,7 +167,7 @@ mod tests {
         let young = host("h-0000000000000002", ZONE_A, HostState::Available, DAY / 4);
         let v = view(vec![old, young], &[]);
         assert_eq!(
-            plan(&v, ZONE_A, 2),
+            plan(&v, ZONE_A, MAC2_M2_METAL, 2),
             Placement::Assign("h-0000000000000002".into())
         );
     }
@@ -180,22 +180,48 @@ mod tests {
             h
         };
         let none = view(Vec::new(), &[]);
-        assert_eq!(plan(&none, ZONE_A, 1), Placement::Allocate);
-        assert_eq!(plan(&none, ZONE_A, 0), Placement::AwaitHost);
+        assert_eq!(plan(&none, ZONE_A, MAC2_M2_METAL, 1), Placement::Allocate);
+        assert_eq!(plan(&none, ZONE_A, MAC2_M2_METAL, 0), Placement::AwaitHost);
 
         let full = view(vec![busy("h-0000000000000001", ZONE_A)], &[]);
-        assert_eq!(plan(&full, ZONE_A, 1), Placement::AwaitHost);
-        assert_eq!(plan(&full, ZONE_A, 2), Placement::Allocate);
+        assert_eq!(plan(&full, ZONE_A, MAC2_M2_METAL, 1), Placement::AwaitHost);
+        assert_eq!(plan(&full, ZONE_A, MAC2_M2_METAL, 2), Placement::Allocate);
 
         // A scrubbing host never delays a machine while there is room.
         let scrub = view(
             vec![host("h-0000000000000002", ZONE_A, HostState::Pending, DAY)],
             &[],
         );
-        assert_eq!(plan(&scrub, ZONE_A, 2), Placement::Allocate);
-        assert_eq!(plan(&scrub, ZONE_A, 1), Placement::AwaitScrub);
+        assert_eq!(plan(&scrub, ZONE_A, MAC2_M2_METAL, 2), Placement::Allocate);
+        assert_eq!(
+            plan(&scrub, ZONE_A, MAC2_M2_METAL, 1),
+            Placement::AwaitScrub
+        );
         // Scrubbing in another zone does not help this one.
-        assert_eq!(plan(&scrub, ZONE_B, 1), Placement::AwaitHost);
+        assert_eq!(plan(&scrub, ZONE_B, MAC2_M2_METAL, 1), Placement::AwaitHost);
+    }
+
+    /// EC2 refuses it every time (`UnsupportedInstanceTypeOnHost`), so it is
+    /// neither taken nor waited for.
+    #[test]
+    fn a_host_of_another_mac_type_is_never_planned() {
+        const OTHER_TYPE: &str = "mac2.metal";
+        let of = |type_: &str, state: HostState| {
+            let mut h = host("h-0000000000000001", ZONE_A, state, DAY);
+            h.instance_type = type_.into();
+            view(vec![h], &[])
+        };
+        let free = of(OTHER_TYPE, HostState::Available);
+        assert_eq!(plan(&free, ZONE_A, MAC2_M2_METAL, 2), Placement::Allocate);
+        assert_eq!(plan(&free, ZONE_A, MAC2_M2_METAL, 1), Placement::AwaitHost);
+        let scrub = of(OTHER_TYPE, HostState::Pending);
+        assert_eq!(plan(&scrub, ZONE_A, MAC2_M2_METAL, 1), Placement::AwaitHost);
+        // EC2 left the type out: not ruled out, or a second host is bought.
+        let untyped = of("", HostState::Available);
+        assert_eq!(
+            plan(&untyped, ZONE_A, MAC2_M2_METAL, 2),
+            Placement::Assign("h-0000000000000001".into())
+        );
     }
 
     #[test]
@@ -206,7 +232,7 @@ mod tests {
         };
         let v = HostView::new(Vec::new(), &key(), UID, BTreeSet::new(), &ledger, now());
         assert_eq!(v.held(), 1);
-        assert_eq!(plan(&v, ZONE_A, 1), Placement::AwaitHost);
+        assert_eq!(plan(&v, ZONE_A, MAC2_M2_METAL, 1), Placement::AwaitHost);
         assert_eq!(v.counts().unseen, 1);
     }
 

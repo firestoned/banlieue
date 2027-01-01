@@ -106,23 +106,26 @@
 //!   [`crate::retry::SUSTAINED_THROTTLE_COUNT`] of them within the window;
 //!   [`FakeEc2::reset_throttling`] stands for the window passing.
 //!
-//! - **Dedicated Hosts** (ADR-0196): AWS's documented codes, none of them
-//!   seen live yet. `AllocateHosts` answers `HostLimitExceeded` at the quota
+//! - **Dedicated Hosts** (ADR-0196): codes from AWS's "Error codes" page,
+//!   none of them seen live yet. `AllocateHosts` answers `HostLimitExceeded` at the quota
 //!   of [`crate::host::host_quota_code`], `InsufficientHostCapacity` (500)
 //!   in a zone out of capacity, `UnsupportedHostConfiguration` where the
 //!   type is not offered, and `UnauthorizedOperation` for anything but one
 //!   tagged `mac2-m2.metal` host with auto-placement and recovery off. A
 //!   launch or a start on a host answers `InsufficientCapacityOnHost` when it
 //!   is taken, `InvalidHostState` while it is scrubbed,
-//!   `IncompatibleHostRequirements` for another type or zone and
-//!   `InvalidHostID.NotFound` once released. A stop or a terminate leaves the
+//!   `UnsupportedInstanceTypeOnHost` for another type, `ZonesMismatched` for
+//!   another zone and `InvalidHostID.NotFound` once released. AWS lists
+//!   `IncompatibleHostRequirements` and `UnavailableHostRequirements` without
+//!   saying what causes either, so the fake answers them only when told to
+//!   ([`FakeEc2::set_host_refusal`]). A stop or a terminate leaves the
 //!   host `pending` ([`FakeEc2::set_host_scrub_describes`]). `ReleaseHosts`
 //!   refuses an occupied host, a scrubbed one and one under 24 hours old
 //!   ([`FakeEc2::age_host`]). **Assumed, for roadmap 28's phase 0 to
 //!   confirm**: the code for the 24 hours and for a Mac launched without a
 //!   host, that a host cannot be released while scrubbed, that a move to
-//!   another zone is refused by `ModifyInstancePlacement` and not by the
-//!   start, and that Macs use no vCPU quota. Simpler than EC2: a released
+//!   a host of another type or zone is refused by `ModifyInstancePlacement`
+//!   and not by the start, and that the type is checked before the zone, and that Macs use no vCPU quota. Simpler than EC2: a released
 //!   host stops counting against the quota at once.
 //!
 //! What EC2 allows, the fake allows: terminating an instance that is

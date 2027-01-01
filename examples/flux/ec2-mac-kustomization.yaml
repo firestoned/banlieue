@@ -1,0 +1,61 @@
+# Copyright (c) 2026 Erick Bourgeois, banlieue
+# SPDX-License-Identifier: Apache-2.0
+#
+# A Flux Kustomization that applies ec2-mac-rbac.yaml and
+# ec2-mac-resourceset.yaml from Git and is Ready only once each Mac answers
+# (roadmap 28). It lives in Flux's own configuration, not in the path it
+# applies.
+#
+# Why the expressions: Flux's built-in check never reads GuestReady and never
+# reports a VirtualMachine as failed. The guide has the whole table:
+# https://github.com/firestoned/banlieue/blob/main/docs/src/providers/ec2.md
+# (section "Macs from Git with Flux").
+#
+# Give Macs a Kustomization of their own: while one waits, it applies nothing
+# else.
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: mac-builders
+  namespace: flux-system
+spec:
+  interval: 1h
+  retryInterval: 10m
+  # A launch takes 6 to 20 minutes. Behind a host scrub, allow 5h.
+  timeout: 45m
+  path: ./macs
+  prune: true
+  sourceRef:
+    kind: GitRepository
+    name: fleet
+  # The VirtualMachines are made by the ResourceSet, not by this
+  # Kustomization, so "wait: true" would not look at them: name each one.
+  healthChecks:
+    - apiVersion: fluxcd.controlplane.io/v1
+      kind: ResourceSet
+      name: mac-builders
+      namespace: banlieue-system
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      name: ios-build-01
+      namespace: banlieue-system
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      name: ios-build-02
+      namespace: banlieue-system
+  healthCheckExprs:
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      # Nothing but a person changes these. Every other refusal (host limit,
+      # scrub, zone, quota, throttling) can pass, so it stays in progress.
+      failed: >-
+        status.conditions.exists(c, c.status == 'False' && (
+          (c.type == 'InfrastructureReady' &&
+            c.reason in ['InstanceTerminated', 'InvalidSpec', 'CreateRefused']) ||
+          (c.type == 'Scheduled' &&
+            c.reason in ['InstanceSizeUnmapped', 'MacTypeRequired', 'MacImageRequired'])))
+      current: >-
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True') &&
+        (spec.desiredPowerState == 'PoweredOff' ||
+          status.conditions.exists(c, c.type == 'GuestReady' && c.status == 'True'))

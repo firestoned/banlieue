@@ -1002,17 +1002,27 @@ async fn create(
             }
         }
         Err(e) if e.is_host_unavailable() && host_id.is_some() => {
-            mac_machine::drop_host(&mut status, &e.status_message(), generation);
+            let (requeue, message) = mac_machine::after_refusal(
+                api,
+                hosts,
+                spec,
+                &mut status,
+                None,
+                &e,
+                generation,
+                now,
+            )
+            .await;
             not_ready(
                 &mut status,
                 host_conditions::REASON_AWAITING,
-                e.status_message(),
+                message,
                 generation,
             );
             Pass {
                 status,
                 provider_id: None,
-                requeue: FAST_POLL,
+                requeue,
             }
         }
         Err(e) => match create_failure_reason(&e) {
@@ -1089,7 +1099,7 @@ enum MacStart {
 }
 
 /// Whether `error` says the host named cannot take the instance now, or is
-/// gone: another host in the zone is needed.
+/// gone. [`mac_machine::after_refusal`] then decides whether to keep it.
 fn host_refused(error: &AwsError) -> bool {
     error.is_host_unavailable() || error.is_not_found()
 }
@@ -1135,31 +1145,26 @@ async fn start_mac(
         HostGate::Aws(e) => return MacStart::Aws(e),
         HostGate::Failed(message) => return MacStart::Failed(message),
     };
-    if instance.host_id.as_deref() != Some(host_id.as_str()) {
-        match api.set_instance_host(id, &host_id).await {
-            Ok(()) => {
-                info!(instance_id = id, host = %host_id, "pointed the stopped Mac at its new host")
-            }
-            Err(e) if host_refused(&e) => return host_lost(status, &e, generation),
-            Err(e) => return MacStart::Aws(e),
-        }
-    }
-    match api.start_instance(id).await {
+    let moved = if instance.host_id.as_deref() == Some(host_id.as_str()) {
+        Ok(())
+    } else {
+        api.set_instance_host(id, &host_id).await.inspect(|()| {
+            info!(instance_id = id, host = %host_id, "pointed the stopped Mac at its new host");
+        })
+    };
+    let started = match moved {
+        Ok(()) => api.start_instance(id).await,
+        Err(e) => Err(e),
+    };
+    match started {
         Ok(after) => MacStart::Started(after),
-        Err(e) if host_refused(&e) => host_lost(status, &e, generation),
+        Err(e) if host_refused(&e) => {
+            let (requeue, message) =
+                mac_machine::after_refusal(api, hosts, spec, status, Some(id), &e, generation, now)
+                    .await;
+            MacStart::Wait { requeue, message }
+        }
         Err(e) => MacStart::Aws(e),
-    }
-}
-
-/// The host could not take the instance: drop it and find another soon.
-fn host_lost(status: &mut EC2MachineStatus, error: &AwsError, generation: i64) -> MacStart {
-    let message = error.status_message();
-    mac_machine::drop_host(status, &message, generation);
-    MacStart::Wait {
-        requeue: FAST_POLL,
-        message: format!(
-            "the Dedicated Host could not take the instance ({message}); choosing another"
-        ),
     }
 }
 

@@ -11,7 +11,8 @@ SPDX-License-Identifier: Apache-2.0
   architecture, the `osFamily` check, waiting for a new host, and the
   scheduling reasons, as built); 2026-12-28 (Decisions 7 and 8, from the
   first live run: `GuestReady` is the instance status check, and IMDS stays
-  on); 2026-12-29 (Decision 5: when the reason is `MacHostLimitReached`)
+  on); 2026-12-29 (Decision 5: when the reason is `MacHostLimitReached`);
+  2027-01-01 (Decision 3: an error code never gives a host up)
 - **Related:** Roadmap 28 (macOS on EC2 Mac instances), which first reserved
   ADR-0194 for this decision. Extends
   [ADR-0174](0174-ec2-inframachine-and-a-first-party-aws-client.md) (the
@@ -154,6 +155,19 @@ the second a release pass could take the host in between.
 still `pending`, is waited for: giving it up would allocate, and bill, a second
 host for one machine. An older `pending` host is being scrubbed and is given up
 as above. Phase 0 measures how long a new host takes.
+
+*Amended 2027-01-01.* **An error code never gives a host up.** When EC2
+refuses a launch or a start because of the host named
+(`InsufficientCapacityOnHost`, `IncompatibleHostRequirements`,
+`UnavailableHostRequirements`, `UnsupportedInstanceTypeOnHost`,
+`ZonesMismatched`, `InvalidHostState`), the provider reads `DescribeHosts`
+again and gives the host up only if that shows why: an instance other than
+the machine's on it, a scrub, a release, or another type or zone. Otherwise
+it keeps the host and tries again. Before, the code alone cleared `hostID`; a
+new host that refused and then showed `pending` was replaced, and billed, by
+a second. AWS documents each code in one sentence and two of them do not say
+whether waiting would do. A free host of another Mac type is no longer
+assigned: EC2 would refuse it every time.
 
 The machine's `HostAssigned` condition says where it is: `AllocatingHost`,
 `HostScrubbing` (at the limit, with a host in the zone being scrubbed),
@@ -385,9 +399,8 @@ Each item names the decision it can change.
    and for how long? (Decision 3)
 5. Which error codes mean "no Macs in this zone", "host quota reached" and
    "host already taken"? `banlieue-aws` now maps the documented ones
-   (`InsufficientHostCapacity`, `HostLimitExceeded`,
-   `InsufficientCapacityOnHost`, `InvalidHostState`), which a live run must
-   confirm. AWS documents no code for a release before 24 hours or for a Mac
+   (`InsufficientHostCapacity`, `HostLimitExceeded` and Decision 3's six
+   codes about one host), which a live run must confirm. AWS documents no code for a release before 24 hours or for a Mac
    launched without a host. (Decision 3)
 6. Can a host be released while it is being scrubbed? If so, Decision 4
    need not wait for `available`.

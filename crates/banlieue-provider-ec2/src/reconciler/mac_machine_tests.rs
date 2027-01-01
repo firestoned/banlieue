@@ -183,6 +183,36 @@ mod tests {
             panic!("never settled: {p:?}");
         }
 
+        /// `running` powered off: stopped, its host given up.
+        async fn parked_from(&self, running: &Pass) -> Pass {
+            self.until(
+                &powered(PowerState::PoweredOff),
+                Some(&running.status),
+                |p| {
+                    p.status.instance_state.as_deref() == Some(InstanceState::Stopped.as_str())
+                        && p.status.host_id.is_none()
+                },
+            )
+            .await
+        }
+
+        /// The ID of the `Provider`'s one host, once it is vacant.
+        async fn only_vacant_host(&self) -> String {
+            let key = format!("{}.{PROVIDER}", test_support::HOME);
+            for _ in 0..MAX_PASSES {
+                let hosts = self
+                    .fake
+                    .find_hosts_by_tag(TAG_PROVIDER, &key)
+                    .await
+                    .expect("hosts");
+                assert_eq!(hosts.len(), 1);
+                if hosts[0].is_vacant() {
+                    return hosts[0].host_id.clone();
+                }
+            }
+            panic!("never vacant");
+        }
+
         /// A Mac launched, running, and seen running.
         async fn running(&self, spec: &EC2MachineSpec) -> Pass {
             self.until(spec, None, |p| {
@@ -641,6 +671,288 @@ mod tests {
         assert_ne!(done.status.host_id.as_deref(), Some(host.as_str()));
     }
 
+    // ---- a host code never buys a second host -----------------------------
+
+    /// Every code EC2 documents for a launch or a start the named host does
+    /// not take.
+    const HOST_CODES: [&str; 6] = [
+        "InsufficientCapacityOnHost",
+        "IncompatibleHostRequirements",
+        "UnavailableHostRequirements",
+        "UnsupportedInstanceTypeOnHost",
+        "ZonesMismatched",
+        "InvalidHostState",
+    ];
+
+    fn ready_message(status: &EC2MachineStatus) -> String {
+        find_condition(&status.conditions, condition_types::READY)
+            .map(|c| c.message.clone())
+            .unwrap_or_default()
+    }
+
+    /// Checks a pass whose host refused the instance while `DescribeHosts`
+    /// shows nothing wrong with it.
+    fn assert_kept(p: &Pass, host: &str, attempt: u32, code: &str) {
+        assert_eq!(p.status.host_id.as_deref(), Some(host), "{code}: kept");
+        assert_eq!(p.status.host_allocation_attempt, attempt, "{code}");
+        assert_eq!(p.requeue, MAC_BOOT_POLL, "{code}: no hot loop");
+        assert_eq!(
+            condition(&p.status, condition_types::READY),
+            pair(condition_status::FALSE, host_conditions::REASON_AWAITING),
+            "{code}"
+        );
+        assert!(ready_message(&p.status).contains(code), "{code}: {p:?}");
+        assert_eq!(p.status.create_failures, 0, "{code}: not a failed create");
+    }
+
+    #[tokio::test]
+    async fn a_launch_refused_by_a_host_code_waits_on_the_same_host() {
+        for code in HOST_CODES {
+            let rig = Rig::new(2);
+            let spec = mac_spec();
+            let named = rig.until(&spec, None, |p| p.status.host_id.is_some()).await;
+            let host = named.status.host_id.clone().expect("host");
+            rig.fake.set_host_refusal(&host, Some(code));
+            let mut p = rig
+                .until(&spec, Some(&named.status), |p| {
+                    ready_message(&p.status).contains(code)
+                })
+                .await;
+            for _ in 0..MAX_PASSES {
+                assert_kept(&p, &host, named.status.host_allocation_attempt, code);
+                let again = rig.pass(&spec, Some(&p.status)).await;
+                assert_eq!(again.status, p.status, "{code}: the status is stable");
+                p = again;
+            }
+            assert_eq!(condition(&p.status, VM_CREATED), None, "{code}");
+            assert_eq!(rig.fake.host_count(), 1, "{code}: one machine, one host");
+
+            rig.fake.set_host_refusal(&host, None);
+            let up = rig
+                .until(&spec, Some(&p.status), |p| p.status.instance_id.is_some())
+                .await;
+            assert_eq!(up.status.host_id.as_deref(), Some(host.as_str()), "{code}");
+            assert_eq!(rig.fake.host_count(), 1, "{code}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_refused_by_a_host_code_waits_on_the_same_host() {
+        for code in HOST_CODES {
+            let rig = Rig::new(2);
+            let off = parked(&rig).await;
+            // Scrubbed: the old host is free, and the start takes it.
+            let host = rig.only_vacant_host().await;
+            rig.fake.set_host_refusal(&host, Some(code));
+            let mut p = rig
+                .until(&mac_spec(), Some(&off.status), |p| {
+                    ready_message(&p.status).contains(code)
+                })
+                .await;
+            let attempt = p.status.host_allocation_attempt;
+            for _ in 0..MAX_PASSES {
+                assert_kept(&p, &host, attempt, code);
+                p = rig.pass(&mac_spec(), Some(&p.status)).await;
+            }
+            assert_eq!(
+                condition(&p.status, VM_CREATED),
+                pair(condition_status::TRUE, ec2machine::reasons::INSTANCE_EXISTS),
+                "{code}"
+            );
+            assert_eq!(rig.fake.host_count(), 1, "{code}");
+
+            rig.fake.set_host_refusal(&host, None);
+            let on = rig
+                .until(&mac_spec(), Some(&p.status), |p| {
+                    p.status.instance_state.as_deref() == Some(InstanceState::Running.as_str())
+                })
+                .await;
+            assert_eq!(on.status.host_id.as_deref(), Some(host.as_str()), "{code}");
+            assert_eq!(on.status.instance_id, off.status.instance_id, "{code}");
+            assert_eq!(rig.fake.host_count(), 1, "{code}");
+        }
+    }
+
+    /// The paid mistake: a new host refuses the launch because EC2 is not
+    /// done with it, and `DescribeHosts` says so a moment later. Giving it up
+    /// would allocate, and bill, a second host for one machine.
+    #[tokio::test]
+    async fn a_new_host_that_refuses_and_then_shows_pending_is_waited_for() {
+        const PREPARING: u32 = 5;
+        for code in HOST_CODES {
+            let rig = Rig::new(2);
+            let spec = mac_spec();
+            let named = rig.until(&spec, None, |p| p.status.host_id.is_some()).await;
+            let host = named.status.host_id.clone().expect("host");
+            rig.fake.set_host_refusal(&host, Some(code));
+            let refused = rig
+                .until(&spec, Some(&named.status), |p| {
+                    ready_message(&p.status).contains(code)
+                })
+                .await;
+            rig.fake.set_host_refusal(&host, None);
+            rig.fake.set_host_pending(&host, PREPARING);
+            let up = rig
+                .until(&spec, Some(&refused.status), |p| {
+                    p.status.instance_state.as_deref() == Some(InstanceState::Running.as_str())
+                })
+                .await;
+            assert_eq!(rig.fake.host_count(), 1, "{code}: one machine, one host");
+            assert_eq!(up.status.host_id.as_deref(), Some(host.as_str()), "{code}");
+        }
+    }
+
+    /// What makes a refused host worth giving up, from `DescribeHosts` alone.
+    #[test]
+    fn a_refused_host_is_given_up_only_for_what_the_hosts_show() {
+        const HOST: &str = "h-00000000000000001";
+        const MINE: &str = "i-00000000000000001";
+        const THEIRS: &str = "i-00000000000000002";
+        let t = now();
+        let base = Host {
+            host_id: HOST.into(),
+            state: HostState::Available,
+            zone_name: ZONE_A.into(),
+            instance_type: MAC2_M2_METAL.into(),
+            instance_ids: Vec::new(),
+            allocation_time: Some(t),
+            tags: Default::default(),
+        };
+        let shown = |host: Host| {
+            let view = HostView {
+                hosts: vec![host],
+                ..HostView::default()
+            };
+            refusal_shown(&view, HOST, &mac_spec(), Some(MINE), t)
+        };
+        // Nothing wrong with it, or nothing EC2 tells us: keep it.
+        for keep in [
+            base.clone(),
+            Host {
+                state: HostState::Pending,
+                ..base.clone()
+            },
+            Host {
+                instance_ids: vec![MINE.into()],
+                ..base.clone()
+            },
+            Host {
+                instance_type: String::new(),
+                zone_name: String::new(),
+                ..base.clone()
+            },
+        ] {
+            assert_eq!(shown(keep.clone()), None, "{keep:?}");
+        }
+        for (give_up, why) in [
+            (
+                Host {
+                    instance_ids: vec![THEIRS.into()],
+                    ..base.clone()
+                },
+                THEIRS,
+            ),
+            (
+                Host {
+                    instance_type: "mac2.metal".into(),
+                    ..base.clone()
+                },
+                "mac2.metal",
+            ),
+            (
+                Host {
+                    zone_name: ZONE_B.into(),
+                    ..base.clone()
+                },
+                ZONE_B,
+            ),
+            (
+                Host {
+                    state: HostState::Pending,
+                    allocation_time: Some(t - NEW_HOST_WINDOW),
+                    ..base.clone()
+                },
+                "pending",
+            ),
+        ] {
+            let said = shown(give_up.clone()).unwrap_or_else(|| panic!("kept {give_up:?}"));
+            assert!(said.contains(why), "{said}");
+        }
+        let none = refusal_shown(&HostView::default(), HOST, &mac_spec(), None, t);
+        assert!(none.is_some(), "not listed: released, or not ours");
+    }
+
+    // ---- one host (maxHosts 1) --------------------------------------------
+
+    /// `PoweredOn` at `maxHosts` 1 waits out the scrub and comes back on the
+    /// same host: what the live suite's one-host mode relies on.
+    #[tokio::test]
+    async fn with_one_host_a_power_on_waits_for_the_scrub_and_reuses_it() {
+        const SCRUB: u32 = 8;
+        let rig = Rig::new(1);
+        rig.fake.set_host_scrub_describes(SCRUB);
+        let running = rig.running(&mac_spec()).await;
+        let host = running.status.host_id.clone().expect("host");
+        let off = rig.parked_from(&running).await;
+        let mut p = rig.pass(&mac_spec(), Some(&off.status)).await;
+        let mut scrubbing = 0;
+        for _ in 0..MAX_PASSES {
+            assert_eq!(rig.fake.host_count(), 1, "never a second host");
+            if host_assigned(&p.status)
+                == pair(condition_status::FALSE, host_conditions::REASON_SCRUBBING)
+            {
+                scrubbing += 1;
+                assert_eq!(p.requeue, HOST_WAIT_REQUEUE);
+            }
+            if p.status.instance_state.as_deref() == Some(InstanceState::Running.as_str()) {
+                break;
+            }
+            p = rig.pass(&mac_spec(), Some(&p.status)).await;
+        }
+        assert!(scrubbing > 1, "it waited as HostScrubbing");
+        assert_eq!(
+            p.status.instance_state.as_deref(),
+            Some(InstanceState::Running.as_str())
+        );
+        assert_eq!(p.status.host_id.as_deref(), Some(host.as_str()));
+        assert_eq!(p.status.instance_id, off.status.instance_id);
+        assert_eq!(rig.fake.instance_count(), 1);
+        assert_eq!(rig.fake.host_count(), 1);
+    }
+
+    /// Just after the stop, `DescribeHosts` may still show the host
+    /// `available` while EC2 refuses the start: no second host then either.
+    #[tokio::test]
+    async fn with_one_host_a_start_refused_before_the_scrub_shows_allocates_nothing() {
+        for code in HOST_CODES {
+            let rig = Rig::new(1);
+            let off = parked(&rig).await;
+            let host = rig.only_vacant_host().await;
+            rig.fake.age_host(&host, NEW_HOST_WINDOW);
+            rig.fake.set_host_refusal(&host, Some(code));
+            let refused = rig
+                .until(&mac_spec(), Some(&off.status), |p| {
+                    ready_message(&p.status).contains(code)
+                })
+                .await;
+            rig.fake.set_host_refusal(&host, None);
+            rig.fake.set_host_pending(&host, 3);
+            let scrubbing = rig
+                .until(&mac_spec(), Some(&refused.status), |p| {
+                    host_assigned(&p.status)
+                        == pair(condition_status::FALSE, host_conditions::REASON_SCRUBBING)
+                })
+                .await;
+            let on = rig
+                .until(&mac_spec(), Some(&scrubbing.status), |p| {
+                    p.status.instance_state.as_deref() == Some(InstanceState::Running.as_str())
+                })
+                .await;
+            assert_eq!(on.status.host_id.as_deref(), Some(host.as_str()), "{code}");
+            assert_eq!(rig.fake.host_count(), 1, "{code}");
+        }
+    }
+
     // ---- PoweredOff and PoweredOn (Decision 6) ----------------------------
 
     fn powered(state: PowerState) -> EC2MachineSpec {
@@ -679,15 +991,7 @@ mod tests {
 
     async fn parked(rig: &Rig) -> Pass {
         let running = rig.running(&mac_spec()).await;
-        rig.until(
-            &powered(PowerState::PoweredOff),
-            Some(&running.status),
-            |p| {
-                p.status.instance_state.as_deref() == Some(InstanceState::Stopped.as_str())
-                    && p.status.host_id.is_none()
-            },
-        )
-        .await
+        rig.parked_from(&running).await
     }
 
     #[tokio::test]

@@ -291,7 +291,7 @@ mod tests {
             .run_instance(&launch_on(1, ZONE_A, Some(&h)))
             .await
             .expect_err("wrong zone");
-        assert!(err.is_host_unavailable(), "{err}");
+        assert_eq!(code(&err), "ZonesMismatched");
         let err = fake
             .run_instance(&launch_on(1, ZONE_A, Some("h-0123456789abcdef0")))
             .await
@@ -402,7 +402,47 @@ mod tests {
             .set_instance_host(&i, &elsewhere)
             .await
             .expect_err("the disk cannot leave its zone");
-        assert!(err.is_host_unavailable(), "{err}");
+        assert_eq!(code(&err), "ZonesMismatched");
+    }
+
+    #[tokio::test]
+    async fn another_type_on_a_host_is_refused_by_its_own_code() {
+        let fake = fake();
+        let h = fake
+            .allocate_host(&allocation(1, ZONE_A))
+            .await
+            .expect("host");
+        let err = fake
+            .run_instance(&RunInstancesRequest {
+                instance_type: "t3.small".to_string(),
+                ..launch_on(1, ZONE_A, Some(&h))
+            })
+            .await
+            .expect_err("another type");
+        assert_eq!(code(&err), "UnsupportedInstanceTypeOnHost");
+        assert_eq!(fake.instance_count(), 0);
+    }
+
+    /// A test can make a host answer a code whose cause AWS does not say.
+    #[tokio::test]
+    async fn a_host_told_to_refuse_does_so_for_launch_move_and_start() {
+        const REFUSAL: &str = "UnavailableHostRequirements";
+        let fake = fake();
+        let (h, i) = stopped(&fake, 1, ZONE_A).await;
+        scrubbed(&fake, &h).await;
+        fake.set_host_refusal(&h, Some(REFUSAL));
+        let launch = fake
+            .run_instance(&launch_on(2, ZONE_A, Some(&h)))
+            .await
+            .expect_err("launch");
+        assert_eq!(code(&launch), REFUSAL);
+        let moved = fake.set_instance_host(&i, &h).await.expect_err("move");
+        assert_eq!(code(&moved), REFUSAL);
+        let start = fake.start_instance(&i).await.expect_err("start");
+        assert_eq!(code(&start), REFUSAL);
+        assert_eq!(host(&fake, &h).await.state, HostState::Available);
+        fake.set_host_refusal(&h, None);
+        fake.start_instance(&i).await.expect("starts");
     }
 
     #[tokio::test]

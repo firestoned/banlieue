@@ -55,10 +55,32 @@ const INSUFFICIENT_CAPACITY_CODES: [&str; 4] = [
 const UNSUPPORTED_CODES: [&str; 2] = ["Unsupported", "UnsupportedHostConfiguration"];
 /// Codes meaning the one Dedicated Host named cannot take the instance (or
 /// cannot be released) now: taken, of another type or zone, or not
-/// `available`, as while it is scrubbed (ADR-0196).
-const HOST_UNAVAILABLE_CODES: [&str; 3] = [
+/// `available`, as while it is scrubbed (ADR-0196). EC2's "Error codes" page
+/// (read 2027-01-01) gives each one sentence:
+///
+/// - `InsufficientCapacityOnHost`: "There is not enough capacity on the
+///   Dedicated Host to launch or start the instance."
+/// - `IncompatibleHostRequirements`: "There are no available or compatible
+///   Dedicated Hosts available on which to launch or start the instance."
+/// - `UnavailableHostRequirements`: "There are no valid Dedicated Hosts
+///   available on which you can launch an instance."
+/// - `UnsupportedInstanceTypeOnHost`: "The instance type is not supported on
+///   the Dedicated Host."
+/// - `ZonesMismatched`: "The Availability Zone for the instance does not
+///   match that of the Dedicated Host."
+/// - `InvalidHostState`: "The Dedicated Host must be in the available state
+///   to complete the operation."
+///
+/// None is the zone's refusal (the machine is not re-placed) and none is
+/// permanent for the machine: it is about this host. The second and third do
+/// not say whether waiting would do, so no code alone decides to give a host
+/// up; `DescribeHosts` does.
+const HOST_UNAVAILABLE_CODES: [&str; 6] = [
     "InsufficientCapacityOnHost",
     "IncompatibleHostRequirements",
+    "UnavailableHostRequirements",
+    "UnsupportedInstanceTypeOnHost",
+    "ZonesMismatched",
     "InvalidHostState",
 ];
 /// The sides at fault EC2 puts before some codes, as in
@@ -180,8 +202,8 @@ pub enum Error {
     /// The instance type is not offered in the requested zone (ADR-0173).
     #[error("not offered here: {0}")]
     NotOffered(AwsFault),
-    /// The Dedicated Host named cannot be used now (ADR-0196): another may
-    /// do. Not a zone failure.
+    /// The Dedicated Host named cannot be used now (ADR-0196): waiting, or
+    /// another host, may do. Not a zone failure.
     #[error("host unavailable: {0}")]
     HostUnavailable(AwsFault),
     /// An account limit (vCPU, instance or host quota) would be exceeded.
@@ -242,8 +264,9 @@ impl Error {
         matches!(self, Self::InsufficientCapacity(_) | Self::NotOffered(_))
     }
 
-    /// True when the Dedicated Host named cannot be used now, and another
-    /// host should be chosen (ADR-0196 Decision 3).
+    /// True when the Dedicated Host named cannot be used now (ADR-0196
+    /// Decision 3). Whether to wait for it or to choose another is for
+    /// `DescribeHosts` to say: another host may have to be paid for.
     #[must_use]
     pub fn is_host_unavailable(&self) -> bool {
         matches!(self, Self::HostUnavailable(_))

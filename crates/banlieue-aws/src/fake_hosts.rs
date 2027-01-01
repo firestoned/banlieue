@@ -19,7 +19,11 @@ const CODE_HOST_UNSUPPORTED: &str = "UnsupportedHostConfiguration";
 const CODE_HOST_NOT_FOUND: &str = "InvalidHostID.NotFound";
 const CODE_HOST_STATE: &str = "InvalidHostState";
 const CODE_HOST_FULL: &str = "InsufficientCapacityOnHost";
-const CODE_HOST_INCOMPATIBLE: &str = "IncompatibleHostRequirements";
+/// "The instance type is not supported on the Dedicated Host."
+const CODE_HOST_WRONG_TYPE: &str = "UnsupportedInstanceTypeOnHost";
+/// "The Availability Zone for the instance does not match that of the
+/// Dedicated Host."
+const CODE_HOST_WRONG_ZONE: &str = "ZonesMismatched";
 const CODE_HOST_OCCUPIED: &str = "Client.InvalidHost.Occupied";
 /// **Assumed.** AWS documents the 24-hour refusal but not its code.
 const CODE_HOST_TOO_YOUNG: &str = "Client.AssumedHostMinimumAllocationPeriod";
@@ -52,6 +56,9 @@ pub(super) struct FakeHost {
     scrub_left: u32,
     /// Describes left that do not show the host yet.
     hidden_describes: u32,
+    /// The code every launch, move and start naming the host answers
+    /// ([`FakeEc2::set_host_refusal`]).
+    refusal: Option<String>,
 }
 
 impl FakeHost {
@@ -183,21 +190,33 @@ impl State {
         Ok(())
     }
 
-    /// Existence, type and zone only.
+    /// Existence, type and zone only, after any refusal a test asked for.
+    /// AWS does not say which of type and zone it checks first.
     fn check_host_fits(&mut self, host_id: &str, instance_type: &str, zone: &str) -> Result<()> {
-        let fits = match self.hosts.get(host_id) {
-            Some(h) if !h.state.is_released() => {
-                h.instance_type == instance_type && h.zone_name == zone
-            }
+        let (right_type, right_zone, refusal) = match self.hosts.get(host_id) {
+            Some(h) if !h.state.is_released() => (
+                h.instance_type == instance_type,
+                h.zone_name == zone,
+                h.refusal.clone(),
+            ),
             _ => return Err(self.host_not_found(host_id)),
         };
-        if fits {
-            return Ok(());
+        if let Some(code) = refusal {
+            return Err(self.bad_request(&code, &format!("(fake) '{host_id}' was told to refuse")));
         }
-        Err(self.bad_request(
-            CODE_HOST_INCOMPATIBLE,
-            &format!("The host '{host_id}' does not take {instance_type} in {zone}"),
-        ))
+        if !right_type {
+            return Err(self.bad_request(
+                CODE_HOST_WRONG_TYPE,
+                &format!("The host '{host_id}' does not support {instance_type}"),
+            ));
+        }
+        if !right_zone {
+            return Err(self.bad_request(
+                CODE_HOST_WRONG_ZONE,
+                &format!("The host '{host_id}' is not in {zone}"),
+            ));
+        }
+        Ok(())
     }
 
     /// Puts `instance_id` on a host [`Self::check_host`] accepted.
@@ -370,6 +389,26 @@ impl FakeEc2 {
         }
     }
 
+    /// Makes every launch, move and start naming `host_id` answer `code`,
+    /// whatever its state, until `None`. For the codes whose cause AWS does
+    /// not document (`IncompatibleHostRequirements`,
+    /// `UnavailableHostRequirements`), and for a refusal that contradicts
+    /// what `DescribeHosts` shows.
+    pub fn set_host_refusal(&self, host_id: &str, code: Option<&str>) {
+        if let Some(host) = self.lock().hosts.get_mut(host_id) {
+            host.refusal = code.map(ToString::to_string);
+        }
+    }
+
+    /// Shows the host `pending` again for the next `describes` describes,
+    /// whatever put it there.
+    pub fn set_host_pending(&self, host_id: &str, describes: u32) {
+        if let Some(host) = self.lock().hosts.get_mut(host_id) {
+            host.state = HostState::Pending;
+            host.scrub_left = describes;
+        }
+    }
+
     /// Host describes that show `pending` before a scrub ends, for scrubs
     /// from now on (1 by default); `u32::MAX` never ends.
     pub fn set_host_scrub_describes(&self, describes: u32) {
@@ -433,6 +472,7 @@ impl FakeEc2 {
                 occupant: None,
                 scrub_left: pending,
                 hidden_describes,
+                refusal: None,
             },
         );
         s.host_tokens.insert(

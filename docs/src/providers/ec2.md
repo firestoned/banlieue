@@ -58,6 +58,9 @@ SPDX-License-Identifier: Apache-2.0
       `amd64` only (2026-12-28, v0.7.8, single machines and pools, Hadron
       and Debian 13). Graviton parents were measured by hand, and an
       enclave that stops is covered by offline tests only.
+    - [macOS on EC2 Mac instances](#11-macos-on-ec2-mac-instances) is an
+      **alpha** capability, outside the promise above: it ran live by hand
+      only (2026-12-28 and 29), and its end-to-end suite has not run.
 
     Not supported: public or Elastic IPs, Spot, Auto Scaling groups, instance
     profiles, data disks, a second network interface, `installMode: Deferred`
@@ -122,7 +125,8 @@ throughout; `111122223333` stands for your account):
   Dedicated mac2-m2 Hosts", 0 by default) in the region to at least the
   `Provider`'s `maxHosts`. banlieue allocates and releases the Dedicated
   Hosts itself and tags them as it allocates them; the quota is the only
-  Mac prerequisite, and the hard cap on how many hosts it can hold.
+  Mac prerequisite, and the hard cap on how many hosts it can hold
+  ([section 11](#11-macos-on-ec2-mac-instances)).
 
 Check what a type offers where:
 
@@ -324,7 +328,7 @@ spec:
 | `kmsKeyId` | no | Key ID, key ARN, alias name or alias ARN that encrypts every root volume. Unset: the account's default EBS key. Volumes are encrypted either way. A customer managed key needs `bootstrap/kms.json` on both roles and `setup/iam-vmimport-kms.json` on the VM Import role, and its key policy must let IAM grant it (the default key policy does) |
 | `tags` | no | Extra tags on everything this `Provider` and its publisher create, for accounts whose tag or service control policies require them, or whose IAM policies condition on a tag (a key starting `banlieue-` is allowed unless banlieue sets it, see below) |
 | `tagSourceDigest` | no | Default `false`. When `true` the publisher also sets the tag `banlieue-source-sha256` (the disk's SHA-256) on the import task, snapshot and AMI. The digest is in the AMI's description either way |
-| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. **Set it only if you accept the bill**: creating a `VirtualMachine` of a Mac class can then allocate a host, and deleting the machine does not end that host's 24 hours. Run by hand against AWS on `mac2-m2.metal` with v0.7.8 (launch, power off and on, delete); a Mac's `GuestReady` has not been run live yet |
+| `maxHosts` | no | The most Dedicated Hosts for macOS (EC2 Mac) instances this `Provider` may hold at once, scrubbing ones included; AWS bills each for at least 24 hours. Unset or 0: none. Above 0, the provider reads its hosts on each pass, releases an empty one once 24 hours old, and reports them in the `DedicatedHosts` condition; it needs `iam/runtime/provider-mac.json`. **Set it only if you accept the bill**: creating a `VirtualMachine` of a Mac class can then allocate a host, and deleting the machine does not end that host's 24 hours. See [macOS on EC2 Mac instances](#11-macos-on-ec2-mac-instances) |
 | `publisher` | no | `roleArn` (the `banlieue-publisher` role, same account), `stagingBucket`, `vmImportRoleName` (a name, not an ARN), an optional `kmsKeyId` for the imported snapshot and, with `credentialsRef` and `roleArn`, an optional `sessionDurationSeconds` (900 to 43200, default 3600) for the session each publish Job runs on. Unset: `Url` sources report `PublisherNotConfigured` |
 
 Admission (`deploy/admission/provider-connection.yaml`) refuses an `ec2`
@@ -463,10 +467,9 @@ the line, the instance runs but `GuestReady` stays `False`
 A **Mac** is different, because EC2 gives it no console output: its
 `GuestReady` comes from EC2's instance status check (`InstanceReachable`).
 That shows the Mac booted and answers on the network, not that its user data
-finished. Its metadata endpoint also stays on, because macOS's startup agent
-needs it on every boot, so **any process on the Mac can read the user data at
-any time**: put no signing key or other lasting secret in it. In a Mac's user
-data, never write to `/dev/cu.debug-console`: the write blocks for good.
+finished. Its metadata endpoint also stays on, so **any process on the Mac can
+read the user data at any time**. See
+[section 11](#what-guestready-means-on-a-mac).
 
 ### The class and the `VirtualMachine`
 
@@ -1064,6 +1067,411 @@ AWS describes the format in
 [Verifying the root of trust](https://docs.aws.amazon.com/enclaves/latest/user/verify-root.html).
 The signature is ECDSA P-384, chosen by AWS, and is not post-quantum.
 
+## 11. macOS on EC2 Mac instances
+
+!!! warning "Alpha: macOS is newer than the rest of this class"
+    The Mac capability may still change in any release, with a note in that
+    release's upgrading guide. What ran against AWS, by hand with v0.7.8 in
+    `ca-central-1` on 2026-12-28 and 29: launching a Mac on a host banlieue
+    allocated, user data, an AMI with Xcode baked in that built and signed
+    (ad hoc) a sample app, power off, power on onto a different host, a
+    launch on a scrubbed host, the refusal at `maxHosts`, deletion, and the
+    release of both hosts after 24 hours. What has not is under
+    [Known limitations](#mac-known-limitations).
+
+A `VirtualMachine` whose `VMClass` maps to `mac2-m2.metal` and whose
+`VMImage` is a macOS AMI runs macOS. Such a Mac runs alone on a **Dedicated
+Host**, which banlieue allocates, reuses and releases: nobody allocates one by
+hand. It suits individual machines that build, test and sign an app
+(more details [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0196-mac-instances-on-ec2-dedicated-hosts.md)).
+The complete set of objects is
+[`examples/42-virtualmachine-ec2-mac.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/42-virtualmachine-ec2-mac.yaml).
+
+### What a Mac costs
+
+**AWS bills the host, not the instance, and for at least 24 hours from its
+allocation.** Creating a `VirtualMachine` can start that bill. Deleting it a
+minute later does not end it.
+
+On-Demand, `mac2-m2` in `ca-central-1` was US$0.979 an hour when this was
+written (2026-12); check AWS's current price. Before EBS:
+
+| The `VirtualMachine` is | Each Mac costs about |
+| --- | --- |
+| Deleted within a day | US$23.50, the 24-hour minimum |
+| Kept running all month | US$715 |
+| `PoweredOff` | Nothing, once its host is released |
+
+- **Prefer one long-lived Mac to one per build.** Every stop, power off and
+  delete makes AWS wipe ("scrub") the host: 1 h 39 min and 1 h 43 min in our
+  runs, up to 4.5 hours by AWS's documentation. The host is not billed
+  meanwhile, but nothing can start on it. A delete followed by a create
+  therefore uses a second host, with its own 24-hour minimum, or waits at
+  `maxHosts`.
+- **`PoweredOff` saves nothing in a host's first 24 hours.**
+- **A `VirtualMachine` created as `PoweredOff` is still launched once**, then
+  stopped, so it costs a host too.
+
+### Set it up (operator)
+
+1. **Decide how many hosts you will pay for.** That number is
+   `spec.connection.ec2.maxHosts` on the `Provider`, and nothing is allocated
+   while it is unset or 0. It counts every host the `Provider` holds, in use,
+   empty or being scrubbed. It is one limit for the whole `Provider`, not per
+   user: anyone who can create a `VirtualMachine` of a Mac class there can use
+   all of it. With 1, a Mac that is stopped and started, or replaced, waits
+   for the scrub; with 2, it usually does not.
+2. **Raise the AWS quota `L-B90B5B66`** ("Running Dedicated mac2-m2 Hosts",
+   0 by default) in the region to the same number, and no higher. `maxHosts`
+   is enforced by banlieue; the quota is the limit AWS enforces.
+3. **Attach the IAM policy** `iam/runtime/provider-mac.json` to the provider
+   role, and render the permissions boundary again if it predates Mac support
+   ([Mac Dedicated Hosts](https://github.com/firestoned/banlieue/blob/main/deploy/provider-ec2/README.md#mac-dedicated-hosts-setup-and-runtime)).
+   It allows one `mac2-m2.metal` host per call, tagged as this `Provider`'s,
+   and releasing only those.
+4. **Map a class** and give each Mac zone a network target. `ca-central-1`
+   offers the type in `ca-central-1a` and `ca-central-1b` only.
+
+    ```yaml
+    spec:
+      connection:
+        endpoint: https://ec2.ca-central-1.amazonaws.com
+        ec2:
+          region: ca-central-1
+          roleArn: arn:aws:iam::111122223333:role/banlieue-provider
+          maxHosts: 2
+      capabilities:
+        instanceSizes:
+          - vmClass: mac-m2
+            size: mac2-m2.metal
+        storageClasses:
+          - name: mac-ssd
+            target:
+              volumeType: gp3
+              iops: "10000"       # what AWS recommends for a Mac
+              throughput: "400"   # MiB/s
+    ```
+
+5. **Watch what is held.** The `Provider`'s `DedicatedHosts` condition counts
+   the hosts and names the next release; the gauge
+   `banlieue_ec2_dedicated_hosts` has them by `state` (`in_use`, `empty`,
+   `scrubbing`, `other`, `unseen`).
+
+    ```sh
+    kubectl get provider ec2-mac -n banlieue-system \
+      -o jsonpath='{.status.conditions[?(@.type=="DedicatedHosts")].message}'
+    ```
+
+An empty host is released by itself one minute after its 24 hours, with no
+machine or person involved. Until then a new Mac in the same zone reuses it.
+
+### Bake an AMI with Xcode
+
+AWS's macOS AMIs have no Xcode, and banlieue neither builds nor publishes
+macOS images. Make the AMI with your own credentials, never with banlieue's
+role:
+
+1. **Copy AWS's macOS AMI into your account and tag it** for the `Provider`.
+   The launch policy refuses an AMI the account does not own or tag
+   ([section 4](#4-tag-what-the-provider-may-use)).
+
+    ```sh
+    aws ec2 copy-image --region ca-central-1 --source-region ca-central-1 \
+      --source-image-id ami-0123456789abcdef0 --name macos-base --encrypted \
+      --tag-specifications \
+      'ResourceType=image,Tags=[{Key=banlieue-provider,Value=banlieue-system.ec2-mac}]'
+    ```
+
+2. **Boot it** as an ordinary `VirtualMachine` with a class disk large enough
+   for Xcode, the simulators and build caches (our runs used 200 GiB).
+3. **Install** Xcode and your build agent over SSH, then accept the licence
+   and finish the first launch, so that no later Mac has to:
+
+    ```sh
+    sudo xcodebuild -license accept
+    sudo xcodebuild -runFirstLaunch
+    ```
+
+4. **Remove what must not be in an image**: signing certificates and keys,
+   Apple account sessions, agent registration tokens.
+5. **Create the AMI before deleting the machine**, and keep it private.
+
+    ```sh
+    aws ec2 create-image --region ca-central-1 \
+      --instance-id i-0123456789abcdef0 --name macos-xcode \
+      --tag-specifications \
+      'ResourceType=image,Tags=[{Key=banlieue-provider,Value=banlieue-system.ec2-mac}]'
+    ```
+
+Name the result as a `Template`, with `osFamily: macos`:
+
+```yaml
+apiVersion: banlieue.io/v1alpha1
+kind: VMImage
+metadata:
+  name: macos-xcode
+spec:
+  osFamily: macos
+  osDistribution: macos
+  osVersion: "26"
+  architecture: arm64
+  guestAgent: none
+  sources:
+    - providerClass: ec2
+      kind: Template
+      ref: ami-0123456789abcdef0
+```
+
+Two things are yours to check: that Apple's licence terms allow your use, and
+that the AMI's macOS is new enough for the Xcode version.
+
+### User data
+
+AWS's `ec2-macos-init` runs the user data, not cloud-init: send a script that
+starts with `#!`, not a `#cloud-config` document. It runs as root, once per
+instance; a run that never finishes is repeated at the next boot. banlieue
+sets no EC2 key pair, so put the SSH key in the AMI or here:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ios-build-01
+  namespace: banlieue-system
+data:
+  user-data: |
+    #!/bin/bash
+    set -eu
+    install -d -m 700 -o ec2-user -g staff /Users/ec2-user/.ssh
+    echo 'ecdsa-sha2-nistp384 REPLACE-WITH-YOUR-PUBLIC-KEY' \
+      >> /Users/ec2-user/.ssh/authorized_keys
+    chown ec2-user:staff /Users/ec2-user/.ssh/authorized_keys
+    chmod 600 /Users/ec2-user/.ssh/authorized_keys
+```
+
+Name it in the `VirtualMachine`'s `spec.userData.configMapRef`. The root
+volume needs nothing here: AWS's AMI grew it from 100 to 200 GiB by itself
+before the user data ran. Growing past the size of an AMI you baked has not
+been tried.
+
+**Never write to `/dev/cu.debug-console`**: the write blocks for good, and the
+rest of the script with it.
+
+### Keep signing keys out of banlieue
+
+Every process on the Mac can read its user data for as long as the instance
+exists, because its metadata endpoint stays on. An AMI is readable by everyone
+who may launch it. So put no signing certificate, private key, provisioning
+secret or Apple account credential in user data, in a `Secret` a
+`VirtualMachine` names, or in the AMI. Let the build system deliver them to
+the running Mac for the length of a build, into a keychain it deletes
+afterwards.
+
+### What `GuestReady` means on a Mac
+
+`GuestReady=True` has the reason `InstanceReachable`: EC2's instance status
+check passed, so macOS booted and answers on the network. It **does not** show
+that the user data ran or that the build agent started, because EC2 returns no
+console output for a Mac. Check those over SSH or in the build system.
+
+- It is sticky. After a power off and on it is still `True` from the first
+  boot, while macOS is still starting.
+- The metadata endpoint stays on, unlike on every other instance.
+  `ec2-macos-init` waits for it on each boot, up to ten minutes at a time,
+  before it hardens SSH and sets up the network. IMDSv2 and a hop limit of 1
+  still apply.
+
+**How long it takes.** Measured on 2026-12-28 on `mac2-m2.metal`, macOS 26:
+
+| Step | Time |
+| --- | --- |
+| Host allocated to launch | 1 s |
+| Launch to SSH | 5 min 44 s on the plain AMI, 6 min 52 s with Xcode baked in |
+| Launch to user data starting | 6 min 48 s on a first boot |
+| `PoweredOff` to stopped | 9 min 20 s |
+| `PoweredOn` to SSH, on another host | 5 min 33 s |
+| Delete to terminated | about 9 min 30 s |
+| Scrub, before the host can be used again | 1 h 39 min and 1 h 43 min |
+
+The time to `GuestReady` has not been measured. Allow 20 minutes, AWS's upper
+figure for a launch.
+
+### Power off, power on and delete a Mac
+
+- **`PoweredOff`** stops the Mac, keeps its disk, which is still billed, and
+  gives its host back. The host is then scrubbed and released once it is 24
+  hours old, if no other Mac takes it.
+- **`PoweredOn`** needs a host in the Mac's **own zone**, since its disk
+  cannot leave it: a free one, or a new one below `maxHosts`. Otherwise it
+  waits as `AwaitingHost`. It is never made again in another zone.
+- **Deleting the `VirtualMachine`** deletes the Mac and its disk. The host
+  stays with the `Provider` until it can be released.
+- **Set `migrationPolicy: never`**, so that a changed placement never
+  re-creates a Mac without its disk.
+
+### Delete a `Provider` that holds hosts
+
+Delete its Mac `VirtualMachine`s first. The `Provider` then stays in
+`Terminating`, possibly for more than a day, until its last host is released:
+the finalizer `banlieue.io/ec2-hosts` keeps it, and the operator keeps its
+provider running to do the release. `DedicatedHosts` (`AwaitingHostRelease`)
+names the hosts and the next release.
+
+**Never remove that finalizer by hand.** The hosts would go on billing with
+nothing left to release them.
+
+### Macs from Git with Flux
+
+[`examples/flux/ec2-mac-resourceset.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/flux/ec2-mac-resourceset.yaml)
+is a `ResourceSet` for the [Flux Operator](https://fluxoperator.dev/) that
+renders one Mac `VirtualMachine` per input:
+
+```yaml
+spec:
+  inputs:
+    - name: ios-build-01
+      power: PoweredOn
+  resources:
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      metadata:
+        name: << inputs.name >>
+        namespace: banlieue-system
+      spec:
+        classRef: { name: mac-m2 }
+        imageRef: { name: macos-xcode }
+        placement:
+          providerSelector:
+            matchLabels: { env: aws-mac }
+        desiredPowerState: << inputs.power >>
+        migrationPolicy: never
+```
+
+- **Change power in Git too.** A change made on the cluster is undone at the
+  next reconcile. banlieue itself writes only the status and a finalizer, so
+  it never fights Flux over the spec.
+- **Removing an input deletes that Mac and its disk**, and so does deleting
+  the `ResourceSet`. To protect one, set the annotation
+  `fluxcd.controlplane.io/prune: disabled` on the `VirtualMachine`.
+- **Keep the `ResourceSet`'s ServiceAccount, Role and RoleBinding until its
+  Macs are gone.** They are in a file of their own,
+  [`examples/flux/ec2-mac-rbac.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/flux/ec2-mac-rbac.yaml),
+  marked so that a Flux `Kustomization` never prunes them.
+- **Do not set `fluxcd.controlplane.io/force`.** `classRef` and `imageRef`
+  are immutable, and with `force` Flux answers a change to either by deleting
+  the Mac and creating another.
+- **If the `VirtualMachine` names user data**, the `ResourceSet`'s
+  ServiceAccount must be allowed to `get` that `Secret` or `ConfigMap`, or
+  admission refuses the machine.
+
+!!! warning "After deleting a `ResourceSet`, check that its Macs are gone"
+    If Flux cannot delete a `VirtualMachine` at that moment, for example
+    because the ServiceAccount or its Role went first, it only logs the error
+    and removes the `ResourceSet` anyway. The Mac then runs on, and bills,
+    with nothing managing it. This must end up listing nothing:
+
+    ```sh
+    kubectl get virtualmachines -n banlieue-system \
+      -l resourceset.fluxcd.controlplane.io/name=mac-builders
+    ```
+
+    Delete what is left by hand, then check the `Provider`'s `DedicatedHosts`
+    condition: an empty host still bills until its 24 hours are over.
+
+**Flux's built-in health check is not enough for a Mac.** It reads only
+`Ready`, `status.observedGeneration` and deletion. A machine banlieue has not
+reported on yet counts as healthy, `Ready` means the instance runs and not
+that macOS answers, and no failure is ever reported as one: a wait just times
+out.
+
+| Phase of the `VirtualMachine` | Built-in check | With the expressions below |
+| --- | --- | --- |
+| Applied, no status yet | **Ready** | In progress |
+| Not scheduled: `MacHostLimitReached` | In progress | In progress |
+| Finding, allocating or waiting for a host | In progress | In progress |
+| Instance created, `pending` | In progress | In progress |
+| Instance running, macOS booting (minutes) | **Ready** | In progress |
+| `GuestReady` | Ready | Ready |
+| `PoweredOff` asked for, stopping | In progress | In progress |
+| Stopped, as asked | Ready | Ready |
+| `PoweredOn` again, waiting for a host | In progress | In progress |
+| `PoweredOn` again, macOS booting | Ready | **Ready** (`GuestReady` is sticky) |
+| Refused, may pass: `ZoneUnavailable`, `QuotaExceeded` | In progress | In progress |
+| Refused, needs a person: `CreateRefused`, `InvalidSpec`, `InstanceTerminated`, `MacTypeRequired` | In progress | Failed |
+
+A `ResourceSet` has no field for custom health checks, only `wait`, which uses
+the built-in one: leave `wait` unset. Wait in the Flux `Kustomization` that
+applies the `ResourceSet` instead. It names each `VirtualMachine` under
+`healthChecks` and carries the expressions
+([`examples/flux/ec2-mac-kustomization.yaml`](https://github.com/firestoned/banlieue/blob/main/examples/flux/ec2-mac-kustomization.yaml)):
+
+```yaml
+spec:
+  timeout: 45m          # 5h if it may have to wait for a scrub
+  healthCheckExprs:
+    - apiVersion: banlieue.io/v1alpha1
+      kind: VirtualMachine
+      failed: >-
+        status.conditions.exists(c, c.status == 'False' && (
+          (c.type == 'InfrastructureReady' &&
+            c.reason in ['InstanceTerminated', 'InvalidSpec', 'CreateRefused']) ||
+          (c.type == 'Scheduled' &&
+            c.reason in ['InstanceSizeUnmapped', 'MacTypeRequired', 'MacImageRequired'])))
+      current: >-
+        status.conditions.exists(c, c.type == 'Ready' && c.status == 'True') &&
+        (spec.desiredPowerState == 'PoweredOff' ||
+          status.conditions.exists(c, c.type == 'GuestReady' && c.status == 'True'))
+```
+
+Flux's default timeout is too short for a Mac. A wait that times out changes
+nothing on the Mac: its launch goes on, and Flux checks again. Give Macs a
+`Kustomization` of their own, since it applies nothing else while it waits.
+The table was checked offline with the health-check libraries of Flux
+Operator v0.66.0; no Mac has been launched through Flux yet.
+
+### Mac troubleshooting
+
+| Where | Reason | What to do |
+| --- | --- | --- |
+| `VMImage` row | `AmiOsFamilyMismatch` | The AMI is macOS and `osFamily` is not `macos`, or the reverse |
+| `VMImage` row | `AmiArchitectureUnsupported` | An Intel macOS AMI. Use an Apple silicon one |
+| `VirtualMachine` `Scheduled` | `MacTypeRequired` | Map the class to `mac2-m2.metal` in `instanceSizes`, and give a zone that offers it a network target |
+| `VirtualMachine` `Scheduled` | `MacImageRequired` | The class is a Mac and the image is not macOS. This is refused before it costs a host |
+| `VirtualMachine` `Scheduled` | `MacHostLimitReached`, or `NoFailureDomainMatched` with "no Dedicated Host for a Mac" | Every allowed host is in use or being scrubbed. It goes on by itself when one is free. Otherwise power off or delete a Mac, or raise `maxHosts` and the quota |
+| `VirtualMachine` `Scheduled` | `NitroTpmUnsupported` | A Mac has no NitroTPM: drop `tpmEnabled` from the class |
+| `VirtualMachine` `Scheduled` | `InfraBuildFailed` | Often the user data: its `Secret` or `ConfigMap` is missing, or its key is not `user-data` and `key` is not set. The message says which |
+| `EC2Machine` `HostAssigned` | `AllocatingHost` | Normal, for seconds |
+| `EC2Machine` `HostAssigned` | `HostScrubbing` | At `maxHosts`, and a host in the zone is being wiped. Wait up to 4.5 hours, or raise `maxHosts` |
+| `EC2Machine` `HostAssigned` | `AwaitingHost` | At `maxHosts` with every host in use, `maxHosts` is unset or 0, the `Provider` is being deleted, or EC2 refused a host. The message says which |
+| `EC2Machine` `VMCreated` | `QuotaExceeded` | The host quota `L-B90B5B66` is below `maxHosts`, or something else in the account holds hosts: banlieue sees only its own |
+| `EC2Machine` `VMCreated` | `ZoneUnavailable` | AWS has no Mac to give in that zone. banlieue tries the other zone if the placement allows it |
+| `EC2Machine` `VMCreated` | `CreateRefused` | Often IAM: `provider-mac.json` is not attached, the boundary is older than it, or the AMI or security group is not tagged |
+| `VirtualMachine` `GuestReady` | `AwaitingGuest` after 20 minutes | Read the message. If it says the status check could not be read, `ec2:DescribeInstanceStatus` is missing: attach the current `provider-mac.json` and render the boundary again. Versions up to v0.7.8 never report a Mac ready |
+| `EC2Machine` `Ready` | `InstanceTerminated` | The Mac was terminated outside banlieue. Delete the `VirtualMachine` |
+| `Provider` `DedicatedHosts` | `HostsUnreadable` | No host is released while this lasts. The message has the error: often `ec2:DescribeHosts` |
+| `Provider` `DedicatedHosts` | `HostsHeld` with "release failed" | EC2 refused the release. banlieue tries again on each pass; the message has EC2's reason |
+| `Provider` `DedicatedHosts` | `HostsHeld` with "gave no allocation time" | banlieue never releases a host whose age it does not know. Release it in the AWS console |
+
+The console commands of the other instances do not help: EC2 returns no
+console output or screenshot for a Mac. Use SSH.
+
+### Mac: known limitations { #mac-known-limitations }
+
+- **Not yet run against AWS:** the end-to-end suite (`make ec2-mac-e2e`),
+  `GuestReady` turning `True` through banlieue, a launch through Flux, signing
+  with a real Apple certificate, and AWS's own refusals (no Mac in a zone, the
+  host quota reached).
+- **One type, `mac2-m2.metal`.** `provider-mac.json` and the boundary allow no
+  other, and it is the only one `ca-central-1` offered in December 2026.
+- **No TPM**, so no sealing and no attestation, and no Nitro Enclave.
+- **FileVault must stay off**: it stops the instance from booting. The root
+  volume is encrypted by EBS instead.
+- **No warm pools.** A `VirtualMachinePool` of Macs is untested and each member
+  would hold a host.
+- **One `maxHosts` per `Provider`**, with no limit per user or namespace. Give
+  a team its own `Provider` to give it its own limit.
+- **Hosts allocated outside banlieue are never used**, counted or released.
+
 ## When federation is not possible
 
 Federation (sections 2 to 5) is the way to run this provider, and the one the
@@ -1348,10 +1756,14 @@ A Mac also has **`HostAssigned`**: `True` once a Dedicated Host is recorded in
 `status.hostID`, otherwise `False` with `AllocatingHost`, `HostScrubbing` (at
 `maxHosts`, and a host in the zone is being scrubbed: about 1 h 40 min each
 time on `mac2-m2.metal` in our runs, up to 4.5 hours by AWS's documentation) or
-`AwaitingHost` (at `maxHosts`, every host in use). `PoweredOff` keeps the disk
+`AwaitingHost` (at `maxHosts`, and no host for it is free). A host that refuses
+the launch or the start stays assigned, with `Ready=False`, `AwaitingHost` and
+EC2's words, and is tried again every 15 seconds. It is given up only when
+EC2's list of hosts shows why (taken, being scrubbed, released, or of another
+type or zone), so a passing refusal never buys a second host. `PoweredOff` keeps the disk
 and gives the host back; `PoweredOn` waits for any free host in the same zone.
 Every stop, power off or delete scrubs the host, so a new Mac needs another
-host, or that wait: prefer one longer-lived Mac over one per build.
+host, or that wait ([What a Mac costs](#what-a-mac-costs)).
 
 A refused create waits 5 minutes before it is retried in place, doubling
 with each consecutive failure (`status.createFailures`) to at most an hour.
@@ -1440,7 +1852,7 @@ never reports: `aws ec2 get-console-output --region <region> --instance-id <id> 
 | `VMCreated=False`, `ForeignResource` | The stored instance ID names an instance not tagged as this machine's. It is never stopped or terminated; check who changed its tags |
 | `Ready=False`, `InstanceTerminated` | The instance was terminated outside banlieue. Delete the `VirtualMachine` (or let the pool replace the member) |
 | `GuestReady=False`, `AwaitingGuest`, for minutes | The image writes no ready line (no guest layer, see [What the image must do](#what-the-image-must-do)), the console log level hides it (`kairos-splash.service` not masked), `console=ttyS0` is missing, or first boot is slow. Read the console output |
-| A Mac stays at `GuestReady=False`, `AwaitingGuest` | Up to v0.7.9 it never turns `True`, since banlieue waited for a console line a Mac cannot write. Later versions use the instance status check, which needs `ec2:DescribeInstanceStatus`: attach the current `provider-mac.json` and re-render the boundary. The condition's message says when the check cannot be read |
+| A Mac is not scheduled, waits for a host, or never turns `GuestReady` | See [Mac troubleshooting](#mac-troubleshooting) |
 | `GuestReady=False`, `ReadyLineMismatch` | The console carries a ready line for another instance (a disk cloned from another instance). It is never taken; rebuild the image from source |
 | The instance boots but ignores its user data | The image does not read user data over IMDSv2, reads it after it reports ready, or the user data is not a `#cloud-config` document. IMDS is turned off after `GuestReady`, so a later read fails by design |
 | `Ready=False`, `Throttled` | EC2 throttles per account and API. The client retries with jittered back-off; the next pass waits 30 s. Spread bursts |

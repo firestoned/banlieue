@@ -180,12 +180,14 @@ impl HostView {
         free
     }
 
-    /// Our hosts in `zone` being scrubbed.
+    /// Our hosts in `zone` for `instance_type` being scrubbed.
     #[must_use]
-    pub fn scrubbing_in(&self, zone: &str) -> usize {
+    pub fn scrubbing_in(&self, zone: &str, instance_type: &str) -> usize {
         self.hosts
             .iter()
-            .filter(|h| h.zone_name == zone && h.state == HostState::Pending)
+            .filter(|h| {
+                h.zone_name == zone && h.state == HostState::Pending && takes_type(h, instance_type)
+            })
             .count()
     }
 
@@ -296,22 +298,33 @@ pub enum Placement {
     /// At the limit, and a host of ours in the zone is being scrubbed
     /// (`HostScrubbing`).
     AwaitScrub,
-    /// At the limit, every host in use (`AwaitingHost`).
+    /// At the limit, no host for it free or being scrubbed
+    /// (`AwaitingHost`).
     AwaitHost,
 }
 
-/// Where a machine in `zone` gets its host, under `max_hosts` (ADR-0196
-/// Decision 3). A free host first; a scrubbing host never delays a machine
-/// while there is room for another. Pure.
+/// Whether `host` takes `instance_type`. A host EC2 gives no type for is not
+/// ruled out: the launch will say.
 #[must_use]
-pub fn plan(view: &HostView, zone: &str, max_hosts: u32) -> Placement {
-    if let Some(host) = view.free_in(zone).first() {
+pub fn takes_type(host: &Host, instance_type: &str) -> bool {
+    host.instance_type.is_empty() || host.instance_type == instance_type
+}
+
+/// Where a machine of `instance_type` in `zone` gets its host, under
+/// `max_hosts` (ADR-0196 Decision 3). A free host first, never one of
+/// another type, which EC2 would refuse (`UnsupportedInstanceTypeOnHost`)
+/// each time it was tried; a scrubbing host never delays a machine while
+/// there is room for another. Pure.
+#[must_use]
+pub fn plan(view: &HostView, zone: &str, instance_type: &str, max_hosts: u32) -> Placement {
+    let free = view.free_in(zone);
+    if let Some(host) = free.iter().find(|h| takes_type(h, instance_type)) {
         return Placement::Assign(host.host_id.clone());
     }
     if view.held() < usize::try_from(max_hosts).unwrap_or(usize::MAX) {
         return Placement::Allocate;
     }
-    if view.scrubbing_in(zone) > 0 {
+    if view.scrubbing_in(zone, instance_type) > 0 {
         return Placement::AwaitScrub;
     }
     Placement::AwaitHost
@@ -340,7 +353,7 @@ pub enum HostOutcome {
     Allocated(String),
     /// At the limit with a host in the zone being scrubbed.
     AwaitingScrub(HostCounts),
-    /// At the limit with every host in use.
+    /// At the limit with no host for it free or being scrubbed.
     AwaitingHost(HostCounts),
     /// `maxHosts` is unset or 0: this `Provider` runs no Macs.
     Disabled,
@@ -508,7 +521,7 @@ pub async fn acquire(
     let lock = locks.for_provider(&provider_key(provider));
     let mut ledger = lock.lock().await;
     let view = read_view(api, provider, assigned, &mut ledger, now).await?;
-    match plan(&view, &request.zone, max_hosts) {
+    match plan(&view, &request.zone, &request.instance_type, max_hosts) {
         Placement::Assign(host_id) => {
             ledger.promise(&host_id, now);
             Ok(HostOutcome::Assigned(host_id))

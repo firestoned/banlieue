@@ -340,6 +340,20 @@ mod tests {
     /// one host are three different answers.
     #[test]
     fn dedicated_host_codes_are_told_apart() {
+        // EC2's "Error codes" page, read 2027-01-01, on each:
+        // - InsufficientCapacityOnHost: "There is not enough capacity on the
+        //   Dedicated Host to launch or start the instance."
+        // - IncompatibleHostRequirements: "There are no available or
+        //   compatible Dedicated Hosts available on which to launch or start
+        //   the instance."
+        // - UnavailableHostRequirements: "There are no valid Dedicated Hosts
+        //   available on which you can launch an instance."
+        // - UnsupportedInstanceTypeOnHost: "The instance type is not
+        //   supported on the Dedicated Host."
+        // - ZonesMismatched: "The Availability Zone for the instance does not
+        //   match that of the Dedicated Host."
+        // - InvalidHostState: "The Dedicated Host must be in the available
+        //   state to complete the operation."
         for code in ["InsufficientHostCapacity", "UnsupportedHostConfiguration"] {
             assert!(classify(fault(400, code)).is_zone_unavailable(), "{code}");
         }
@@ -350,6 +364,9 @@ mod tests {
         for code in [
             "InsufficientCapacityOnHost",
             "IncompatibleHostRequirements",
+            "UnavailableHostRequirements",
+            "UnsupportedInstanceTypeOnHost",
+            "ZonesMismatched",
             "InvalidHostState",
         ] {
             let e = classify(fault(400, code));
@@ -366,10 +383,20 @@ mod tests {
     #[test]
     fn an_unavailable_host_is_a_transient_create_failure() {
         use banlieue_cloud::create_retry::{CreateFailure, CreateFailureClass};
-        assert!(matches!(
-            classify(fault(400, "InsufficientCapacityOnHost")).create_failure(),
-            CreateFailureClass::Transient
-        ));
+        for code in [
+            "InsufficientCapacityOnHost",
+            "UnavailableHostRequirements",
+            "UnsupportedInstanceTypeOnHost",
+            "ZonesMismatched",
+        ] {
+            assert!(
+                matches!(
+                    classify(fault(400, code)).create_failure(),
+                    CreateFailureClass::Transient
+                ),
+                "{code}"
+            );
+        }
     }
 
     /// EC2 prefixes some codes with the side at fault, as in a refused
