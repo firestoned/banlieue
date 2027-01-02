@@ -7,6 +7,9 @@ SPDX-License-Identifier: Apache-2.0
 - **Status:** Accepted
 - **Date:** 2026-09-23
 - **Deciders:** Erick Bourgeois
+- **Amended:** 2027-01-01 (Decision 1: swtpm's ECC EK certificate is at NV
+  `0x01c00016`, P-384, not `0x01c0000a`; the libvirt read path publishes
+  every certificate in the guest's report, at most two, not only the first)
 - **Related:** Consumed by
   [ADR-0049](0049-attestation-trust-anchors.md) Decision 4 (a quote is
   verified against this certificate); depends on the per-VM vTPM that
@@ -126,10 +129,31 @@ status.** `LibvirtMachineStatus.tpmEndorsementCertificates` and
 omitted when empty.
 
 A list, not a scalar: vSphere's `VirtualTpm.endorsementKeyCertificate` is
-already a list, and a TPM may carry both an RSA and an ECC EK certificate
-(NV `0x01c00002` and `0x01c0000a`). PEM, not DER, because every consumer of
-this field is a verifier that wants to feed it to a certificate library, and
-because a CR status is a text document.
+already a list, and a TPM may carry both an RSA and an ECC EK certificate.
+swtpm issues both: RSA-2048 at NV `0x01c00002` and **ECC P-384 at
+`0x01c00016`**. PEM, not DER, because every consumer of this field is a
+verifier that wants to feed it to a certificate library, and because a CR
+status is a text document.
+
+> **Amended 2027-01-01.** This paragraph first named `0x01c0000a` for the
+> ECC certificate. That is the TCG index for an ECC **P-256** EK
+> certificate; swtpm creates a P-384 key and stores its certificate at
+> `0x01c00016` (found in roadmap 09's phase 0 spike, and recorded by
+> [ADR-0065](0065-cloud-hypervisor-vtpm-and-deferred-install.md) Decision 1
+> for Cloud Hypervisor, which reads both host-side). On libvirt, example 21
+> exported only the RSA index and the reader parsed only the first PEM
+> block, so the list only ever held the RSA certificate. Now the guest
+> writes both into `/run/banlieue/ek.pem`, RSA first, renamed into place in
+> one step (banlieue stops reading once a certificate is recorded, so a
+> half-written file would record RSA alone for good). The reader publishes
+> every `CERTIFICATE` block in it, at most two
+> (`banlieue_provider_sdk::ek::EK_CERTS_MAX`), each re-encoded from the DER
+> that parsed and each subject to Decision 3's CN check. One certificate
+> naming another domain makes the whole report a mismatch, so a guest cannot
+> pass the check by pairing its own certificate with another member's. A
+> member that recorded RSA alone before this change keeps just that: the
+> field is sticky and the read stops, so the ECC certificate appears only on
+> members created after the image is rebuilt with the new layer.
 
 **2. On libvirt the guest writes the certificate; banlieue reads it
 read-only.** The installed system writes PEM to `/run/banlieue/ek.pem` —

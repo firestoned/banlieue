@@ -1291,6 +1291,7 @@ mod tests {
     /// Only the shape matters to `build_status`; the parsing is proven in
     /// `guest_tests.rs` against a real `swtpm_localca` certificate.
     const EK_PEM: &str = "-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----";
+    const EK_ECC_PEM: &str = "-----BEGIN CERTIFICATE-----\necc-stub\n-----END CERTIFICATE-----";
 
     fn find_condition(
         st: &LibvirtMachineStatus,
@@ -1491,12 +1492,33 @@ mod tests {
         let mut observed = observed_running();
         observed.guest = GuestProbe::Installed;
         observed.install_media_detached = Some(true);
-        observed.ek = EkProbe::Published(EK_PEM.to_string());
+        observed.ek = EkProbe::Published(vec![EK_PEM.to_string()]);
 
         let st = build_status(&machine, &observed, 1);
         assert_eq!(st.tpm_endorsement_certificates, vec![EK_PEM.to_string()]);
         let gr = find_condition(&st, condition_types::GUEST_READY).expect("GuestReady published");
         assert_eq!(gr.status, condition_status::TRUE);
+    }
+
+    /// swtpm issues an RSA and an ECC EK certificate; both reach status, in
+    /// the order reported, and a second reconcile adds no duplicates.
+    #[test]
+    fn both_reported_certificates_are_published_once() {
+        let mut machine = machine_cr();
+        machine.spec.tpm_enabled = true;
+
+        let mut observed = observed_running();
+        observed.guest = GuestProbe::Installed;
+        observed.install_media_detached = Some(true);
+        observed.ek = EkProbe::Published(vec![EK_PEM.to_string(), EK_ECC_PEM.to_string()]);
+
+        let st = build_status(&machine, &observed, 1);
+        let want = vec![EK_PEM.to_string(), EK_ECC_PEM.to_string()];
+        assert_eq!(st.tpm_endorsement_certificates, want);
+
+        machine.status = Some(st);
+        let again = build_status(&machine, &observed, 1);
+        assert_eq!(again.tpm_endorsement_certificates, want);
     }
 
     /// The ADR-0044 ordering argument applied to ADR-0045: a pool binds on

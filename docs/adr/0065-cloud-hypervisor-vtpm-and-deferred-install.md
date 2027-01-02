@@ -371,7 +371,9 @@ before its machine records an EK, or this check will (correctly) refuse it.
 
 - Correct ADR-0045's ECC EK index (`0x01c0000a` → read `0x01c00016` too)
   and example 21's export stage to match, so the libvirt export does not
-  miss the P-384 certificate either.
+  miss the P-384 certificate either. **Done 2027-01-01:** ADR-0045
+  Decision 1 amended, example 21 exports both, and the libvirt reader
+  publishes both.
 - Guest images for this class need `tpm2-tools`: Kairos Hadron *core* has
   no `tpm2_nvread`, so example 21's stage failed in the trial. Same
   requirement example 21 already states for libvirt.
