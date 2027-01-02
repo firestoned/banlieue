@@ -450,34 +450,6 @@ jobs:
           command: check
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # banlieue-api packaged and built alone against crates.io dependencies, as a
-  # consumer gets it (ADR-0100), so a crate that cannot be published fails the
-  # pull request rather than the release. Its own job: the isolated build
-  # compiles k8s-openapi from scratch, and runs beside the test job, not after.
-  # ─────────────────────────────────────────────────────────────────────────────
-  crate-package:
-    name: 📦 Package banlieue-api
-    if: github.event_name != 'release' && needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    needs: [changes, verify-commits]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
-
-      - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
-        with:
-          # Pull requests restore main's cache but never save their own
-          # (cache-cargo v1.4.0 keys per job, so main's entries stay useful).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Package and verify banlieue-api
-        run: make crate-package
-
-  # ─────────────────────────────────────────────────────────────────────────────
   # Docker — build both image variants (distroless + Chainguard), multi-arch.
   # Images BUILD on every event (validates both Dockerfiles). They are PUSHED and
   # Cosign-signed on push-to-main, release, and pull requests whose head branch
@@ -1636,53 +1608,6 @@ jobs:
           if-no-files-found: error
 
   # ─────────────────────────────────────────────────────────────────────────────
-  # Release only: publish banlieue-api to crates.io (ADR-0100).
-  #
-  # The one job that reads CARGO_REGISTRY_TOKEN, and only on the release event.
-  # The crate carries the release's version, stamped by `make set-version`
-  # exactly as the binary build does. A version already on crates.io is
-  # skipped, so re-running a release does not fail on an immutable upload.
-  # ─────────────────────────────────────────────────────────────────────────────
-  publish-crate:
-    name: 📦 Publish banlieue-api
-    if: github.event_name == 'release'
-    runs-on: ubuntu-latest
-    needs: [extract-version, test]
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Update workspace version (release)
-        run: make set-version VERSION=${{ needs.extract-version.outputs.version }}
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # stable (moving ref, re-pin quarterly)
-
-      - name: Cache cargo dependencies
-        uses: firestoned/github-actions/rust/cache-cargo@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
-        with:
-          save-if: false
-
-      # Builds the packaged crate alone with the Kubernetes version from the
-      # Makefile (the crate itself enables none), so the publish below can
-      # skip cargo's identical verification build.
-      - name: Package and verify banlieue-api
-        run: make crate-package
-
-      - name: Is this version already on crates.io?
-        id: published
-        run: echo "published=$(make --no-print-directory crate-published)" >> "$GITHUB_OUTPUT"
-
-      - name: Publish to crates.io
-        if: steps.published.outputs.published == 'false'
-        uses: firestoned/github-actions/rust/publish-crate@a85380cadeed1b645728d93e539ad15f4e1f7b47 # v1.4.1
-        with:
-          package: banlieue-api
-          workspace: 'true'
-          token: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-          cargo-args: '--no-verify'
-
-  # ─────────────────────────────────────────────────────────────────────────────
   # Release only: collate every artifact and attach to the GitHub Release.
   # ─────────────────────────────────────────────────────────────────────────────
   upload-release-assets:
@@ -1794,7 +1719,7 @@ jobs:
   #
   # Branch ruleset `main` requires THIS context, not the jobs underneath it.
   # That indirection is the whole point: a docs-only PR skips format, clippy,
-  # test, cargo-deny and crate-package, and a skipped job never reports a
+  # test and cargo-deny, and a skipped job never reports a
   # context of its own, so requiring them directly blocks such a PR
   # indefinitely, with no bypass actor to click past it.
   #
@@ -1806,7 +1731,7 @@ jobs:
     name: ✅ Required Checks
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    needs: [license-check, verify-commits, dco, infra-identifiers, format, clippy, test, cargo-deny, crate-package]
+    needs: [license-check, verify-commits, dco, infra-identifiers, format, clippy, test, cargo-deny]
     steps:
       - name: Assert no required job failed
         env:

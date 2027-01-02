@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-imagebuilder"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Provider-agnostic VMImage build pipeline: turns an OCI/Kairos-referenced VMImage source into a raw disk via kairos-operator's OSArtifact CRD. Owns no backend-specific knowledge (see ADR-0010)."
 version.workspace = true

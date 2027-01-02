@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "banlieue-guest-ec2"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "In-guest helper for Kairos images on EC2: reads user data through IMDSv2, grows the persistent partition online, carves and starts a Nitro Enclave, and reports ready on the serial console (ADR-0163, ADR-0175, ADR-0187, ADR-0197)."
 version.workspace = true

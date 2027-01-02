@@ -68,7 +68,6 @@ flowchart LR
     service-metrics-scraper["Metrics scraper (Prometheus)"]
     service-otel-collector["OpenTelemetry collector (optional)"]
     actor-rust-api-consumer["Rust API consumer"]
-    service-crates-io["crates.io (external)"]
     network-sandbox-segment["Sandbox segment (layer 2, no router)"]
     service-egress-gateway["Egress gateway VM (mediatore image)"]
     data-asset-virtualmachinemove-cr["VirtualMachineMove Custom Resource"]
@@ -242,7 +241,6 @@ flowchart LR
     service-provider-libvirt -->|HTTPS| service-otel-collector
     service-metrics-scraper -->|HTTP| service-provider-cloud-hypervisor
     service-provider-cloud-hypervisor -->|HTTPS| service-otel-collector
-    actor-rust-api-consumer -->|HTTPS| service-crates-io
     actor-rust-api-consumer -->|HTTPS| service-kubernetes-api
     service-in-guest-agent -->|HTTPS| service-egress-gateway
     subgraph sg_network-sandbox-segment [Network Sandbox Segment]

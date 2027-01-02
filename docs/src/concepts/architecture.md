@@ -327,7 +327,7 @@ and [the single-binary dispatch](https://github.com/firestoned/banlieue/blob/mai
 | Crate | Role |
 | --- | --- |
 | `banlieue` | The single binary. Dispatches `controller` / `operator` / `imagebuilder` / `provider <name>` / `bootstrap` / `host` subcommands into the role crates; no logic of its own. |
-| `banlieue-api` | CRD types: `VirtualMachine`, `VMClass`, `VMImage`, `Provider`, `ProviderClass`, `VirtualMachinePool`, `VirtualMachineClaim`, `VirtualMachineMove`, and the four backends' infra CRDs. Hosts `crdgen`; published to crates.io. |
+| `banlieue-api` | CRD types: `VirtualMachine`, `VMClass`, `VMImage`, `Provider`, `ProviderClass`, `VirtualMachinePool`, `VirtualMachineClaim`, `VirtualMachineMove`, and the four backends' infra CRDs. Hosts `crdgen`; taken by git tag, not published to crates.io. |
 | `banlieue-controller` | The main controller. Watches `VirtualMachine`, schedules, creates infra CRs, aggregates failure domains, mirrors status; also reconciles pools and claims. |
 | `banlieue-operator` | Provider lifecycle controller + `banlieue bootstrap`. Watches `Provider` / `ProviderClass`, mints one workload per Provider. |
 | `banlieue-imagebuilder` | Drives `Url`-kind `VMImage` builds through kairos-operator `OSArtifact`s; owns `status.buildArtifact`. |

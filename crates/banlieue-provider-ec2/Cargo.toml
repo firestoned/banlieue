@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-provider-ec2"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "banlieue provider for Amazon EC2. Watches Provider and EC2Machine CRs and reconciles them against EC2 through the first-party banlieue-aws client (ADR-0174)."
 version.workspace = true

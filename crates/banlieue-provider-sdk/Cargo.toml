@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-provider-sdk"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Shared runtime helpers used by banlieue-controller and every provider crate."
 version.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-provider-firecracker"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "banlieue's host-resident provider for Firecracker. For now only the guest attestation signer (ADR-0143 Decisions 1, 4, 5, 6)."
 version.workspace = true

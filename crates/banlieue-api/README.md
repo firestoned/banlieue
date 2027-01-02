@@ -14,10 +14,10 @@ enforces.
 
 ```toml
 [dependencies]
-banlieue-api = "0.4"
+banlieue-api = { git = "https://github.com/firestoned/banlieue", tag = "v0.8.0" }
 # Choose the Kubernetes version you target; this crate does not.
-k8s-openapi = { version = "0.28", features = ["latest"] }
-kube = { version = "4.2", features = ["client", "runtime"] }
+k8s-openapi = { version = "0.29", features = ["latest"] }
+kube = { version = "5.3", features = ["client", "runtime"] }
 ```
 
 ```rust,ignore
@@ -33,9 +33,10 @@ for vm in vms.list(&Default::default()).await? {
 
 ## Versions
 
-The crate is published with every banlieue release and carries the release's
-version: `banlieue-api 0.4.3` holds the types of the `v0.4.3` CRDs. The API
-groups are `v1alpha1`, so any minor version may change them.
+The crate is not on crates.io. Take it from the banlieue repository at a
+release tag: the tag `v0.8.0` holds the types of the `v0.8.0` CRDs. The API
+groups are `v1alpha1`, so any minor version may change them. Versions up to
+0.8.0 were also published to crates.io and stay there; no later one will be.
 
 ## Features
 

@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-azure"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "First-party Azure Resource Manager client: federated token exchange, typed VM/NIC/disk/gallery requests, long-running operations, Retry-After, typed ARM errors, and an in-memory fake that refuses what ARM refuses (ADR-0164)."
 version.workspace = true

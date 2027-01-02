@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "banlieue-diskformat"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Disk image container formats written by banlieue itself, streaming and without qemu-img: the fixed VHD footer Azure needs and the stream-optimized VMDK AWS VM Import reads (ADR-0162 Decisions 2 and 9)."
 version.workspace = true

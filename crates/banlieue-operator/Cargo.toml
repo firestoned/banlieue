@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-operator"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Provider lifecycle controller: turns Provider CRs into per-instance provider workloads (ADR-0003/0012), and installs banlieue into a cluster via `banlieue bootstrap` (ADR-0013)."
 version.workspace = true

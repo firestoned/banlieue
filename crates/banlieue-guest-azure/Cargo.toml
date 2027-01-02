@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "banlieue-guest-azure"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "In-guest helper for Kairos images on Azure: reads customData from the local provisioning disk, grows the persistent partition online and reports ready to WireServer (ADR-0163, ADR-0171, ADR-0184)."
 version.workspace = true

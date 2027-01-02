@@ -7,6 +7,74 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 50 entries to
 [`2027-01-01.md`](changelog/2027-01-01.md).
 
+## [2027-01-02 11:00] - build: stop publishing banlieue-api to crates.io (ADR-0198, supersedes ADR-0100)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `docs/adr/0198-banlieue-api-by-git-tag-not-crates-io.md`: no consumer took
+  the crate from crates.io (mediatore pins it by git tag), and publishing cost
+  a long-lived registry token, two CI jobs and an upload with no signature or
+  provenance. Consumers take `banlieue-api` by release tag; versions up to
+  0.8.0 stay on crates.io, none yanked; the token is deleted and revoked.
+
+### Changed
+- `docs/adr/0100-publish-banlieue-api-to-crates-io.md`: Superseded by
+  ADR-0198.
+- `.github/workflows/build.yaml`: the `publish-crate` release job and the
+  `crate-package` pull request job removed; `required-checks` no longer
+  needs `crate-package` (the ruleset requires only `required-checks`).
+- `Makefile`: `crate-package`, `crate-published` and their variables
+  removed; the stamp comment says the docs page carries a git tag.
+- `crates/banlieue-api/Cargo.toml`: `publish = false`; the `documentation`,
+  `keywords`, `categories` and docs.rs metadata removed. It still enables
+  no k8s-openapi version feature (ADR-0100 Decision 3, kept).
+- `crates/*/Cargo.toml` (27 crates): the "only banlieue-api is published"
+  comment now says nothing is published (ADR-0198).
+- `crates/banlieue-api/README.md`, `docs/src/developer/rust-api-crate.md`:
+  the git dependency at a release tag. The page's last sentence about
+  crates.io names no full version, so `make stamp-docs` leaves it alone.
+- `docs/src/guides/upgrading-to-0.8.md`: 0.8.0 is the last crates.io
+  version. `docs/src/concepts/architecture.md`, roadmap 12 and
+  `ROADMAPS.md` row 12 say publishing stopped.
+- `.claude/rules/release-prep.md`: the stamp table loses the crates.io row.
+- CALM: `service-crates-io` and `rel-api-consumer-crates-io` removed, the
+  Rust consumer actor and the `release-artifact-provenance` control
+  rewritten, ADR-0198 listed; `make calm-validate` clean,
+  `make calm-diagrams` regenerated `docs/src/architecture/system.md`.
+
+### Threat model
+Full pass; last full pass advanced to ADR-0198. Trigger questions: no new
+binary, CRD, identity, namespace or external call; one credential removed;
+one data flow changed (TB-6: consumers now build from a release tag, not a
+registry upload). Sections changed:
+- §3: A-21 (`CARGO_REGISTRY_TOKEN`) retired, the ID kept.
+- §4: the Rust consumer takes the types by release tag and trusts this
+  repository's tags.
+- §5: the TB-6 diagram shows the tag, commit-pinned by the consumer's
+  `Cargo.lock`, instead of crates.io.
+- §6 TB-6: the three crate publication rows become one, "Crate source for
+  Rust consumers".
+- §7: hardening item 24 says to pin a tag and commit `Cargo.lock`.
+- §8: the unsigned-upload and long-lived-token risks removed; new risk:
+  release tags are not protected by a ruleset, so a maintainer can move one.
+  Revisit when a tag ruleset protects `v*`.
+§1, §2, §9 and §10: walked, nothing refers to crate publication.
+
+### Tests
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets
+  --all-features -D warnings` and `cargo test --workspace` pass on the
+  build host (7437 passed, 0 failed). `cargo deny check`,
+  `make set-version-test`, `make stamp-version-test`, `make calm-validate`,
+  `actionlint` on `build.yaml` and `make check-infra-identifiers` pass.
+  `cargo metadata` shows no publishable crate left.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-02 10:05] - test(pool): Spread claims run live across three hosts (ADR-0135, roadmap 17)
 
 **Author:** Erick Bourgeois
