@@ -284,15 +284,18 @@ calm-diagrams: ## Render CALM Mermaid diagrams into $(CALM_DIAGRAMS_OUT)
 
 # ----- Release changelog (git-cliff) ----------------------------------------
 #
-# CHANGELOG.md is the user-facing release changelog, generated from
-# Conventional Commits by cliff.toml (roadmap 12 §4.8). Regenerate it before
-# tagging, with TAG naming the release about to be cut so its entries move out
-# of "Unreleased". release-notes renders a single release for the GitHub
-# Release body. A prerelease tag (vX.Y.Z-rc.N) never matches cliff.toml's
-# tag_pattern, so its notes need TAG set to it: they then cover everything
-# since the last stable release. CI does this for every prerelease.
+# docs/src/changelog.md is the user-facing release changelog, the docs
+# site's Changelog page, generated from Conventional Commits by cliff.toml
+# (roadmap 12 §4.8). There is no CHANGELOG.md at the repository root.
+# Regenerate it before tagging, with TAG naming the release about to be cut,
+# so its entries move out of "Unreleased". release-notes renders a single
+# release for the GitHub Release body. A prerelease tag (vX.Y.Z-rc.N) never
+# matches cliff.toml's tag_pattern, so its notes need TAG set to it: they
+# then cover everything since the last stable release. CI does this for
+# every prerelease.
 
 GIT_CLIFF ?= git-cliff
+RELEASE_CHANGELOG ?= docs/src/changelog.md
 RELEASE_NOTES ?= notes/RELEASE_NOTES.md
 # Pinned git-cliff release for CI, verified against its published SHA-512
 # (Scorecard Pinned-Dependencies: no unhashed download).
@@ -300,10 +303,10 @@ GIT_CLIFF_VERSION ?= 2.14.2
 GIT_CLIFF_SHA512 ?= 26d1f7c8ea2400f2ccb0b2e7f321635f600b583bf4cd1f7afaa5e8c24068ad1088a2504e0a4d9f4333d4bb20a80329327d9462634343ee3af91e1a7fbdc6f18a
 GIT_CLIFF_INSTALL_DIR ?= $(HOME)/.local/bin
 
-changelog: ## Regenerate CHANGELOG.md from the commit history (TAG=vX.Y.Z to name the release being cut)
+changelog: ## Regenerate $(RELEASE_CHANGELOG) from the commit history (TAG=vX.Y.Z to name the release being cut)
 	@command -v $(GIT_CLIFF) >/dev/null 2>&1 || { echo "Error: git-cliff not found. Install: https://git-cliff.org/docs/installation"; exit 1; }
-	@$(GIT_CLIFF) --config cliff.toml $(if $(TAG),--tag $(TAG)) --output CHANGELOG.md
-	@echo "✓ CHANGELOG.md regenerated"
+	@$(GIT_CLIFF) --config cliff.toml $(if $(TAG),--tag $(TAG)) --output $(RELEASE_CHANGELOG)
+	@echo "✓ $(RELEASE_CHANGELOG) regenerated"
 
 release-notes: ## Render one release's notes into $(RELEASE_NOTES): the tag HEAD is on, or TAG=vX.Y.Z to preview an untagged release
 	@command -v $(GIT_CLIFF) >/dev/null 2>&1 || { echo "Error: git-cliff not found. Install: https://git-cliff.org/docs/installation"; exit 1; }
@@ -314,7 +317,7 @@ release-notes: ## Render one release's notes into $(RELEASE_NOTES): the tag HEAD
 # ----- Engineering log rollover ---------------------------------------------
 #
 # .claude/CHANGELOG.md is the internal engineering log (not the git-cliff
-# CHANGELOG.md above). Once it holds CHANGELOG_ROLLOVER_ENTRIES entries it moves,
+# release changelog above). Once it holds CHANGELOG_ROLLOVER_ENTRIES entries it moves,
 # unchanged, to .claude/changelog/<date>.md and a new log starts. Run before
 # prepending an entry; below the limit it does nothing.
 

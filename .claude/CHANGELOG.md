@@ -7,6 +7,39 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 50 entries to
 [`2027-01-01.md`](changelog/2027-01-01.md).
 
+## [2027-01-02 12:30] - chore(release): re-cut v0.8.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `CHANGELOG.md` at the repository root removed. The generated release
+  changelog now lives only in `docs/src/changelog.md`, the docs site's
+  Changelog page, which used to include the root file:
+  `make changelog` writes there (`RELEASE_CHANGELOG`), and the `Makefile`
+  and `cliff.toml` comments say so. Regenerated with the pinned git-cliff
+  and `TAG=v0.8.0` from `main` (the first v0.8.0 tag removed in the scratch
+  clone), so the 0.8.0 section also lists #416, #417 and #418.
+- `docs/src/guides/upgrading-to-0.8.md`: the developer section pins the
+  `v0.8.0` tag instead of `v0.8.1`, and says the crates.io 0.8.0 was built
+  from the first cut of the release, with the same types.
+
+### Why
+v0.8.0 is deleted and tagged again on `main` after this PR, so the release
+carries the live Spread claim test (#416) and the end of crates.io
+publishing (#417). Possible now that no release job uploads to crates.io,
+where 0.8.0 already exists and cannot be replaced. The old images stay in
+GHCR untagged, so the first cut's `install.yaml`, which pins digests, still
+resolves; the `v0.8.0` image tags move to the new build.
+
+### Threat model
+No ADR implemented, no boundary changed: no pass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2027-01-02 11:30] - docs: CHANGELOG.md through v0.8.0, and vim_rs 0.8 in roadmap 29
 
 **Author:** Erick Bourgeois

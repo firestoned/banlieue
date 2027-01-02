@@ -3,7 +3,8 @@
 #
 # git-cliff configuration: the user-facing release changelog, generated from
 # Conventional Commits (roadmap 12 §4.8). `make changelog` rewrites
-# CHANGELOG.md; `make release-notes` renders one release for the GitHub
+# docs/src/changelog.md (the docs site's Changelog page; there is no root
+# CHANGELOG.md); `make release-notes` renders one release for the GitHub
 # Release body. .claude/CHANGELOG.md is the internal engineering log and is
 # not a source for this file.
 
