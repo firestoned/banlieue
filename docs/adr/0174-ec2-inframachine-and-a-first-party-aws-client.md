@@ -13,6 +13,7 @@ SPDX-License-Identifier: Apache-2.0
 - **Amended:** 2026-12-01 (Decision 5: the EC2 provider has no static access key mode; the experimental flags, the `credentialsRef` key path, the publish Job's Secret-sourced key and `banlieue-aws`'s `AssumeRole` are removed; see "Amendment 2026-12-01")
 - **Amended:** 2026-12-08 (Decision 5: the 2026-12-01 removal of the static access key mode is reversed as a per-`Provider` fallback by ADR-0185; the binary still has no flag or environment variable for it)
 - **Amended:** 2026-12-03 (Decision 3's shipped IAM is split by who owns the resource: `iam/bootstrap/` grants only on what the site creates before banlieue starts (subnets, security groups, the staging bucket, the VM Import role, the KMS key), `iam/runtime/` only on what banlieue creates; `bootstrap-base.json` beside `runtime-base.json`, rendered together as one `boundary.json`; the role names are placeholders, not fixed; see "Amendment 2026-12-03")
+- **Amended:** 2027-01-01 (Decision 2, retries: an S3 part upload has its own 300 s limit and is also retried when it is lost)
 - **Related:** Roadmap 24 (EC2 provider), which reserved ADR-0166 for this
   decision; that number went to
   [ADR-0166](0166-fleet-wide-unique-sandbox-addresses.md), so this ADR takes
@@ -137,6 +138,13 @@ only what banlieue calls:
   for every verb; sustained throttling is reported to the caller so the
   provider can set a condition on the `Provider`; nothing else is retried
   inside the client;
+  **Amended 2027-01-01:** one exception. An S3 `UploadPart` carries 64 MiB
+  over the operator's uplink, so each attempt gets 300 s instead of the 60 s
+  of the other calls, and a part that is lost (a transport error, a 5xx, S3's
+  `RequestTimeout`) is sent again within the same budget. Sending a part twice
+  is safe: the same number replaces it. Found live: two attempts at a publish
+  failed while the same image was being uploaded to Azure over the same
+  uplink, and the third, alone, passed.
 - **eventual consistency handled where AWS documents it**: an instance ID
   just returned by `RunInstances` may answer `InvalidInstanceID.NotFound`
   for a few seconds, which the observe path treats as "not visible yet",

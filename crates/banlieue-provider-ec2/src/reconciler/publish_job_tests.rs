@@ -327,6 +327,11 @@ mod tests {
         assert_eq!(pod["serviceAccountName"], DEFAULT_PUBLISHER_SERVICE_ACCOUNT);
         let c = container(&job);
         assert_eq!(c["image"], IMAGE);
+        assert_eq!(
+            c["resources"],
+            serde_json::json!({ "requests": { "memory": PUBLISH_MEMORY_REQUEST } }),
+            "a request and no limit"
+        );
         assert_eq!(c["securityContext"]["readOnlyRootFilesystem"], true);
         assert_eq!(c["securityContext"]["allowPrivilegeEscalation"], false);
         assert_eq!(c["securityContext"]["capabilities"]["drop"], json!(["ALL"]));

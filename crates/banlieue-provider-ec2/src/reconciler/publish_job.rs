@@ -71,6 +71,9 @@ pub const BACKOFF_LIMIT: i32 = 1;
 pub const TTL_SECONDS_AFTER_FINISHED: i64 = 86_400;
 /// How long a failed Job is left before it is deleted and recreated.
 pub const PUBLISH_RETRY_AFTER_SECS: i64 = 600;
+/// The Job's memory request: a 10 GiB publish peaked at 394 MiB live
+/// (2027-01-01). No limit, so a larger one is not killed mid-upload.
+const PUBLISH_MEMORY_REQUEST: &str = "512Mi";
 /// The distroless image's non-root user.
 const NONROOT_UID: i64 = 65532;
 /// Kubernetes `Job` condition type of a Job that has given up.
@@ -320,6 +323,7 @@ pub fn build_job(inputs: &JobInputs<'_>) -> Value {
             "name": "publish",
             "image": inputs.image,
             "args": job_args(inputs),
+            "resources": { "requests": { "memory": PUBLISH_MEMORY_REQUEST } },
             "env": env(inputs),
             "volumeMounts": mounts,
             "terminationMessagePolicy": "FallbackToLogsOnError",

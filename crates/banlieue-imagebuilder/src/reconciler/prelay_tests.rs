@@ -174,6 +174,30 @@ mod tests {
 
     /// Loop devices, mounts and /dev/kvm: the build namespace already runs
     /// privileged builds (ADR-0016); the Job has no API access.
+    /// The build node must have room for the whole build VM: without a
+    /// request the scheduler stacks builds on one node until it runs out.
+    #[test]
+    fn the_job_requests_the_build_vms_memory_and_sets_no_limit() {
+        const SCRIPT: &str = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/prelay-kairos-raw.sh"
+        ));
+        let vm_mib: u32 = SCRIPT
+            .lines()
+            .find_map(|l| l.strip_prefix("readonly BUILD_MEMORY_MIB="))
+            .expect("the script's VM size")
+            .trim()
+            .parse()
+            .expect("MiB");
+        let job = build_prelay_job(&inputs(&artifact()));
+        let resources = &container(&job)["resources"];
+        assert_eq!(
+            resources["requests"]["memory"],
+            format!("{}Mi", vm_mib + PRELAY_OVERHEAD_MIB)
+        );
+        assert!(resources.get("limits").is_none(), "{resources}");
+    }
+
     #[test]
     fn the_job_is_privileged_without_an_api_token_and_owned_by_the_osartifact() {
         let a = artifact();

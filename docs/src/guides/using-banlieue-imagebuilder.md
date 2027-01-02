@@ -827,6 +827,21 @@ selector), and the image stays `Prelaying`. Rebuild it on the KVM node by
 deleting its `OSArtifact` (`kubectl -n banlieue-imagebuild delete osartifact
 <image>-build`) together with the pending `<image>-build-prelay` Job.
 
+The pre-lay Job requests 4608 MiB of memory: 4 GiB for the VM it boots and
+512 MiB for QEMU and its tools. A node that cannot spare that much is not given
+the build, so two builds do not run a small node out of memory. The pod then
+stays `Pending` and the image `Prelaying` until there is room, and the build
+starts by itself. If nothing is running that will free it, no node is large
+enough. See why with:
+
+```sh
+kubectl -n banlieue-imagebuild describe pod -l batch.kubernetes.io/job-name=<image>-build-prelay
+```
+
+`Insufficient memory` names this case. The publish Jobs request 512 MiB (EC2)
+and 640 MiB (Azure). In v0.7.9 and earlier no Job requested memory: build one
+pre-laid image at a time there.
+
 The build boot adds no partition in the guest: the pre-lay script reads the
 layout from the image's own `01_reset.yaml` and lays out `COS_STATE` and
 `COS_PERSISTENT` on the host first, so the upstream race in Kairos's layout
