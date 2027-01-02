@@ -1107,8 +1107,8 @@ ch-pool-claim-e2e: ## Cloud Hypervisor: pool -> warm guests -> claim -> release 
 	cargo test -p banlieue-provider-cloud-hypervisor --test e2e_pool_claim -- \
 	  --ignored --nocapture --test-threads=1
 
-ch-pool-spread-e2e: ## Cloud Hypervisor: a pool across several hosts spreads, scales through the subresource, sheds provisioning surplus at once, reports a cordoned host (LOCAL ONLY, never CI)
-	@# ADR-0046 Decisions 12 and 13, ADR-0182. Assumes the controller and one
+ch-pool-spread-e2e: ## Cloud Hypervisor: a pool across several hosts spreads, scales through the subresource, sheds provisioning surplus at once, reports a cordoned host, and Spread claims take one member per host (LOCAL ONLY, never CI)
+	@# ADR-0046 Decisions 12 and 13, ADR-0182, ADR-0135. Assumes the controller and one
 	@# provider per host are running, each Provider Ready with one failure
 	@# domain (tests/e2e_pool_spread.rs module docs). Cordons and uncordons the
 	@# first Provider named.

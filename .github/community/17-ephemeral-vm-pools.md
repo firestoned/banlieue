@@ -678,8 +678,11 @@ the domain. Immutable by the claim policy. Example
 (`claim_plan_tests.rs`, `admission_policies.rs`), and verified against a real
 API server (kind, 2026-11-17): `live_claim.rs` 11/11 and
 `live_claim_subject_policy.rs` 6/6, including the new case that refuses
-setting `selection` after creation. Still open: a live multi-host `Spread`
-run, which needs members on two hosts.
+setting `selection` after creation. Run live across three Cloud Hypervisor
+hosts 2027-01-01 (`e2e_pool_spread.rs`, `make ch-pool-spread-e2e`): three
+`Spread` claims from one subject took one member on each host, and a fourth
+doubled up and said so in its `Bound` message; the same case with
+`LongestReady` doubled up at the second or third claim.
 
 ### C: In-guest agent (separate repo under `firestoned`)
 
@@ -832,17 +835,28 @@ To finish G:
 - [x] A pool says when the spread uses fewer failure domains than its
       placement selects. Found live 2026-12-04: one of three hosts was under
       its measured-disk reserve, every member went to the other two, and the
-      pool reported `Warm=True`. *Done 2026-12-04* (ADR-0182, unit tested,
-      not yet run live): `status.failureDomains` and the `Spread` condition
+      pool reported `Warm=True`. *Done 2026-12-04* (ADR-0182; run live on
+      three Cloud Hypervisor hosts 2026-12-19 and again 2027-01-01,
+      `e2e_pool_spread.rs`): `status.failureDomains` and the `Spread` condition
       name each excluded domain with the scheduler's reason
       (`scheduler.rs::domain_verdicts`, `pool.rs::spread_condition`).
 - [x] Scaling a pool down. Found live 2026-12-04: `kubectl scale vmpool`
       failed with NotFound, and with `warmReplicas` and `maxReplicas` at 0 a
       member that could not be scheduled stayed until
       `provisioningTimeoutSeconds` (1800 s). *Done 2026-12-04* (ADR-0046
-      Decisions 12 and 13, unit tested, not yet run live): a scale subresource
+      Decisions 12 and 13; run live on three hosts 2026-12-19 and
+      2027-01-01, `e2e_pool_spread.rs`): a scale subresource
       on `warmReplicas`, and surplus provisioning members deleted at once,
       unplaced first (`pool_plan.rs` pass 3b).
+- [ ] Six members created together on three hosts sometimes land 3/2/1.
+      Found live 2027-01-01: one pool in seven (six members, `maxSurge` 6,
+      no member replaced) put three on one host and one on another; the
+      other six were 2/2/2. ADR-0098 Decision 5 admits a best-effort
+      fallback when two listings see different capacity, and that run
+      started while the previous run's guests were being torn down, so
+      capacity was moving; that cause is likely, not proven. Reproduce with
+      a pool created during a teardown, and decide whether the simulation
+      should tolerate a changing capacity view.
 
 ### F: Attestation anchors and threat model (ADR-0049)
 
