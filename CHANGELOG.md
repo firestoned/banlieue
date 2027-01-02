@@ -27,10 +27,16 @@ history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 - **security:** threat model pass after the node OOM protection (ADR-0106 amended) ([#400](https://github.com/firestoned/banlieue/pull/400))
 - **upgrade:** the 0.7.9 section covers #398 and #399 ([#401](https://github.com/firestoned/banlieue/pull/401))
 - **adr:** ADR-0188 retained data disks that outlive their VM ([#347](https://github.com/firestoned/banlieue/pull/347))
+- CHANGELOG.md through v0.8.0, and vim_rs 0.8 in roadmap 29 ([#418](https://github.com/firestoned/banlieue/pull/418))
 
 ### Tests
 
 - **cloud-hypervisor:** move tests pass from a long checkout path ([#402](https://github.com/firestoned/banlieue/pull/402))
+- **pool:** Spread claims run live across three hosts (ADR-0135, roadmap 17) ([#416](https://github.com/firestoned/banlieue/pull/416))
+
+### Build and CI
+
+- stop publishing banlieue-api to crates.io (ADR-0198) ([#417](https://github.com/firestoned/banlieue/pull/417))
 
 ## [0.7.9](https://github.com/firestoned/banlieue/releases/tag/v0.7.9) (2026-12-29)
 
