@@ -7,6 +7,35 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 50 entries to
 [`2027-01-01.md`](changelog/2027-01-01.md).
 
+## [2027-01-02 11:30] - docs: CHANGELOG.md through v0.8.0, and vim_rs 0.8 in roadmap 29
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `CHANGELOG.md`: regenerated with the pinned git-cliff 2.14.2
+  (`make git-cliff-install`, `make changelog`) from a checkout of the v0.8.0
+  tag. It had stopped at 0.7.4; it now has 0.7.5 to 0.8.0. The one existing
+  line that moved is 0.7.4's date, 2026-12-08 to 2026-12-09: that tag was
+  made at 23:34 EST, and git-cliff renders in UTC, as CI does.
+- `.github/community/29-deferred-dependency-upgrades.md`: item B, vim_rs 0.7
+  to 0.8 (released 2026-12-30). Not blocked; deferred from v0.8.0 release
+  prep because a breaking bump gets its own PR. It records what the bump
+  touches: the BYOC `reqwest::Client` moves from `ClientBuilder::new`'s
+  second argument to `.http_client()` under vim_rs's `reqwest` feature; the
+  `ureq` feature stays off (its own TLS stack, outside `banlieue-tls`); the
+  error enum changes (`Transport`, `Http`, `#[non_exhaustive]`); the new
+  `vc_core` crate and a `base64` 0.23 duplicate.
+- `ROADMAPS.md`: row 29 names item B.
+
+### Threat model
+No ADR implemented, no boundary changed: no pass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [x] Documentation only
+
 ## [2027-01-02 11:00] - build: stop publishing banlieue-api to crates.io (ADR-0198, supersedes ADR-0100)
 
 **Author:** Erick Bourgeois

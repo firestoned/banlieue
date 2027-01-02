@@ -8,7 +8,125 @@ All notable changes to banlieue, by release. Generated from the commit
 history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 `make changelog`.
 
-## [0.7.4](https://github.com/firestoned/banlieue/releases/tag/v0.7.4) (2026-12-08)
+## [0.8.0](https://github.com/firestoned/banlieue/releases/tag/v0.8.0) (2027-01-02)
+
+### Features
+
+- **lambda-microvms:** the class is first-class (ADR-0186, roadmap 25) ([#404](https://github.com/firestoned/banlieue/pull/404))
+
+### Bug fixes
+
+- **deps:** zbus 6.12.0 for RUSTSEC-2026-0740 ([#405](https://github.com/firestoned/banlieue/pull/405))
+- **ec2:** a host refusal never buys a second Mac host, and the macOS guide (roadmap 28) ([#406](https://github.com/firestoned/banlieue/pull/406))
+- **ec2:** report the enclave after a power cycle, and live recovery suites (roadmaps 24 and 27) ([#411](https://github.com/firestoned/banlieue/pull/411))
+- image publishing survives a slow uplink and a small node ([#412](https://github.com/firestoned/banlieue/pull/412))
+- **libvirt:** publish the ECC P-384 EK certificate too (ADR-0045, roadmap 17) ([#413](https://github.com/firestoned/banlieue/pull/413))
+
+### Documentation
+
+- **security:** threat model pass after the node OOM protection (ADR-0106 amended) ([#400](https://github.com/firestoned/banlieue/pull/400))
+- **upgrade:** the 0.7.9 section covers #398 and #399 ([#401](https://github.com/firestoned/banlieue/pull/401))
+- **adr:** ADR-0188 retained data disks that outlive their VM ([#347](https://github.com/firestoned/banlieue/pull/347))
+
+### Tests
+
+- **cloud-hypervisor:** move tests pass from a long checkout path ([#402](https://github.com/firestoned/banlieue/pull/402))
+
+## [0.7.9](https://github.com/firestoned/banlieue/releases/tag/v0.7.9) (2026-12-29)
+
+### Features
+
+- **bootstrap:** management nodes are the last the OOM killer picks (ADR-0106 amended) ([#399](https://github.com/firestoned/banlieue/pull/399))
+
+### Bug fixes
+
+- **aws:** five bugs the v0.7.8 live runs found (roadmaps 24, 25) ([#395](https://github.com/firestoned/banlieue/pull/395))
+- **ec2:** a Mac reports GuestReady and keeps its metadata endpoint (ADR-0196, roadmap 28) ([#396](https://github.com/firestoned/banlieue/pull/396))
+- **controller:** name the refusal reason when a selector leaves zones out (ADR-0187, roadmap 27) ([#398](https://github.com/firestoned/banlieue/pull/398))
+
+### Tests
+
+- catch three live and e2e fixtures up with the code ([#394](https://github.com/firestoned/banlieue/pull/394))
+
+## [0.7.8](https://github.com/firestoned/banlieue/releases/tag/v0.7.8) (2026-12-27)
+
+### Features
+
+- **pool:** prompt scale-down, a scale subresource, unusable failure domains reported (ADR-0182, roadmap 17) ([#362](https://github.com/firestoned/banlieue/pull/362))
+- **aws:** Dedicated Host calls for Mac instances (ADR-0196, roadmap 28)
+- **api:** fields for Mac instances and their hosts (ADR-0196, roadmap 28) ([#369](https://github.com/firestoned/banlieue/pull/369))
+- feat/roadmap27 nitro enclaves ([#371](https://github.com/firestoned/banlieue/pull/371))
+- **host:** a Cloud Hypervisor guest vTPM runs under its own uid (ADR-0195) ([#372](https://github.com/firestoned/banlieue/pull/372))
+- **ec2:** Mac Dedicated Host lifecycle on the Provider (ADR-0196, roadmap 28 phase C) ([#377](https://github.com/firestoned/banlieue/pull/377))
+- **ec2:** Nitro Enclaves provider, guest helper and EIF measurement (roadmap 27 phases C, E) ([#379](https://github.com/firestoned/banlieue/pull/379))
+- **ec2:** Nitro Enclaves provider, guest helper and EIF measurement (roadmap 27 phases C, E) ([#381](https://github.com/firestoned/banlieue/pull/381))
+- **ec2:** Mac machines and scheduling, enclave e2e suites (ADR-0196, roadmaps 27, 28) ([#392](https://github.com/firestoned/banlieue/pull/392))
+
+### Bug fixes
+
+- fix/ch host hardening ([#365](https://github.com/firestoned/banlieue/pull/365))
+- **host:** the VFIO grant unit sees /dev, /sys and /proc read-only (ADR-0136) ([#370](https://github.com/firestoned/banlieue/pull/370))
+- **host, operator:** the three v0.7.8 upgrade bugs (ADR-0190, ADR-0193, ADR-0195) ([#393](https://github.com/firestoned/banlieue/pull/393))
+
+### Documentation
+
+- **roadmap:** macOS on EC2 Mac instances (roadmap 28) ([#363](https://github.com/firestoned/banlieue/pull/363))
+- **roadmap:** roadmap 28 is individual iOS build Macs, not pools
+- **roadmap:** EC2 controller owns Mac hosts, PoweredOff parks them (roadmap 28)
+- **adr:** Mac instances on EC2 Dedicated Hosts (ADR-0196, roadmap 28)
+- **adr:** ADR-0193 OpenBao signer proven against a real OpenBao ([#373](https://github.com/firestoned/banlieue/pull/373))
+- **security:** threat model pass for ADR-0197 (Nitro Enclaves) ([#374](https://github.com/firestoned/banlieue/pull/374))
+- **ec2:** the Mac Dedicated Host setup and runtime IAM (ADR-0196, roadmap 28) ([#380](https://github.com/firestoned/banlieue/pull/380))
+- **security:** threat model pass for Mac hosts and Nitro phases C and E ([#383](https://github.com/firestoned/banlieue/pull/383))
+
+### Tests
+
+- **pool:** three-host Cloud Hypervisor e2e of spread and scale (ADR-0046, ADR-0182)
+
+### Build and CI
+
+- firestoned/github-actions v1.4.0 to v1.4.1 ([#375](https://github.com/firestoned/banlieue/pull/375))
+- **release:** stamp the tag version into deploy manifests and docs ([#376](https://github.com/firestoned/banlieue/pull/376))
+
+### Other
+
+- **changelog:** roll the engineering log over every 50 entries ([#357](https://github.com/firestoned/banlieue/pull/357))
+
+## [0.7.7](https://github.com/firestoned/banlieue/releases/tag/v0.7.7) (2026-12-17)
+
+### Features
+
+- **ec2:** a static-key Provider publishes Url VMImages on a per-Job AssumeRole session (ADR-0192) ([#350](https://github.com/firestoned/banlieue/pull/350))
+- **attestation:** OpenBao signs x509pop node certificates (ADR-0193)
+
+### Documentation
+
+- **changelog:** remove conflict markers left by #343 ([#356](https://github.com/firestoned/banlieue/pull/356))
+
+## [0.7.6](https://github.com/firestoned/banlieue/releases/tag/v0.7.6) (2026-12-11)
+
+### Features
+
+- **aws:** endpoint allowlist accepts zonal VPC endpoint names ([#345](https://github.com/firestoned/banlieue/pull/345))
+- **ec2:** extra tags may use banlieue keys banlieue does not set ([#346](https://github.com/firestoned/banlieue/pull/346))
+- CH hosts fetch built disks from the cluster by port-forward; imagebuilder names the artifacts StorageClass (ADR-0189, ADR-0190) ([#349](https://github.com/firestoned/banlieue/pull/349))
+
+### Bug fixes
+
+- **lambda-microvms:** fixes from the production-topology run (ADR-0186, roadmap 25) ([#344](https://github.com/firestoned/banlieue/pull/344))
+- **host:** keep the signed certificate once when OpenBao's ca_chain repeats it ([#343](https://github.com/firestoned/banlieue/pull/343))
+
+### Documentation
+
+- **providers:** EC2 first-class, Lambda MicroVMs exit criteria (ADR-0186, roadmap 24) ([#342](https://github.com/firestoned/banlieue/pull/342))
+
+## [0.7.5](https://github.com/firestoned/banlieue/releases/tag/v0.7.5) (2026-12-09)
+
+### Features
+
+- **ec2:** static access key fallback with configurable AssumeRole (ADR-0185) ([#340](https://github.com/firestoned/banlieue/pull/340))
+
+## [0.7.4](https://github.com/firestoned/banlieue/releases/tag/v0.7.4) (2026-12-09)
 
 ### Features
 
@@ -30,6 +148,10 @@ history with [git-cliff](https://git-cliff.org/); do not edit by hand, run
 ### Build and CI
 
 - **security:** gitleaks secret scanning, as in bindy ([#334](https://github.com/firestoned/banlieue/pull/334))
+
+### Other
+
+- **deps:** kube 5.3 ([#339](https://github.com/firestoned/banlieue/pull/339))
 
 ## [0.7.3](https://github.com/firestoned/banlieue/releases/tag/v0.7.3) (2026-12-06)
 
