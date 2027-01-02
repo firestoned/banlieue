@@ -7,6 +7,84 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 50 entries to
 [`2027-01-01.md`](changelog/2027-01-01.md).
 
+## [2027-01-02 09:00] - chore(release): v0.8.0
+
+**Author:** Erick Bourgeois
+
+### Changed
+- `Cargo.toml`, `Cargo.lock`: workspace version 0.7.4 to 0.8.0
+  (`make set-version`); `crates/banlieue-libvirt/fuzz/Cargo.lock` follows
+  (`banlieue-libvirt`, `banlieue-tls`).
+- `deploy/`: every banlieue image tag at `v0.8.0` (`make stamp-manifests`,
+  5 lines).
+- `docs/src/developer/rust-api-crate.md`: `make stamp-docs`, and the prose
+  brought back in step with the tree: `banlieue-api` has required kube
+  `~5.3` since #339, not `~5.2`; the minimum Rust is still 1.95.
+- `examples/10-providerclass-vsphere.yaml`,
+  `examples/11-providerclass-libvirt.yaml`: tags `v0.8.0`, the canary
+  `v0.8.1`.
+- `config/clusterctl/metadata.yaml`: a `0.8` release series (`v1beta2`).
+- `docs/src/guides/upgrading-to-0.8.md` (new): 0.7.9 to 0.8.0. No CRD,
+  RBAC, admission or host unit change since v0.7.9; an image bump, plus
+  guest image rebuilds for the EC2 enclave report after a power cycle
+  (#411) and the libvirt P-384 EK certificate (#413). Covers the Lambda
+  MicroVMs graduation (#404), the Mac host fix (#406), the build Job
+  memory requests and S3 part retries (#412) and zbus for
+  RUSTSEC-2026-0740 (#405).
+- `docs/src/guides/upgrading-to-0.7.md`: the two "After 0.7.9" sections
+  moved to the 0.8 guide, leaving a pointer; `docs/mkdocs.yml` and
+  `docs/src/guides/index.md` list the new guide.
+- `README.md`, `docs/src/providers/index.md`,
+  `docs/src/providers/lambda-microvms.md`: "first-class from the release
+  after 0.7.9" now says 0.8.0.
+
+### Dependencies (what needs updating, checked first)
+- Crates: nothing within current requirements (#407 took them). jiff 1.x
+  stays blocked (roadmap 29). vim_rs 0.8 is semver-breaking and waits for
+  its own PR after this release.
+- Fuzz lockfile, base images (`Dockerfile`, `Dockerfile.chainguard`,
+  `Dockerfile.prelay`), `firestoned/github-actions` (v1.4.1) and the Cloud
+  Hypervisor pin (v55.0): current. No open Dependabot PR.
+- The ClusterFuzzLite base moved again after #414; left for Dependabot.
+- Docs: nothing within constraints; mkdocs-material 9.8 and
+  pymdown-extensions 14 need the `<13` pin lifted (deferred docs majors).
+
+### Reviews
+- **VEX review:** all 7 statements still apply. Scanned
+  `ghcr.io/firestoned/banlieue:v0.7.9`, `:v0.7.9-distroless` and
+  `banlieue-prelay:v0.7.9` (linux/amd64) without `--vex` (Grype 0.115.0,
+  database built 2027-01-02). The default image has no finding. Each of the
+  7 glibc ids (CVE-2010-4756, CVE-2018-20796, CVE-2019-1010022 to 1010025,
+  CVE-2019-9192) is still reported against `libc6` 2.41-12+deb13u6 in the
+  distroless variant, not fixed, and none states an exit condition. The
+  absence arguments were re-checked: the released v0.7.9
+  `banlieue-linux-amd64` imports none of `glob`, `regcomp`, `regexec` or
+  `pthread_mutex_timedlock` (204 undefined symbols; it imports `setuid`)
+  and links only libc, libm, libgcc_s and the loader; the distroless image
+  has no setuid or setgid file and no `ldd`. No image has a fixed finding,
+  so the gate passes. `.vex/prelay/` has no statements and
+  `.vex/.affected-functions.json` maps no CVE. `make vex-validate` passes.
+- **deny.toml review:** no change. `ignore` is empty; cargo-deny reports no
+  `advisory-not-detected` or `unmatched-skip`. Without the one `skip`
+  (`hashbrown@0.16`) the duplicate comes back, and its comment is still
+  true (0.16 via kube-runtime 5.3, 0.17.2 via indexmap 2.15 under h2 and
+  hyper). `cargo deny check` passes.
+
+### Tests
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets
+  --all-features -D warnings` and `cargo test --workspace` pass on the
+  build host (7437 passed, 0 failed, 162 ignored). `make set-version-test`
+  and `make stamp-version-test` pass. `make check-infra-identifiers` clean.
+
+### Threat model
+No ADR implemented, no boundary changed: no pass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-01 21:30] - fix(libvirt): publish swtpm's ECC P-384 EK certificate as well as RSA (ADR-0045 amended)
 
 **Author:** Erick Bourgeois

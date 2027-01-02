@@ -32,7 +32,7 @@ dependencies = [
 
 [[package]]
 name = "banlieue-libvirt"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "banlieue-tls",
  "rustls",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "banlieue-tls"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "rustls",
 ]

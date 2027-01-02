@@ -38,7 +38,7 @@ day-two lifecycle of a `Provider` (upgrades, liveness, deletion) are in
 | `firecracker` | **In progress** (roadmap 20): API only, nothing runs a guest yet | On the host (`External`) | n/a yet | [Firecracker](firecracker.md) |
 | `azure` | **New, alpha** (roadmap 23) | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at Entra ID; no Secret | [Azure](azure.md) |
 | `ec2` | Implemented (roadmap 24), first-class from the release after 0.7.4: instance lifecycle, AMI publishing, pools and NitroTPM sealed pools verified live in-cluster on `x86_64`; Graviton verified live by hand with the cluster's steps, not yet in-cluster | In the cluster | Workload identity federation: a projected ServiceAccount token exchanged at STS (`AssumeRoleWithWebIdentity`); no Secret | [Amazon EC2](ec2.md) |
-| `lambda-microvms` | Implemented (roadmap 25), first-class from the release after 0.7.9: a sandbox pool backend; machines, pools, image publishing and deletion, provider restarts and the orphan sweep verified live in-cluster | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
+| `lambda-microvms` | Implemented (roadmap 25), first-class from 0.8.0: a sandbox pool backend; machines, pools, image publishing and deletion, provider restarts and the orphan sweep verified live in-cluster | In the cluster | Workload identity federation, as `ec2`; no Secret | [AWS Lambda MicroVMs](lambda-microvms.md) |
 
 The [Provider Comparison](comparison.md) sets the classes side by side,
 capability by capability, with performance measured through banlieue's own

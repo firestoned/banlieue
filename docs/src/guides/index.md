@@ -32,6 +32,11 @@ Bring up a management cluster and install banlieue.
     Then set up a backend: what a `Provider` is, how to choose a class, and
     one page per class, from the Cloud Hypervisor host installer to Azure.
 
+- :material-update: **[Upgrading from 0.7.9 to 0.8.0](upgrading-to-0.8.md)**
+
+    An image bump: Lambda MicroVMs becomes first-class, and guest image
+    rebuilds for EC2 Nitro Enclaves and libvirt endorsement keys.
+
 - :material-update: **[Upgrading from 0.6.1 to 0.7.0](upgrading-to-0.7.md)**
 
     The EC2 provider's new objects, the Azure role and admission changes,
