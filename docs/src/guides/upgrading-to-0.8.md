@@ -151,5 +151,8 @@ them in its status.
 ## For developers
 
 `banlieue-api` 0.8.0 has the same types as 0.7.9; nothing was added,
-removed or retyped. Pin `banlieue-api = "=0.8.0"`
-([Rust API crate](../developer/rust-api-crate.md)).
+removed or retyped. It is the last version published to crates.io: later
+releases are taken by git tag,
+`banlieue-api = { git = "https://github.com/firestoned/banlieue", tag = "v0.8.1" }`
+([Rust API crate](../developer/rust-api-crate.md)). A consumer already on
+`=0.8.0` from crates.io can stay there until it needs a later release.

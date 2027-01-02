@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "banlieue-tls"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "The one process-wide rustls crypto provider for every banlieue binary: aws-lc-rs, X25519MLKEM768 offered first (ADR-0170)."
 version.workspace = true

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 [package]
 name = "banlieue-guest-disk"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Growing a Kairos guest's COS_PERSISTENT partition to fill its disk, online: GPT, ext4 superblock, CRC-32 and the grow itself, shared by the in-guest cloud helpers (ADR-0175, ADR-0184)."
 version.workspace = true

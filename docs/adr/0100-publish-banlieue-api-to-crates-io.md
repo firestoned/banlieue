@@ -4,8 +4,9 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # 0100: Publish banlieue-api to crates.io on every release
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR-0198](0198-banlieue-api-by-git-tag-not-crates-io.md)
 - **Date:** 2026-10-14
+- **Superseded:** 2027-01-02, when no consumer was found taking the crate from crates.io
 - **Deciders:** Erick Bourgeois
 - **Related:** Roadmap 12 §4.8 (the `cargo publish` item this closes);
   extends [ADR-0006](0006-release-and-supply-chain-pipeline.md) (the release

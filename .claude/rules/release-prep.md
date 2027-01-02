@@ -62,9 +62,8 @@ What the release job stamps from the tag (`.github/workflows/build.yaml`,
 |---|---|
 | Every binary and image (`banlieue --version`, `CARGO_PKG_VERSION` defaults such as the operator's image tag) | `make set-version` in each job that compiles |
 | `install.yaml`, `crds.yaml` and the clusterctl files | `--version $(RELEASE_TAG)`, rendered by a CLI built after `make set-version` |
-| `banlieue-api` on crates.io | `make set-version` in `publish-crate` |
 | `deploy-manifests.tar.gz` (image tags under `deploy/`) | `make stamp-manifests` |
-| The docs site's pinned crate version (`docs/src/developer/rust-api-crate.md`) | `make stamp-docs` |
+| The git tag on the docs site's Rust API page (`docs/src/developer/rust-api-crate.md`) | `make stamp-docs` |
 
 `make stamp-version-test` and `make set-version-test` prove the stamps in CI.
 

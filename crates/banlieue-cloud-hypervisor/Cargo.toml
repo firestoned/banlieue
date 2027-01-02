@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-cloud-hypervisor"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "Minimal client for Cloud Hypervisor's REST API over its per-VM Unix socket: hand-written types checked against a pinned upstream spec. Pure Rust, no ch-remote subprocess (ADR-0061)."
 version.workspace = true

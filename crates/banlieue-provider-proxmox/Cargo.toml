@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-provider-proxmox"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "banlieue provider for Proxmox VE. Watches Provider and ProxmoxMachine CRs and reconciles them against the Proxmox REST API through the first-party banlieue-proxmox client."
 version.workspace = true

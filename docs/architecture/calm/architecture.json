@@ -951,13 +951,7 @@
       "unique-id": "actor-rust-api-consumer",
       "node-type": "actor",
       "name": "Rust API consumer",
-      "description": "A program outside this repository that creates, reads or watches banlieue objects through the published banlieue-api types (ADR-0100): a broker such as mediatore, an operator's tooling, a CAPI integration. It authenticates to the Kubernetes API with its own identity; the crate carries types only, no client, credential or TLS stack."
-    },
-    {
-      "unique-id": "service-crates-io",
-      "node-type": "service",
-      "name": "crates.io (external)",
-      "description": "The Rust package registry. The release run of build.yaml publishes banlieue-api there under the release's version, from a job that alone reads the CARGO_REGISTRY_TOKEN secret (ADR-0100). Uploads are immutable (a bad version can be yanked, not replaced) and carry no Sigstore signature or SLSA provenance, unlike the binary and images (ADR-0006)."
+      "description": "A program outside this repository that creates, reads or watches banlieue objects through the banlieue-api types, taken from this repository by release tag (ADR-0198, which superseded ADR-0100; versions up to 0.8.0 stay on crates.io): a broker such as mediatore, an operator's tooling, a CAPI integration. It authenticates to the Kubernetes API with its own identity; the crate carries types only, no client, credential or TLS stack."
     },
     {
       "unique-id": "network-sandbox-segment",
@@ -2957,21 +2951,6 @@
           },
           "destination": {
             "node": "service-otel-collector"
-          }
-        }
-      },
-      "protocol": "HTTPS"
-    },
-    {
-      "unique-id": "rel-api-consumer-crates-io",
-      "description": "A Rust consumer resolves banlieue-api from crates.io at build time, at a version equal to a banlieue release, so its types match that release's CRDs (ADR-0100).",
-      "relationship-type": {
-        "connects": {
-          "source": {
-            "node": "actor-rust-api-consumer"
-          },
-          "destination": {
-            "node": "service-crates-io"
           }
         }
       },
@@ -7284,7 +7263,7 @@
       ]
     },
     "release-artifact-provenance": {
-      "description": "Every release ships the `banlieue` binary (multi-arch, signed) plus distroless and Chainguard container images, each with: CycloneDX SBOM (binary via cargo-cyclonedx, image via syft/anchore), Cosign keyless (OIDC) signatures, GitHub build-provenance attestations, SLSA Build L3 provenance (slsa-github-generator) whose subjects are the binary tarballs, deploy-manifests.tar.gz and the single-file install manifests (install.yaml, crds.yaml, admission-policies.yaml, network-policies.yaml, the clusterctl files), and an OpenVEX document (vexctl-merged from .vex/, Cosign-attested to each image digest and consumed by the Grype scan as `grype --vex`). Grype results upload to GitHub Code Scanning as SARIF. VEX statements are derived automatically by the banlieue-vex crate's auto-vex-presence (SBOM-absence) and auto-vex-reachability (binary symbol-import) tools and merged with curated .vex/*.json. Build logic is Makefile-driven; firestoned/github-actions composites are reused; third-party actions are SHA-pinned (SLSA generator pinned to a release tag). banlieue-api is published to crates.io from the release run (ADR-0100), in a job of its own that alone reads CARGO_REGISTRY_TOKEN, through the SHA-pinned firestoned/github-actions/rust/publish-crate; every pull request packages it and builds the packaged copy alone (make crate-package). The published install.yaml and clusterctl components pin every banlieue image by the release image's multi-arch digest (`repository:tag@sha256:...`, ADR-0103): the release-manifests job runs after the image push, passes the digest to `banlieue bootstrap operator --image-digest`, and fails the release rather than publish an unpinned manifest.",
+      "description": "Every release ships the `banlieue` binary (multi-arch, signed) plus distroless and Chainguard container images, each with: CycloneDX SBOM (binary via cargo-cyclonedx, image via syft/anchore), Cosign keyless (OIDC) signatures, GitHub build-provenance attestations, SLSA Build L3 provenance (slsa-github-generator) whose subjects are the binary tarballs, deploy-manifests.tar.gz and the single-file install manifests (install.yaml, crds.yaml, admission-policies.yaml, network-policies.yaml, the clusterctl files), and an OpenVEX document (vexctl-merged from .vex/, Cosign-attested to each image digest and consumed by the Grype scan as `grype --vex`). Grype results upload to GitHub Code Scanning as SARIF. VEX statements are derived automatically by the banlieue-vex crate's auto-vex-presence (SBOM-absence) and auto-vex-reachability (binary symbol-import) tools and merged with curated .vex/*.json. Build logic is Makefile-driven; firestoned/github-actions composites are reused; third-party actions are SHA-pinned (SLSA generator pinned to a release tag). No crate is published to crates.io (ADR-0198, superseding ADR-0100): Rust consumers take banlieue-api by release tag, and CI holds no registry token. The published install.yaml and clusterctl components pin every banlieue image by the release image's multi-arch digest (`repository:tag@sha256:...`, ADR-0103): the release-manifests job runs after the image push, passes the digest to `banlieue bootstrap operator --image-digest`, and fails the release rather than publish an unpinned manifest.",
       "requirements": [
         {
           "requirement-url": "https://slsa.dev/spec/v1.0/levels",
@@ -7821,6 +7800,7 @@
     "docs/adr/0189-imagebuilder-names-the-storage-class-of-the-artifacts-volume.md",
     "docs/adr/0190-artifact-delivery-to-host-resident-providers-from-the-cluster-by-port-forward.md",
     "docs/adr/0187-nitro-enclaves-on-ec2.md",
-    "docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md"
+    "docs/adr/0197-enclave-request-eif-shape-and-stopped-enclave-report.md",
+    "docs/adr/0198-banlieue-api-by-git-tag-not-crates-io.md"
   ]
 }

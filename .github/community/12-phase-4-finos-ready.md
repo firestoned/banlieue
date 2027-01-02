@@ -276,6 +276,9 @@ layer, and CRD upgrades stay a plain `kubectl apply` of `deploy/crds/`.
         `CARGO_REGISTRY_TOKEN`; every pull request runs
         `make crate-package`. The first upload happens on the next release
         tag.
+        **Superseded 2027-01-02** ([ADR-0198](../../docs/adr/0198-banlieue-api-by-git-tag-not-crates-io.md)):
+        nothing is published after v0.8.0; consumers take `banlieue-api` by
+        release tag, and both crate jobs are gone.
       - ~~container image build/sign/push~~ **Done** (`build.yaml`, ADR-0006).
       - ~~CRD YAMLs attached to GH release~~ **Done** (`deploy-manifests.tar.gz`).
       - ~~changelog entry~~ **Done 2026-10-08** (`make release-notes` in the

@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-provider-cloud-hypervisor"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "banlieue's host-resident provider for Cloud Hypervisor: runs on the KVM host, reconciles CloudHypervisorMachines into supervised VMM processes (ADR-0060 to ADR-0065)."
 version.workspace = true

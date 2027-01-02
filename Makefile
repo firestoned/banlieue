@@ -1796,9 +1796,9 @@ set-version-test: ## Prove set-version moves the workspace version, and only it,
 
 # Cargo.toml moves only on a minor or major release (release prep bumps it to
 # X.Y.0); a patch release is a tag alone, and CI stamps the tag's version into
-# everything it ships. `set-version` above covers the binaries and the crate.
+# everything it ships. `set-version` above covers the binaries.
 # These two cover the rest: the image tags in the deploy/ tarball attached to
-# the release, and the pinned version on the docs page for banlieue-api.
+# the release, and the git tag on the docs page for banlieue-api.
 #
 # STAMP_DEPLOY_DIR: every `image: ghcr.io/firestoned/banlieue...:vX.Y.Z` line
 # under it takes the new version, whatever version it said before (a suffix
@@ -1865,32 +1865,6 @@ stamp-version-test: ## Prove stamp-manifests and stamp-docs change only what the
 	  if $(MAKE) --no-print-directory stamp-docs VERSION=9.9.9 VERSION_FILE="$$tmp/Cargo.toml" STAMP_DOCS="$$docs" >/dev/null 2>&1; then echo "stamp-docs accepted a page that no longer names the workspace version"; exit 1; fi; \
 	  if $(MAKE) --no-print-directory stamp-manifests 'VERSION=1.2.3;x' STAMP_DEPLOY_DIR="$$tmp/again" >/dev/null 2>&1; then echo "stamp-manifests accepted a malformed VERSION"; exit 1; fi; \
 	  echo "stamp-version-test: ok ($$imgs image lines, $(words $(STAMP_DOCS)) docs pages)"
-
-# The one crate published to crates.io (ADR-0100), and the Kubernetes version
-# its packaged copy is built against. A library must not enable a k8s-openapi
-# version feature, so the isolated build `cargo package` runs needs the
-# version from the environment instead. Keep it equal to the version
-# k8s-openapi's `latest` feature selects in the workspace dependency.
-PUBLISHED_CRATE ?= banlieue-api
-K8S_OPENAPI_PACKAGE_VERSION ?= 1.37
-CRATES_IO_API ?= https://crates.io/api/v1
-CRATES_IO_USER_AGENT ?= banlieue-release (https://github.com/firestoned/banlieue)
-
-.PHONY: crate-package
-crate-package: ## Package banlieue-api and build the packaged copy alone, as a crates.io consumer gets it (ADR-0100)
-	@K8S_OPENAPI_ENABLED_VERSION=$(K8S_OPENAPI_PACKAGE_VERSION) \
-	  cargo package -p $(PUBLISHED_CRATE) --allow-dirty
-
-.PHONY: crate-published
-crate-published: ## Print true/false: is $(PUBLISHED_CRATE) VERSION (default: the workspace version) already on crates.io?
-	@version="$${VERSION:-$(WORKSPACE_VERSION)}"; \
-	  code=$$(curl -sS -o /dev/null -w '%{http_code}' -A "$(CRATES_IO_USER_AGENT)" \
-	    "$(CRATES_IO_API)/crates/$(PUBLISHED_CRATE)/$$version") || exit 1; \
-	  case "$$code" in \
-	    200) echo true ;; \
-	    404) echo false ;; \
-	    *) echo "crates.io answered HTTP $$code for $(PUBLISHED_CRATE) $$version" >&2; exit 1 ;; \
-	  esac
 
 # Release the components describe: the version directory clusterctl reads.
 # Follows RELEASE_TAG (below), which the release workflow sets to the tag.

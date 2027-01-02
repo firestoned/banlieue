@@ -1,6 +1,6 @@
 [package]
 name = "banlieue-cloud"
-# Internal to the workspace: only banlieue-api is published (ADR-0100).
+# Internal to the workspace: nothing here is published to crates.io (ADR-0198).
 publish = false
 description = "The rules every banlieue cloud provider applies, written once: ownership tags, the orphan sweep, quota as capacity, and the create retry with its Provider-wide zone skip (ADR-0158 Decision 7)."
 version.workspace = true
