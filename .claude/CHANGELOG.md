@@ -7,6 +7,57 @@ in [`changelog/`](changelog/), one file per rollover, named by the date it was
 rolled. The last rollover moved 50 entries to
 [`2027-01-01.md`](changelog/2027-01-01.md).
 
+## [2027-01-02 10:05] - test(pool): Spread claims run live across three hosts (ADR-0135, roadmap 17)
+
+**Author:** Erick Bourgeois
+
+### Added
+- `crates/banlieue-provider-cloud-hypervisor/tests/e2e_pool_spread.rs`:
+  `spread_claims_from_one_subject_take_one_member_per_host_first`. A pool with
+  two warm members per host; one subject makes one `Spread` claim per host,
+  with the pool refilled between claims so every host offers the same number
+  of Ready members. Each claim must bind on a host the subject does not hold
+  yet, with a `Bound` message naming the strategy and the domain; the claim
+  after that must double up and its message must say the subject already
+  holds one there. Claims are created as `BANLIEUE_E2E_CLAIM_AS` when set, as
+  in `e2e_pool_claim.rs`, and released first in teardown (a claimed member
+  outlives its pool). `make_pool` takes `maxReplicas` explicitly.
+
+### Changed
+- `Makefile`: `ch-pool-spread-e2e` help names the claim case.
+- `.github/community/17-ephemeral-vm-pools.md`, `ROADMAPS.md`: the multi-host
+  `Spread` run is done; the pool spread report (ADR-0182) and scale-down
+  (ADR-0046 Decisions 12 and 13) were run live on 2026-12-19, which the
+  roadmap still called "not yet run live". New open item for the finding
+  below.
+
+### Tests
+- Three Cloud Hypervisor hosts, one Provider each (kind, controller and
+  operator as local binaries on their own ServiceAccounts, the admission
+  policies applied, each host provider under its operator-rendered Role and
+  production's systemd sandbox): all four cases passed in 112 s; the claim
+  case passed twice more. No guest, run directory or tap was left on a host.
+- The same claim case with `LongestReady` failed both runs, doubling up at
+  the second and third claim, so the test tells the strategies apart.
+- `cargo clippy -p banlieue-provider-cloud-hypervisor --tests -- -D warnings`
+  and `cargo fmt --check` clean.
+
+### Found
+- One pool in seven (six members created together, no member replaced)
+  landed 3/2/1 across the three hosts; the other six were 2/2/2. ADR-0098
+  records a best-effort fallback when two listings see different capacity,
+  and that run began while the previous run's guests were being torn down.
+  Likely, not proven; recorded as an open roadmap 17 item.
+
+### Threat model
+- No ADR implemented, no boundary touched: a test and docs only. No pass.
+
+### Impact
+- [ ] Breaking change
+- [ ] Requires cluster rollout
+- [ ] Config change only
+- [ ] Documentation only
+
 ## [2027-01-02 09:00] - chore(release): v0.8.0
 
 **Author:** Erick Bourgeois

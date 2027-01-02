@@ -22,6 +22,11 @@
 //!    members then stay provisioning for as long as the case needs.
 //! 4. A cordoned host is reported on the pool (`Spread` `False`,
 //!    `DomainsExcluded`) and takes no member.
+//! 5. Claims from one subject with `selection.strategy: Spread` (ADR-0135
+//!    Decision 5) bind one member on each host before a second on any, with
+//!    the pool refilled between claims so every host offers the same number
+//!    of Ready members; the claim after that lands where the subject already
+//!    holds one, and its `Bound` message says so.
 //!
 //! **Runs anywhere with a kubeconfig**: every assertion is on the API
 //! objects, and a machine's deletion completes only once its provider has
@@ -43,6 +48,11 @@
 //! - `BANLIEUE_E2E_NAMESPACE`: default `banlieue-system`, the Providers'
 //!   namespace.
 //! - `BANLIEUE_E2E_USER_DATA`: a cloud-config file every member gets.
+//! - `BANLIEUE_E2E_CLAIM_AS`: create the claims as this user
+//!   (impersonation), so a cluster running the claim subject policy checks a
+//!   real subject. Pair it with `BANLIEUE_E2E_SUBJECT_ID` (the raw subject)
+//!   and, if the policy's allowlist differs, `BANLIEUE_E2E_ISSUER`, as in
+//!   `e2e_pool_claim.rs`.
 //!
 //! Or `make ch-pool-spread-e2e`.
 //!
@@ -59,7 +69,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use banlieue_api::banlieue::{
     LABEL_POOL, LABEL_UNSCHEDULABLE, PoolFailureDomain, Provider, VMImage, VirtualMachine,
-    VirtualMachinePool, pool_condition_reasons, pool_condition_types,
+    VirtualMachineClaim, VirtualMachinePool, pool_condition_reasons, pool_condition_types,
 };
 use banlieue_api::common::condition_types;
 use banlieue_api::infrastructure::CloudHypervisorMachine;
@@ -99,6 +109,22 @@ const UNSCHEDULABLE_TRUE: &str = "true";
 /// `spec.readiness` values.
 const INFRASTRUCTURE_READY: &str = "InfrastructureReady";
 const GUEST_READY: &str = "GuestReady";
+/// Warm members per host in the claim case: two, so a host still offers a
+/// Ready member after the subject has taken one there (the pool spreads
+/// them, but only best effort).
+const CLAIM_WARM_PER_HOST: u32 = 2;
+/// How long a claim waits for a member. Every member is Ready before the
+/// claim is made, so a bind is one reconcile.
+const BIND_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+const CLAIM_TTL_SECS: u64 = 3600;
+/// Claim subject and issuer when `BANLIEUE_E2E_SUBJECT_ID` and
+/// `BANLIEUE_E2E_ISSUER` are unset (the claim policy's placeholder issuer).
+const DEFAULT_SUBJECT_ID: &str = "e2e-subject-5f1a9c3d";
+const DEFAULT_ISSUER: &str = "https://issuer.example.com";
+const STRATEGY_SPREAD: &str = "Spread";
+/// What the `Bound` message says when the subject already held a member in
+/// the chosen domain (`claim_plan.rs::bound_message`).
+const ALREADY_HOLDS: &str = "the subject already holds";
 
 // ---------------------------------------------------------------------------
 // Settings
@@ -188,6 +214,9 @@ struct Scratch {
     prefix: String,
     /// The Provider this run cordoned, to uncordon in teardown.
     cordoned: std::sync::Mutex<Option<String>>,
+    /// The claims this run made, released first in teardown: a claimed
+    /// member outlives its pool.
+    claims: std::sync::Mutex<Vec<String>>,
 }
 
 impl Scratch {
@@ -211,6 +240,7 @@ impl Scratch {
             s,
             prefix,
             cordoned: std::sync::Mutex::new(None),
+            claims: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -317,7 +347,7 @@ impl Scratch {
         self.api::<VirtualMachinePool>().get_opt(pool).await.ok()?
     }
 
-    async fn make_pool(&self, pool: &str, warm: u32, readiness: &str) {
+    async fn make_pool(&self, pool: &str, warm: u32, max: u32, readiness: &str) {
         // Every Provider in the namespace is a candidate: the suite's hosts
         // are selected by their failure domains' `name` label, which a Cloud
         // Hypervisor provider sets to the Provider's name.
@@ -350,7 +380,7 @@ impl Scratch {
             "metadata": { "name": pool },
             "spec": {
                 "warmReplicas": warm,
-                "maxReplicas": hosts(&self.s) + 1,
+                "maxReplicas": max,
                 "maxSurge": warm,
                 "provisioningTimeoutSeconds": MEMBER_PROVISIONING_TIMEOUT_SECS,
                 "readiness": readiness,
@@ -407,6 +437,88 @@ impl Scratch {
         .await;
     }
 
+    /// Create a `Spread` claim on `pool` for the suite's one subject.
+    async fn make_claim(&self, claim: &str, pool: &str) {
+        let obj: VirtualMachineClaim = serde_json::from_value(json!({
+            "apiVersion": "banlieue.io/v1alpha1",
+            "kind": "VirtualMachineClaim",
+            "metadata": { "name": claim },
+            "spec": {
+                "poolRef": { "name": pool },
+                "selection": { "strategy": STRATEGY_SPREAD },
+                "subject": {
+                    "issuer": std::env::var("BANLIEUE_E2E_ISSUER")
+                        .unwrap_or_else(|_| DEFAULT_ISSUER.into()),
+                    "id": std::env::var("BANLIEUE_E2E_SUBJECT_ID")
+                        .unwrap_or_else(|_| DEFAULT_SUBJECT_ID.into()),
+                },
+                "ttlSeconds": CLAIM_TTL_SECS,
+            },
+        }))
+        .expect("claim fixture");
+        let claims: Api<VirtualMachineClaim> =
+            Api::namespaced(self.claim_client().await, &self.s.namespace);
+        claims
+            .create(&PostParams::default(), &obj)
+            .await
+            .expect("create claim");
+        self.claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(claim.to_string());
+    }
+
+    /// The client claims are created with: `BANLIEUE_E2E_CLAIM_AS`
+    /// impersonated when set. Reads and teardown stay on the admin client.
+    async fn claim_client(&self) -> Client {
+        let Ok(user) = std::env::var("BANLIEUE_E2E_CLAIM_AS") else {
+            return self.client.clone();
+        };
+        let mut config = kube::Config::infer().await.expect("kubeconfig");
+        config.auth_info.impersonate = Some(user);
+        Client::try_from(config).expect("impersonating client")
+    }
+
+    /// Wait for `claim` to be `Bound`, and return its member's Provider and
+    /// the `Bound` message.
+    async fn wait_bound(&self, claim: &str) -> (String, String) {
+        let (member, message) =
+            wait_for(POLL, "the claim to bind a member", BIND_TIMEOUT, || async {
+                let st = self
+                    .api::<VirtualMachineClaim>()
+                    .get(claim)
+                    .await
+                    .ok()?
+                    .status?;
+                let bound = condition(&st.conditions, pool_condition_types::BOUND)?;
+                if bound.status != "True" {
+                    return None;
+                }
+                Some((st.virtual_machine_ref?.name, bound.message.clone()))
+            })
+            .await;
+        let provider = self
+            .api::<VirtualMachine>()
+            .get(&member)
+            .await
+            .ok()
+            .and_then(|vm| vm.status?.scheduled)
+            .map(|p| p.provider_name)
+            .unwrap_or_else(|| panic!("claimed member {member} has no status.scheduled"));
+        (provider, message)
+    }
+
+    /// Wait for `Warm=True` with `warm` members available, however many
+    /// claimed members the pool also holds.
+    async fn wait_refilled(&self, pool: &str, warm: u32, what: &str) {
+        wait_for(POLL, what, PROVISION_TIMEOUT, || async {
+            let st = self.pool(pool).await?.status?;
+            (condition_true(&st.conditions, pool_condition_types::WARM) && st.available >= warm)
+                .then_some(())
+        })
+        .await;
+    }
+
     async fn set_cordon(&self, provider: &str, on: bool) {
         let value = if on {
             json!(UNSCHEDULABLE_TRUE)
@@ -439,6 +551,17 @@ impl Scratch {
         if let Some(p) = cordoned {
             self.set_cordon(&p, false).await;
             eprintln!("  ✓ uncordoned {p}");
+        }
+        let claims = self
+            .claims
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for c in &claims {
+            let _ = self
+                .api::<VirtualMachineClaim>()
+                .delete(c, &DeleteParams::default())
+                .await;
         }
         let names: Vec<String> = self
             .members(pool)
@@ -522,7 +645,7 @@ async fn a_pool_places_one_member_per_host_and_scales_through_the_subresource() 
 async fn spread_case(s: &Scratch, pool: &str) {
     let n = hosts(&s.s);
     let start = Instant::now();
-    s.make_pool(pool, n, INFRASTRUCTURE_READY).await;
+    s.make_pool(pool, n, n + 1, INFRASTRUCTURE_READY).await;
     s.wait_warm(pool, n, "the pool to reach Warm with one member per host")
         .await;
     let warm_up = start.elapsed();
@@ -625,7 +748,7 @@ async fn shrink_case(s: &Scratch, pool: &str) {
     // was always removed. An image without banlieue's guest agent never
     // reports `GuestReady`; one with it may, which the snapshot check below
     // catches.
-    s.make_pool(pool, n, GUEST_READY).await;
+    s.make_pool(pool, n, n + 1, GUEST_READY).await;
 
     // Patch once every member's guest is running on its host (its machine
     // infrastructure-ready) but none is guest-ready: the surplus is then a
@@ -721,7 +844,7 @@ async fn cordon_case(s: &Scratch, pool: &str) {
     let cordoned = s.s.providers[0].clone();
     s.set_cordon(&cordoned, true).await;
     let open = n - 1;
-    s.make_pool(pool, open, INFRASTRUCTURE_READY).await;
+    s.make_pool(pool, open, n + 1, INFRASTRUCTURE_READY).await;
 
     let spread = wait_for(
         POLL,
@@ -769,4 +892,89 @@ async fn cordon_case(s: &Scratch, pool: &str) {
         "the open hosts should hold one member each: {members:?}"
     );
     eprintln!("  ✓ {open} members on the {open} open hosts, none on {cordoned}");
+}
+
+/// Claims from one subject with the `Spread` strategy take one member on
+/// each host before a second on any (ADR-0135 Decision 5), and the claim
+/// after that says it landed where the subject already holds one.
+#[tokio::test]
+#[ignore = "needs Cloud Hypervisor hosts running banlieue: see the module docs"]
+async fn spread_claims_from_one_subject_take_one_member_per_host_first() {
+    let s = Scratch::new("claim").await;
+    s.require_fixture().await;
+    let pool = s.name("pool");
+    run(&s, &pool, claim_spread_case(&s, &pool)).await;
+}
+
+async fn claim_spread_case(s: &Scratch, pool: &str) {
+    let n = hosts(&s.s);
+    let warm = n * CLAIM_WARM_PER_HOST;
+    // Room for the warm set plus every claim this case makes, so a refill
+    // is never held back by `maxReplicas`.
+    let claims = n + 1;
+    s.make_pool(pool, warm, warm + claims + 1, INFRASTRUCTURE_READY)
+        .await;
+    s.wait_warm(
+        pool,
+        warm,
+        "the pool to reach Warm with two members per host",
+    )
+    .await;
+    let per_host: BTreeMap<String, usize> = s
+        .live_members(pool)
+        .await
+        .iter()
+        .filter_map(|m| m.provider.clone())
+        .fold(BTreeMap::new(), |mut acc, p| {
+            *acc.entry(p).or_insert(0) += 1;
+            acc
+        });
+    // The pool's own spread is not under test here: ADR-0098 admits a
+    // best-effort fallback when two listings see different capacity, and a
+    // claim needs only one Ready member on each host it has not used yet.
+    assert!(
+        s.s.providers
+            .iter()
+            .all(|p| per_host.get(p).copied().unwrap_or(0) >= 1),
+        "every host should offer a Ready member: {per_host:?}"
+    );
+    eprintln!("  ✓ warm members per host: {per_host:?}");
+
+    // --- one claim per host --------------------------------------------------
+    let mut held: BTreeSet<String> = BTreeSet::new();
+    for i in 0..n {
+        let claim = s.name(&format!("claim-{i}"));
+        s.make_claim(&claim, pool).await;
+        let (provider, message) = s.wait_bound(&claim).await;
+        assert!(
+            message.contains(&format!("by {STRATEGY_SPREAD}")) && message.contains(&provider),
+            "the Bound message should name the strategy and the domain: {message}"
+        );
+        assert!(
+            !message.contains(ALREADY_HOLDS),
+            "claim {i} went to a host where the subject already holds a member: {message}"
+        );
+        assert!(
+            held.insert(provider.clone()),
+            "claim {i} landed on {provider}, where the subject already holds a member \
+             ({held:?}): {message}"
+        );
+        eprintln!("  ✓ claim {i} bound on {provider}: {message}");
+        // Every host offers the same Ready count again before the next
+        // claim, so a strategy blind to the subject has no reason to avoid
+        // the hosts already used.
+        s.wait_refilled(pool, warm, "the pool to refill").await;
+    }
+    let wanted: BTreeSet<String> = s.s.providers.iter().cloned().collect();
+    assert_eq!(held, wanted, "the subject should hold one member per host");
+
+    // --- the next one has to double up, and says so -------------------------
+    let claim = s.name(&format!("claim-{n}"));
+    s.make_claim(&claim, pool).await;
+    let (provider, message) = s.wait_bound(&claim).await;
+    assert!(
+        message.contains(&format!("{ALREADY_HOLDS} 1 member(s)")),
+        "claim {n} had to land where the subject holds one; its message should say so: {message}"
+    );
+    eprintln!("  ✓ claim {n} bound on {provider}, where the subject already held one: {message}");
 }
