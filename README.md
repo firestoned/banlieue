@@ -289,7 +289,7 @@ banlieue is **early, and runs real VMs on every backend below**:
 | libvirt | Complete: VM lifecycle, NoCloud cloud-init, vTPM, pools |
 | Proxmox VE | Implemented end to end and tested against a real node; the cluster end-to-end test is the last item |
 | Amazon EC2 | Complete: instance lifecycle, AMI publishing, pools and NitroTPM sealed pools verified live (Graviton by hand, not yet in-cluster), with no cloud key in the cluster by default |
-| AWS Lambda MicroVMs | Implemented, first-class from the release after 0.7.9: a sandbox pool backend; machines, pools, image publishing and deletion, provider restarts and the orphan sweep verified live ([guide](https://firestoned.github.io/banlieue/providers/lambda-microvms/)) |
+| AWS Lambda MicroVMs | Implemented, first-class from 0.8.0: a sandbox pool backend; machines, pools, image publishing and deletion, provider restarts and the orphan sweep verified live ([guide](https://firestoned.github.io/banlieue/providers/lambda-microvms/)) |
 
 The controller, `banlieue-operator`, `banlieue-imagebuilder`, warm pools and
 claims are in place. Snapshots are not started, and live migration has only

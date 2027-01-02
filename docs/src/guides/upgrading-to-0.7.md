@@ -551,25 +551,10 @@ restarted, and the Cloud Hypervisor VMM pin stays at v55.0.
   source. The 0.7.8 crate was published from the first build of that
   release, which differs from the v0.7.8 tag in a few files.
 
-## After 0.7.9: Lambda MicroVMs is first-class
+## After 0.7.9
 
-From the release after 0.7.9, the `lambda-microvms` provider class is no
-longer alpha. Nothing changes in a running cluster, and no step is required.
-What changes is the promise: its fields stay within `v1alpha1`, and a field
-of the class, `kmsKeyArn` included, is deprecated, and said so in the release
-notes and in this guide, before a later release removes or retypes it. The
-[guide](../providers/lambda-microvms.md) lists its known limitations: OCI
-build contexts are refused, and the quota, capacity and throttling refusals
-are verified against a test double only.
-
-## After 0.7.9: EC2 Mac hosts
-
-Only for sites that set `maxHosts` above 0. Up to 0.7.9, a new Mac host that
-refused a launch could be replaced by a second one, which AWS bills for at
-least 24 hours, when `maxHosts` allowed it. The release after 0.7.9 keeps the
-first host and tries again. Until you upgrade, `maxHosts: 1` rules it out. No
-step is required. The guide has a new
-[macOS section](../providers/ec2.md#11-macos-on-ec2-mac-instances).
+The next release is 0.8.0: see
+[Upgrading from 0.7.9 to 0.8.0](upgrading-to-0.8.md).
 
 ## After 0.7.4: EC2 is first-class
 
@@ -584,7 +569,7 @@ stays the default), and Graviton has run live only by hand with the
 cluster's steps.
 
 The `azure` class stays alpha, and so did `lambda-microvms` until
-[the release after 0.7.9](#after-079-lambda-microvms-is-first-class). The
+[0.8.0](upgrading-to-0.8.md#lambda-microvms-is-first-class). The
 Lambda MicroVMs IAM documents now include a source binding
 (`iam/runtime/source-binding.json`) and a session-revocation document
 (`iam/incident/revoke-sessions.json`) under

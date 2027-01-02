@@ -4,9 +4,9 @@ SPDX-License-Identifier: Apache-2.0
 -->
 # AWS Lambda MicroVMs Provider
 
-!!! info "Status: first-class from the release after 0.7.9, verified live"
+!!! info "Status: first-class from 0.8.0, verified live"
     The `lambda-microvms` provider class (roadmap 25) is first-class from
-    the release after 0.7.9: from then on its API is stable within
+    0.8.0: from then on its API is stable within
     `v1alpha1`, so a field is deprecated before it is removed (more details
     [here](https://github.com/firestoned/banlieue/blob/main/docs/adr/0186-provider-class-graduation-criteria.md)).
     What has run live in `ca-central-1`, in the production topology (a
