@@ -803,10 +803,12 @@ fn build_status(
     // stops answering — or reboots before rewriting it — must not retract an
     // anchor a verifier may already be checking a quote against. A mismatch
     // never gets here: it is discarded at the probe.
-    if let EkProbe::Published(pem) = &observed.ek
-        && !status.tpm_endorsement_certificates.contains(pem)
-    {
-        status.tpm_endorsement_certificates.push(pem.clone());
+    if let EkProbe::Published(certs) = &observed.ek {
+        for pem in certs {
+            if !status.tpm_endorsement_certificates.contains(pem) {
+                status.tpm_endorsement_certificates.push(pem.clone());
+            }
+        }
     }
     // Sticky for the same reason: an ejected ISO does not come back, and a
     // stopped domain has not become re-armed (ADR-0044).

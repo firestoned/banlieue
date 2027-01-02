@@ -224,8 +224,8 @@ ADR-0045. A quote is only as good as the certificate it is checked against, so e
 
 ```mermaid
 flowchart TD
-    t1["1. The installed guest writes its EK certificate as PEM to /run/banlieue/ek.pem, beside the phase marker and on the same tmpfs, so a stale assertion cannot survive a power cycle. The provider reads it through qemu-guest-agent with the ADR-0043 read path."]
-    t2["2. The provider checks the certificate's subject CN against <domain-name>:<domain-uuid> -- both values banlieue itself assigned -- and patches LibvirtMachineStatus.tpmEndorsementCertificates. A mismatch is discarded, not published, and surfaces as Ready=False/TpmEndorsementMismatch. For a tpmEnabled machine this gates GuestReady, exactly as ADR-0044 gates it on media detach, so a pool can never bind a member that cannot attest."]
+    t1["1. The installed guest writes its EK certificates as PEM to /run/banlieue/ek.pem (swtpm's RSA-2048 from NV 0x01c00002, then its ECC P-384 from NV 0x01c00016, renamed into place in one step), beside the phase marker and on the same tmpfs, so a stale assertion cannot survive a power cycle. The provider reads it through qemu-guest-agent with the ADR-0043 read path."]
+    t2["2. The provider checks every certificate's subject CN (at most two) against <domain-name>:<domain-uuid> -- both values banlieue itself assigned -- and patches LibvirtMachineStatus.tpmEndorsementCertificates. One mismatch discards the whole report, which is not published, not published, and surfaces as Ready=False/TpmEndorsementMismatch. For a tpmEnabled machine this gates GuestReady, exactly as ADR-0044 gates it on media detach, so a pool can never bind a member that cannot attest."]
     t3["3. VirtualMachineStatus mirrors the infra CR and the claim mirrors the bound member, so a verifier needs one GET to obtain the bound member and the certificate its attestation must chain to."]
     t1 --> t2 --> t3
 ```

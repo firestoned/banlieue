@@ -53,15 +53,25 @@ const READY_TIMEOUT: Duration = Duration::from_secs(420);
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 /// Overlay size. Must be at least the backing image's virtual size.
 const DISK_GIB: u32 = 40;
-/// NV index holding the RSA EK certificate, per the TCG EK Credential
-/// Profile. This is the index swtpm's `--create-ek-cert` populates.
-const EK_NV_INDEX: &str = "0x01c00002";
+/// NV index holding the RSA-2048 EK certificate, per the TCG EK Credential
+/// Profile.
+const EK_NV_INDEX_RSA: &str = "0x01c00002";
+/// NV index holding swtpm's ECC P-384 EK certificate. Not `0x01c0000a`,
+/// which is the P-256 index ADR-0045 first named: swtpm creates a P-384 key.
+const EK_NV_INDEX_ECC: &str = "0x01c00016";
+/// swtpm's `--create-ek-cert` issues one RSA and one ECC certificate, and
+/// the guest exports both.
+const EK_CERTS_EXPECTED: usize = 2;
 
 /// The guest-side half of ADR-0045 Decision 2.
 ///
-/// Exports the certificate from the vTPM's NVRAM to [`EK_PATH`] so banlieue
-/// can read it with the ADR-0043 read-only path. A production image carries
-/// these same steps in its cloud-config layer.
+/// Exports both certificates from the vTPM's NVRAM to [`EK_PATH`], RSA
+/// first, so banlieue can read them with the ADR-0043 read-only path. The
+/// file is renamed into place in one step: banlieue stops reading once a
+/// certificate is recorded, so a read between the two writes would record
+/// the RSA certificate alone for good. A production image carries these same
+/// steps in its cloud-config layer (`examples/21-…`). The ECC read is not
+/// optional here, as it is in the example: this test proves swtpm has it.
 fn seed() -> String {
     format!(
         "#cloud-config\n\
@@ -72,8 +82,11 @@ packages:\n\
 runcmd:\n\
   - [ systemctl, enable, --now, qemu-guest-agent ]\n\
   - [ mkdir, -p, /run/banlieue ]\n\
-  - [ sh, -c, \"tpm2_nvread {EK_NV_INDEX} -o /run/banlieue/ek.der\" ]\n\
-  - [ sh, -c, \"openssl x509 -inform DER -in /run/banlieue/ek.der -out {EK_PATH}\" ]\n"
+  - [ sh, -c, \"tpm2_nvread {EK_NV_INDEX_RSA} -o /run/banlieue/ek-rsa.der\" ]\n\
+  - [ sh, -c, \"openssl x509 -inform DER -in /run/banlieue/ek-rsa.der -out {EK_PATH}.tmp\" ]\n\
+  - [ sh, -c, \"tpm2_nvread {EK_NV_INDEX_ECC} -o /run/banlieue/ek-ecc.der\" ]\n\
+  - [ sh, -c, \"openssl x509 -inform DER -in /run/banlieue/ek-ecc.der >> {EK_PATH}.tmp\" ]\n\
+  - [ mv, -f, {EK_PATH}.tmp, {EK_PATH} ]\n"
     )
 }
 
@@ -135,7 +148,7 @@ async fn a_real_swtpm_certificate_is_read_and_bound_to_its_domain() {
         panic!("{why}");
     }
     torn.expect("teardown");
-    eprintln!("  ✓ EK certificate read from a real vTPM and bound to its domain");
+    eprintln!("  ✓ both EK certificates read from a real vTPM and bound to its domain");
 }
 
 /// Wait for the guest to export its certificate, then read it the way the
@@ -157,15 +170,29 @@ where
     while Instant::now() < deadline {
         last = read_ek_certificate(session, domain, domain_name, &uuid).await;
         match &last {
-            EkProbe::Published(pem) => {
-                // The assertion that matters: a certificate a real swtpm
+            EkProbe::Published(certs) => {
+                // The assertion that matters: certificates a real swtpm
                 // issued, whose CN is what banlieue named the domain.
-                assert!(
-                    pem.contains("BEGIN CERTIFICATE"),
-                    "published value must be PEM (missing header, len={})",
-                    pem.len()
+                for pem in certs {
+                    assert!(
+                        pem.contains("BEGIN CERTIFICATE"),
+                        "published value must be PEM (missing header, len={})",
+                        pem.len()
+                    );
+                }
+                // Both of swtpm's certificates, not just the first block of
+                // the file: the ECC one was silently dropped before.
+                if certs.len() != EK_CERTS_EXPECTED || certs[0] == certs[1] {
+                    return Err(format!(
+                        "expected {EK_CERTS_EXPECTED} distinct certificates (RSA at \
+                         {EK_NV_INDEX_RSA}, ECC P-384 at {EK_NV_INDEX_ECC}), got {}",
+                        certs.len()
+                    ));
+                }
+                eprintln!(
+                    "  ✓ {} certificate(s) published, CN matches {expected}",
+                    certs.len()
                 );
-                eprintln!("  ✓ certificate published, CN matches {expected}");
                 return Ok(());
             }
             // Fail fast: a mismatch will not fix itself by waiting, and it
@@ -202,7 +229,7 @@ where
             "qemu-guest-agent is answering but {EK_PATH} never appeared within {}s \
              (last probe: {last:?}).\n\
              This is a GUEST gap, not a bug in the read path: the image must export \
-             its EK certificate from NV {EK_NV_INDEX} (ADR-0045 Decision 2). Check \
+             its EK certificates from NV {EK_NV_INDEX_RSA} and {EK_NV_INDEX_ECC} (ADR-0045 Decision 2). Check \
              that tpm2-tools installed and that the domain really has a vTPM.",
             READY_TIMEOUT.as_secs()
         )

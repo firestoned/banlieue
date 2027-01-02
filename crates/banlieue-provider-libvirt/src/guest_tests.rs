@@ -196,6 +196,62 @@ mod tests {
     const FIXTURE_DOMAIN: &str = "banlieue-ek-probe";
     const FIXTURE_UUID: &str = "7a9856d5-e515-49d5-826f-9a261a78fbc6";
 
+    /// The ECC P-384 EK certificate swtpm issues next to the RSA one, at NV
+    /// index `0x01c00016`. Minted by `swtpm_setup --create-ek-cert --vmid
+    /// banlieue-ek-probe:<FIXTURE_UUID>` against a real `swtpm_localca`
+    /// (swtpm 0.7.1) on 2026-09-25, so it has the real issuer's shape; its
+    /// CA is a different one from the RSA fixture's, which the CN check does
+    /// not care about.
+    const SWTPM_EK_ECC_PEM: &str = concat!(
+        "-----BEGIN CERTIFICATE-----\n",
+        "MIIDdTCCAd2gAwIBAgIBCDANBgkqhkiG9w0BAQsFADAYMRYwFAYDVQQDEw1zd3Rw\n",
+        "bS1sb2NhbGNhMCAXDTI2MDkyNTE1NDAxMVoYDzk5OTkxMjMxMjM1OTU5WjBBMT8w\n",
+        "PQYDVQQDEzZiYW5saWV1ZS1lay1wcm9iZTo3YTk4NTZkNS1lNTE1LTQ5ZDUtODI2\n",
+        "Zi05YTI2MWE3OGZiYzYwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAAQNqyOsvR6MBA6H\n",
+        "b3yUhQv6pV+Qp9Gam/QqORWriOgBaSVH5L6zFKX83gPMuJXIbfT8qpwqxBNsH1y/\n",
+        "5pJlXE3dfIQfWG8yKkqFYrzCm0pT7M+s7KR9Em/D3u0HCg39qsCjgcwwgckwEAYD\n",
+        "VR0lBAkwBwYFZ4EFCAEwUgYDVR0RAQH/BEgwRqREMEIxFjAUBgVngQUCAQwLaWQ6\n",
+        "MDAwMDEwMTQxEDAOBgVngQUCAgwFc3d0cG0xFjAUBgVngQUCAwwLaWQ6MjAxOTEw\n",
+        "MjMwDAYDVR0TAQH/BAIwADAiBgNVHQkEGzAZMBcGBWeBBQIQMQ4wDAwDMi4wAgEA\n",
+        "AgIApDAfBgNVHSMEGDAWgBSHbWpWY/Ik9xMu0jlzzR4Pum5yfjAOBgNVHQ8BAf8E\n",
+        "BAMCAwgwDQYJKoZIhvcNAQELBQADggGBAI84pIS3Osr5tUG2/Fst2E3K/PsvaqKM\n",
+        "neI9Emh2U32jUvrNsBfam4azyAGx3iv03RiOuU4oDKGD2I1bPE0UltOsHyZp23C5\n",
+        "w+f0MIvDDDiPXEGYSEGAJim8nvShwMM8dY25VjnSMVhR9PLhiT46xQhsoLZcQ7DH\n",
+        "eu+0FewpxOTlDLo6uCu35Y5pAHLEE2quYp+ajfhmG8bkYp0YMQ7DO+IvLNNS6T1D\n",
+        "d+jf8P6rT2L3Th7o6z/cNiub1/bfaqo+dDS78R2pB59eU2JdztNnh0HvXepupJ6S\n",
+        "7tI0TabCYFFVkyqTxmwSRXyqqYRf6LqeBbddnjV45kr76FGIqKgJiNqi6ORLTKNl\n",
+        "yWnai9e9zSBfNllKxC8yJNCw4NGDCfqFNpYyWGln5zEOgLIzk+Y0D7WSykCAWRr9\n",
+        "+Th9vwGZJiyVsOhNPNqDX5QFtHlTCnGyBlo9QclqkpK5LQXwtSHn7ZuclHu5hiy+\n",
+        "eq6mrVvxXdrGi5KJz95+/Y/i/gSxWMA7Ug==\n",
+        "-----END CERTIFICATE-----\n",
+    );
+
+    /// A real P-384 EK certificate issued to a *different* domain, minted the
+    /// same way with `--vmid banlieue-ek-other:…`.
+    const OTHER_DOMAIN_EK_ECC_PEM: &str = concat!(
+        "-----BEGIN CERTIFICATE-----\n",
+        "MIIDdTCCAd2gAwIBAgIBCjANBgkqhkiG9w0BAQsFADAYMRYwFAYDVQQDEw1zd3Rw\n",
+        "bS1sb2NhbGNhMCAXDTI2MDkyNTE1NDAzMFoYDzk5OTkxMjMxMjM1OTU5WjBBMT8w\n",
+        "PQYDVQQDEzZiYW5saWV1ZS1lay1vdGhlcjowZTFiN2MzNC01ZDJhLTRmNmUtOWI4\n",
+        "MC0yYzRkNmE4ZTFmMzUwdjAQBgcqhkjOPQIBBgUrgQQAIgNiAARcfbywF4fJF/0g\n",
+        "CEKVsjlTA0NfCv2J0fX0sEzANbPn2t74vIhKqToPaf6s2tz9Vhz+VrnkAsxfK4HL\n",
+        "DeJmi5dkcHBoseIGKIG0kLtZi8bvi5+bjyVuXSayYvyoDNTI/8CjgcwwgckwEAYD\n",
+        "VR0lBAkwBwYFZ4EFCAEwUgYDVR0RAQH/BEgwRqREMEIxFjAUBgVngQUCAQwLaWQ6\n",
+        "MDAwMDEwMTQxEDAOBgVngQUCAgwFc3d0cG0xFjAUBgVngQUCAwwLaWQ6MjAxOTEw\n",
+        "MjMwDAYDVR0TAQH/BAIwADAiBgNVHQkEGzAZMBcGBWeBBQIQMQ4wDAwDMi4wAgEA\n",
+        "AgIApDAfBgNVHSMEGDAWgBSHbWpWY/Ik9xMu0jlzzR4Pum5yfjAOBgNVHQ8BAf8E\n",
+        "BAMCAwgwDQYJKoZIhvcNAQELBQADggGBALNp30jYDmWWQ3vKK6i2SXY4WBXQpQZc\n",
+        "JKTi8V8YPiOVyqTv7Ez2Wy9+ZP4glS+nkcnYHgPQ99U8yNEBnPG/69iXrj2qRWgF\n",
+        "Jz//7Hy96gAWY3DA7vByWBPTwBr0RuznJhKVzLMybz5QfLLPQw5O64kOhlzxEGAZ\n",
+        "U00937V2MBqn2eAEF+YVLDyMYVVUwvif3dkiuKq14/guhZJio+r/USh68PjQ1aH+\n",
+        "vS6tmVx77roSF7XolmTm0X94TBNIjBh/znBNIZ/xcLjDm+pqmIYBHQqadGtsjAQo\n",
+        "N6ZFjX8cHB1uVQkHSxNi7aEkabFuZTBOxaF1t/0bq68UUnFbo5F102638AIkJR6W\n",
+        "Qhw9VBFp3KnVEiyEMMIQqu2SeR75oanqSM0XPsp6OvCJxNUD0bPQGw0STf2ufVIz\n",
+        "/ZUyeUAWIIDG/eagclsZMhz/496Djembyu0o9xzxOb/4TPPxJ6qUfvh79NlnW7tp\n",
+        "C8CKBdG6HyhmZbYUU8zQ6aTCpWQfPiiBtg==\n",
+        "-----END CERTIFICATE-----\n",
+    );
+
     fn ek_reply(pem: &str) -> String {
         use base64::Engine as _;
         let b64 = base64::engine::general_purpose::STANDARD.encode(pem);
@@ -228,11 +284,12 @@ mod tests {
 
     #[test]
     fn a_real_swtpm_certificate_parses() {
-        let got = parse_ek_pem(&ek_reply(SWTPM_EK_PEM)).expect("fixture must parse");
-        assert!(got.starts_with("-----BEGIN CERTIFICATE-----"), "{got}");
+        let got = parse_ek_pems(&ek_reply(SWTPM_EK_PEM)).expect("fixture must parse");
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("-----BEGIN CERTIFICATE-----"), "{got:?}");
         assert!(
-            got.trim_end().ends_with("-----END CERTIFICATE-----"),
-            "{got}"
+            got[0].trim_end().ends_with("-----END CERTIFICATE-----"),
+            "{got:?}"
         );
     }
 
@@ -280,7 +337,7 @@ mod tests {
             "-----BEGIN PRIVATE KEY-----\nMIIB\n-----END PRIVATE KEY-----\n",
         ];
         for j in junk {
-            assert_eq!(parse_ek_pem(&ek_reply(j)), None, "{j:?} must not parse");
+            assert_eq!(parse_ek_pems(&ek_reply(j)), None, "{j:?} must not parse");
             assert!(!ek_cn_matches(j, FIXTURE_DOMAIN, FIXTURE_UUID), "{j:?}");
         }
     }
@@ -288,7 +345,7 @@ mod tests {
     #[test]
     fn agent_garbage_yields_no_certificate() {
         for junk in ["", "not json", "{}", r#"{"return":{}}"#] {
-            assert_eq!(parse_ek_pem(junk), None, "{junk:?}");
+            assert_eq!(parse_ek_pems(junk), None, "{junk:?}");
         }
     }
 
@@ -300,7 +357,7 @@ mod tests {
         let huge = "x".repeat(EK_READ_MAX * 2);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&huge);
         let reply = format!(r#"{{"return":{{"count":1,"buf-b64":"{b64}","eof":true}}}}"#);
-        assert_eq!(parse_ek_pem(&reply), None);
+        assert_eq!(parse_ek_pems(&reply), None);
     }
 
     /// A certificate is bigger than a one-word marker, so the read must ask
@@ -312,6 +369,71 @@ mod tests {
             EK_READ_MAX > SWTPM_EK_PEM.len(),
             "cap {EK_READ_MAX} must exceed a real certificate ({})",
             SWTPM_EK_PEM.len()
+        );
+    }
+
+    /// swtpm issues two EK certificates, RSA-2048 at `0x01c00002` and ECC
+    /// P-384 at `0x01c00016`, and the guest exports both into the one file.
+    /// Both are published, in the order the guest wrote them. Before this,
+    /// only the first block was read and the ECC certificate was silently
+    /// dropped (found in the roadmap 09 spike, 2026-09-25).
+    #[test]
+    fn an_rsa_and_ecc_pair_publishes_both() {
+        let both = format!("{SWTPM_EK_PEM}{SWTPM_EK_ECC_PEM}");
+        let got = parse_ek_pems(&ek_reply(&both)).expect("pair must parse");
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(ek_cn_matches(&got[0], FIXTURE_DOMAIN, FIXTURE_UUID));
+        assert!(ek_cn_matches(&got[1], FIXTURE_DOMAIN, FIXTURE_UUID));
+        assert_ne!(got[0], got[1]);
+    }
+
+    /// Both real certificates together must fit under the read cap, or the
+    /// second one is truncated away and never published.
+    #[test]
+    fn the_certificate_cap_is_large_enough_for_the_pair() {
+        let pair = SWTPM_EK_PEM.len() + SWTPM_EK_ECC_PEM.len();
+        assert!(EK_READ_MAX > pair, "cap {EK_READ_MAX} vs pair {pair}");
+    }
+
+    /// A TPM has at most one EK certificate per key type that swtpm issues.
+    /// A guest reporting more than that is not describing a vTPM, so nothing
+    /// is published rather than an arbitrary subset.
+    #[test]
+    fn more_certificates_than_a_vtpm_has_are_rejected() {
+        let three = format!("{SWTPM_EK_PEM}{SWTPM_EK_ECC_PEM}{OTHER_DOMAIN_EK_ECC_PEM}");
+        assert_eq!(parse_ek_pems(&ek_reply(&three)), None);
+        const { assert!(EK_CERTS_MAX >= 2, "RSA and ECC must both fit") };
+    }
+
+    /// The same certificate twice is one certificate.
+    #[test]
+    fn a_repeated_certificate_is_published_once() {
+        let twice = format!("{SWTPM_EK_PEM}{SWTPM_EK_PEM}");
+        let got = parse_ek_pems(&ek_reply(&twice)).expect("must parse");
+        assert_eq!(got.len(), 1, "{got:?}");
+    }
+
+    /// Every certificate the guest reports is checked, not just the first. A
+    /// guest pairing its own RSA certificate with another member's ECC one
+    /// gets nothing published: the file is treated as a mismatch.
+    #[test]
+    fn one_foreign_certificate_makes_the_whole_report_a_mismatch() {
+        let mixed = vec![
+            SWTPM_EK_PEM.to_string(),
+            OTHER_DOMAIN_EK_ECC_PEM.to_string(),
+        ];
+        assert_eq!(
+            ek_probe_from_certificates(mixed, FIXTURE_DOMAIN, FIXTURE_UUID),
+            EkProbe::Mismatch
+        );
+    }
+
+    #[test]
+    fn a_pair_issued_to_this_domain_is_published() {
+        let pair = vec![SWTPM_EK_PEM.to_string(), SWTPM_EK_ECC_PEM.to_string()];
+        assert_eq!(
+            ek_probe_from_certificates(pair.clone(), FIXTURE_DOMAIN, FIXTURE_UUID),
+            EkProbe::Published(pair)
         );
     }
 
@@ -343,8 +465,10 @@ mod tests {
             ),
         ];
         for (what, raw) in cases {
-            let got = parse_ek_pem(&ek_reply(&raw))
+            let got = parse_ek_pems(&ek_reply(&raw))
                 .unwrap_or_else(|| panic!("{what}: the certificate should still parse"));
+            assert_eq!(got.len(), 1, "{what}: {got:?}");
+            let got = &got[0];
             assert!(
                 got.starts_with("-----BEGIN CERTIFICATE-----"),
                 "{what}: leading bytes leaked: {got}"
@@ -356,7 +480,7 @@ mod tests {
             assert!(!got.contains("gotcha"), "{what}: junk leaked: {got}");
             assert!(!got.contains("EVIL"), "{what}: junk leaked: {got}");
             // And it is still the certificate it claims to be.
-            assert!(ek_cn_matches(&got, FIXTURE_DOMAIN, FIXTURE_UUID), "{what}");
+            assert!(ek_cn_matches(got, FIXTURE_DOMAIN, FIXTURE_UUID), "{what}");
         }
     }
 

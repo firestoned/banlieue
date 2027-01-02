@@ -439,9 +439,10 @@ pub struct FakeMachineClient {
     /// the host would actually be left with — the only way to catch an
     /// eject that a later redefine silently undoes.
     pub defined_xml: Vec<String>,
-    /// The PEM the guest of each domain exports at `EK_PATH` (ADR-0045),
-    /// by domain name. Absent means "has not exported one yet", which is
-    /// where a `tpmEnabled` member spends its whole install.
+    /// The file the guest of each domain exports at `EK_PATH` (ADR-0045),
+    /// by domain name: one or more PEM certificates, RSA then ECC.
+    /// Absent means "has not exported one yet", which is where a `tpmEnabled`
+    /// member spends its whole install.
     ///
     /// The fake applies the same subject-CN check the real client does, so
     /// a certificate placed here for the wrong domain reports `Mismatch`
@@ -539,13 +540,10 @@ impl LibvirtMachineClient for FakeMachineClient {
         };
         // The same gate the real client applies, deliberately: see the field
         // docs. A certificate that does not parse is not published either.
-        if crate::guest::parse_ek_pem_str(pem).is_none() {
+        let Some(certs) = crate::guest::parse_ek_pems_str(pem) else {
             return crate::guest::EkProbe::NotPublished;
-        }
-        if !crate::guest::ek_cn_matches(pem, domain_name, domain_uuid) {
-            return crate::guest::EkProbe::Mismatch;
-        }
-        crate::guest::EkProbe::Published(pem.clone())
+        };
+        crate::guest::ek_probe_from_certificates(certs, domain_name, domain_uuid)
     }
 
     async fn read_sealed_report(&mut self, domain: &Domain) -> Vec<String> {

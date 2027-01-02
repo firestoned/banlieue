@@ -24,8 +24,10 @@
 #   key and a serial counter — not the certificates it issued — and no
 #   libvirt RPC exposes it.
 #
-#   So the only readable copy is inside the guest, at NV index 0x01c00002.
-#   The guest exports it; banlieue reads the file.
+#   So the only readable copies are inside the guest. swtpm issues two: an
+#   RSA-2048 certificate at NV index 0x01c00002 and an ECC P-384 one at
+#   0x01c00016. The guest exports both into one file; banlieue reads it and
+#   publishes both.
 #
 # WHY banlieue DOES NOT JUST RUN tpm2_nvread ITSELF
 #
@@ -62,11 +64,23 @@ stages:
       if: '[ -f /run/cos/active_mode ] || [ -f /run/cos/passive_mode ]'
       commands:
         - mkdir -p /run/banlieue
-        # 0x01c00002 is the RSA EK certificate index from the TCG EK
-        # Credential Profile — the one swtpm's --create-ek-cert populates.
-        - tpm2_nvread 0x01c00002 -o /run/banlieue/ek.der
-        - openssl x509 -inform DER -in /run/banlieue/ek.der -out /run/banlieue/ek.pem
-        - rm -f /run/banlieue/ek.der
+        # swtpm's --create-ek-cert fills two TCG EK Credential Profile
+        # indices: 0x01c00002 (RSA-2048) and 0x01c00016 (ECC P-384; not
+        # 0x01c0000a, which is the P-256 index). Both go into ek.pem, RSA
+        # first. The ECC read is optional, so a TPM without that certificate
+        # still exports its RSA one.
+        - tpm2_nvread 0x01c00002 -o /run/banlieue/ek-rsa.der
+        - openssl x509 -inform DER -in /run/banlieue/ek-rsa.der -out /run/banlieue/ek.pem.tmp
+        - |
+          if tpm2_nvread 0x01c00016 -o /run/banlieue/ek-ecc.der 2>/dev/null; then
+            openssl x509 -inform DER -in /run/banlieue/ek-ecc.der >> /run/banlieue/ek.pem.tmp
+          fi
+        # Rename into place in one step. banlieue stops reading once it has
+        # recorded a certificate, so a read that caught the file between the
+        # RSA write and the ECC append would record the RSA one alone, for
+        # good.
+        - mv -f /run/banlieue/ek.pem.tmp /run/banlieue/ek.pem
+        - rm -f /run/banlieue/ek-rsa.der /run/banlieue/ek-ecc.der
 #
 # USING IT
 #
@@ -76,7 +90,7 @@ stages:
 #      (14-vmclass-tpm-encrypted.yaml) and a Deferred image
 #      (15-vmimage-kairos-deferred-install-tpm.yaml) — ADR-0048 rejects
 #      `tpmEnabled` with an Immediate image before scheduling.
-#   3. Watch a member publish it:
+#   3. Watch a member publish them (index 0 is RSA, index 1 is ECC P-384):
 #
 #        kubectl get libvirtmachine <member> \
 #          -o jsonpath='{.status.tpmEndorsementCertificates[0]}{"\n"}'

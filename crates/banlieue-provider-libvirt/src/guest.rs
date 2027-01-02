@@ -40,18 +40,21 @@ pub const MARKER_READ_MAX: usize = 256;
 ///
 /// The guest writes it because on libvirt there is nowhere else to read it
 /// from. `swtpm_localca` issues the certificate into the vTPM's NVRAM and
-/// persists no copy — not on the host filesystem, not through any libvirt
-/// RPC — so the only readable location is inside the guest, at TPM NV index
-/// `0x01c00002`. banlieue reads the file the guest exports and never runs
+/// persists no copy (not on the host filesystem, not through any libvirt
+/// RPC), so the only readable location is inside the guest, at TPM NV indices
+/// `0x01c00002` (RSA-2048) and `0x01c00016` (ECC P-384). The guest writes
+/// both into this one file, RSA first, renamed into place in one step.
+/// banlieue reads the file the guest exports and never runs
 /// `guest-exec`, which would be host-to-guest arbitrary code execution
 /// acquired to fetch a public key (ADR-0045 Decision 2).
 pub const EK_PATH: &str = "/run/banlieue/ek.pem";
 
-/// Largest EK certificate we will decode, in bytes.
+/// Largest EK report we will decode, in bytes.
 ///
-/// A real `swtpm_localca` RSA-2048 EK certificate is about 1.4 KiB as PEM.
-/// This leaves room for a larger key or a second certificate without leaving
-/// room for a guest to make the provider allocate.
+/// A real `swtpm_localca` RSA-2048 EK certificate is about 1.4 KiB as PEM
+/// and its ECC P-384 sibling about 1.2 KiB. This holds both with room for a
+/// larger key, without leaving room for a guest to make the provider
+/// allocate.
 pub const EK_READ_MAX: usize = 8192;
 
 /// `guest-file-open`, read-only.
@@ -142,18 +145,42 @@ pub fn guest_phase_from_read(reply: &str) -> Option<String> {
 
 // Shared with the Cloud Hypervisor provider (ADR-0065), which mints the
 // same `<name>:<uuid>` CN with `swtpm_setup --vmid`.
-pub use banlieue_provider_sdk::ek::{ek_cn_matches, expected_ek_cn, parse_ek_pem_str};
+pub use banlieue_provider_sdk::ek::{
+    EK_CERTS_MAX, ek_cn_matches, expected_ek_cn, parse_ek_pem_str, parse_ek_pems_str,
+};
 
-/// The EK certificate PEM from a `guest-file-read` reply, or `None`.
+/// The EK certificates from a `guest-file-read` reply, or `None`.
 ///
-/// Returns the certificate only when the payload really is one: a single
-/// `CERTIFICATE` PEM block whose contents parse as X.509. A guest gets to
+/// See [`parse_ek_pems_str`] for what counts: every `CERTIFICATE` block that
+/// parses as X.509, re-encoded, at most [`EK_CERTS_MAX`]. A guest gets to
 /// decide *whether* to report, never to decide what ends up in a status
 /// field that consumers will feed to a certificate library.
 #[must_use]
-pub fn parse_ek_pem(reply: &str) -> Option<String> {
+pub fn parse_ek_pems(reply: &str) -> Option<Vec<String>> {
     let text = guest_text_from_read(reply, EK_READ_MAX)?;
-    parse_ek_pem_str(&text)
+    parse_ek_pems_str(&text)
+}
+
+/// The probe outcome for the certificates a guest reported (ADR-0045
+/// Decision 3).
+///
+/// Published only when **every** certificate names this domain. One foreign
+/// certificate makes the whole report a [`EkProbe::Mismatch`]: publishing
+/// the matching half would reward a guest for mixing another member's
+/// certificate into its report.
+#[must_use]
+pub fn ek_probe_from_certificates(
+    certs: Vec<String>,
+    domain_name: &str,
+    domain_uuid: &str,
+) -> EkProbe {
+    if certs
+        .iter()
+        .all(|c| ek_cn_matches(c, domain_name, domain_uuid))
+    {
+        return EkProbe::Published(certs);
+    }
+    EkProbe::Mismatch
 }
 
 /// Whether a `guest-file-read` reply says the installed system is running.
@@ -288,11 +315,12 @@ pub async fn read_sealed_report<S: Io>(session: &mut Session<S>, dom: &Domain) -
 pub enum EkProbe {
     /// The agent did not answer, or the file is not there yet.
     NotPublished,
-    /// A certificate was read, but its subject CN is not this domain's.
-    /// Discarded rather than published (ADR-0045 Decision 3).
+    /// Certificates were read, but at least one subject CN is not this
+    /// domain's. Discarded rather than published (ADR-0045 Decision 3).
     Mismatch,
-    /// A certificate issued to this domain, as PEM.
-    Published(String),
+    /// The certificates issued to this domain, as PEM, in the order the
+    /// guest reported them: RSA and, when present, ECC.
+    Published(Vec<String>),
 }
 
 /// Read a running domain's vTPM EK certificate, if it has exported one.
@@ -335,13 +363,10 @@ pub async fn read_ek_certificate<S: Io>(
     let Ok(Some(r)) = read_reply else {
         return EkProbe::NotPublished;
     };
-    let Some(pem) = parse_ek_pem(&r) else {
+    let Some(certs) = parse_ek_pems(&r) else {
         return EkProbe::NotPublished;
     };
-    if !ek_cn_matches(&pem, domain_name, domain_uuid) {
-        return EkProbe::Mismatch;
-    }
-    EkProbe::Published(pem)
+    ek_probe_from_certificates(certs, domain_name, domain_uuid)
 }
 
 /// Decide which of the two negative answers a failed open meant.
