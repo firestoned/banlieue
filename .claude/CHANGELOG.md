@@ -12,9 +12,13 @@ rolled. The last rollover moved 50 entries to
 **Author:** Erick Bourgeois
 
 ### Changed
-- `CHANGELOG.md`: regenerated with the pinned git-cliff and `TAG=v0.8.0`
-  from `main` (the first v0.8.0 tag removed in the scratch clone), so the
-  0.8.0 section also lists #416, #417 and #418.
+- `CHANGELOG.md` at the repository root removed. The generated release
+  changelog now lives only in `docs/src/changelog.md`, the docs site's
+  Changelog page, which used to include the root file:
+  `make changelog` writes there (`RELEASE_CHANGELOG`), and the `Makefile`
+  and `cliff.toml` comments say so. Regenerated with the pinned git-cliff
+  and `TAG=v0.8.0` from `main` (the first v0.8.0 tag removed in the scratch
+  clone), so the 0.8.0 section also lists #416, #417 and #418.
 - `docs/src/guides/upgrading-to-0.8.md`: the developer section pins the
   `v0.8.0` tag instead of `v0.8.1`, and says the crates.io 0.8.0 was built
   from the first cut of the release, with the same types.
